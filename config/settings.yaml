@@ -1,0 +1,27 @@
+# 基本設定
+bot:
+  prefix: "!"  # 前綴指令
+  activity_type: "PLAYING"
+  activity: "與使用者對話"
+
+# Agnes AI 設定
+agnes:
+  base_url: "https://apihub.agnes-ai.com/v1"
+  text_model: "agnes-2.0-flash"
+  image_model: "agnes-image-2.1-flash"
+
+# NVIDIA NIM 設定
+nvidia_nim:
+  base_url: "https://integrate.api.nvidia.com/v1"
+  model: "nvidia/llama-3.1-nemotron-safety-guard-8b-v3"
+  rate_limit_rpm: 40
+
+# Exa 搜尋設定
+exa:
+  max_results: 10
+
+# 記憶系統設定
+memory:
+  max_messages_per_user: 50
+  summary_threshold: 20
+  db_path: "data/memory.db"

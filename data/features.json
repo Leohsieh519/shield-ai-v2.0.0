@@ -1,0 +1,9 @@
+{
+  "chat_enabled": true,
+  "search_enabled": true,
+  "image_enabled": true,
+  "code_enabled": true,
+  "moderation_enabled": true,
+  "memory_enabled": true,
+  "edit_image_enabled": true
+}

@@ -1,0 +1,6 @@
+{
+    "model": "agnes-image-2.1-flash",
+    "extra_body": {
+        "response_format": "url"
+    }
+}

@@ -1,0 +1,231 @@
+[
+    {
+        "type": "function",
+        "function": {
+            "name": "search_web",
+            "description": "搜尋網路上的最新資訊（天氣警報請改用 get_weather_alerts）。不確定答案或需要即時資料時就用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "搜尋關鍵詞"
+                    }
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "calculate",
+            "description": "計算數學表達式。支援 + - * / ** % sqrt() sin() cos() tan() log() floor() ceil() abs() pi e 等。只能做純數值計算。需要解方程式或代數時，請用此工具逐步計算。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "expression": {
+                        "type": "string",
+                        "description": "數學表達式，例如 (133+722)*2 或 sqrt(144) 或 2782-22691"
+                    }
+                },
+                "required": ["expression"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_image",
+            "description": "根據用戶描述生成全新圖片。不可用於修改現有圖片。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "完整的圖片描述提示詞（英文為佳，可包含風格、光線、構圖等細節）"
+                    },
+                    "size": {
+                        "type": "string",
+                        "description": "圖片尺寸，格式為 寬x高（如 1920x1080）。從用戶自然語言中推斷，若無指定則省略。"
+                    }
+                },
+                "required": ["prompt"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "edit_image",
+            "description": "編輯/修改用戶上傳的圖片，例如改文字、換顏色、加物件、風格轉換等。如果用戶已在對話中附圖，可直接編輯無需再要 URL。不可用於生成全新圖片。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "描述如何修改圖片"
+                    },
+                    "size": {
+                        "type": "string",
+                        "description": "輸出尺寸，格式為 寬x高。必須傳入原始圖片尺寸（已附在對話中），否則可能導致變形。"
+                    },
+                    "modify_image_url": {
+                        "type": "string",
+                        "description": "選擇性。用戶上傳圖片的公開 URL。如果用戶已在對話中附圖，可不填。"
+                    }
+                },
+                "required": ["prompt"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_code",
+            "description": "生成程式碼並以檔案形式回傳。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "code": {
+                        "type": "string",
+                        "description": "完整程式碼內容"
+                    },
+                    "language": {
+                        "type": "string",
+                        "enum": ["python", "javascript", "html", "css", "sql", "typescript", "text"]
+                    }
+                },
+                "required": ["code", "language"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_discord_info",
+            "description": "查詢 Discord 用戶/伺服器/頻道的公開資訊（名稱、ID、成員數等）。\n⚠️ 使用限制：只能透過 Discord ID 查詢。用戶聊天中提到 ID 或人名時，先判斷是在閒聊還是真的需要查詢。看到 <:name:id> 格式的是 Discord 自訂表情符號，不要解析成 ID。如果不確定，先跟用戶聊天就好。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target_type": {
+                        "type": "string",
+                        "enum": ["user", "guild", "channel"],
+                        "description": "查詢類型"
+                    },
+                    "target_id": {
+                        "type": "string",
+                        "description": "目標的 Discord ID"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "要查詢的具體內容"
+                    }
+                },
+                "required": ["target_type", "target_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather_alerts",
+            "description": "【優先使用】查詢台灣目前生效中的天氣警報，比網路搜尋更即時準確。支援：颱風、雷雨、濃霧、高溫、低溫、強風、降雨、長浪、海嘯、淹水、空氣品質。資料來自中央氣象署即時特報與 NCDR 示警平台。可選填縣市名稱過濾。用戶問天氣、下雨、颱風、溫度等問題時，優先使用此工具，不要用 search_web。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "region": {
+                        "type": "string",
+                        "description": "選擇性：限定查詢的縣市名稱，例如「臺北市」「新北市」「高雄市」等。不傳則回傳全國生效中警報。"
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_work_suspensions",
+            "description": "查詢台灣目前停班停課資訊。資料來自行政院人事行政總處即時通報。用戶問明天有沒有停班停課時，用此工具。可選填縣市名稱過濾。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "region": {
+                        "type": "string",
+                        "description": "選擇性：限定查詢的縣市名稱，例如「臺北市」「新北市」「高雄市」「屏東縣」等。不傳則回傳全國停班停課資訊。"
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_webpage",
+            "description": "擷取指定網頁或檔案的文字內容。可用於閱讀文章、新聞、或下載程式碼檔案。若回傳提示尚有更多內容，可調整 offset 參數繼續讀取。讀取程式碼檔案時請務必設 raw=true。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {
+                        "type": "string",
+                        "description": "要擷取的完整網址（需包含 http:// 或 https://）"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "從第幾個字開始讀取（預設 0）。如果上一次回傳提示尚有更多內容，可設此參數繼續閱讀。"
+                    },
+                    "raw": {
+                        "type": "boolean",
+                        "description": "是否為純文字模式。用於下載程式碼或純文字檔案，會跳過 HTML 轉換直接回傳原始內容。讀取程式碼檔案時必須設為 true。"
+                    }
+                },
+                "required": ["url"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather_forecast",
+            "description": "查詢台灣中央氣象署天氣預報。period=36h（預設）含天氣、溫度、降雨機率、舒適度，適合問今天明天天氣。period=weekly 含一週天氣與溫度（無降雨機率），適合問週末或下星期。資料直接來自中央氣象署。用戶沒說縣市時先問。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "region": {
+                        "type": "string",
+                        "description": "選擇性：縣市名稱，例如「臺北市」「高雄市」。支援部分字串如「臺北」「屏東」。不傳則回傳六都預報。"
+                    },
+                    "period": {
+                        "type": "string",
+                        "enum": ["36h", "weekly"],
+                        "description": "36h=今明36小時預報（含降雨機率與舒適度），weekly=一週預報（僅天氣與溫度）。預設 36h。"
+                    }
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather_observation",
+            "description": "查詢台灣即時氣象觀測資料（溫度、天氣、降雨、風速、濕度等）。支援縣市（臺北市）、鄉鎮（秀林鄉）、測站名（淡水、鞍部）查詢。注意：如果用戶只說「中山區」「信義區」這類多縣市常見地名，AI 必須先問是哪個縣市。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "region": {
+                        "type": "string",
+                        "description": "選擇性。縣市名稱（如「臺北市」「屏東縣」）或鄉鎮名稱（如「秀林鄉」「淡水區」）。不傳則回傳六都即時觀測。"
+                    },
+                    "station": {
+                        "type": "string",
+                        "description": "選擇性。指定測站名稱（如「淡水」「鞍部」）或站號（如「C0TB40」）。設此值時優先於 region。"
+                    }
+                },
+                "required": []
+            }
+        }
+    }
+]
