@@ -1,0 +1,59 @@
+# ── 環境變數 / 機密 ──
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# ── Python 快取與建置產物 ──
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+build/
+dist/
+*.egg-info/
+.eggs/
+
+# ── 虛擬環境 ──
+.venv/
+venv/
+env/
+ENV/
+
+# ── 測試 / 型別檢查 / Linter 快取 ──
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ── 執行日誌 ──
+*.log
+logs/
+
+# ── 執行期資料（程式啟動時會自動重建） ──
+data/memory.db
+data/memory.db-shm
+data/memory.db-wal
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.tmp
+data/stats.json
+data/user_prefs.json
+
+# ── 作業系統 ──
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── 編輯器 / IDE ──
+.vscode/
+.idea/
+*.swp
+*~
+
+# ── Claude Code 本機設定 ──
+.claude/settings.local.json
+.claude/worktrees/
