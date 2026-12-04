@@ -48,7 +48,7 @@ uv run python -m shield_ai    # 啟動 bot
 | `chore/` | 建置、CI、相依 | `chore/ci-mypy` |
 
 - 分支保持短命，大功能拆成小 PR。
-- PR 落後 `main` 時，用 `gh pr update-branch` 或 rebase 跟上，再讓 CI 重跑。
+- PR 落後 `main` 時，用 `gh pr update-branch` 跟上；有衝突就在本機 `git merge origin/main` 解決後再推。**不用 rebase**（需要 force push，而且會讓已經給的核准失效，`AGENTS.md` §5）。
 
 ## 4. Commit 訊息
 
