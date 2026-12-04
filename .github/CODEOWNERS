@@ -6,7 +6,7 @@
 # 沒有列在這裡的檔案 = 一般修改：CI 通過後可以自動合併。
 #
 # 兩位開發者都是 Code Owner（共同管理）。
-# 新增高風險目錄（例如 Phase 0 建立 src/shield_ai/ 後）時，要在同一個 PR 更新這份清單。
+# 新增高風險目錄時，要在同一個 PR 更新這份清單。
 
 # ── 協作流程與保護規則本身 ──
 /.github/                    @Leohsieh519 @will9487949-stack
@@ -23,10 +23,20 @@
 # ── 相依、建置、部署入口、防止機密外洩的設定 ──
 /pyproject.toml              @Leohsieh519 @will9487949-stack
 /requirements.txt            @Leohsieh519 @will9487949-stack
+/uv.lock                     @Leohsieh519 @will9487949-stack
+/.python-version             @Leohsieh519 @will9487949-stack
 /main.py                     @Leohsieh519 @will9487949-stack
 /.gitignore                  @Leohsieh519 @will9487949-stack
 /.gitattributes              @Leohsieh519 @will9487949-stack
 /.pre-commit-config.yaml     @Leohsieh519 @will9487949-stack
+
+# ── v2 高風險模組（docs/04-github-setup.md §1） ──
+/src/shield_ai/agent/                 @Leohsieh519 @will9487949-stack
+/src/shield_ai/safety/                @Leohsieh519 @will9487949-stack
+/src/shield_ai/control/               @Leohsieh519 @will9487949-stack
+/src/shield_ai/storage/migrations/    @Leohsieh519 @will9487949-stack
+/src/shield_ai/browser/vault.py       @Leohsieh519 @will9487949-stack
+/src/shield_ai/app/settings.py        @Leohsieh519 @will9487949-stack
 
 # ── v1 參考程式碼（唯讀，要改需要另一位同意） ──
 /core/                       @Leohsieh519 @will9487949-stack

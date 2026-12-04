@@ -20,14 +20,12 @@
 
 ```bash
 # 安裝 uv：https://docs.astral.sh/uv/
-uv sync --all-extras          # 安裝相依（含 dev）
+uv sync                       # 安裝相依（含 dev 群組）
 cp .env.example .env          # 填入自己的測試用金鑰（Windows PowerShell：Copy-Item .env.example .env）
 uv run pre-commit install     # 提交前自動格式化 / 檢查
 uv run pytest                 # 跑測試
 uv run python -m shield_ai    # 啟動 bot
 ```
-
-> v2 的 `src/shield_ai/` 與 uv 專案設定在 Phase 0 建立；在那之前上面的指令還不能用。
 
 - **每個人用自己的測試 Discord bot 與測試伺服器**，不要拿正式 token 開發。
 - 每個工作階段用自己的 **Git worktree**（`git worktree add ../shield-<issue> -b <branch> origin/main`），兩個 Agent 不共用同一個工作目錄。

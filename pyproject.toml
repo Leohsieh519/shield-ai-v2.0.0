@@ -1,32 +1,76 @@
-[build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.backends._legacy:_Backend"
-
 [project]
-name = "discord-agent-bot"
-version = "1.0.0"
-description = "Discord AI Agent 機器人 - 單一指令，AI 自主路由"
-requires-python = ">=3.10"
+name = "shield-ai"
+version = "2.0.0.dev0"
+description = "輝盾 AI 2.0.0：Agent 化的 Discord bot"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+# Phase 0 各 Issue（#13 設定、#14 storage、#15 日誌、#16 部署）需要的執行期相依一次列齊，
+# 避免平行開發時多個 PR 同時改 uv.lock 而衝突。之後的 Phase 由各自的 Issue 再加。
 dependencies = [
-    "discord.py>=2.3.0",
-    "aiohttp>=3.9.0",
+    "discord.py>=2.7",
+    "pydantic-settings>=2.6",
+    "python-dotenv>=1.0",
     "pyyaml>=6.0",
-    "python-dotenv>=1.0.0",
-    "openai>=1.30.0",
-    "exa-py>=2.13.0",
+    "sqlalchemy[asyncio]>=2.0",
+    "aiosqlite>=0.20",
+    "alembic>=1.14",
+    "structlog>=24.4",
+    "cryptography>=44",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
-    "ruff>=0.3.0",
-    "mypy>=1.9.0",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.25",
+    "pytest-cov>=6.0",
+    "import-linter>=2.1",
+    "pre-commit>=4.0",
+    "types-pyyaml",
 ]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
 
 [tool.ruff]
-line-length = 120
-target-version = "py310"
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
+# 中文文字常用全形標點，RUF001–003 會誤報
+ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.mypy]
-python_version = "3.10"
-warn_return_any = true
-warn_unused_configs = true
+python_version = "3.12"
+strict = true
+mypy_path = "src"
+packages = ["shield_ai"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+# 模組邊界（docs/01-architecture.md §10）：
+# 除了 adapters.discord 和 app，其他模組都不得 import discord。
+[tool.importlinter]
+root_package = "shield_ai"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "只有 adapters.discord 與 app 可以 import discord"
+type = "forbidden"
+source_modules = ["shield_ai"]
+forbidden_modules = ["discord"]
+ignore_imports = [
+    "shield_ai.adapters.discord -> discord",
+    "shield_ai.adapters.discord.** -> discord",
+    "shield_ai.app -> discord",
+    "shield_ai.app.** -> discord",
+]
+# 骨架階段 adapters.discord / app 還沒 import discord，忽略規則暫時對不到任何 import
+unmatched_ignore_imports_alerting = "none"
