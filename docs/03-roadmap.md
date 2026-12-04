@@ -8,7 +8,7 @@
 - [ ] 專案骨架：`src/shield_ai/`、uv、pyproject、ruff / mypy / pytest 設定；**同一個 PR 把 v2 的高風險目錄加入 `.github/CODEOWNERS`**（04 文件 §1）
 - [ ] CI：lint、型別、測試、import-linter
 - [ ] `app/settings.py`：env + YAML 合併驗證，設定有錯就在啟動時立即報錯
-- [ ] `storage/`：SQLAlchemy async + Alembic 初始 migration（含 providers / models / tiers 等表，見 05 文件 §8；`CompressedText` / `EncryptedCompressed` 欄位型別、`auto_vacuum=INCREMENTAL`（09 文件 §4））
+- [ ] `storage/`：SQLAlchemy async + Alembic 設定與空的初始 migration（業務資料表由各 Phase 需要時再加）；`CompressedText` / `EncryptedCompressed` 欄位型別、`auto_vacuum=INCREMENTAL`（09 文件 §4）
 - [ ] `observability/logging.py`：structlog，敏感欄位遮罩
 - [ ] 部署到 Pterodactyl 主機（09 文件 §6）：根目錄 `main.py`、`uv export` 產生 `requirements.txt` + CI 一致性檢查、`deploy` 分支（人工發布）、`.gitignore`（`data/`、`.env`、`.local/`、`bin/`）、磁碟大小檢查
 - [ ] 每日 DB 備份到 Cloudflare R2（`iterdump` 串流、壓縮、用 `BACKUP_KEY` 加密、保留 7 份）+ 還原演練：在一台全新主機上，只用 `MASTER_KEY`、`BACKUP_KEY` 與 R2 備份還原，確認鑰匙圈解得開（H11）
@@ -20,7 +20,7 @@
 ## Phase 1：最小可用 Agent（DeepSeek 先行）
 
 - 🔀 `providers/`：統一格式、`openai_chat` 適配器（**DeepSeek 為第一個驗證對象**，含思考內容拆分）、KeyPool、Router、熔斷
-- 🔀 `providers/catalog`：DB 模型目錄 + 開發者面板 `/admin` 的「模型」頁（新增 / 測試供應商與模型、啟用停用、角色預設，D19）
+- 🔀 `providers/catalog`：DB 模型目錄（含 05 文件 §8 資料表的 migration）+ 開發者面板 `/admin` 的「模型」頁（新增 / 測試供應商與模型、啟用停用、角色預設，D19）
 - 🔀 `tools/`：`@tool` 裝飾器、Registry、`calculate`、`current_time`、`web_search`、`fetch_url`（含 netguard）、`plan`
 - 🔀 `safety/moderation`：`ModerationProvider`、第一個審查模型（NIM safety guard）+ 備援、`moderation` 角色可在 `/admin` 切換、fail-closed、繁中審查評測集
 - [ ] `agent/loop.py`：主迴圈、並行工具、步數上限、事件串流
