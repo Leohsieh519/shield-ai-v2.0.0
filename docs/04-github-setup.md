@@ -102,7 +102,8 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
 | CODEOWNERS | ✅ 已生效 | PR #1 合併後，高風險測試 PR 自動要求 Code Owner 審查 |
 | 低風險 PR 不需核准、可自動合併 | ✅ 已驗證 | PR #2 只改 `docs/README.md`：沒有任何核准，CI 於 15:43:17 通過、15:43:20 自動合併 |
 | 高風險 PR 需要另一位 Code Owner 核准 | ✅ 已驗證（擋下的部分） | PR #6 只改 `.github/CODEOWNERS`：CI 全綠後仍為 BLOCKED，自動要求 will9487949-stack 審查；擁有者 `gh pr merge` 被拒、`viewerCanMergeAsAdmin: false`。驗證後關閉未合併 |
-| 另一位核准後即可合併 | ⏳ 尚未實測 | 需要 will9487949-stack 實際核准一個高風險 PR（例如本 PR）時確認 |
+| 另一位核准後即可合併 | ✅ 已驗證 | PR #9（改 `docs/04-github-setup.md`）由 will9487949-stack 核准後變成 CLEAN，並成功合併 |
+| GitHub Copilot 自動 PR 審查 | ✅ 保留開啟 | 只留評論、不擋合併；AI 怎麼處理這些評論見 `AGENTS.md` §6 |
 | Secret scanning + Push protection | ❌ 私人 repo 需要付費方案 | API 的 `security_and_analysis` 為空；以 CI 的 gitleaks 替代 |
 | Private vulnerability reporting | ❌ 只支援公開 repo | API 回 404；改為私訊回報 |
 | Labels、Milestones | ✅ 已建立 | `gh label list`、`gh api .../milestones` |
