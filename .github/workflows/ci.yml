@@ -60,6 +60,9 @@ jobs:
 
   secrets-scan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read   # gitleaks-action 需要讀取 PR 的 commit 清單
     steps:
       - uses: actions/checkout@v4
         with:
