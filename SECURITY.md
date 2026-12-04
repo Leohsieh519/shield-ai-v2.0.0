@@ -2,13 +2,13 @@
 
 ## 回報漏洞
 
-請**不要**開公開 Issue。請使用 GitHub 的 **Security → Report a vulnerability**（Private vulnerability reporting）私下回報，內容包含：
+請**不要**開 Issue 或在 PR 中公開討論。這個 repo 是私人 repo，GitHub 的 Private vulnerability reporting 不適用，請直接私訊兩位開發者回報，內容包含：
 
 - 影響範圍（哪個模組 / 工具）
 - 重現步驟
 - 可能的影響
 
-維護者會在 7 天內回覆。
+開發者會在 7 天內回覆。
 
 ## 範圍
 

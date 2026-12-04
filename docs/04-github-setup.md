@@ -53,9 +53,9 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
 
 ## 5. 安全（Settings → Code security）
 
-- [x] Private vulnerability reporting
 - [x] Dependabot alerts / security updates（Dependabot 的 PR 會改到 `requirements.txt` / `pyproject.toml`，屬於重要修改，需要核准）
-- [x] Secret scanning + Push protection（私人 repo 可能需要付費方案，見 §9）
+- Secret scanning + Push protection：**私人 repo 需要付費的 GitHub Secret Protection**，目前不開；改由 CI 的 `secrets-scan`（gitleaks）與 pre-commit 的 gitleaks 擋（見 §9）
+- Private vulnerability reporting：**只支援公開 repo**，所以安全問題改成私訊兩位開發者（`SECURITY.md`）
 
 ## 6. 協作者與權限
 
@@ -89,8 +89,18 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
 
 ## 9. 目前狀態與驗證紀錄
 
-> 由實際設定與測試結果更新。
+> 2026-12-04 由 Claude Code 依本文件設定，並用 GitHub API 讀回確認。
 
-| 項目 | 狀態 |
-|---|---|
-| 待填 | 待填 |
+| 項目 | 狀態 | 怎麼確認的 |
+|---|---|---|
+| Allow auto-merge、只允許 Squash、自動刪除分支、建議更新分支 | ✅ 已生效 | `GET /repos/...` 讀回設定 |
+| `main` 的 ruleset（§2，含 strict 狀態檢查、Code Owner 核准、最後推送者不能核准） | ✅ 已建立並套用到 `main` | `GET /repos/.../rules/branches/main` 列出 5 條規則 |
+| 擁有者不能繞過 `main` / `deploy` 的 ruleset | ✅ bypass 清單為空 | API 回傳 `current_user_can_bypass: never`（擁有者帳號查詢） |
+| `deploy` 的 ruleset（§3） | ✅ 已建立 | `deploy` 分支還不存在，Phase 0 設定正式主機時再建立 |
+| Dependabot alerts、security updates | ✅ 已開啟 | API 回 204 |
+| CODEOWNERS | ⏳ 在第一個 PR 中，**合併到 `main` 後才生效** | — |
+| 低風險 PR 不需核准、可自動合併 | ⏳ 待 CODEOWNERS 合併後測試 | 建立只改一般文件的測試 PR |
+| 高風險 PR 需要另一位 Code Owner 核准 | ⏳ 待 CODEOWNERS 合併後測試 | 建立改動 CODEOWNERS 路徑的測試 PR，確認狀態為 BLOCKED 且要求 Code Owner review |
+| Secret scanning + Push protection | ❌ 私人 repo 需要付費方案 | API 的 `security_and_analysis` 為空；以 CI 的 gitleaks 替代 |
+| Private vulnerability reporting | ❌ 只支援公開 repo | API 回 404；改為私訊回報 |
+| Labels、Milestones | ✅ 已建立 | `gh label list`、`gh api .../milestones` |

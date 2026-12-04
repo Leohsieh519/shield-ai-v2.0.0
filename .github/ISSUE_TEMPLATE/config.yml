@@ -1,5 +1,1 @@
 blank_issues_enabled: false
-contact_links:
-  - name: 🔒 回報安全漏洞
-    url: https://github.com/Leohsieh519/shield-ai-v2.0.0/security/advisories/new
-    about: 請勿公開回報，改用私下回報
