@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     # v2 的 src/ 尚未建立前（Phase 0 骨架合併前），此 job 會自動略過檢查步驟
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Detect v2 source tree
         id: v2
@@ -64,7 +64,7 @@ jobs:
       contents: read
       pull-requests: read   # gitleaks-action 需要讀取 PR 的 commit 清單
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v3

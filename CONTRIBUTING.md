@@ -73,10 +73,11 @@ scope 使用模組名稱：`agent`、`tools`、`providers`、`safety`、`memory`
 | 例子 | 一般文件、範圍明確的小功能或 bug 修復 | Agent 核心、工具權限、認證 / 鑰匙圈、安全設定、DB 結構、相依、CI、協作規則、技術決策 |
 | 需要的核准 | 不需要 | **另一位開發者**核准（作者不能核准自己的 PR） |
 | 合併 | AI 設定自動合併（`gh pr merge --auto --squash`），CI 通過就合併 | 核准後由 AI 或人類合併 |
-| AI Code Review | 不做 | 必要時由人類決定要不要做 |
+| AI Code Review | 只有 Copilot 自動留的評論（當參考） | Copilot 評論當參考；更深入的 AI 審查由人類決定要不要做 |
 
 4. 只用 **Squash merge**，合併後自動刪除分支。
 5. CI 失敗由原本負責的 AI 修正；同一個失敗修兩次還不過就交給人類（`AGENTS.md` §6）。
+6. GitHub Copilot 會自動在 PR 留下審查評論。這些評論只當參考：AI 只修真的錯誤，不逐條照做，也不反覆要求重審（`AGENTS.md` §6）。
 
 ### 審閱重要修改時檢查
 

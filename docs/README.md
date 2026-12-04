@@ -11,7 +11,7 @@
 | [01-architecture.md](01-architecture.md) | v2 架構：分層、目錄、核心介面、安全、技術選型 |
 | [02-developer-controls-and-review.md](02-developer-controls-and-review.md) | 角色權限、開發者可管控項目、內容審查與行為審查 |
 | [03-roadmap.md](03-roadmap.md) | Phase 0–5 路線圖與 v1 → v2 遷移 |
-| [04-github-setup.md](04-github-setup.md) | GitHub 上需手動設定的分支保護、Labels、Milestones |
+| [04-github-setup.md](04-github-setup.md) | 混合式合併政策（CODEOWNERS + ruleset）、GitHub 設定清單與目前的生效狀態 |
 | [05-model-management.md](05-model-management.md) | 多家 AI 供應商、執行期新增模型、使用者選模型、費用控管、Jev 整合 |
 | [06-skills-extensions-tools.md](06-skills-extensions-tools.md) | 工具目錄、Skills、擴充功能、連接器（MCP）、市集 |
 | [07-interaction-ui.md](07-interaction-ui.md) | Components V2、任務卡（計畫 / 進度）、Agent 提問、核准卡、串流、指令入口 |
