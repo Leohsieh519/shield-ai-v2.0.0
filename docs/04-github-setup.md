@@ -11,7 +11,7 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
 | `main` 的 ruleset：**required approvals = 0** | 一般 PR 不需要任何人核准 |
 | 同一個 ruleset：**Require review from Code Owners** | PR 碰到 CODEOWNERS 列出的路徑時，GitHub 強制要求一位 Code Owner 核准 |
 | CODEOWNERS：兩位開發者都是每條路徑的 owner | 作者不能核准自己的 PR → 一定是**另一位**開發者核准 |
-| **Require approval of the most recent reviewable push** | 核准後如果有人再推新的 commit，要由「不是最後推送者」的人重新核准，避免自己推、自己核准 |
+| **Dismiss stale approvals** | 核准後如果有人再推新的 commit，舊的核准作廢，要重新核准 |
 | ruleset 的 **bypass 清單留空** | repo 擁有者也不能用 `--admin` 繞過合併規則 |
 | repo 開啟 **Allow auto-merge** | AI 對一般 PR 執行 `gh pr merge --auto --squash`，CI 通過後自動合併 |
 
@@ -31,7 +31,7 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
   - Required approvals：**0**
   - [x] Dismiss stale pull request approvals when new commits are pushed
   - [x] Require review from Code Owners
-  - [x] Require approval of the most recent reviewable push
+  - [ ] Require approval of the most recent reviewable push（**不要勾**：這一項會讓每個 PR 都至少需要一個核准，和 0 核准衝突，低風險 PR 就無法自動合併。2026-12-04 實測確認）
   - [x] Require conversation resolution before merging
   - Allowed merge methods：**Squash**
 - [x] Require status checks to pass：`check`、`secrets-scan`
@@ -94,8 +94,9 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
 | 項目 | 狀態 | 怎麼確認的 |
 |---|---|---|
 | Allow auto-merge、只允許 Squash、自動刪除分支、建議更新分支 | ✅ 已生效 | `GET /repos/...` 讀回設定 |
-| `main` 的 ruleset（§2，含 strict 狀態檢查、Code Owner 核准、最後推送者不能核准） | ✅ 已建立並套用到 `main` | `GET /repos/.../rules/branches/main` 列出 5 條規則 |
-| 擁有者不能繞過 `main` / `deploy` 的 ruleset | ✅ bypass 清單為空 | API 回傳 `current_user_can_bypass: never`（擁有者帳號查詢） |
+| `main` 的 ruleset（§2，含 strict 狀態檢查、Code Owner 核准） | ✅ 已建立並套用到 `main` | `GET /repos/.../rules/branches/main` 列出 5 條規則 |
+| 擁有者不能繞過 `main` / `deploy` 的 ruleset | ✅ bypass 清單為空 | API 回傳 `current_user_can_bypass: never`；第一個 PR 被擋時 `viewerCanMergeAsAdmin: false`，`gh pr merge` 也拒絕合併 |
+| 「最後推送者核准」與 0 核准衝突 | ✅ 已修正 | 開著時，CI 全綠的 PR 仍是 BLOCKED；由擁有者關閉後變成 CLEAN |
 | `deploy` 的 ruleset（§3） | ✅ 已建立 | `deploy` 分支還不存在，Phase 0 設定正式主機時再建立 |
 | Dependabot alerts、security updates | ✅ 已開啟 | API 回 204 |
 | CODEOWNERS | ⏳ 在第一個 PR 中，**合併到 `main` 後才生效** | — |
