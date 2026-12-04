@@ -1,0 +1,135 @@
+"""設定：環境變數 / `.env` + `config/default.yaml` 合併，啟動時驗證。
+
+優先順序（高 → 低）：環境變數 > `.env` > `config/default.yaml` > 這裡的預設值。
+金鑰只放 `.env`（主機上是 `/home/container/.env`，docs/09-deployment.md §6），
+YAML 只放不敏感的預設值。
+
+Phase 0 只有部署、DB、日誌、備份需要的欄位；之後的欄位由各 Phase 的 Issue 再加。
+"""
+
+import base64
+import binascii
+from typing import Literal, Self
+
+from pydantic import SecretStr, ValidationError, field_validator, model_validator
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+    YamlConfigSettingsSource,
+)
+
+_KEY_BYTES = 32
+
+
+def _check_key(value: SecretStr | None) -> SecretStr | None:
+    """MASTER_KEY / BACKUP_KEY 必須是 32 bytes 的 URL-safe base64。
+
+    產生方式：python -c "import secrets; print(secrets.token_urlsafe(32))"
+    """
+    if value is None:
+        return None
+    raw = value.get_secret_value()
+    try:
+        decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    except (binascii.Error, ValueError):
+        decoded = b""
+    if len(decoded) != _KEY_BYTES:
+        raise ValueError(
+            "必須是 32 bytes 的 URL-safe base64，"
+            '請用 python -c "import secrets; print(secrets.token_urlsafe(32))" 產生'
+        )
+    return value
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        yaml_file="config/default.yaml",
+        yaml_file_encoding="utf-8",
+        # .env 裡有其他 Phase 才用到的金鑰（.env.example），這裡先忽略
+        extra="ignore",
+        # 從 .env.example 複製來、沒填的 `KEY=` 視為沒設定，而不是空字串
+        env_ignore_empty=True,
+    )
+
+    # ── 執行環境 ──
+    app_env: Literal["development", "production"] = "development"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # ── Discord ──
+    discord_token: SecretStr
+    # 開發時只把指令同步到這個測試伺服器；None = 全域同步
+    dev_guild_id: int | None = None
+
+    # ── 儲存 ──
+    database_url: str = "sqlite+aiosqlite:///data/shield.db"
+
+    # ── 金鑰（H11）──
+    master_key: SecretStr
+    backup_key: SecretStr | None = None
+
+    # ── DB 備份（Cloudflare R2）：全部填或全部不填；不填 = 不備份 ──
+    backup_r2_account_id: str | None = None
+    backup_r2_access_key_id: SecretStr | None = None
+    backup_r2_secret_access_key: SecretStr | None = None
+    backup_r2_bucket: str | None = None
+
+    @field_validator("master_key", "backup_key")
+    @classmethod
+    def _validate_key(cls, value: SecretStr | None) -> SecretStr | None:
+        return _check_key(value)
+
+    @model_validator(mode="after")
+    def _validate_backup(self) -> Self:
+        r2 = [
+            self.backup_r2_account_id,
+            self.backup_r2_access_key_id,
+            self.backup_r2_secret_access_key,
+            self.backup_r2_bucket,
+        ]
+        if any(v is not None for v in r2) and not all(v is not None for v in r2):
+            raise ValueError("BACKUP_R2_* 必須全部填寫，或全部留空（不備份）")
+        if self.backup_enabled and self.backup_key is None:
+            raise ValueError("有設定 R2 備份時必須填寫 BACKUP_KEY")
+        return self
+
+    @property
+    def backup_enabled(self) -> bool:
+        return self.backup_r2_bucket is not None
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            YamlConfigSettingsSource(settings_cls),
+        )
+
+
+class SettingsError(SystemExit):
+    """設定有錯：啟動時立即結束，訊息列出出錯的欄位。"""
+
+
+def load_settings() -> Settings:
+    """讀取並驗證設定；有錯就丟出 `SettingsError`（行程以非 0 結束）。
+
+    錯誤訊息只列欄位與原因，**不含輸入值**，避免把格式錯誤的金鑰印到主控台。
+    """
+    try:
+        return Settings()  # type: ignore[call-arg]  # 必填欄位由環境變數 / .env 提供
+    except ValidationError as exc:
+        lines = []
+        for err in exc.errors(include_input=False, include_url=False):
+            field = ".".join(str(p) for p in err["loc"]) or "(整體)"
+            lines.append(f"  - {field.upper()}：{err['msg']}")
+        raise SettingsError("設定錯誤，無法啟動：\n" + "\n".join(lines)) from None
