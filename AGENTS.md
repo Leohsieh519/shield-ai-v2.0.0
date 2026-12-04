@@ -64,7 +64,10 @@ gh pr diff <PR 編號> --name-only
   | **有**（重要修改） | 在 PR 勾選「碰到高風險路徑」，回報人類「需要另一位開發者核准」，**不要設定自動合併** |
 
   CODEOWNERS 是 GitHub 強制執行的，AI 宣稱「修改很安全」不會改變結果。
-- PR 落後 `main` 時（`main` 規定必須是最新的才能合併）：`gh pr update-branch <PR 編號>`，有衝突就在本機 rebase 解決後再推。
+- PR 落後 `main` 時（`main` 規定必須是最新的才能合併）：
+  - 沒有衝突：`gh pr update-branch <PR 編號>`。
+  - 有衝突：在本機 `git fetch origin && git merge origin/main`，解完衝突後一般 `git push`。
+  - **用 merge，不用 rebase**：rebase 會改寫 commit，必須 force push，PR 的修改內容一變，另一位開發者的核准就會被作廢。用 merge 跟上 `main` 時，只要 PR 本身的修改內容沒變，核准會保留（2026-12-04 實測）。最後是 squash 合併，branch 上多出的 merge commit 不會進 `main`。
 
 ## 6. CI 失敗與自動審查評論
 
