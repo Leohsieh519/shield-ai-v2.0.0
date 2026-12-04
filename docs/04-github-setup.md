@@ -99,9 +99,11 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
 | 「最後推送者核准」與 0 核准衝突 | ✅ 已修正 | 開著時，CI 全綠的 PR 仍是 BLOCKED；由擁有者關閉後變成 CLEAN |
 | `deploy` 的 ruleset（§3） | ✅ 已建立 | `deploy` 分支還不存在，Phase 0 設定正式主機時再建立 |
 | Dependabot alerts、security updates | ✅ 已開啟 | API 回 204 |
-| CODEOWNERS | ⏳ 在第一個 PR 中，**合併到 `main` 後才生效** | — |
-| 低風險 PR 不需核准、可自動合併 | ⏳ 待 CODEOWNERS 合併後測試 | 建立只改一般文件的測試 PR |
-| 高風險 PR 需要另一位 Code Owner 核准 | ⏳ 待 CODEOWNERS 合併後測試 | 建立改動 CODEOWNERS 路徑的測試 PR，確認狀態為 BLOCKED 且要求 Code Owner review |
+| CODEOWNERS | ✅ 已生效 | PR #1 合併後，高風險測試 PR 自動要求 Code Owner 審查 |
+| 低風險 PR 不需核准、可自動合併 | ✅ 已驗證 | PR #2 只改 `docs/README.md`：沒有任何核准，CI 於 15:43:17 通過、15:43:20 自動合併 |
+| 高風險 PR 需要另一位 Code Owner 核准 | ✅ 已驗證（擋下的部分） | PR #6 只改 `.github/CODEOWNERS`：CI 全綠後仍為 BLOCKED，自動要求 will9487949-stack 審查；擁有者 `gh pr merge` 被拒、`viewerCanMergeAsAdmin: false`。驗證後關閉未合併 |
+| 另一位核准後即可合併 | ✅ 已驗證 | PR #9（改 `docs/04-github-setup.md`）由 will9487949-stack 核准後變成 CLEAN，並成功合併 |
+| GitHub Copilot 自動 PR 審查 | ✅ 保留開啟 | 只留評論、不擋合併；AI 怎麼處理這些評論見 `AGENTS.md` §6 |
 | Secret scanning + Push protection | ❌ 私人 repo 需要付費方案 | API 的 `security_and_analysis` 為空；以 CI 的 gitleaks 替代 |
 | Private vulnerability reporting | ❌ 只支援公開 repo | API 回 404；改為私訊回報 |
 | Labels、Milestones | ✅ 已建立 | `gh label list`、`gh api .../milestones` |
