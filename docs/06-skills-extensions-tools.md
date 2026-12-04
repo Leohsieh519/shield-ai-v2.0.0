@@ -1,0 +1,237 @@
+# 工具、Skills、擴充功能、連接器
+
+> 決策（2026-12-04 與維護者確認）：權限**分層開放**。
+> - 開發者：安裝程式型擴充、MCP 連接器。
+> - 伺服器管理員：只能從已審核的市集裡啟用。
+> - 一般使用者：可以建立純文字 Skill（要經過審查）。
+
+## 1. 四個概念，先分清楚
+
+| 概念 | 一句話 | 內容物 | 有沒有程式碼 | 誰能新增 |
+|---|---|---|---|---|
+| **Tool（工具）** | Agent 能呼叫的單一動作 | 名稱、參數 schema、實作 | 有 | 開發者（PR 或擴充） |
+| **Skill（技能）** | 「遇到某類任務時該怎麼做」的說明書 | Markdown 指示、範例、可用工具清單、參考檔 | 使用者建立的**沒有**；開發者內建的可以附腳本（經 PR review，例如 `pdf`、`video-maker`） | 開發者、伺服器管理員、使用者（經審查） |
+| **Extension（擴充）** | 打包好的功能組合 | 一組 Tools + Skills + 指令 + Hooks + 設定 | 有 | 開發者安裝，伺服器管理員可啟用 |
+| **Connector（連接器）** | 外部服務的接入，例如 GitHub、Notion、Google 日曆 | 一個 MCP server，或 OAuth + 一組工具 | 在外部 | 開發者新增，使用者授權自己的帳號 |
+
+這個分法參考的是 Claude（Skills、外掛市集、Connectors）、ChatGPT（Apps / Connectors）、Claude Code（plugins = 指令 + 子 Agent + hooks + MCP）。關鍵原則是：
+
+> **Skill 是文字、Extension 是程式。** 文字可以開放給使用者寫，經過審查就好；程式只有開發者能裝。內建 Skill 附的腳本也算程式，所以只能由開發者透過 PR 加入。
+
+## 2. Tools
+
+### 2.1 工具目錄（規劃）
+
+| 類別 | 工具 | 風險 | 階段 |
+|---|---|---|---|
+| **核心** | `plan`（待辦清單） | NONE | P1 |
+| | `calculate`（AST 運算器） | NONE | P1 |
+| | `current_time` | NONE | P1 |
+| | `delegate`（派子 Agent） | NONE | P3 |
+| | `ask_user`（向使用者提問 / 給選項按鈕，見 07 文件 §6） | NONE | P1（基本題型）/ P3（完整） |
+| **資訊** | `web_search`（Exa，可換） | READ_EXTERNAL | P1 |
+| | `fetch_url` | READ_EXTERNAL | P1 |
+| | `read_attachment`（讀附件、連結、Google 雲端檔案，可分頁，見 12 文件） | READ_EXTERNAL | P2 |
+| **台灣在地** | `cwa_forecast`、`cwa_observation`、`ncdr_alerts`、`ncdr_suspensions` | READ_EXTERNAL | P2（從 v1 移植） |
+| **創作** | `image_generate`、`image_edit` | WRITE | P2 |
+| | `create_file`（產出檔案附件：md / csv / py / html…） | WRITE | P2 |
+| | `chart`（資料 → 圖表 PNG；在 Colab 執行環境中繪製，主機不裝 matplotlib） | WRITE | P4 |
+| **Discord** | `discord_lookup`（使用者 / 伺服器 / 頻道資訊） | READ_EXTERNAL | P2 |
+| | `discord_read_history`（讀目前頻道近期訊息做摘要） | READ_EXTERNAL | P3 |
+| | `discord_send` / `discord_poll`（不提供開討論串的工具，D4） | WRITE | P3 |
+| | `discord_moderate`（禁言、刪訊息） | DANGEROUS | P4 |
+| **記憶** | `remember`、`recall`、`forget` | WRITE | P2（F6） |
+| **工作區** | `workspace_write` / `workspace_read` / `workspace_list` | WRITE | P3 |
+| **執行** | `code_exec`（在 InstaBox exec 容器中執行 Python；只有 `code_exec` 使用名單中的人能用，F12） | DANGEROUS | P4 |
+| | `render_video`（分鏡 JSON → MP4，在 Colab 執行環境中算繪，見 12 文件 §5） | WRITE | P4 |
+| **瀏覽器** | `browser_navigate` / `snapshot` / `screenshot` / `extract`（個人雲端瀏覽器，見 08 文件） | READ_EXTERNAL | P4 |
+| | `browser_click` / `type` / `select` / `scroll` | WRITE | P4 |
+| | `browser_submit`（送出、購買、刪除、發布） | DANGEROUS | P4 |
+| | `browser_login`（鑰匙圈登入，模型看不到密碼，見 08 文件 §4.2） | WRITE | P4 |
+| **排程** | `schedule_task`、`list_tasks`、`cancel_task` | WRITE | P4（主動型功能） |
+
+### 2.2 工具的設計規則
+
+1. **單一職責**：一個工具只做一件事，回傳精簡、給模型讀的文字。大型內容寫進工作區，只回傳路徑和摘要（Manus 原則：壓縮要可還原）。
+2. **錯誤要能讓模型修正**：例如回傳「參數 region 必須是縣市名稱，可用值：…」，而不是丟 exception。
+3. **工具清單順序固定**：停用的工具不從清單移除，而是在執行時拒絕，以保住 DeepSeek / Anthropic 的前綴快取。但如果停用是因為權限（例如使用者沒有該等級），就要從清單移除，避免模型一直嘗試。
+4. **每個工具都有**：`risk`、`flag`、`timeout_s`、`cost_weight`、`parallel_safe`，以及 `tests/unit/tools/` 下的測試。
+
+### 2.3 資訊取得策略：API 優先，瀏覽器最後
+
+**決定：查資料沿用 API**（Exa 搜尋、CWA、NCDR 等），**瀏覽器只當最後手段。**
+
+| 層級 | 工具 | 速度 | 成本 | 什麼時候用 |
+|---|---|---|---|---|
+| 1. 專用 API | `cwa_forecast`、`ncdr_alerts`… | < 1 秒 | 免費 / 極低 | 有專用 API 的資料（天氣、警特報、停班停課） |
+| 2. 搜尋 API | `web_search`（Exa） | 1–3 秒 | 每次搜尋計費 | 一般查資料、找來源 |
+| 3. 抓網頁 | `fetch_url`（httpx，在 bot 主機上） | 1–5 秒 | 幾乎免費 | 已經知道網址，且頁面是靜態 HTML |
+| 4. 瀏覽器 | `browser_*`（主機上的 Obscura） | 數秒到數分鐘（要排隊） | 大量 token | 需要登入、需要互動、頁面靠 JavaScript 才能顯示內容 |
+
+為什麼不全部改用瀏覽器：
+
+- **慢**：主機同時只跑 1 個瀏覽器 session，要排隊。API 1–3 秒就回來了。
+- **貴**：讀一個網頁的無障礙樹動輒數千 token，搜尋 API 回傳的是精簡摘要。
+- **不穩**：CAPTCHA、版面改版、彈出視窗都會讓瀏覽器任務失敗。
+- **占用名額**：瀏覽器是要排隊的共用資源，應該留給「只有瀏覽器做得到」的任務。
+
+**自動升級規則**（寫在工具與 system prompt 中）：
+
+- `fetch_url` 回傳內容太少（例如只有 `<div id="app">`，代表是 JS 渲染的頁面）或被擋（403 / 挑戰頁）時，工具結果會建議改用瀏覽器，Agent 再自己決定要不要升級。
+- 使用者明確說「幫我登入 XX 看…」時，直接使用瀏覽器。
+- 單回合問答**預設不用瀏覽器**；需要時，Agent 會先問「這需要開瀏覽器，可能要排隊，要繼續嗎？」
+
+**供應商內建搜尋（選配）**：Grok、Gemini、Claude 的 API 都有內建網路搜尋。使用者選了這些模型時，開發者可以設定改用模型內建的搜尋（省下 Exa 費用），或繼續統一用 Exa（來源格式一致、方便計算配額）。預設統一用 Exa。
+
+**`fetch_url` 在 512 MB 主機上的限制**：回應上限 2 MB；用輕量的 HTML 解析器（例如 selectolax）轉成文字，不載入完整的 DOM；轉換後只回傳前 N 千字，其餘內容存進工作區，讓 Agent 可以分段讀取（`offset`）。
+
+## 3. Skills
+
+### 3.1 格式
+
+一個 Skill 就是一個資料夾。格式刻意跟 Claude 的 Agent Skills 相容，社群現有的 Skill 稍作調整就能用：
+
+```
+skills/
+└── weekly-report/
+    ├── SKILL.md            # 必要
+    ├── template.md         # 選用：參考檔
+    └── examples/           # 選用
+```
+
+```markdown
+---
+name: weekly-report
+description: 當使用者要整理週報、工作摘要、進度報告時使用
+tools: [discord_read_history, create_file]   # 此 Skill 需要的工具（只能縮小範圍，不能擴權）
+model_role: default                          # 選用
+version: 1.2.0
+author: 123456789012345678
+visibility: guild                            # private | guild | public
+---
+
+# 週報整理
+
+1. 先問使用者要涵蓋的期間（若未提供）。
+2. 用 discord_read_history 讀取指定頻道……
+3. 依 template.md 格式產出，用 create_file 交付 .md 檔。
+```
+
+### 3.2 漸進式載入（Progressive disclosure）
+
+Skill 數量多了以後，不能全部塞進 context。做法是：
+
+1. System prompt 裡只放每個 Skill 的 `name + description`，一行一個。
+2. 模型判斷需要時，呼叫 `use_skill(name)`，這時才把 `SKILL.md` 全文載入。
+3. 參考檔（`template.md`）要等 Skill 指示時，才透過 `workspace_read` 讀取。
+4. Skill 數量超過約 50 個時，先用 Jev / 小模型預篩相關的 Skill，再放進清單（見 `05-model-management.md` §6）。
+
+### 3.3 使用方式
+
+- 自動：Agent 判斷適用時自己載入。
+- 手動：`/技能 執行 weekly-report`（前綴：`&技能 執行 weekly-report`）。不支援在一般訊息裡打 `#weekly-report` 觸發（D8：所有輸入都要透過指令或元件）。
+- 管理：`/技能 列表`、`/技能 建立`（Modal 或上傳 zip）、`/技能 編輯`、`/技能 分享`。
+
+### 3.4 使用者建立 Skill 的審查流程
+
+```
+使用者 /技能 建立
+  → 自動檢查：格式、長度上限、宣告的工具是否都在允許範圍、內容審查（是否含 injection、違規內容）
+  → 通過後狀態為 private：只有建立者能用
+  → 申請 guild 分享 → 該伺服器管理員核准
+  → 申請 public（市集）→ 開發者在 `/admin` 的「審查」頁審核
+```
+
+Skill 只能**縮小**可用工具範圍，不能授予使用者原本沒有的權限。Skill 文字在 context 中標記為「使用者提供的指示」，優先順序低於 system prompt 與安全規則。
+
+### 3.5 內建 Skills（第一批規劃）
+
+| Skill | 用途 |
+|---|---|
+| `deep-research` | 多來源搜尋 → 子 Agent 平行研究 → 附來源的報告檔 |
+| `summarize-channel` | 摘要頻道的近期討論 |
+| `taiwan-weather-brief` | 整合預報、觀測、警特報、停班停課的天氣簡報 |
+| `code-helper` | 寫程式、解釋程式、除錯，以檔案附件交付 |
+| `translate` | 翻譯並保留格式 |
+| `image-studio` | 生圖提示詞優化 + 生成 + 修圖流程 |
+| `event-planner` | 建立 Discord 活動、投票、提醒 |
+| `pdf` / `docx` / `xlsx` / `pptx` | 閱讀文件：分頁、表格、大綱、找特定段落（12 文件 §4） |
+| `video-maker` | 用程式產生影片：寫分鏡 → 準備素材 → `render_video`（12 文件 §5） |
+
+> `pdf`、`docx`、`xlsx`、`pptx`、`video-maker` 附帶腳本，所以和其他內建 Skill 一樣只能透過 PR 加入。
+
+## 4. Extensions（擴充功能）
+
+### 4.1 結構
+
+```
+extensions/
+└── github/
+    ├── extension.yaml
+    ├── tools/              # Python：@tool 實作
+    ├── skills/             # 附帶的 Skills
+    ├── commands.py         # 選用：額外的 Slash 指令
+    └── hooks.py            # 選用：事件鉤子
+```
+
+```yaml
+# extension.yaml
+name: github
+version: 0.3.0
+description: 查詢 GitHub issue / PR、產生 release note
+requires:
+  shield_ai: ">=2.1,<3"
+permissions:                  # 必須宣告，安裝時顯示給開發者確認
+  network: [api.github.com]
+  tools_risk_max: WRITE
+  discord: [send_messages]
+  storage: own_namespace      # 只能存取自己命名空間的資料
+config_schema:
+  token_env: { type: string, required: true }
+```
+
+### 4.2 Hooks（事件鉤子）
+
+參考 Claude Code 的 Hooks 設計。擴充可以掛在以下事件上：
+
+| 事件 | 可做的事 |
+|---|---|
+| `before_turn` | 加入額外 context、拒絕請求 |
+| `before_tool_call` | 修改參數、要求核准、拒絕 |
+| `after_tool_call` | 改寫結果、記錄 |
+| `after_turn` | 記錄、觸發後續動作 |
+| `on_schedule` | 定時執行（主動型功能用） |
+
+### 4.3 信任模型
+
+- 擴充是 **in-process 的 Python 程式，等同信任它**。所以只有開發者能安裝，而且安裝 = 一個 PR（放在 `extensions/`）或者指定 git commit hash。不能裝任意網址的程式碼。
+- 宣告的 `permissions` 在執行期強制執行：網路請求經過 netguard 白名單，資料存取限制在自己的命名空間。
+- 伺服器管理員只能在**開發者已安裝**的擴充中，選擇自己伺服器要不要啟用：`/伺服器設定` 的「擴充」分頁。
+
+## 5. Connectors（連接器 / MCP）
+
+- 內建 MCP client（官方 `mcp` SDK），支援 stdio 與 Streamable HTTP 兩種傳輸。
+- 開發者新增：`/admin` 的「連接器與擴充」頁 →「➕ 新增」→ Modal 填名稱、網址、驗證方式（例如 Notion、OAuth），並可只開放部分工具（tool allowlist）。
+- **使用者層級授權**：需要個人帳號的連接器（Google 日曆、Notion）由使用者自己走 OAuth 連結 `/連接 新增 notion`。token 加密保存，使用者可隨時 `/連接 移除`。
+- MCP 工具預設風險等級是 `READ_EXTERNAL`。MCP server 標註為寫入的工具（或開發者手動標記的）會升為 `WRITE` / `DANGEROUS`，需要核准。
+- MCP 回傳內容一律視為不可信內容。
+
+## 6. 市集（Marketplace）— 中後期
+
+```
+/伺服器設定 →「市集」分頁 → 瀏覽已審核的 Skills 與 Extensions（Extensions 僅列出已安裝者）
+                          → 伺服器管理員啟用到自己伺服器
+```
+
+每個項目都顯示：作者、版本、需要的工具 / 權限、使用次數、審核狀態。版本更新如果擴大了權限，需要重新核准。
+
+## 7. 相關資料表
+
+```
+skills(id, name, version, owner_id, visibility, status, content, tools[], created_at)
+skill_enables(skill_id, scope_type, scope_id)
+extensions(name, version, source_ref, enabled)
+extension_enables(extension_name, guild_id)
+connectors(id, name, transport, url, auth_type, tool_allowlist[], enabled)
+user_connections(user_id, connector_id, token_encrypted, scopes, expires_at)
+```

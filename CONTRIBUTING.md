@@ -1,0 +1,112 @@
+# 協作指南
+
+輝盾 AI 2.0.0 由**兩位開發者共同管理**，各自使用自己的 AI Coding Agent 平行開發，透過 GitHub 的 branch 與 Pull Request 整合。
+
+- 人類：需求決策、功能規劃、架構方向、重要變更的核准。
+- AI Coding Agent：實作、測試、commit、push、開 PR、一般修改的合併。**AI 的詳細規則在 [`AGENTS.md`](AGENTS.md)**。
+- GitHub 上需要手動完成的設定在 [`docs/04-github-setup.md`](docs/04-github-setup.md)。
+
+這三份文件必須一致；修改其中一份時，同一個 PR 要一起更新另外兩份。
+
+## 1. 開始之前
+
+1. 讀 [`docs/DECISIONS.md`](docs/DECISIONS.md)，以及 [`docs/01-architecture.md`](docs/01-architecture.md) §10「模組邊界規則」。
+2. 工作一律從 **Issue** 開始。Issue 要寫清楚範圍與**驗收條件**，大小以「一個 AI 工作階段能完成」為準。
+3. 兩個任務有相依時，先在 Issue 確認共用介面，再平行開發。
+4. 認領 Issue：把自己設為 Assignee，避免兩邊做同一件事。工作是依 Issue 動態分配，不固定誰負責哪個模組。
+5. 架構層級的變更先更新 `docs/DECISIONS.md` 或寫 ADR（`docs/adr/`）。
+
+## 2. 開發環境（macOS 與 Windows 都適用）
+
+```bash
+# 安裝 uv：https://docs.astral.sh/uv/
+uv sync --all-extras          # 安裝相依（含 dev）
+cp .env.example .env          # 填入自己的測試用金鑰（Windows PowerShell：Copy-Item .env.example .env）
+uv run pre-commit install     # 提交前自動格式化 / 檢查
+uv run pytest                 # 跑測試
+uv run python -m shield_ai    # 啟動 bot
+```
+
+> v2 的 `src/shield_ai/` 與 uv 專案設定在 Phase 0 建立；在那之前上面的指令還不能用。
+
+- **每個人用自己的測試 Discord bot 與測試伺服器**，不要拿正式 token 開發。
+- 每個工作階段用自己的 **Git worktree**（`git worktree add ../shield-<issue> -b <branch> origin/main`），兩個 Agent 不共用同一個工作目錄。
+- 換行一律 LF（`.gitattributes` 已設定），Windows 不需要另外調整 `core.autocrlf`。
+
+## 3. 分支
+
+- `main`：受保護，只能透過 PR 合併；合併前必須是最新的 `main`、CI 全綠。
+- `deploy`：正式主機拉取的分支，只能快轉、只在人工發布時更新（`docs/09-deployment.md` §6）。
+- 功能分支從最新的 `main` 切出：
+
+| 前綴 | 用途 | 例 |
+|---|---|---|
+| `feat/` | 新功能 | `feat/tool-registry` |
+| `fix/` | 修 bug | `fix/moderation-timeout` |
+| `refactor/` | 重構 | `refactor/provider-router` |
+| `docs/` | 文件 | `docs/admin-guide` |
+| `chore/` | 建置、CI、相依 | `chore/ci-mypy` |
+
+- 分支保持短命，大功能拆成小 PR。
+- PR 落後 `main` 時，用 `gh pr update-branch` 或 rebase 跟上，再讓 CI 重跑。
+
+## 4. Commit 訊息
+
+採 [Conventional Commits](https://www.conventionalcommits.org/zh-hant/)，描述用中文：
+
+```
+feat(tools): 新增 web_search 工具與 Exa 實作
+fix(safety): 審查逾時改為 fail-closed
+```
+
+scope 使用模組名稱：`agent`、`tools`、`providers`、`safety`、`memory`、`control`、`storage`、`discord`、`ci`、`docs`。
+
+## 5. Pull Request 與混合式合併
+
+1. PR 由 AI 建立（`gh pr create`），標題同 Commit 格式，填寫 PR 範本每一項。
+2. CI（`check`、`secrets-scan`）必須全綠。
+3. 依 [`.github/CODEOWNERS`](.github/CODEOWNERS) 決定合併方式。**風險由 GitHub 依檔案路徑判斷，不依賴 AI 自行宣稱**：
+
+| | 一般修改 | 重要修改 |
+|---|---|---|
+| 判斷方式 | 沒有碰到 CODEOWNERS 列出的路徑 | 碰到 CODEOWNERS 列出的路徑 |
+| 例子 | 一般文件、範圍明確的小功能或 bug 修復 | Agent 核心、工具權限、認證 / 鑰匙圈、安全設定、DB 結構、相依、CI、協作規則、技術決策 |
+| 需要的核准 | 不需要 | **另一位開發者**核准（作者不能核准自己的 PR） |
+| 合併 | AI 設定自動合併（`gh pr merge --auto --squash`），CI 通過就合併 | 核准後由 AI 或人類合併 |
+| AI Code Review | 不做 | 必要時由人類決定要不要做 |
+
+4. 只用 **Squash merge**，合併後自動刪除分支。
+5. CI 失敗由原本負責的 AI 修正；同一個失敗修兩次還不過就交給人類（`AGENTS.md` §6）。
+
+### 審閱重要修改時檢查
+
+- [ ] 符合模組邊界（核心模組沒有 import `discord`）
+- [ ] 新工具有設定正確的 `risk`、`flag`、`timeout_s`
+- [ ] 外部內容有用 `ToolResult.untrusted` 包裝
+- [ ] 沒有在日誌輸出使用者原文或金鑰
+- [ ] 有對應測試；修 bug 的 PR 有重現該 bug 的測試
+- [ ] 沒有超出需求的抽象層或防禦性程式碼，也沒有悄悄移除既有行為
+
+## 6. 程式風格
+
+- `ruff format` 格式化、`ruff check` lint、`mypy --strict`。
+- 全部 I/O 都用 async；禁止在事件迴圈中做同步網路 / 檔案 / DB 呼叫。
+- 公開函式要有型別標註；docstring 可用中文。
+- 使用者看得到的文字一律繁體中文。
+- 工程複雜度要和實際需求相符：只做目前 Issue 需要的東西（`AGENTS.md` §3）。
+
+## 7. 新增一個工具（範例流程）
+
+1. 在 `src/shield_ai/tools/builtin/`（或適當子目錄）新增一個檔案，用 `@tool` 宣告。
+2. 在 `config/default.yaml` 的 `flags.tools` 新增預設開關。
+3. 在 `tests/unit/tools/` 新增測試（用 fake service，不打真實 API）。
+4. 如有行為期望，在 `tests/evals/` 加一個情境。
+
+## 8. 部署
+
+合併到 `main` **不會**更新正式環境。發布由人類決定、手動執行，步驟見 [`docs/09-deployment.md`](docs/09-deployment.md) §6。
+
+## 9. 機密
+
+- 絕對不要提交 `.env`、金鑰、token。誤提交請立刻撤銷金鑰並通知另一位開發者——從 git 歷史刪除並不夠。
+- 安全問題請依 [`SECURITY.md`](SECURITY.md) 私下回報。

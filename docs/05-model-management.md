@@ -1,0 +1,210 @@
+# 多家 AI 供應商與模型管理
+
+> 決策（2026-12-04 與維護者確認）：
+> - 第一版內建的協定適配器有：OpenAI 相容家族、Anthropic、Google Gemini、OpenAI Responses、xAI，再預留 TypeSafe Jev。
+> - 優先上線的是 **DeepSeek** 這類便宜模型。
+> - 開發者可以用指令**在執行期新增模型**，不必改程式、不必重啟。
+> - 使用者可以自己選要用的模型。
+> - 費用控管有兩種模式：**試用期**（只有總配額上限）與**正式計費**（等級 + 點數倍率），在開發者面板切換，時間不固定（M7）。資料結構現在就預留好。
+
+## 1. 三層模型：協定適配器 → 供應商 → 模型
+
+| 層 | 是什麼 | 誰新增 | 存哪 |
+|---|---|---|---|
+| **協定適配器（Adapter）** | 一種 API 格式的程式實作 | 寫程式（PR） | `src/shield_ai/providers/adapters/` |
+| **供應商（Provider）** | 一個端點：用哪個適配器、base URL、金鑰、速率限制 | 開發者指令 | DB `providers` 表 |
+| **模型（Model）** | 某供應商上的一個模型 ID，加上能力、價格、倍率、等級 | 開發者指令 | DB `models` 表 |
+
+所以要新增「Qwen」「Kimi」「GLM」「OpenRouter」「自架 Ollama」這類服務時，**都不用寫程式**：它們都走 OpenAI 相容協定，開發者用指令建一個 Provider，再加 Model 就能用。只有出現全新的 API 格式時才需要寫新的適配器。
+
+### 1.1 第一版適配器
+
+| 適配器 | 涵蓋 | 需要特別處理的地方 |
+|---|---|---|
+| `openai_chat` | **DeepSeek**、Qwen、Kimi、GLM、OpenRouter、Agnes、NVIDIA NIM、Ollama、vLLM… | 思考模式的 `reasoning_content` 要拆出來，不能混進回覆；各家 `tool_choice`、平行工具呼叫的支援程度不一 |
+| `anthropic` | Claude | 原生 `tool_use` / `tool_result` 區塊、prompt caching 斷點、extended thinking |
+| `gemini` | Google Gemini | `functionDeclarations` 格式、安全設定、多模態 parts |
+| `openai_responses` | OpenAI（Responses API） | 內建工具、reasoning items 要在回合之間保留 |
+| `xai` | Grok | 以 OpenAI 相容為基礎，另外處理 xAI 特有參數（例如即時搜尋） |
+| `typesafe` | **Jev**（預留，見 §6） | 不是聊天模型，是「判斷模型」，走另一個介面 |
+
+### 1.2 統一內部格式
+
+所有適配器都轉換成同一套內部格式。Agent 主迴圈只認得這套格式，不認得任何一家的 API：
+
+```python
+class ChatRequest(BaseModel):
+    messages: list[Message]          # system / user / assistant / tool
+    tools: list[ToolSchema]
+    tool_choice: Literal["auto", "none", "required"] | str
+    params: GenParams                # temperature, max_tokens, reasoning_effort…
+    cache_hints: list[CacheBreakpoint]   # 有支援的適配器才會用（Anthropic / DeepSeek 前綴）
+
+class ChatChunk(BaseModel):          # 串流單位
+    text_delta: str | None
+    reasoning_delta: str | None      # 思考內容：預設不顯示給使用者，只計 token
+    tool_call_delta: ToolCallDelta | None
+    usage: Usage | None              # input / output / cached / reasoning tokens
+    finish_reason: str | None
+```
+
+**能力協商**：每個 Model 記錄自己的能力，主迴圈會依能力調整請求：
+
+```yaml
+capabilities:
+  tools: true
+  parallel_tools: true
+  vision: false
+  pdf_input: false        # 能不能直接吃 PDF（Claude、Gemini 可以；預設仍先抽字，比較省 token）
+  streaming: true
+  reasoning: toggle        # none / always / toggle
+  json_mode: true
+  context_window: 1000000
+  max_output: 32000
+```
+
+例如使用者選了不支援 vision 的模型又傳了圖片，Router 會自動把「看圖」這一步交給設定的 `vision` 預設模型，或者直接告知使用者，而不是丟一個錯誤出去。
+
+## 2. 開發者面板（`/admin` →「模型」頁）
+
+模型管理放在**開發者專用面板** `/admin` 的「🤖 模型」頁（D19、D20）：只註冊在開發伺服器、只有 Owner / Developer 能用。全部用按鈕、選單與 Modal 操作，**沒有子指令**。回覆皆為 ephemeral，每次變更都寫入稽核日誌。
+
+| 區塊 | 操作 |
+|---|---|
+| 供應商 | 列表（狀態、延遲、錯誤率）；「➕ 新增」→ Modal：名稱、適配器（選單）、base_url、`key_env`、rpm；「🧪 測試」打一次最小請求；啟用 / 停用 |
+| 模型 | 列表（狀態、延遲、今日用量、錯誤率，分頁）；「➕ 新增」→ 選供應商 → Modal：模型 ID、別名、顯示名稱、能力、價格（每百萬 token）、倍率、等級；「🔍 探索」呼叫供應商的 `/models` 列出可加入的模型；編輯、啟用 / 停用；「🧪 試跑」顯示 token 與費用 |
+| 角色 | `default` / `fast` / `vision` / `moderation` / `moderation_image` 各一列，用選單選主要模型與備援順序（審查模型細節見 02 文件 §4.5） |
+
+### 金鑰存放
+
+- **預設做法：環境變數參照**。新增供應商時只填 `key_env`（例如 `DEEPSEEK_API_KEYS`），金鑰本身放在 `.env` 或部署平台的 secrets。金鑰不會經過 Discord，也不會進 DB。
+- **選用做法：加密存 DB**。透過 Modal 輸入，用 `MASTER_KEY`（環境變數）做 Fernet 加密後存進 DB。任何介面都只顯示末四碼。這條路只限 Owner 使用。
+- 多把金鑰會自動輪替；遇到 429 時該把金鑰進入冷卻，401 時自動停用並私訊 Owner。
+
+## 3. 使用者選模型
+
+```
+/model use            → 下拉選單：列出「你可以用的模型」，標示速度 / 能力 / 倍率
+/model use scope:conversation  → 只套用在目前這段對話
+/model info           → 目前使用的模型與今日用量
+```
+
+優先順序：**本次指令參數 > 目前對話 > 使用者偏好 > 頻道預設 > 伺服器預設 > 全域預設**。
+
+每一層都只能從上層「允許的模型清單」裡挑。伺服器管理員可以限制自己伺服器能用哪些模型，例如只開放便宜的那幾個。
+
+## 4. 費用控管（兩種模式）
+
+### 4.0 模式切換（M7）
+
+內測和試用期**都不綁固定日期**，由開發者在 `/admin` 切換，也可以設定排程自動開始 / 結束：
+
+| 開關 | 決定什麼 | 在哪裡切換 |
+|---|---|---|
+| **內測模式** | 誰能用 bot：開啟時只有內測名單中的使用者 / 伺服器能用（F10） | 🔑 存取 |
+| **計費模式** | 怎麼計費：`試用期`（只控總量，下方模式 A）或 `正式`（等級 + 點數，模式 B） | 🎛️ 功能與配額 |
+| **試用活動** | 在正式計費下，讓**特定對象**暫時享有試用待遇（行銷用） | 🎛️ 功能與配額 |
+
+內測模式和計費模式彼此獨立，四種組合都合理：例如「內測中 + 試用期」（初期）、「公開 + 試用期」（公開推廣）、「公開 + 正式計費 + 新使用者試用活動」（長期）。
+
+**試用活動**：
+
+```
+campaigns: id, name, scope, starts_at, ends_at, benefit, banner_text, max_users, enabled
+  scope:   all | new_users(註冊後 N 天) | guild:<id> | role:<guild_id/role_id>
+  benefit: trial_billing（照模式 A 只控總量）| tier:<tier_id>（暫時升級）| points_bonus:<n> | multiplier_discount:<%>
+```
+
+- 活動實際上是發一筆**有到期日的 `tier_grants`** 或點數，沿用模式 B 的資料表，不另外寫一套計費邏輯。
+- `max_users` 限制名額，避免被洗帳號；`new_users` 以第一次使用 bot 的時間判斷，同一個 Discord 帳號只能領一次。
+- 公告：活動期間，回答卡頁尾和 `/說明` 顯示 `banner_text`（例如「🎉 限時試用中，至 1/31」）；結束前 3 天提醒一次。
+- **切換時的告知**：計費模式從試用期改成正式、或某人的活動到期時，使用者下次使用會收到一次說明（現在的等級、點數、怎麼取得更多），不會在任務進行到一半突然中斷：已開始的任務照舊的規則跑完。
+- 每次切換、每個活動的建立與修改都寫入稽核日誌；活動成效（參與人數、到期後留下來的人數、費用）顯示在「狀態」頁。
+
+### 模式 A：試用期
+
+- 開放的模型使用者都能自由選。
+- 只控總量：每人每日請求上限、全域每日 / 每月預算上限。
+- 達到全域預算的 80% 時私訊 Owner；達到 100% 時全部降級到最便宜的模型，或暫停服務（可設定）。
+
+### 模式 B：正式計費（等級 + 點數倍率）
+
+資料表現在就建好，試用期模式只是不使用而已：
+
+```
+tiers:        id, name, daily_points, allowed_models[]
+tier_grants:  user_id | role_id | guild_id → tier_id（可設到期日）
+models:       … multiplier（點數倍率）, min_tier
+usage_events: user_id, model, input_tokens, output_tokens, cost_usd, points
+```
+
+- **等級**決定**能選哪些模型**，可以用 Discord 角色、個別使用者或整個伺服器來授予。
+- **倍率**決定**用掉多少點數**：`點數 = ceil(實際花費 ÷ 基準單價) × 倍率`。也可以簡化成「每回合固定扣倍率點數」，這個用開發者設定切換。
+- 點數用完 → 自動切回該等級中倍率最低的模型，並告知使用者。
+
+> 為什麼現在就要記錄 `cost_usd`：試用期累積的真實用量，正好拿來決定之後點數該怎麼定價。
+
+## 5. 路由與備援
+
+```
+決定模型 = 使用者選擇（若有權限且模型健康）
+        → 否則該角色（default/vision/fast）的預設
+呼叫失敗：
+  429 / 5xx / 逾時 → 換同供應商的下一把金鑰 → 換 fallback 清單的下一個模型
+  400 / 401 / 內容被拒 → 不重試，直接回報
+熔斷：某模型 1 分鐘內錯誤率 > 50% → 暫停 2 分鐘，期間自動走 fallback
+```
+
+切換到備援模型時，回覆的 footer 會註明「本次由 X 回答（原選擇 Y 暫時無法使用）」，讓使用者知道發生了什麼。
+
+## 6. Jev（TypeSafe）預留整合
+
+Jev 不是聊天模型。它回傳的是**有型別的判斷與機率**：
+
+| 題型 | 回傳 | 用途 |
+|---|---|---|
+| `choice` | 從一組選項中選一個，附機率 | 分類 |
+| `noul` | 是 / 否的機率 | 判斷某條件是否成立 |
+| `score` | 在一個有序量表上的位置 | 程度評分 |
+
+所以它不走 `ChatProvider`，而是另開一個 `JudgmentProvider` 介面：
+
+```python
+class JudgmentProvider(Protocol):
+    async def judge(self, state: dict | str, questions: dict[str, Question]) -> Judgments: ...
+```
+
+v2 中預計可以讓 Jev 接手的「小判斷」（先用便宜的 LLM 實作同樣的介面，之後換成 Jev 時不必改呼叫端）：
+
+| 用途 | 題型 | 為什麼適合 |
+|---|---|---|
+| **請求分流**：閒聊 / 需要工具 / 需要 Agent 長任務 | choice | 快、便宜。閒聊直接丟給小模型，省下大模型的成本 |
+| **Skill 選擇**：哪些 Skill 跟這則訊息相關 | 每個 Skill 一題 noul | 決定要把哪些 Skill 載入 context |
+| **審查預篩**：是否需要送進完整審查 | noul ×（每個分類一題） | 有機率值，可以自訂門檻 |
+| **記憶相關性**：哪幾條長期記憶跟這次有關 | score | 取代向量檢索之後的重排序 |
+| **主動通知判斷**（中期）：這個變化值不值得打擾使用者 | noul | 降低主動訊息的騷擾感 |
+| **工具結果驗證**：搜尋結果是否真的回答了問題 | noul | 不夠的話再搜一次 |
+
+API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名稱如 `jev-latest`；Python SDK 是 `typesafe-sdk`，提供 `AsyncTypeSafeClient`。**一個請求可以同時問多題，這些題目會平行判斷**。
+
+> 正式整合前要先實測延遲與準確度。門檻值要用自己的資料來決定，不要直接套用範例數字。
+
+## 7. DeepSeek 優先上線的注意事項
+
+以下多數來自第三方整理，實作前要以官方文件為準：
+
+- 走 OpenAI 相容端點，用 `openai_chat` 適配器即可。
+- **思考模式**：回應會帶 `reasoning_content`，要拆到 `reasoning_delta`。思考 token 依輸出價格計費，記得算進成本。
+- **前綴快取是自動的**，只有前綴完全相同才會命中。所以 system prompt 和工具清單的**順序必須固定**，動態內容（時間、記憶）要放在後面。這也是架構文件中「工具用遮罩停用、不從清單刪除」的另一個理由。
+- 尖峰 / 離峰計價不同：成本統計要能依時段計價。
+
+## 8. 資料表
+
+```
+providers(id, name, adapter, base_url, key_ref, key_encrypted, rpm, tpm, enabled, extra_json)
+models(id, provider_id, model_id, alias, display_name, kind[chat|moderation|judgment], capabilities_json,
+       price_in, price_out, price_cache_hit, multiplier, min_tier, enabled, sort_order)
+model_roles(role, scope_type, scope_id, model_id, fallback_ids[])   -- role：default / fast / vision / moderation / moderation_image
+user_model_prefs(user_id, scope_type, scope_id, model_id)
+model_allowlists(scope_type, scope_id, model_ids[])
+```

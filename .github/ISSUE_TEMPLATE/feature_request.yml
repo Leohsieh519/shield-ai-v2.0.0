@@ -1,0 +1,35 @@
+name: ✨ 功能提案
+description: 提出新工具、新功能或改進
+labels: ["type: feature", "status: triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解決什麼問題
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 提議的做法
+      description: 如果是新工具，請說明輸入參數、會呼叫哪個外部 API、風險等級（NONE / READ_EXTERNAL / WRITE / DANGEROUS）
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 驗收條件
+      description: 怎樣才算完成。寫成可以檢查的條列，讓 AI 可以獨立完成並自行驗證
+      placeholder: |
+        - [ ] `&問 明天台中會下雨嗎` 會呼叫 cwa_forecast 並回答
+        - [ ] 新增的工具有單元測試
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 範圍與相依
+      description: 會改到哪些模組；有沒有會影響另一個平行任務的共用介面（Protocol、DB schema、設定格式、指令名稱）
+  - type: dropdown
+    id: phase
+    attributes:
+      label: 對應路線圖階段
+      options: [不確定, "Phase 0", "Phase 1", "Phase 2", "Phase 3", "Phase 4", "Phase 5"]

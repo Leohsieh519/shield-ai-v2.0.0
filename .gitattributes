@@ -1,2 +1,15 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# 自動偵測文字檔，儲存庫與工作目錄一律使用 LF（macOS 與 Windows 一致）
+* text=auto eol=lf
+
+# Windows 專用腳本保留 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二進位檔
+*.png binary
+*.jpg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.db binary
