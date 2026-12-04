@@ -29,7 +29,7 @@ jobs:
             echo "::notice::src/shield_ai 尚未建立，略過檢查"
           fi
 
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v7
         if: steps.v2.outputs.present == 'true'
         with:
           enable-cache: true
