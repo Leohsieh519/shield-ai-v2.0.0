@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # v2 的 src/ 尚未建立前（Phase 0 骨架合併前），此 job 會自動略過檢查步驟
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect v2 source tree
+        id: v2
+        run: |
+          if [ -f pyproject.toml ] && [ -d src/shield_ai ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::src/shield_ai 尚未建立，略過檢查"
+          fi
+
+      - uses: astral-sh/setup-uv@v5
+        if: steps.v2.outputs.present == 'true'
+        with:
+          enable-cache: true
+
+      - name: Install
+        if: steps.v2.outputs.present == 'true'
+        run: uv sync --all-extras --frozen
+
+      - name: Ruff (lint)
+        if: steps.v2.outputs.present == 'true'
+        run: uv run ruff check src tests
+
+      - name: Ruff (format)
+        if: steps.v2.outputs.present == 'true'
+        run: uv run ruff format --check src tests
+
+      - name: Mypy
+        if: steps.v2.outputs.present == 'true'
+        run: uv run mypy src
+
+      - name: Import boundaries
+        if: steps.v2.outputs.present == 'true'
+        run: uv run lint-imports
+
+      - name: Tests
+        if: steps.v2.outputs.present == 'true'
+        run: uv run pytest -q --cov=shield_ai --cov-report=term-missing
+
+  secrets-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

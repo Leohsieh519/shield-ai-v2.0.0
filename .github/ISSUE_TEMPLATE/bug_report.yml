@@ -1,0 +1,31 @@
+name: 🐛 Bug 回報
+description: 回報 bot 的錯誤行為
+labels: ["type: bug", "status: triage"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 發生了什麼
+      description: 實際行為與預期行為
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 重現步驟
+      placeholder: |
+        1. 在 #general 輸入 ...
+        2. bot 回覆 ...
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: 可能相關的模組
+      options: [不確定, agent, tools, providers, safety, control, memory, storage, discord]
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日誌 / Trace ID
+      description: 請先移除金鑰與他人的個人資料
+      render: text

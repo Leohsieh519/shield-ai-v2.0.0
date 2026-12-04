@@ -1,0 +1,38 @@
+# 混合式合併政策（docs/04-github-setup.md §1）
+#
+# 這裡列出的是「重要修改」的路徑。PR 只要碰到其中任何一個檔案，
+# GitHub 就會要求一位 Code Owner 核准；作者不能核准自己的 PR，
+# 所以一定是「另一位開發者」看過才能合併。
+# 沒有列在這裡的檔案 = 一般修改：CI 通過後可以自動合併。
+#
+# 兩位開發者都是 Code Owner（共同管理）。
+# 新增高風險目錄（例如 Phase 0 建立 src/shield_ai/ 後）時，要在同一個 PR 更新這份清單。
+
+# ── 協作流程與保護規則本身 ──
+/.github/                    @Leohsieh519 @will9487949-stack
+/.github/CODEOWNERS          @Leohsieh519 @will9487949-stack
+/AGENTS.md                   @Leohsieh519 @will9487949-stack
+/CLAUDE.md                   @Leohsieh519 @will9487949-stack
+/CONTRIBUTING.md             @Leohsieh519 @will9487949-stack
+/docs/04-github-setup.md     @Leohsieh519 @will9487949-stack
+
+# ── 技術決策 ──
+/docs/DECISIONS.md           @Leohsieh519 @will9487949-stack
+/docs/adr/                   @Leohsieh519 @will9487949-stack
+
+# ── 相依、建置、部署入口、防止機密外洩的設定 ──
+/pyproject.toml              @Leohsieh519 @will9487949-stack
+/requirements.txt            @Leohsieh519 @will9487949-stack
+/main.py                     @Leohsieh519 @will9487949-stack
+/.gitignore                  @Leohsieh519 @will9487949-stack
+/.gitattributes              @Leohsieh519 @will9487949-stack
+/.pre-commit-config.yaml     @Leohsieh519 @will9487949-stack
+
+# ── v1 參考程式碼（唯讀，要改需要另一位同意） ──
+/core/                       @Leohsieh519 @will9487949-stack
+/cogs/                       @Leohsieh519 @will9487949-stack
+/utils/                      @Leohsieh519 @will9487949-stack
+/api_params/                 @Leohsieh519 @will9487949-stack
+/config/                     @Leohsieh519 @will9487949-stack
+/data/                       @Leohsieh519 @will9487949-stack
+/test.py                     @Leohsieh519 @will9487949-stack
