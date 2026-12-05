@@ -9,6 +9,7 @@
 - 回應大小上限、逾時。
 """
 
+import asyncio
 import ipaddress
 import socket
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ TIMEOUT_S = 15.0
 MAX_REDIRECTS = 5
 
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 class NetguardError(Exception):
@@ -41,6 +43,9 @@ def _is_public(address: str) -> bool:
     ip = ipaddress.ip_address(address.split("%", 1)[0])  # 去掉 IPv6 的 zone id
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
+    elif isinstance(ip, ipaddress.IPv6Address) and ip in _NAT64:
+        # NAT64 位址的 is_global 是 True，但會被轉送到內嵌的 IPv4，所以檢查那個 IPv4。
+        ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
     return ip.is_global and not ip.is_multicast
 
 
@@ -77,9 +82,13 @@ class _GuardedResolver(AbstractResolver):
 
 
 def create_session() -> aiohttp.ClientSession:
-    """建立掛好 netguard resolver 的 session；呼叫端負責關閉。"""
+    """建立掛好 netguard resolver 的 session；呼叫端負責關閉。
+
+    session 會長駐、所有使用者共用，所以不保存 Cookie：否則某個使用者的請求拿到的
+    Cookie 會被帶到其他人的請求（隱私外洩、session fixation）。
+    """
     connector = aiohttp.TCPConnector(resolver=_GuardedResolver())
-    return aiohttp.ClientSession(connector=connector)
+    return aiohttp.ClientSession(connector=connector, cookie_jar=aiohttp.DummyCookieJar())
 
 
 async def fetch(
@@ -89,30 +98,37 @@ async def fetch(
     max_bytes: int = MAX_BYTES,
     timeout_s: float = TIMEOUT_S,
 ) -> FetchResult:
-    """GET 一個外部網址。`session` 必須來自 `create_session()`。"""
+    """GET 一個外部網址。`session` 必須來自 `create_session()`。
+
+    `timeout_s` 是整趟（含所有重導）的期限，不是每一跳各自計算。
+    """
     current = URL(url)
-    timeout = aiohttp.ClientTimeout(total=timeout_s)
     try:
-        for _ in range(MAX_REDIRECTS + 1):
-            _check_url(current)
-            async with session.get(current, allow_redirects=False, timeout=timeout) as resp:
-                location = resp.headers.get("Location")
-                if resp.status in _REDIRECT_STATUSES and location:
-                    current = current.join(URL(location))
-                    continue
-                if resp.content_length is not None and resp.content_length > max_bytes:
-                    raise NetguardError("回應內容超過大小上限")
-                body = bytearray()
-                async for chunk in resp.content.iter_chunked(64 * 1024):
-                    body += chunk
-                    if len(body) > max_bytes:
-                        raise NetguardError("回應內容超過大小上限")
-                return FetchResult(
-                    url=str(current),
-                    status=resp.status,
-                    content_type=resp.content_type,
-                    body=bytes(body),
-                )
+        async with asyncio.timeout(timeout_s):
+            return await _fetch(session, current, max_bytes)
     except TimeoutError as exc:
         raise NetguardError("連線逾時") from exc
+
+
+async def _fetch(session: aiohttp.ClientSession, current: URL, max_bytes: int) -> FetchResult:
+    for _ in range(MAX_REDIRECTS + 1):
+        _check_url(current)
+        async with session.get(current, allow_redirects=False) as resp:
+            location = resp.headers.get("Location")
+            if resp.status in _REDIRECT_STATUSES and location:
+                current = current.join(URL(location))
+                continue
+            if resp.content_length is not None and resp.content_length > max_bytes:
+                raise NetguardError("回應內容超過大小上限")
+            body = bytearray()
+            async for chunk in resp.content.iter_chunked(64 * 1024):
+                body += chunk
+                if len(body) > max_bytes:
+                    raise NetguardError("回應內容超過大小上限")
+            return FetchResult(
+                url=str(current),
+                status=resp.status,
+                content_type=resp.content_type,
+                body=bytes(body),
+            )
     raise NetguardError("重導次數過多")

@@ -26,6 +26,8 @@ BLOCKED_IPS = [
     "[::ffff:127.0.0.1]",
     "[fe80::1]",
     "[fc00::1]",
+    "[64:ff9b::7f00:1]",  # NAT64 包著 127.0.0.1
+    "[64:ff9b::a9fe:a9fe]",  # NAT64 包著 169.254.169.254
 ]
 
 
@@ -191,5 +193,60 @@ async def test_rejects_timeout(session: aiohttp.ClientSession) -> None:
     try:
         with pytest.raises(NetguardError, match="逾時"):
             await fetch(session, f"http://127.0.0.1:{server.port}/", timeout_s=0.2)
+    finally:
+        await server.close()
+
+
+async def test_nat64_of_public_ipv4_is_allowed() -> None:
+    assert netguard._is_public("64:ff9b::5db8:d822")  # 93.184.216.34
+
+
+@pytest.mark.usefixtures("trust_loopback")
+async def test_does_not_share_cookies_between_requests(
+    session: aiohttp.ClientSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 用主機名稱（fake resolver 導到本機）：aiohttp 預設不保存 IP 位址的 Cookie，
+    # 直接打 IP 測不出來。
+    async def to_loopback(
+        self: object, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> list[dict[str, Any]]:
+        return [
+            {"hostname": host, "host": "127.0.0.1", "port": port, "family": family}
+            | {"proto": 0, "flags": 0}
+        ]
+
+    monkeypatch.setattr(aiohttp.ThreadedResolver, "resolve", to_loopback)
+
+    async def set_cookie(_: web.Request) -> web.Response:
+        resp = web.Response(text="set")
+        resp.set_cookie("sid", "userA-secret")
+        return resp
+
+    async def echo(request: web.Request) -> web.Response:
+        return web.Response(text=request.headers.get("Cookie", ""))
+
+    server = await _serve({"/set": set_cookie, "/echo": echo})
+    try:
+        await fetch(session, f"http://site.example:{server.port}/set")
+        result = await fetch(session, f"http://site.example:{server.port}/echo")
+    finally:
+        await server.close()
+    assert result.body == b""
+
+
+@pytest.mark.usefixtures("trust_loopback")
+async def test_timeout_covers_all_redirects(session: aiohttp.ClientSession) -> None:
+    # 每一跳 0.15 秒，單跳都在 0.4 秒內，但整趟超過 0.4 秒。
+    async def slow_hop(request: web.Request) -> web.Response:
+        await asyncio.sleep(0.15)
+        step = int(request.query.get("n", "0"))
+        if step < 4:
+            raise web.HTTPFound(f"/?n={step + 1}")
+        return web.Response(text="done")
+
+    server = await _serve({"/": slow_hop})
+    try:
+        with pytest.raises(NetguardError, match="逾時"):
+            await fetch(session, f"http://127.0.0.1:{server.port}/", timeout_s=0.4)
     finally:
         await server.close()
