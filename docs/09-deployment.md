@@ -157,6 +157,15 @@ v1 現在整個目錄只佔 80.6 MiB（程式 + 相依 + 資料）。主機是 P
 → **pip 快取**：主機的 HOME 就是 `/home/container`，pip 預設會把下載快取留在 `.cache/pip`，每次重啟都會累積。repo 放 `pip.conf` 不夠（pip 不讀目前目錄），所以 `main.py` 第一次啟動時寫入 `/home/container/.config/pip/pip.conf`（`no-cache-dir = true`），並刪掉既有的 `.cache/pip`。
 → **Obscura / agent-browser 升級**：舊版 150 MB + 新版 150 MB 同時存在會超過預算。所以升級時**先刪舊版再下載**（下載直接串流解壓到 `bin/.staging/`，邊下載邊算 SHA256，不留壓縮檔；比對不符就刪掉），升級期間瀏覽器暫停。
 → 每日備份用串流（匯出、壓縮、加密、上傳一路接著做），不在磁碟上留一份完整副本（見上表「備份」）。
+
+**備份工具與還原演練**（#17）：
+- bot 有設定 `BACKUP_R2_*` 時，每天台灣時間 04:00 自動備份，R2 上保留最新 7 份（`backups/shield-<UTC 時間>.sql.z.enc`）。
+- 指令列（只需要 `.env` 裡的 `MASTER_KEY`、`BACKUP_KEY`、`BACKUP_R2_*`，不需要 Discord token）：
+  - `python -m shield_ai.app.backup now`：立刻備份一次
+  - `python -m shield_ai.app.backup list`：列出 R2 上的備份
+  - `python -m shield_ai.app.backup restore <名稱> <新的 .db 路徑>`：還原成新的 SQLite 檔（不會覆蓋既有檔案）
+- 還原演練（H11）：在一台沒有任何資料的電腦，只放 `MASTER_KEY`、`BACKUP_KEY` 與 R2 連線資訊，執行 `restore`，確認資料表內容一致、加密欄位解得開。演練結果記錄在下面。
+  - 演練紀錄：（尚未執行）
 → 空間真的不夠時的順序：先縮短對話保留 → 改用不含繪製的 Obscura（省約 60 MB，但不能截圖）→ DB 改用託管 Postgres。
 
 **記憶體峰值還沒測**：開發機是 arm64 macOS、沒有 Docker，跑不了這個 Linux 版本；要在託管主機（或 x86_64 Linux）上開常用台灣網站實測。

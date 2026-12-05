@@ -3,7 +3,9 @@
 aiohappyeyeballs==2.7.1
     # via aiohttp
 aiohttp==3.14.5
-    # via discord-py
+    # via
+    #   discord-py
+    #   shield-ai
 aiosignal==1.4.0
     # via aiohttp
 aiosqlite==0.22.1
