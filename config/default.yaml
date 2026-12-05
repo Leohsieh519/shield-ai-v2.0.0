@@ -1,0 +1,7 @@
+# v2 的預設設定（進版控，不放金鑰）。
+# 金鑰與各環境不同的值放 .env；.env 和環境變數會覆蓋這裡的值（src/shield_ai/app/settings.py）。
+# 同目錄的 settings.yaml 是 v1 的設定，只當參考。
+
+app_env: development
+log_level: INFO
+database_url: sqlite+aiosqlite:///data/shield.db
