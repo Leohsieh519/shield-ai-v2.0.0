@@ -14,21 +14,12 @@ from shield_ai.providers.base import (
     ChatRequest,
     FinishReason,
     Message,
+    ProviderError,
     ToolCallDelta,
     Usage,
 )
 
 _FINISH_REASONS: frozenset[str] = frozenset(get_args(FinishReason))
-
-
-class ProviderError(Exception):
-    """呼叫供應商失敗。訊息只含狀態碼與錯誤代碼，不含金鑰或請求內容。"""
-
-    def __init__(self, message: str, *, status: int | None = None, retryable: bool) -> None:
-        super().__init__(message)
-        self.status = status
-        self.retryable = retryable
-        """429 / 5xx / 逾時 / 連線失敗可以換金鑰或備援模型重試；400 / 401 等不行（05 §5）。"""
 
 
 def _message_json(message: Message) -> dict[str, Any]:

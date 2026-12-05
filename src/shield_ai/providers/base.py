@@ -90,7 +90,20 @@ class ChatChunk:
     finish_reason: FinishReason | None = None
 
 
+class ProviderError(Exception):
+    """呼叫供應商失敗。所有適配器共用；訊息只含狀態碼與錯誤代碼，不含金鑰或請求內容。"""
+
+    def __init__(self, message: str, *, status: int | None = None, retryable: bool) -> None:
+        super().__init__(message)
+        self.status = status
+        self.retryable = retryable
+        """429 / 5xx / 逾時 / 連線失敗可以換金鑰或備援模型重試；400 / 401 等不行（05 §5）。"""
+
+
 class ChatProvider(Protocol):
     def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
-        """送出請求並串流回應。實作用 `async def` + `yield` 即可符合這個簽名。"""
+        """送出請求並串流回應。失敗時丟 `ProviderError`。
+
+        實作用 `async def` + `yield` 即可符合這個簽名。
+        """
         ...
