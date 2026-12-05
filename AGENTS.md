@@ -8,7 +8,7 @@
 - 這是「輝盾 AI」（Shield AI）2.0.0：Agent 化的 Discord bot，由兩位開發者各自使用 AI Coding Agent 平行開發。
 - **repo 根目錄的 `core/`、`cogs/`、`utils/`、`api_params/`、`config/`、`data/`、`main.py`、`test.py` 是 v1 的程式碼，只當參考**。除非 Issue 明確要求，不要修改。v2 的程式會放在 `src/shield_ai/`（Phase 0 建立）。
 - v2 的規劃在 `docs/`。**開始任何工作前先讀 [`docs/DECISIONS.md`](docs/DECISIONS.md)**；文件之間有衝突時以它為準。和任務相關的文件也要讀（`docs/README.md` 有索引）。
-- **沒有 Issue 就不開始寫程式**。目前沒有被指派的 Issue 時，不要自行開始實作 v2 功能。
+- **沒有 Issue 就不開始寫程式**。目前沒有被指派的 Issue 時，不要自行開始實作 v2 功能。人類要求時，可以開路線圖範圍內的 Issue 並認領（共用介面的規則見 §2）。
 
 ## 2. 工作單位：一個 Issue → 一個 branch → 一個 worktree → 一個 PR
 
@@ -17,10 +17,11 @@ git fetch origin
 git worktree add ../shield-<issue 編號> -b <前綴>/<簡短名稱> origin/main
 ```
 
-- branch 前綴：`feat/`、`fix/`、`refactor/`、`docs/`、`chore/`。
+- branch 前綴：`feat/`、`fix/`、`refactor/`、`docs/`、`chore/`。工具限制只能推到特定前綴時（例如 `claude/...`）可以例外，但 PR 標題仍須遵守 Conventional Commits（§5）。
 - **不要在別人的 branch 上工作**，也不要和另一個 Agent 共用同一個工作目錄。
 - 任務太大（預估超過一個工作階段、或 PR 會超過約 400 行變更）時，先在 Issue 留言提出拆分方式，不要硬做。
 - 任務會改到**共用介面**（`docs/01-architecture.md` §5 的 Protocol、DB schema、設定格式、指令名稱）時，先在 Issue 說明要怎麼改，等人類確認再動手，避免和另一邊平行開發的任務衝突。
+- 和另一邊的協調（交接、請對方確認、卡住的地方）寫在 **Issue / PR 留言**，不要只回報給自己的人類：另一邊的 AI 只看得到 GitHub。
 
 ## 3. 實作原則
 
