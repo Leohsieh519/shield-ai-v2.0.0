@@ -3,7 +3,9 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Iterable
+from unittest.mock import MagicMock
 
+import discord
 from discord import ui
 
 from shield_ai.adapters.discord.renderer import AnswerRenderer
@@ -146,3 +148,62 @@ async def test_stops_reading_after_terminal_event() -> None:
     events: list[AgentEvent] = [TurnCompleted(text="完成", model="m"), TextDelta("不該出現")]
     state = await AnswerRenderer(sink).run(_events(events))
     assert state.text == "完成"
+
+
+def _http_error(cls: type[discord.HTTPException], status: int) -> discord.HTTPException:
+    return cls(MagicMock(status=status, reason="x"), "error")
+
+
+class FailingSink(FakeSink):
+    def __init__(self, error: discord.HTTPException, *, times: int = 1_000) -> None:
+        super().__init__()
+        self.error = error
+        self.failures_left = times
+
+    async def edit(self, handle: int, view: ui.LayoutView) -> None:
+        if self.failures_left:
+            self.failures_left -= 1
+            raise self.error
+        await super().edit(handle, view)
+
+
+async def test_deleted_card_stops_reading_events() -> None:
+    sink = FailingSink(_http_error(discord.NotFound, 404))
+    read: list[int] = []
+    closed = False
+
+    async def events() -> AsyncIterator[AgentEvent]:
+        nonlocal closed
+        try:
+            for i in range(100):
+                read.append(i)
+                yield TextDelta(str(i))
+                await asyncio.sleep(0.01)
+            yield TurnCompleted(text="", model="m")
+        finally:
+            closed = True
+
+    state = await AnswerRenderer(sink, interval_s=0.02).run(events())
+    assert state.deleted
+    assert len(read) < 20  # 卡片被刪掉後就不再讀取，Agent 不會跑完整個回合
+    assert closed  # aclosing：generator 立刻被關閉
+
+
+async def test_transient_error_is_retried() -> None:
+    sink = FailingSink(_http_error(discord.HTTPException, 503), times=1)
+    events: list[AgentEvent] = [TextDelta("好"), TurnCompleted(text="好", model="m")]
+    state = await AnswerRenderer(sink, interval_s=0.02).run(_events(events, delay=0.05))
+    assert not state.deleted
+    await asyncio.sleep(0)
+    assert _texts(sink.messages[0])[0] == "好"
+
+
+async def test_status_stays_until_all_parallel_tools_finish() -> None:
+    sink = FakeSink()
+    renderer = AnswerRenderer(sink)
+    renderer._apply(ToolCallStarted("a", "web_search", {}))
+    renderer._apply(ToolCallStarted("b", "fetch_url", {}))
+    renderer._apply(ToolCallFinished("a", "web_search", ok=True))
+    assert renderer.state.status is not None
+    renderer._apply(ToolCallFinished("b", "fetch_url", ok=True))
+    assert renderer.state.status == "💭 整理結果中…"

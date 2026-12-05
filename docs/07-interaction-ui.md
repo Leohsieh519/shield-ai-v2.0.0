@@ -283,8 +283,8 @@ src/shield_ai/adapters/discord/
 └── interactions.py         # DynamicItem handlers → 呼叫 agent 的 resume / cancel / approve
 ```
 
-- **卡片是純函式**：輸入卡片狀態（Pydantic model），輸出 `LayoutView`，不做任何 I/O。
-- **快照測試**：把產生的元件 JSON 存成快照（pytest-snapshot）。改版時 PR 可以看到 JSON 差異；另外測試元件數 ≤ 40、字數 ≤ 4000。
+- **卡片是純函式**：輸入卡片狀態（dataclass，和 `AgentEvent` 一樣只在程式內部傳遞、更新頻繁），輸出 `LayoutView`，不做任何 I/O。
+- **快照測試**：把 `to_components()` 產生的元件 JSON 存在 `tests/unit/adapters/discord/ui/snapshots/`，用 `UPDATE_SNAPSHOTS=1 uv run pytest` 更新（不另外加 pytest-snapshot，主機磁碟很小）。改版時 PR 可以看到 JSON 差異；另外測試元件數 ≤ 40、字數 ≤ 4000。
 - **`budget.py`** 在送出前檢查限制。超過時依序：把工具紀錄減到 1 筆 → 計畫只留前後各 3 步 → 拆訊息。永遠不會因為超過上限而送出失敗。
 - `agent/` 對 UI 一無所知，只吐事件、只接收 `resume(answer)`、`cancel()`、`approve()`。換平台（例如 Telegram）時只要重寫 `ui/`。
 

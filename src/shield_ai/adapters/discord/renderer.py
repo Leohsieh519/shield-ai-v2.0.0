@@ -7,9 +7,11 @@
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
-from typing import Any, Protocol
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from contextlib import aclosing
+from typing import Any, Protocol, cast
 
+import discord
 import structlog
 from discord import ui
 
@@ -54,19 +56,30 @@ class AnswerRenderer:
         self._handles: list[Any] = []
         self._shown: list[list[dict[str, Any]]] = []
         self._dirty = False
+        self._running_tools = 0
         self._lock = asyncio.Lock()
 
     async def run(self, events: AsyncIterator[AgentEvent]) -> AnswerState:
-        """送出卡片並跟著事件更新，直到回合結束；回傳最終狀態。"""
+        """送出卡片並跟著事件更新，直到回合結束；回傳最終狀態。
+
+        卡片被刪除時停止讀取事件並回傳 `deleted=True` 的狀態，呼叫端據此取消 Agent。
+        """
         start = self._clock()
         await self._flush()
         ticker = asyncio.create_task(self._tick())
         try:
-            async for event in events:
-                self._apply(event)
-                self._dirty = True
-                if isinstance(event, TurnCompleted | TurnFailed | QuestionAsked):
-                    break
+            # aclosing：提早結束時立刻關閉 Agent 的 generator，不等 GC。
+            stream = cast(
+                AsyncGenerator[AgentEvent, None], events
+            )  # Agent 回傳的是 async generator
+            async with aclosing(stream):
+                async for event in stream:
+                    if self.state.deleted:
+                        break
+                    self._apply(event)
+                    self._dirty = True
+                    if isinstance(event, TurnCompleted | TurnFailed | QuestionAsked):
+                        break
         finally:
             ticker.cancel()
         self.state.elapsed_s = self._clock() - start
@@ -81,9 +94,13 @@ class AnswerRenderer:
                 if text:
                     s.status = None
             case ToolCallStarted(name=name):
+                self._running_tools += 1
                 s.status = tool_status(name)
             case ToolCallFinished():
-                s.status = None if s.text else "💭 整理結果中…"
+                # 並行工具：全部結束才清掉狀態行。
+                self._running_tools = max(0, self._running_tools - 1)
+                if self._running_tools == 0:
+                    s.status = None if s.text else "💭 整理結果中…"
             case PlanUpdated(items=items):
                 s.plan = items
             case TurnCompleted(text=text, model=model, fallback_from=fallback):
@@ -96,23 +113,36 @@ class AnswerRenderer:
                 s.status = "❓ 有問題需要你回答（提問卡尚未支援）"
 
     async def _tick(self) -> None:
-        while True:
+        while not self.state.deleted:
             await asyncio.sleep(self._interval_s)
             if self._dirty:
                 await self._flush()
 
     async def _flush(self) -> None:
         async with self._lock:
+            if self.state.deleted:
+                return
             self._dirty = False
-            parts = split_text(self.state.text) if self.state.text else [""]
-            for i, part in enumerate(parts):
-                view = render_answer(self.state, part, first=i == 0, last=i == len(parts) - 1)
-                if not within_limits(view):
-                    log.warning("卡片超過元件或字數上限", part_index=i)
-                shown: list[dict[str, Any]] = view.to_components()  # type: ignore[no-untyped-call]
-                if i >= len(self._handles):
-                    self._handles.append(await self._sink.send(view))
-                    self._shown.append(shown)
-                elif shown != self._shown[i]:
-                    await self._sink.edit(self._handles[i], view)
-                    self._shown[i] = shown
+            try:
+                await self._send_parts()
+            except discord.NotFound:
+                # 使用者刪掉了卡片：不再更新，run() 會停止讀取事件。
+                self.state.deleted = True
+            except discord.HTTPException as exc:
+                # 暫時性錯誤：下一次 tick 再試。
+                log.warning("更新回答卡失敗", status=exc.status)
+                self._dirty = True
+
+    async def _send_parts(self) -> None:
+        parts = split_text(self.state.text) if self.state.text else [""]
+        for i, part in enumerate(parts):
+            view = render_answer(self.state, part, first=i == 0, last=i == len(parts) - 1)
+            if not within_limits(view):
+                log.warning("卡片超過元件或字數上限", part_index=i)
+            shown: list[dict[str, Any]] = view.to_components()  # type: ignore[no-untyped-call]
+            if i >= len(self._handles):
+                self._handles.append(await self._sink.send(view))
+                self._shown.append(shown)
+            elif shown != self._shown[i]:
+                await self._sink.edit(self._handles[i], view)
+                self._shown[i] = shown

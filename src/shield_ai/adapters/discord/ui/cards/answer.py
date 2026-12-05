@@ -30,6 +30,8 @@ class AnswerState:
     model: str | None = None
     fallback_from: str | None = None
     elapsed_s: float | None = None
+    deleted: bool = False
+    """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
 
 
 def _clip(text: str, limit: int) -> str:
