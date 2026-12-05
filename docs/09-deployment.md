@@ -290,6 +290,12 @@ git push origin origin/main:deploy     # 快轉 deploy 到目前的 main（也�
 | DB migration | 必須能向後相容一個版本（Alembic 不做破壞性變更），revert 回滾時舊版程式仍能讀新的 DB |
 | 每日排程 | 面板的 Schedules 可以設每天凌晨重啟一次（清記憶體碎片）；備份仍由 bot 自己傳 R2（面板 Backups 在免費節點可能有限額，不依賴它） |
 
+**測試主機第一次設定**（Phase 0，#16）：
+1. Discord Developer Portal：建立測試用的應用程式，取得 bot token；邀請時勾 `bot` 與 `applications.commands`。Phase 0 **不需要**開 Message Content Intent（Phase 1 的 `&問` 才需要）。
+2. 面板 Startup：Git Repo Address 填 repo、Git Branch 填 `main`、Git Access Token 填唯讀的 fine-grained PAT、入口檔名 `main.py`、requirements 檔名 `requirements.txt`、Auto Update 開啟。
+3. 面板 Files：在 `/home/container/.env` 填 `DISCORD_TOKEN`、`MASTER_KEY`（`python -c "import secrets; print(secrets.token_urlsafe(32))"`）、`DEV_GUILD_ID`（測試伺服器 ID，指令會立刻出現）。
+4. 按 Restart → 主控台出現 JSON 日誌 `"event": "啟動"`（含 Python 與 glibc 版本）與 `"已同步指令"` → 在測試伺服器輸入 `/ping`，回「pong」。再重啟一次，日誌應該是「指令定義沒有變更，略過同步」。
+
 - 磁碟目標：程式 + `.local` 相依 < 100 MB（§4 的預算）。CI 加一步：在乾淨的 python:3.12-slim 裡 `pip install --prefix` 後量大小，超過就失敗。
 - 重啟前 bot 會收到 SIGTERM：停止接新任務，把進行中的任務狀態存進 DB，重啟後從 DB 恢復（等待回答中的任務不受影響，見 07 文件 §8）。
 - Slash 指令只在指令定義有變更時才同步（比對雜湊值），避免 v1 每次啟動都同步。

@@ -1,0 +1,38 @@
+"""組裝並執行 bot；收到 SIGTERM 時正常關閉。"""
+
+import asyncio
+import signal
+import sys
+from pathlib import Path
+
+import structlog
+
+from shield_ai.adapters.discord.client import ShieldBot
+from shield_ai.app.settings import Settings
+
+log = structlog.get_logger(__name__)
+
+# 和 DB 一樣放在 data/（.gitignore 已排除，git pull 不會動到）
+SYNC_STATE_PATH = Path("data/command_sync.sha256")
+
+
+async def run(settings: Settings) -> None:
+    bot = ShieldBot(dev_guild_id=settings.dev_guild_id, sync_state_path=SYNC_STATE_PATH)
+
+    # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，
+    # 開發時用 Ctrl+C（KeyboardInterrupt）結束。
+    if sys.platform != "win32":
+        loop = asyncio.get_running_loop()
+        closing: set[asyncio.Task[None]] = set()
+
+        def _on_sigterm() -> None:
+            log.info("收到 SIGTERM，正在關閉")
+            task = loop.create_task(bot.close())
+            closing.add(task)
+            task.add_done_callback(closing.discard)
+
+        loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
+
+    async with bot:
+        await bot.start(settings.discord_token.get_secret_value())
+    log.info("已關閉")

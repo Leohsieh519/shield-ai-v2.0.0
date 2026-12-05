@@ -43,6 +43,14 @@ data/*.tmp
 data/stats.json
 data/user_prefs.json
 
+# ── v2 主機上不能被 git 動到的東西（docs/09-deployment.md §6）──
+# DB、profile、鑰匙圈、指令同步紀錄；v1 已追蹤的 data/*.json 不受影響
+data/
+# 主機的 pip --prefix 安裝位置
+.local/
+# Obscura 執行檔（Phase 4）
+bin/
+
 # ── 作業系統 ──
 .DS_Store
 Thumbs.db
