@@ -39,6 +39,11 @@ def test_upgrade_and_downgrade_on_empty_db(tmp_path: Path) -> None:
     assert _version(db_path) is None
 
 
+def test_alembic_ini_is_ascii() -> None:
+    """Alembic 用系統地區編碼讀 alembic.ini，繁中 Windows 是 cp950，非 ASCII 會讀不了（#49）。"""
+    assert (ROOT / "alembic.ini").read_bytes().isascii()
+
+
 def test_single_head() -> None:
     script = ScriptDirectory.from_config(Config(ROOT / "alembic.ini"))
     assert len(script.get_heads()) == 1
