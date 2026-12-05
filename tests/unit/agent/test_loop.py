@@ -17,7 +17,7 @@ from shield_ai.agent.events import (
     TurnFailed,
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.agent.loop import UNTRUSTED_NOTICE, AgentLoop
+from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
 from shield_ai.providers.base import (
     ChatChunk,
     ChatRequest,
@@ -28,6 +28,10 @@ from shield_ai.providers.base import (
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=2), "台中天氣？")
+
+
+def inbound(text: str) -> InboundMessage:
+    return InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=2), text)
 
 
 def text(*parts: str, usage: Usage | None = None) -> list[ChatChunk]:
@@ -230,3 +234,27 @@ async def test_cancel_stops_the_turn() -> None:
     provider.steps.append(text("好"))
     again = [e async for e in loop.run_turn(INBOUND, session_id="s1")]
     assert isinstance(again[-1], TurnCompleted)
+
+
+async def test_too_long_input_never_reaches_the_model() -> None:
+    provider = FakeProvider(text("不該被呼叫"))
+    loop = AgentLoop(
+        provider, model="m", model_name="Fake", tools=(), system_prompt="", max_input_chars=10
+    )
+    events = [e async for e in loop.run_turn(inbound("一" * 11), session_id="s1")]
+    assert events == [TurnFailed("內容太長（11 字），上限是 10 字。請縮短後再試一次。")]
+    assert provider.requests == []
+
+
+async def test_input_at_the_limit_is_accepted() -> None:
+    provider = FakeProvider(text("好"))
+    loop = AgentLoop(
+        provider, model="m", model_name="Fake", tools=(), system_prompt="", max_input_chars=10
+    )
+    events = [e async for e in loop.run_turn(inbound("一" * 10), session_id="s1")]
+    assert isinstance(events[-1], TurnCompleted)
+    assert provider.requests[0].messages[1].content == "一" * 10
+
+
+def test_default_limit_is_50000() -> None:
+    assert MAX_INPUT_CHARS == 50_000
