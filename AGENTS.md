@@ -8,6 +8,12 @@
 - 這是「輝盾 AI」（Shield AI）2.0.0：Agent 化的 Discord bot，由兩位開發者各自使用 AI Coding Agent 平行開發。
 - **repo 根目錄的 `core/`、`cogs/`、`utils/`、`api_params/`、`config/`、`data/`、`main.py`、`test.py` 是 v1 的程式碼，只當參考**。除非 Issue 明確要求，不要修改。v2 的程式會放在 `src/shield_ai/`（Phase 0 建立）。
 - v2 的規劃在 `docs/`。**開始任何工作前先讀 [`docs/DECISIONS.md`](docs/DECISIONS.md)**；文件之間有衝突時以它為準。和任務相關的文件也要讀（`docs/README.md` 有索引）。
+- **開始工作前先看一次開著的 PR**（`gh pr list`、`gh pr status`），把下列狀況回報給人類：
+  1. 等這位開發者審查或核准的 PR（包含在內文 @ 他的）；
+  2. 他的 PR 已經核准但還沒合併、或落後 `main`（重要修改核准後不會自動合併，要有人合併）；
+  3. 他的 PR CI 失敗。
+
+  **只回報，不自行核准、合併或修改別人的 PR**；要不要處理由人類決定。
 - **沒有 Issue 就不開始寫程式**。目前沒有被指派的 Issue 時，不要自行開始實作 v2 功能。人類要求時，可以開路線圖範圍內的 Issue 並認領（共用介面的規則見 §2）。
 
 ## 2. 工作單位：一個 Issue → 一個 branch → 一個 worktree → 一個 PR
