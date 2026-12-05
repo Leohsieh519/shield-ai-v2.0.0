@@ -1,0 +1,103 @@
+"""Agent 往外吐的事件（docs/01-architecture.md §5.1；Phase 1 的部分）。
+
+Renderer 依這些事件更新卡片（docs/07-interaction-ui.md）。`ApprovalRequested`（P3）、
+`FileProduced`（P2）、`StateChanged` 到那個 Phase 再加。
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from shield_ai.providers.base import Usage
+
+
+@dataclass(frozen=True, slots=True)
+class TextDelta:
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallStarted:
+    call_id: str
+    name: str
+    arguments: Mapping[str, Any]
+    """已通過驗證的參數。可能含有來自不可信內容的值，顯示前要先處理。"""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallFinished:
+    call_id: str
+    name: str
+    ok: bool
+    error: str | None = None
+    """失敗時給使用者看的簡短原因（不含金鑰、內部路徑）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class PlanItem:
+    text: str
+    status: Literal["pending", "in_progress", "done"]
+
+
+@dataclass(frozen=True, slots=True)
+class PlanUpdated:
+    items: tuple[PlanItem, ...]
+    """完整的最新計畫，不是差異。"""
+
+
+@dataclass(frozen=True, slots=True)
+class Option:
+    label: str
+    description: str | None = None
+    recommended: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Question:
+    """`ask_user` 的一題（docs/07-interaction-ui.md §6.1；Phase 1 只有三種題型）。"""
+
+    id: str
+    prompt: str
+    kind: Literal["single", "confirm", "text"]
+    options: tuple[Option, ...] = ()
+    """只有 `single` 使用。"""
+    allow_other: bool = True
+    """`single` 是否附加「其他（自己輸入）」。"""
+
+
+@dataclass(frozen=True, slots=True)
+class QuestionAsked:
+    """Agent 暫停等待回答；UI 收到答案後呼叫 `Agent.resume`。"""
+
+    questions: tuple[Question, ...]
+    reason: str | None = None
+    timeout_minutes: int = 30
+
+
+@dataclass(frozen=True, slots=True)
+class TurnCompleted:
+    text: str
+    """完整的最終回答（已通過輸出審查）。"""
+    model: str
+    """實際回答的模型顯示名稱。"""
+    fallback_from: str | None = None
+    """改用備援模型時，原本選擇的模型（卡片 footer 要註明，05 §5）。"""
+    usage: Usage | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class TurnFailed:
+    message: str
+    """給使用者看的原因（例如「審查暫時無法使用」），不含內部細節。"""
+    retryable: bool = False
+
+
+AgentEvent = (
+    TextDelta
+    | ToolCallStarted
+    | ToolCallFinished
+    | PlanUpdated
+    | QuestionAsked
+    | TurnCompleted
+    | TurnFailed
+)
