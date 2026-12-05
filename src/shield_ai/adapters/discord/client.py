@@ -1,12 +1,17 @@
-"""Discord Bot 本體。Phase 0 只有 `/ping`。"""
+"""Discord Bot 本體：`/ping`，以及把前綴指令與私訊轉成 `InboundMessage`。"""
 
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from shield_ai.adapters.discord.inbound import to_inbound
 from shield_ai.adapters.discord.sync import sync_if_changed
+from shield_ai.agent.inbound import InboundMessage
+
+InboundHandler = Callable[[InboundMessage], Awaitable[None]]
 
 
 @app_commands.command(name="ping", description="確認 bot 是否在線")
@@ -15,11 +20,18 @@ async def ping(interaction: discord.Interaction) -> None:
 
 
 class ShieldBot(commands.Bot):
-    def __init__(self, *, dev_guild_id: int | None, sync_state_path: Path) -> None:
+    def __init__(
+        self,
+        *,
+        dev_guild_id: int | None,
+        sync_state_path: Path,
+        on_inbound: InboundHandler | None = None,
+    ) -> None:
         # 記憶體設定見 docs/09-deployment.md §3.1。
-        # message_content 是特權 intent，Phase 1 的前綴指令（&問）才需要，到時再開。
+        # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
         intents = discord.Intents.default()
         intents.members = False
+        intents.message_content = True
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=intents,
@@ -30,7 +42,16 @@ class ShieldBot(commands.Bot):
         )
         self._dev_guild_id = dev_guild_id
         self._sync_state_path = sync_state_path
+        self._on_inbound = on_inbound
 
     async def setup_hook(self) -> None:
         self.tree.add_command(ping)
         await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
+
+    async def on_message(self, message: discord.Message) -> None:
+        # 不呼叫 process_commands：前綴指令由我們自己的解析器處理（D15）。
+        if self._on_inbound is None:
+            return
+        inbound = await to_inbound(message)
+        if inbound is not None:
+            await self._on_inbound(inbound)

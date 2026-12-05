@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Any
 
 from shield_ai.adapters.discord.client import ShieldBot, ping
+from shield_ai.agent.inbound import InboundMessage
 
 
 class FakeResponse:
@@ -26,6 +27,28 @@ async def test_ping_replies_pong() -> None:
 async def test_bot_memory_settings(tmp_path: Path) -> None:
     bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s")
     assert bot.intents.members is False
-    assert bot.intents.message_content is False
+    assert bot.intents.message_content is True
     assert bot._connection.max_messages == 200
     await bot.close()
+
+
+class FakeMessage:
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self.guild = None
+        self.attachments: list[Any] = []
+        self.reference = None
+        self.author = type("A", (), {"bot": False, "id": 1, "display_name": "u"})()
+        self.channel = type("C", (), {"id": 2})()
+
+
+async def test_on_message_forwards_inbound(tmp_path: Path) -> None:
+    received: list[InboundMessage] = []
+
+    async def handler(inbound: InboundMessage) -> None:
+        received.append(inbound)
+
+    bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", on_inbound=handler)
+    await bot.on_message(FakeMessage("你好"))  # type: ignore[arg-type]
+    await bot.close()
+    assert [(m.command, m.text) for m in received] == [("問", "你好")]
