@@ -1,0 +1,58 @@
+"""平台中立的輸入訊息（docs/01-architecture.md §5.1）。
+
+`adapters/discord` 把 `discord.Message` 或 interaction 轉成這裡的型別，Agent 只認得這些。
+"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+
+@dataclass(frozen=True, slots=True)
+class UserRef:
+    id: int
+    display_name: str
+    role_ids: tuple[int, ...] = ()
+    """在這個伺服器的身分組；私訊時是空的。"""
+
+
+@dataclass(frozen=True, slots=True)
+class Scope:
+    channel_id: int
+    guild_id: int | None = None
+    """私訊時是 `None`。"""
+    thread_id: int | None = None
+    """使用者在既有討論串下指令時才有；bot 不開討論串（D4）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class AttachmentRef:
+    """只存參照，需要時才下載（大小上限見 docs/09-deployment.md §3.3）。"""
+
+    id: int
+    filename: str
+    size: int
+    url: str
+    content_type: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MessageRef:
+    channel_id: int
+    message_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class InboundMessage:
+    platform: Literal["discord"]
+    user: UserRef
+    scope: Scope
+    text: str
+    """要交給 Agent 的內容，原樣保留空白與換行（前綴與參數已切掉）。"""
+    attachments: tuple[AttachmentRef, ...] = ()
+    reply_to: MessageRef | None = None
+    command: str = "問"
+    """標準指令名稱，例如 `問`；對應 `ParsedCommand.command`。"""
+    model: str | None = None
+    """本次指定的模型（`-m` 或 `/問 模型:`）；優先順序最高（05 §3）。"""
+    assistant: str | None = None
+    """本次指定的自訂助理（`-a` 或 `/問 助理:`，01 §5.11）。"""

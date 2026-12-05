@@ -174,23 +174,34 @@ shield-ai/
 ### 5.1 平台中立的訊息與事件
 
 ```python
-@dataclass(frozen=True)
-class InboundMessage:
+@dataclass(frozen=True, slots=True)
+class InboundMessage:            # agent/inbound.py
     platform: Literal["discord"]
-    user: UserRef            # id, display_name, roles
-    scope: Scope             # guild_id, channel_id, thread_id（使用者在既有討論串下指令時才有；bot 不開討論串，D4）
-    text: str
-    attachments: list[AttachmentRef]   # 只存參照，按需下載（有大小上限）
+    user: UserRef            # id, display_name, role_ids
+    scope: Scope             # channel_id, guild_id（私訊為 None）, thread_id（使用者在既有討論串下指令時才有；bot 不開討論串，D4）
+    text: str                # 前綴與參數已切掉，原樣保留空白與換行
+    attachments: tuple[AttachmentRef, ...]   # 只存參照，按需下載（有大小上限）
     reply_to: MessageRef | None
+    command: str             # 標準指令名稱，預設「問」（對應解析器的 ParsedCommand）
+    model: str | None        # -m / 模型: 參數
+    assistant: str | None    # -a / 助理: 參數
 
-# Agent 以 async generator 往外吐事件，Renderer 決定怎麼呈現
+# Agent 以 async generator 往外吐事件，Renderer 決定怎麼呈現（agent/events.py）
 AgentEvent = (TextDelta | ToolCallStarted | ToolCallFinished | PlanUpdated
-              | ApprovalRequested | FileProduced | TurnCompleted | TurnFailed)
+              | QuestionAsked | TurnCompleted | TurnFailed)        # Phase 1
+#            + ApprovalRequested（P3）| FileProduced（P2）| StateChanged（之後）
+
+class Agent(Protocol):           # agent/protocol.py
+    def run_turn(self, inbound, *, session_id) -> AsyncIterator[AgentEvent]: ...
+    def resume(self, session_id, answers) -> AsyncIterator[AgentEvent]: ...
+    async def cancel(self, session_id) -> None: ...
 ```
+
+`session_id` 由呼叫端（UI）產生：卡片在 Agent 吐出第一個事件前就要放「取消」按鈕，按鈕的 custom_id 需要它。
 
 Renderer 收到 `TextDelta` 時**節流編輯**同一則 Discord 訊息（約每 1.2 秒一次，避開速率限制），收到 `PlanUpdated` 時更新任務卡。所有訊息都使用 **Components V2**。卡片類型、提問（`ask_user`）、核准與狀態機的完整設計見 [`07-interaction-ui.md`](07-interaction-ui.md)。
 
-`AgentEvent` 另外還有 `QuestionAsked`（Agent 暫停並等待回答）和 `StateChanged`。Agent 對外只提供 `resume(answer)`、`cancel()`、`pause()`、`approve(decision)` 這幾個控制入口，UI 層透過它們操作 Agent，不直接碰 Agent 的內部狀態。
+`QuestionAsked` 表示 Agent 暫停並等待回答。Agent 對外只提供 `run_turn`、`resume(answers)`、`cancel()`，以及 Phase 3 的 `pause()`、`approve(decision)` 這幾個控制入口，UI 層透過它們操作 Agent，不直接碰 Agent 的內部狀態。
 
 ### 5.2 工具：一個檔案 = 一個工具
 

@@ -1,0 +1,94 @@
+"""統一的聊天請求 / 串流格式與 `ChatProvider`（docs/05-model-management.md §1.2）。
+
+每個協定適配器（openai_chat、anthropic…）都把各家 API 轉成這裡的型別；Agent 主迴圈只認得這套格式。
+"""
+
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal, Protocol
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: str
+    """模型產生的原始 JSON 字串；解析與驗證由工具執行器負責。"""
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    role: Literal["system", "user", "assistant", "tool"]
+    content: str
+    tool_calls: tuple[ToolCall, ...] = ()
+    """只有 `assistant` 會有。"""
+    tool_call_id: str | None = None
+    """只有 `tool` 會有：回應的是哪個 tool call。"""
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSchema:
+    name: str
+    description: str
+    parameters: Mapping[str, Any]
+    """JSON Schema（由工具參數的 Pydantic model 產生）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class GenParams:
+    temperature: float | None = None
+    max_tokens: int | None = None
+    reasoning_effort: Literal["low", "medium", "high"] | None = None
+    """模型支援思考模式時才使用（能力 `reasoning`）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class ChatRequest:
+    model: str
+    """供應商端的模型 ID（DB `models.model_id`），不是別名。"""
+    messages: tuple[Message, ...]
+    tools: tuple[ToolSchema, ...] = ()
+    tool_choice: Literal["auto", "none", "required"] | str = "auto"
+    """`str` 表示強制呼叫這個名稱的工具。"""
+    params: GenParams = field(default_factory=GenParams)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallDelta:
+    """tool call 的串流片段；同一個 `index` 的片段依序串起來就是完整的 call。"""
+
+    index: int
+    id: str | None = None
+    name: str | None = None
+    arguments_delta: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int = 0
+    """`input_tokens` 中命中快取的部分。"""
+    reasoning_tokens: int = 0
+    """`output_tokens` 中屬於思考內容的部分。"""
+
+
+FinishReason = Literal["stop", "length", "tool_calls", "content_filter"]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatChunk:
+    """串流單位。一個 chunk 可以同時帶多個欄位，沒有的欄位是 `None`。"""
+
+    text_delta: str | None = None
+    reasoning_delta: str | None = None
+    """思考內容：預設不顯示給使用者，只計 token。"""
+    tool_call_delta: ToolCallDelta | None = None
+    usage: Usage | None = None
+    finish_reason: FinishReason | None = None
+
+
+class ChatProvider(Protocol):
+    def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        """送出請求並串流回應。實作用 `async def` + `yield` 即可符合這個簽名。"""
+        ...

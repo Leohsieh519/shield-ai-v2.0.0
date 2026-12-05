@@ -33,20 +33,28 @@
 所有適配器都轉換成同一套內部格式。Agent 主迴圈只認得這套格式，不認得任何一家的 API：
 
 ```python
-class ChatRequest(BaseModel):
-    messages: list[Message]          # system / user / assistant / tool
-    tools: list[ToolSchema]
+@dataclass(frozen=True, slots=True)   # providers/base.py
+class ChatRequest:
+    model: str                       # 供應商端的模型 ID（models.model_id）
+    messages: tuple[Message, ...]    # system / user / assistant / tool
+    tools: tuple[ToolSchema, ...]
     tool_choice: Literal["auto", "none", "required"] | str
-    params: GenParams                # temperature, max_tokens, reasoning_effort…
-    cache_hints: list[CacheBreakpoint]   # 有支援的適配器才會用（Anthropic / DeepSeek 前綴）
+    params: GenParams                # temperature, max_tokens, reasoning_effort
+    # cache_hints: 之後有需要的適配器（Anthropic）再加
 
-class ChatChunk(BaseModel):          # 串流單位
+@dataclass(frozen=True, slots=True)
+class ChatChunk:                     # 串流單位，沒有的欄位是 None
     text_delta: str | None
     reasoning_delta: str | None      # 思考內容：預設不顯示給使用者，只計 token
-    tool_call_delta: ToolCallDelta | None
+    tool_call_delta: ToolCallDelta | None   # index / id / name / arguments_delta
     usage: Usage | None              # input / output / cached / reasoning tokens
-    finish_reason: str | None
+    finish_reason: Literal["stop", "length", "tool_calls", "content_filter"] | None
+
+class ChatProvider(Protocol):
+    def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]: ...
 ```
+
+這些型別用 `dataclass` 而不是 Pydantic：它們只在程式內部傳遞、不需要驗證，串流時每個 token 都會建立一個 `ChatChunk`，越輕越好。
 
 **能力協商**：每個 Model 記錄自己的能力，主迴圈會依能力調整請求：
 
