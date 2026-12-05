@@ -42,7 +42,7 @@
 |---|---|---|
 | Python 3.12 直譯器 + 標準函式庫 | ~30 MB | — |
 | discord.py + aiohttp | ~30–50 MB | 見 §3.1 的快取設定 |
-| pydantic、SQLAlchemy、httpx 等相依 | ~40–60 MB | 不引入大型套件（§3.2） |
+| pydantic、SQLAlchemy、aiohttp 等相依 | ~40–60 MB | 不引入大型套件（§3.2） |
 | 每個進行中的回合（context、串流緩衝） | ~1–5 MB | 同時回合數上限 |
 | 附件處理緩衝 | 最多 ~15 MB | 附件大小上限 + 串流轉送 |
 | 瀏覽器（Obscura 子行程，1 個 session） | ~30–40 MB，硬上限 120 MB | `--worker-max-rss`；超過就結束 session 並回報（08 文件 §4.1） |
@@ -91,7 +91,7 @@ bot = Bot(
 | OpenTelemetry 完整 SDK + exporter | 常駐的背景執行緒與緩衝 | 預設只用 structlog 輸出 trace id；OTel 設為選用（環境變數開啟） |
 
 **模型 SDK 的取捨**：`openai`、`anthropic`、`google-genai` 三個官方 SDK 全部載入，會多出數十 MB。所以：
-- **`openai_chat` 適配器直接用 httpx 實作**。這是 DeepSeek 等最常用的路徑，不依賴任何 SDK。
+- **`openai_chat` 適配器直接用 aiohttp 實作**（discord.py 已經依賴它，不另外加 httpx）。這是 DeepSeek 等最常用的路徑，不依賴任何 SDK。
 - 其他適配器**延遲載入（lazy import）**：只有開發者在 DB 啟用了該供應商，才會 import 對應的 SDK。
 - CI 加一個檢查：`python -X importtime -m shield_ai --check` 的總記憶體必須低於門檻，防止有人不小心引入大型相依。
 

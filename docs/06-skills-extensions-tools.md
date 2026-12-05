@@ -65,7 +65,7 @@
 |---|---|---|---|---|
 | 1. 專用 API | `cwa_forecast`、`ncdr_alerts`… | < 1 秒 | 免費 / 極低 | 有專用 API 的資料（天氣、警特報、停班停課） |
 | 2. 搜尋 API | `web_search`（Exa） | 1–3 秒 | 每次搜尋計費 | 一般查資料、找來源 |
-| 3. 抓網頁 | `fetch_url`（httpx，在 bot 主機上） | 1–5 秒 | 幾乎免費 | 已經知道網址，且頁面是靜態 HTML |
+| 3. 抓網頁 | `fetch_url`（aiohttp + netguard，在 bot 主機上） | 1–5 秒 | 幾乎免費 | 已經知道網址，且頁面是靜態 HTML |
 | 4. 瀏覽器 | `browser_*`（主機上的 Obscura） | 數秒到數分鐘（要排隊） | 大量 token | 需要登入、需要互動、頁面靠 JavaScript 才能顯示內容 |
 
 為什麼不全部改用瀏覽器：
