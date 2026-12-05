@@ -1,0 +1,91 @@
+"""回答卡（docs/07-interaction-ui.md §3、§4.4、§5）。
+
+純函式：`AnswerState` → `LayoutView`，不做 I/O。長答案由 Renderer 切成多段，
+每一段各自呼叫一次 `render_answer`，只有最後一段帶狀態行 / 頁尾。
+"""
+
+from dataclasses import dataclass
+
+from discord import ui
+
+from shield_ai.adapters.discord.ui import theme
+from shield_ai.agent.events import PlanItem
+
+MAX_PLAN_ITEMS = 10
+"""計畫最多顯示 10 步，其餘摺疊（07 §1 限制 3）。"""
+MAX_PLAN_ITEM_CHARS = 24
+"""每一步的字數上限：計畫 + 3500 字的答案 + 頁尾才放得進 4000 字。"""
+
+_PLAN_ICONS = {"done": "✅", "in_progress": "⏳", "pending": "⬜"}
+
+
+@dataclass(slots=True)
+class AnswerState:
+    text: str = ""
+    status: str | None = theme.THINKING
+    """答案還沒開始或工具執行中時的狀態行；開始輸出答案後清掉。"""
+    plan: tuple[PlanItem, ...] = ()
+    done: bool = False
+    error: str | None = None
+    model: str | None = None
+    fallback_from: str | None = None
+    elapsed_s: float | None = None
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _plan_text(plan: tuple[PlanItem, ...]) -> str:
+    lines = []
+    for item in plan[:MAX_PLAN_ITEMS]:
+        line = f"{_PLAN_ICONS[item.status]} {_clip(item.text, MAX_PLAN_ITEM_CHARS)}"
+        lines.append(f"**{line}**" if item.status == "in_progress" else line)
+    if len(plan) > MAX_PLAN_ITEMS:
+        lines.append(f"-# …還有 {len(plan) - MAX_PLAN_ITEMS} 步")
+    done = sum(item.status == "done" for item in plan)
+    return f"計畫  {done} / {len(plan)}\n" + "\n".join(lines)
+
+
+def _footer(state: AnswerState) -> str:
+    parts = []
+    if state.model:
+        model = _clip(state.model, 40)
+        if state.fallback_from:
+            model += f"（{_clip(state.fallback_from, 40)} 無法使用，已改用備援）"
+        parts.append(model)
+    if state.elapsed_s is not None:
+        parts.append(f"{state.elapsed_s:.1f} 秒")
+    return "-# " + " ・ ".join(parts) if parts else ""
+
+
+def render_answer(
+    state: AnswerState, part: str, *, first: bool = True, last: bool = True
+) -> ui.LayoutView:
+    """`part` 是這則訊息要顯示的答案段落（Renderer 用 `split_text` 切好）。"""
+    items: list[ui.Item[ui.LayoutView]] = []
+    if first and state.plan:
+        items.append(ui.TextDisplay(_plan_text(state.plan)))
+        items.append(ui.Separator())
+    streaming = last and not state.done and state.error is None
+    body = part + (theme.CURSOR if streaming and part else "")
+    if body:
+        items.append(ui.TextDisplay(body))
+    if last:
+        if state.error is not None:
+            items.append(ui.TextDisplay(f"❌ {state.error}"))
+        elif state.status and not state.done:
+            items.append(ui.TextDisplay(f"-# {state.status}"))
+        footer = _footer(state) if state.done or state.error is not None else ""
+        if footer:
+            items.append(ui.TextDisplay(footer))
+
+    accent = theme.RED if state.error is not None else theme.ANSWER_COLOR
+    view = ui.LayoutView(timeout=None)
+    view.add_item(ui.Container(*items, accent_color=accent))
+    return view
+
+
+def tool_status(name: str) -> str:
+    """工具執行中的狀態行。只放工具名稱：參數可能含不可信內容（#30）。"""
+    return f"🔎 使用 {name}…"

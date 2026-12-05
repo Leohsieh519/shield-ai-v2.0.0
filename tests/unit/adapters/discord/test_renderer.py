@@ -1,0 +1,148 @@
+"""AnswerRenderer：節流、只在內容變了才編輯、長答案拆成多則訊息（07 §1、§4.3、§5.3）。"""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Iterable
+
+from discord import ui
+
+from shield_ai.adapters.discord.renderer import AnswerRenderer
+from shield_ai.adapters.discord.ui import theme
+from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT
+from shield_ai.agent.events import (
+    AgentEvent,
+    TextDelta,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnCompleted,
+    TurnFailed,
+)
+
+
+class FakeSink:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+        """每則訊息目前的元件 JSON。"""
+        self.sends = 0
+        self.edits = 0
+
+    async def send(self, view: ui.LayoutView) -> int:
+        self.sends += 1
+        self.messages.append(_dump(view))
+        return len(self.messages) - 1
+
+    async def edit(self, handle: int, view: ui.LayoutView) -> None:
+        self.edits += 1
+        self.messages[handle] = _dump(view)
+
+
+def _dump(view: ui.LayoutView) -> str:
+    return json.dumps(view.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
+
+
+def _texts(message: str) -> list[str]:
+    (container,) = json.loads(message)
+    return [c["content"] for c in container["components"] if c["type"] == 10]
+
+
+async def _events(items: Iterable[AgentEvent], delay: float = 0) -> AsyncIterator[AgentEvent]:
+    for item in items:
+        if delay:
+            await asyncio.sleep(delay)
+        yield item
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        self.now += 1.5
+        return self.now
+
+
+async def test_streams_and_finishes_with_footer() -> None:
+    sink = FakeSink()
+    events = [
+        TextDelta("明天"),
+        TextDelta("晴。"),
+        TurnCompleted(text="明天晴。", model="deepseek-chat"),
+    ]
+    clock = FakeClock()
+    state = await AnswerRenderer(sink, clock=clock).run(_events(events))
+    assert state.done
+    assert sink.sends == 1
+    assert _texts(sink.messages[0]) == ["明天晴。", "-# deepseek-chat ・ 1.5 秒"]
+
+
+async def test_fast_deltas_are_throttled() -> None:
+    sink = FakeSink()
+    deltas: list[AgentEvent] = [TextDelta(str(i)) for i in range(50)]
+    events = [*deltas, TurnCompleted(text="", model="m")]
+    # 50 個片段花約 0.25 秒送完，間隔 0.1 秒：最多 2–3 次中途編輯 + 1 次結束編輯。
+    await AnswerRenderer(sink, interval_s=0.1).run(_events(events, delay=0.005))
+    assert sink.sends == 1
+    assert 1 <= sink.edits <= 5
+    assert _texts(sink.messages[0])[0] == "".join(str(i) for i in range(50))
+
+
+async def test_unchanged_content_is_not_edited() -> None:
+    sink = FakeSink()
+    events: list[AgentEvent] = [TextDelta("") for _ in range(5)]
+    events.append(TextDelta(""))
+    await AnswerRenderer(sink, interval_s=0.01).run(_events(events, delay=0.02))
+    # 沒有任何內容改變：只有第一次送出，結束時的用時不會顯示（沒有完成也沒有失敗）。
+    assert (sink.sends, sink.edits) == (1, 0)
+
+
+async def test_tool_status_shows_while_tool_runs() -> None:
+    sink = FakeSink()
+    seen: list[list[str]] = []
+
+    async def events() -> AsyncIterator[AgentEvent]:
+        yield ToolCallStarted("c1", "web_search", {"query": "<惡意參數>"})
+        await asyncio.sleep(0.1)  # 工具執行中：計時器要把狀態行送出去
+        seen.append(_texts(sink.messages[0]))
+        yield ToolCallFinished("c1", "web_search", ok=True)
+        yield TextDelta("結果")
+        yield TurnCompleted(text="結果", model="m")
+
+    await AnswerRenderer(sink, interval_s=0.02).run(events())
+    assert seen == [["-# 🔎 使用 web_search…"]]
+    assert "惡意參數" not in "".join(sink.messages)
+
+
+async def test_long_answer_is_split_into_messages() -> None:
+    sink = FakeSink()
+    paragraphs = [f"第{i}段" + "字" * 900 for i in range(10)]
+    full = "\n\n".join(paragraphs)
+    events = [TextDelta(p + "\n\n") for p in paragraphs[:-1]]
+    events.append(TextDelta(paragraphs[-1]))
+    events.append(TurnCompleted(text=full, model="m"))
+    await AnswerRenderer(sink, interval_s=0.01).run(_events(events, delay=0.005))
+
+    assert len(sink.messages) > 2
+    bodies = [_texts(m)[0] for m in sink.messages]
+    assert "".join(bodies) == full
+    assert all(len(b) <= CHUNK_LIMIT for b in bodies)
+    assert all(theme.CURSOR not in m for m in sink.messages)
+    assert all("-# m ・" not in m for m in sink.messages[:-1])
+    assert "-# m ・" in sink.messages[-1]
+
+
+async def test_failure_shows_reason_and_removes_cursor() -> None:
+    sink = FakeSink()
+    events = [TextDelta("查到一半"), TurnFailed("模型暫時無法使用", retryable=True)]
+    state = await AnswerRenderer(sink).run(_events(events))
+    assert state.error == "模型暫時無法使用"
+    texts = _texts(sink.messages[0])
+    assert texts[:2] == ["查到一半", "❌ 模型暫時無法使用"]
+    assert theme.CURSOR not in "".join(texts)
+    assert json.loads(sink.messages[0])[0]["accent_color"] == theme.RED
+
+
+async def test_stops_reading_after_terminal_event() -> None:
+    sink = FakeSink()
+    events: list[AgentEvent] = [TurnCompleted(text="完成", model="m"), TextDelta("不該出現")]
+    state = await AnswerRenderer(sink).run(_events(events))
+    assert state.text == "完成"

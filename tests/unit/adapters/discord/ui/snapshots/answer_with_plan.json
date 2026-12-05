@@ -1,0 +1,22 @@
+[
+  {
+    "type": 17,
+    "accent_color": null,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "計畫  1 / 3\n✅ 確認研究範圍\n**⏳ 搜尋官方政策文件**\n⬜ 整理成報告"
+      },
+      {
+        "type": 14,
+        "divider": true,
+        "spacing": 1
+      },
+      {
+        "type": 10,
+        "content": "進行中▌"
+      }
+    ]
+  }
+]

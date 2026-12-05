@@ -1,0 +1,118 @@
+"""訂閱 `AgentEvent` → 更新回答卡狀態 → 節流編輯（docs/07-interaction-ui.md §4.3、§5）。
+
+- 同一則訊息每 `interval_s`（1.2 秒）最多編輯一次，只在內容真的變了才送出（07 §1 限制 6）。
+- 長答案用 `split_text` 切段：第一段在卡片上，其餘補發成接續訊息（07 §5.3）。
+- 送出 / 編輯透過 `MessageSink`，測試不需要連 Discord。
+"""
+
+import asyncio
+import time
+from collections.abc import AsyncIterator, Callable
+from typing import Any, Protocol
+
+import structlog
+from discord import ui
+
+from shield_ai.adapters.discord.ui.budget import split_text, within_limits
+from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer, tool_status
+from shield_ai.agent.events import (
+    AgentEvent,
+    PlanUpdated,
+    QuestionAsked,
+    TextDelta,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnCompleted,
+    TurnFailed,
+)
+
+log = structlog.get_logger(__name__)
+
+EDIT_INTERVAL_S = 1.2
+
+
+class MessageSink(Protocol):
+    async def send(self, view: ui.LayoutView) -> Any:
+        """送出新訊息，回傳之後編輯用的 handle（例如 `discord.Message`）。"""
+        ...
+
+    async def edit(self, handle: Any, view: ui.LayoutView) -> None: ...
+
+
+class AnswerRenderer:
+    def __init__(
+        self,
+        sink: MessageSink,
+        *,
+        interval_s: float = EDIT_INTERVAL_S,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.state = AnswerState()
+        self._sink = sink
+        self._interval_s = interval_s
+        self._clock = clock
+        self._handles: list[Any] = []
+        self._shown: list[list[dict[str, Any]]] = []
+        self._dirty = False
+        self._lock = asyncio.Lock()
+
+    async def run(self, events: AsyncIterator[AgentEvent]) -> AnswerState:
+        """送出卡片並跟著事件更新，直到回合結束；回傳最終狀態。"""
+        start = self._clock()
+        await self._flush()
+        ticker = asyncio.create_task(self._tick())
+        try:
+            async for event in events:
+                self._apply(event)
+                self._dirty = True
+                if isinstance(event, TurnCompleted | TurnFailed | QuestionAsked):
+                    break
+        finally:
+            ticker.cancel()
+        self.state.elapsed_s = self._clock() - start
+        await self._flush()
+        return self.state
+
+    def _apply(self, event: AgentEvent) -> None:
+        s = self.state
+        match event:
+            case TextDelta(text=text):
+                s.text += text
+                if text:
+                    s.status = None
+            case ToolCallStarted(name=name):
+                s.status = tool_status(name)
+            case ToolCallFinished():
+                s.status = None if s.text else "💭 整理結果中…"
+            case PlanUpdated(items=items):
+                s.plan = items
+            case TurnCompleted(text=text, model=model, fallback_from=fallback):
+                s.text = text or s.text
+                s.done, s.status, s.model, s.fallback_from = True, None, model, fallback
+            case TurnFailed(message=message):
+                s.error, s.status = message, None
+            case QuestionAsked():
+                # 提問卡是之後的 Issue；先讓卡片停在一般狀態。
+                s.status = "❓ 有問題需要你回答（提問卡尚未支援）"
+
+    async def _tick(self) -> None:
+        while True:
+            await asyncio.sleep(self._interval_s)
+            if self._dirty:
+                await self._flush()
+
+    async def _flush(self) -> None:
+        async with self._lock:
+            self._dirty = False
+            parts = split_text(self.state.text) if self.state.text else [""]
+            for i, part in enumerate(parts):
+                view = render_answer(self.state, part, first=i == 0, last=i == len(parts) - 1)
+                if not within_limits(view):
+                    log.warning("卡片超過元件或字數上限", part_index=i)
+                shown: list[dict[str, Any]] = view.to_components()  # type: ignore[no-untyped-call]
+                if i >= len(self._handles):
+                    self._handles.append(await self._sink.send(view))
+                    self._shown.append(shown)
+                elif shown != self._shown[i]:
+                    await self._sink.edit(self._handles[i], view)
+                    self._shown[i] = shown
