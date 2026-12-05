@@ -49,6 +49,19 @@ jobs:
       - name: Tests
         run: uv run pytest -q --cov=shield_ai --cov-report=term-missing
 
+      - name: 主機磁碟用量（程式 + 相依 < 100 MB）
+        # 模擬主機：乾淨的 python:3.12-slim 裡 pip install --prefix（docs/09-deployment.md §4 / §6）
+        run: |
+          deps=$(docker run --rm -v "$PWD:/w:ro" python:3.12-slim sh -c \
+            'pip install -q --no-cache-dir --root-user-action=ignore --prefix /tmp/local -r /w/requirements.txt && du -sb /tmp/local | cut -f1')
+          code=$(git ls-files -z | du -cb --files0-from=- | tail -1 | cut -f1)
+          total=$(( (deps + code) / 1048576 ))
+          echo "相依 $(( deps / 1048576 )) MB + repo 追蹤的檔案 $(( code / 1048576 )) MB = ${total} MB（上限 100 MB，不含 .git 歷史）"
+          if [ "$total" -gt 100 ]; then
+            echo "::error::主機磁碟用量 ${total} MB 超過 100 MB"
+            exit 1
+          fi
+
   secrets-scan:
     runs-on: ubuntu-latest
     permissions:

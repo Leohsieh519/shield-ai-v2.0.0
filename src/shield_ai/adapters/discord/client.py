@@ -1,0 +1,36 @@
+"""Discord Bot 本體。Phase 0 只有 `/ping`。"""
+
+from pathlib import Path
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from shield_ai.adapters.discord.sync import sync_if_changed
+
+
+@app_commands.command(name="ping", description="確認 bot 是否在線")
+async def ping(interaction: discord.Interaction) -> None:
+    await interaction.response.send_message("pong")
+
+
+class ShieldBot(commands.Bot):
+    def __init__(self, *, dev_guild_id: int | None, sync_state_path: Path) -> None:
+        # 記憶體設定見 docs/09-deployment.md §3.1。
+        # message_content 是特權 intent，Phase 1 的前綴指令（&問）才需要，到時再開。
+        intents = discord.Intents.default()
+        intents.members = False
+        super().__init__(
+            command_prefix=commands.when_mentioned,
+            intents=intents,
+            help_command=None,
+            max_messages=200,
+            member_cache_flags=discord.MemberCacheFlags.none(),
+            chunk_guilds_at_startup=False,
+        )
+        self._dev_guild_id = dev_guild_id
+        self._sync_state_path = sync_state_path
+
+    async def setup_hook(self) -> None:
+        self.tree.add_command(ping)
+        await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
