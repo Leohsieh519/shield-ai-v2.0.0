@@ -24,6 +24,8 @@ class Message:
     """只有 `assistant` 會有。"""
     tool_call_id: str | None = None
     """只有 `tool` 會有：回應的是哪個 tool call。"""
+    reasoning: str | None = None
+    """`assistant` 的思考內容。DeepSeek 在帶工具的請求中要求原樣送回（05 §7），其他供應商可忽略。"""
 
 
 @dataclass(frozen=True, slots=True)

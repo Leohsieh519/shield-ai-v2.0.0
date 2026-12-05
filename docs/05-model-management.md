@@ -36,7 +36,7 @@
 @dataclass(frozen=True, slots=True)   # providers/base.py
 class ChatRequest:
     model: str                       # 供應商端的模型 ID（models.model_id）
-    messages: tuple[Message, ...]    # system / user / assistant / tool
+    messages: tuple[Message, ...]    # system / user / assistant / tool；assistant 可帶 reasoning（§7）
     tools: tuple[ToolSchema, ...]
     tool_choice: Literal["auto", "none", "required"] | str
     params: GenParams                # temperature, max_tokens, reasoning_effort
@@ -199,12 +199,18 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 
 ## 7. DeepSeek 優先上線的注意事項
 
-以下多數來自第三方整理，實作前要以官方文件為準：
+以下已對照官方文件（2026-12-06：create-chat-completion、thinking_mode、kv_cache 三頁）：
 
-- 走 OpenAI 相容端點，用 `openai_chat` 適配器即可。
-- **思考模式**：回應會帶 `reasoning_content`，要拆到 `reasoning_delta`。思考 token 依輸出價格計費，記得算進成本。
-- **前綴快取是自動的**，只有前綴完全相同才會命中。所以 system prompt 和工具清單的**順序必須固定**，動態內容（時間、記憶）要放在後面。這也是架構文件中「工具用遮罩停用、不從清單刪除」的另一個理由。
-- 尖峰 / 離峰計價不同：成本統計要能依時段計價。
+- 走 OpenAI 相容端點 `https://api.deepseek.com/chat/completions`，用 `openai_chat` 適配器（`providers/adapters/openai_chat.py`）。
+- 模型：`deepseek-flash`、`deepseek-v4-pro`。
+- **思考模式預設開啟**（effort `high`）。用 `reasoning_effort`（`none` / `low` / `high` / `max`；`medium` 會被當成 `high`）或 `thinking: {"type": "disabled"}` 控制。思考模式下 `temperature` 沒有作用。
+- **思考內容**：串流的 `delta.reasoning_content` 拆到 `reasoning_delta`。思考 token 依輸出價格計費，數量在 `usage.completion_tokens_details.reasoning_tokens`。
+- **帶工具時必須送回思考內容**：請求有 `tools` 時，之前每一輪 assistant 的 `reasoning_content` 都要完整送回，否則回 400（不帶工具時送了也會被忽略）。所以統一格式的 `Message` 有 `reasoning` 欄位，agent loop 要把它存進歷史。
+- **思考模式不支援 `tool_choice: required` 與指定工具**（回 400）。需要強制呼叫工具時，Router 要先關閉思考。
+- **串流**：一定要帶 `stream_options: {"include_usage": true}`；用量放在最後一個 chunk（和 `finish_reason` 同一個），之後是 `data: [DONE]`。
+- **`finish_reason`** 除了 `stop` / `length` / `tool_calls` / `content_filter`，還有 `insufficient_system_resource` 與 `aborted`：適配器把這兩種轉成可重試的 `ProviderError`。
+- **前綴快取是自動的**（存在磁碟、盡力而為），只有前綴完全相同才會命中，命中數在 `usage.prompt_cache_hit_tokens`。所以 system prompt 和工具清單的**順序必須固定**，動態內容（時間、記憶）要放在後面。這也是架構文件中「工具用遮罩停用、不從清單刪除」的另一個理由。
+- 尖峰 / 離峰計價不同：成本統計要能依時段計價（這點官方三頁未提及，實作成本記錄時再查證價格頁）。
 
 ## 8. 資料表
 

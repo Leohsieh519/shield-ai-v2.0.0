@@ -1,0 +1,187 @@
+"""OpenAI 相容 Chat Completions 的串流適配器（DeepSeek、Qwen、OpenRouter…）。
+
+DeepSeek 的欄位差異見 docs/05-model-management.md §7。
+"""
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any, get_args
+
+import aiohttp
+
+from shield_ai.providers.base import (
+    ChatChunk,
+    ChatRequest,
+    FinishReason,
+    Message,
+    ToolCallDelta,
+    Usage,
+)
+
+_FINISH_REASONS: frozenset[str] = frozenset(get_args(FinishReason))
+
+
+class ProviderError(Exception):
+    """呼叫供應商失敗。訊息只含狀態碼與錯誤代碼，不含金鑰或請求內容。"""
+
+    def __init__(self, message: str, *, status: int | None = None, retryable: bool) -> None:
+        super().__init__(message)
+        self.status = status
+        self.retryable = retryable
+        """429 / 5xx / 逾時 / 連線失敗可以換金鑰或備援模型重試；400 / 401 等不行（05 §5）。"""
+
+
+def _message_json(message: Message) -> dict[str, Any]:
+    data: dict[str, Any] = {"role": message.role, "content": message.content}
+    if message.tool_calls:
+        data["tool_calls"] = [
+            {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}
+            for c in message.tool_calls
+        ]
+    if message.tool_call_id is not None:
+        data["tool_call_id"] = message.tool_call_id
+    if message.reasoning is not None:
+        data["reasoning_content"] = message.reasoning
+    return data
+
+
+def build_payload(request: ChatRequest) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": request.model,
+        "messages": [_message_json(m) for m in request.messages],
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if request.tools:
+        payload["tools"] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": dict(t.parameters),
+                },
+            }
+            for t in request.tools
+        ]
+        if request.tool_choice in ("auto", "none", "required"):
+            payload["tool_choice"] = request.tool_choice
+        else:
+            payload["tool_choice"] = {"type": "function", "function": {"name": request.tool_choice}}
+    params = request.params
+    if params.temperature is not None:
+        payload["temperature"] = params.temperature
+    if params.max_tokens is not None:
+        payload["max_tokens"] = params.max_tokens
+    if params.reasoning_effort is not None:
+        payload["reasoning_effort"] = params.reasoning_effort
+    return payload
+
+
+def _usage(data: dict[str, Any]) -> Usage:
+    prompt_details = data.get("prompt_tokens_details") or {}
+    completion_details = data.get("completion_tokens_details") or {}
+    cached = data.get("prompt_cache_hit_tokens", prompt_details.get("cached_tokens", 0))
+    return Usage(
+        input_tokens=data.get("prompt_tokens", 0),
+        output_tokens=data.get("completion_tokens", 0),
+        cached_tokens=cached or 0,
+        reasoning_tokens=completion_details.get("reasoning_tokens", 0) or 0,
+    )
+
+
+def parse_chunk(data: dict[str, Any]) -> list[ChatChunk]:
+    """把一個 SSE 事件的 JSON 轉成零到多個 `ChatChunk`。"""
+    chunks: list[ChatChunk] = []
+    for choice in data.get("choices") or []:
+        delta = choice.get("delta") or {}
+        if delta.get("reasoning_content"):
+            chunks.append(ChatChunk(reasoning_delta=delta["reasoning_content"]))
+        if delta.get("content"):
+            chunks.append(ChatChunk(text_delta=delta["content"]))
+        for call in delta.get("tool_calls") or []:
+            function = call.get("function") or {}
+            chunks.append(
+                ChatChunk(
+                    tool_call_delta=ToolCallDelta(
+                        index=call["index"],
+                        id=call.get("id"),
+                        name=function.get("name"),
+                        arguments_delta=function.get("arguments") or "",
+                    )
+                )
+            )
+        reason = choice.get("finish_reason")
+        if reason in _FINISH_REASONS:
+            chunks.append(ChatChunk(finish_reason=reason))
+        elif reason is not None:
+            # DeepSeek 的 insufficient_system_resource、aborted：伺服器端中止，可以重試
+            raise ProviderError(f"供應商中止回應（{reason}）", retryable=True)
+    if data.get("usage"):
+        chunks.append(ChatChunk(usage=_usage(data["usage"])))
+    return chunks
+
+
+async def _error_code(resp: aiohttp.ClientResponse) -> str:
+    try:
+        error = (await resp.json(content_type=None)).get("error") or {}
+    except (ValueError, aiohttp.ClientError):
+        return ""
+    code = error.get("code") or error.get("type") or ""
+    return str(code)[:64]
+
+
+class OpenAIChatProvider:
+    """一個供應商一個實例，共用呼叫端傳入的 `aiohttp.ClientSession`（連線池）。"""
+
+    __slots__ = ("_api_key", "_read_timeout_s", "_session", "_url")
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        *,
+        base_url: str,
+        api_key: str,
+        read_timeout_s: float = 120,
+    ) -> None:
+        self._session = session
+        self._url = base_url.rstrip("/") + "/chat/completions"
+        self._api_key = api_key
+        self._read_timeout_s = read_timeout_s
+
+    def __repr__(self) -> str:
+        return f"OpenAIChatProvider(url={self._url!r})"
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Accept": "text/event-stream",
+        }
+        # 思考模式可能很久才吐第一個字，所以只限制「兩次收到資料的間隔」，不限總時間。
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=self._read_timeout_s)
+        try:
+            async with self._session.post(
+                self._url, json=build_payload(request), headers=headers, timeout=timeout
+            ) as resp:
+                if resp.status != 200:
+                    code = await _error_code(resp)
+                    raise ProviderError(
+                        f"供應商回應 HTTP {resp.status} {code}".rstrip(),
+                        status=resp.status,
+                        retryable=resp.status == 429 or resp.status >= 500,
+                    )
+                async for raw in resp.content:
+                    line = raw.decode().strip()
+                    if not line.startswith("data:"):
+                        continue  # 空行、`:` 開頭的 keep-alive 註解
+                    body = line.removeprefix("data:").strip()
+                    if body == "[DONE]":
+                        return
+                    for chunk in parse_chunk(json.loads(body)):
+                        yield chunk
+        except TimeoutError as exc:
+            raise ProviderError("供應商回應逾時", retryable=True) from exc
+        except aiohttp.ClientError as exc:
+            raise ProviderError(
+                f"無法連線到供應商（{type(exc).__name__}）", retryable=True
+            ) from exc
