@@ -6,8 +6,9 @@
 """
 
 import discord
+import structlog
 
-from shield_ai.adapters.discord.prefix import parse_prefix_command
+from shield_ai.adapters.discord.prefix import ParsedCommand, parse_prefix_command
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope, UserRef
 
 DEFAULT_PREFIXES = ("&",)
@@ -21,6 +22,8 @@ PREFIX_COMMANDS = {
     "newchat": "新對話",
 }
 """前綴可用的指令名稱與別名（D18）。其他指令在各自的 Issue 實作時再加。"""
+
+log = structlog.get_logger(__name__)
 
 PASTE_FILENAME = "message.txt"
 MAX_PASTE_BYTES = 8 * 1024 * 1024
@@ -53,23 +56,37 @@ def _scope(message: discord.Message) -> Scope:
     return Scope(channel_id=channel.id, guild_id=guild_id)
 
 
+def _parse(text: str, *, is_dm: bool) -> ParsedCommand | None:
+    return parse_prefix_command(
+        text, prefixes=DEFAULT_PREFIXES, commands=PREFIX_COMMANDS, is_dm=is_dm
+    )
+
+
 async def to_inbound(message: discord.Message) -> InboundMessage | None:
     """轉成 `InboundMessage`；不是給 bot 的訊息回傳 `None`。"""
     if message.author.bot:
         return None
-
-    pasted = [a for a in message.attachments if _is_paste(a)]
+    is_dm = message.guild is None
     text = message.content
-    for attachment in pasted:
-        body = (await attachment.read()).decode("utf-8", errors="replace")
+    # 伺服器裡有打字時，前綴一定在打的字裡：沒有前綴就不用下載 message.txt，
+    # 避免和 bot 無關的長文貼上（最多 8 MB）也被讀進記憶體。
+    if not is_dm and text.strip() and _parse(text, is_dm=False) is None:
+        return None
+
+    pasted: list[discord.Attachment] = []
+    for attachment in message.attachments:
+        if not _is_paste(attachment):
+            continue
+        try:
+            body = (await attachment.read()).decode("utf-8", errors="replace")
+        except discord.HTTPException as exc:
+            # 例如附件已被刪除：當成一般附件留著，不記內容。
+            log.warning("讀取 message.txt 失敗", status=exc.status, attachment_id=attachment.id)
+            continue
+        pasted.append(attachment)
         text = f"{text}\n{body}" if text else body
 
-    parsed = parse_prefix_command(
-        text,
-        prefixes=DEFAULT_PREFIXES,
-        commands=PREFIX_COMMANDS,
-        is_dm=message.guild is None,
-    )
+    parsed = _parse(text, is_dm=is_dm)
     if parsed is None:
         return None
 

@@ -21,12 +21,17 @@ class FakeAttachment:
     id: int = 900
     url: str = "https://cdn.discordapp.com/attachments/1/2/file"
     size: int = -1
+    reads: int = 0
+    fail: bool = False
 
     def __post_init__(self) -> None:
         if self.size < 0:
             self.size = len(self.body)
 
     async def read(self) -> bytes:
+        self.reads += 1
+        if self.fail:
+            raise discord.NotFound(MagicMock(status=404, reason="Not Found"), "Unknown Attachment")
         return self.body
 
     def __hash__(self) -> int:
@@ -162,3 +167,17 @@ async def test_member_roles_exclude_everyone() -> None:
     member.bot = False
     inbound = await _convert(FakeMessage("&問 hi", guild=_guild(), author=member))
     assert inbound.user.role_ids == (31,)
+
+
+async def test_unrelated_guild_paste_is_not_downloaded() -> None:
+    paste = FakeAttachment("message.txt", "&問 不會被讀".encode())
+    message = FakeMessage("大家看這篇", guild=_guild(), attachments=[paste])
+    assert await _convert(message) is None
+    assert paste.reads == 0
+
+
+async def test_failed_paste_read_keeps_attachment() -> None:
+    paste = FakeAttachment("message.txt", b"", size=10, fail=True)
+    inbound = await _convert(FakeMessage("&問 看看", guild=_guild(), attachments=[paste]))
+    assert inbound.text == "看看"
+    assert [a.filename for a in inbound.attachments] == ["message.txt"]
