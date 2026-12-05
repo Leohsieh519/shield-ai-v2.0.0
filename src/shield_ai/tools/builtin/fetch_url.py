@@ -1,0 +1,160 @@
+"""`fetch_url`：抓一個已知網址的內容，轉成文字（docs/06-skills-extensions-tools.md §2.3）。
+
+- 一律經過 netguard（擋內網、2 MB、15 秒）。
+- HTML 用標準函式庫 `html.parser` 串流轉文字，不建 DOM、不新增相依（主機磁碟很小，09 §2）。
+- 只回傳一段文字；後面的內容用 `offset` 再抓一次讀取。
+- 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
+"""
+
+import re
+from html.parser import HTMLParser
+
+import aiohttp
+from pydantic import BaseModel, Field
+
+from shield_ai.safety import netguard
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+PAGE_CHARS = 8000
+"""每次回傳的字數。"""
+THIN_TEXT_CHARS = 200
+"""HTML 轉出來的文字少於這個字數時，提示可能是 JavaScript 渲染的頁面。"""
+
+_TEXT_TYPES = {"application/json", "application/xml", "application/xhtml+xml"}
+_SKIP_TAGS = {"script", "style", "noscript", "template", "svg"}
+_BLOCK_TAGS = {
+    "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
+    "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav",
+    "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul",
+}  # fmt: skip
+_META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
+_BLOCKED_STATUS = {401, 403, 429, 503}
+
+
+class FetchUrlArgs(BaseModel):
+    url: str = Field(description="要讀取的完整網址（http 或 https）")
+    offset: int = Field(
+        default=0, ge=0, description="從第幾個字開始讀；讀下一段時使用上次結果提供的值"
+    )
+
+
+class _TextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.title = ""
+        self._skip = 0
+        self._in_title = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "title":
+            self._in_title = True
+        elif tag in _SKIP_TAGS:
+            self._skip += 1
+        elif tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "title":
+            self._in_title = False
+        elif tag in _SKIP_TAGS:
+            self._skip = max(0, self._skip - 1)
+        elif tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+        elif not self._skip:
+            self.parts.append(data)
+
+
+def html_to_text(html: str) -> tuple[str, str]:
+    """回傳 `(標題, 正文)`。連續空白收成一個，最多保留一個空行。"""
+    parser = _TextExtractor()
+    parser.feed(html)
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return " ".join(parser.title.split()), text
+
+
+def _decode(body: bytes) -> str:
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    match = _META_CHARSET.search(body[:4096])
+    if match:
+        try:
+            return body.decode(match[1].decode("ascii"), errors="replace")
+        except LookupError:
+            pass
+    return body.decode("utf-8", errors="replace")
+
+
+def _error(message: str) -> ToolResult:
+    return ToolResult(message, is_error=True)
+
+
+async def _fetch_url(
+    session: aiohttp.ClientSession, args: FetchUrlArgs, ctx: ToolContext
+) -> ToolResult:
+    try:
+        result = await netguard.fetch(session, args.url)
+    except netguard.NetguardError as exc:
+        return _error(f"無法讀取這個網址：{exc}")
+    except (aiohttp.ClientError, ValueError):
+        return _error("無法連線到這個網址，請確認網址是否正確。")
+
+    if result.status >= 400:
+        hint = "，網站可能擋掉了自動讀取" if result.status in _BLOCKED_STATUS else ""
+        return _error(f"網站回應 HTTP {result.status}{hint}。")
+
+    content_type = result.content_type
+    notes: list[str] = []
+    if content_type in ("text/html", "application/xhtml+xml"):
+        title, text = html_to_text(_decode(result.body))
+        if len(text) < THIN_TEXT_CHARS:
+            notes.append(
+                "頁面文字很少，可能是靠 JavaScript 顯示內容的網頁，fetch_url 讀不到完整內容。"
+            )
+        if title:
+            text = f"# {title}\n\n{text}"
+    elif content_type.startswith("text/") or content_type in _TEXT_TYPES:
+        text = _decode(result.body)
+    else:
+        return _error(f"不支援讀取這種內容（{content_type}）。")
+
+    page = text[args.offset : args.offset + PAGE_CHARS]
+    end = args.offset + len(page)
+    if end < len(text):
+        notes.append(
+            f"全文共 {len(text)} 字，這裡是第 {args.offset}–{end} 字；用 offset={end} 讀下一段。"
+        )
+    elif args.offset and not page:
+        return _error(f"offset 超過全文長度（共 {len(text)} 字）。")
+    if notes:
+        page += "\n\n" + "\n".join(f"（{note}）" for note in notes)
+    return ToolResult.untrusted(page, source=result.url, sources=(result.url,))
+
+
+def make_fetch_url(session: aiohttp.ClientSession) -> ToolSpec:
+    """`session` 必須來自 `netguard.create_session()`，由呼叫端建立並負責關閉。"""
+
+    async def run(args: FetchUrlArgs, ctx: ToolContext) -> ToolResult:
+        return await _fetch_url(session, args, ctx)
+
+    return ToolSpec(
+        name="fetch_url",
+        description=(
+            "讀取一個已知網址的網頁或文字內容。適合已經知道網址、頁面是一般網頁的情況；"
+            "查資料請先用搜尋。內容很長時只回傳一段，結果會說明下一段的 offset。"
+        ),
+        args_model=FetchUrlArgs,
+        func=run,
+        risk=Risk.READ_EXTERNAL,
+        flag="tools.fetch_url",
+        timeout_s=20,
+        parallel_safe=True,
+    )

@@ -1,0 +1,187 @@
+"""fetch_url 測試：用本機測試伺服器，不打外部網路。"""
+
+from collections.abc import AsyncIterator, Callable
+from typing import Any
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from shield_ai.agent.inbound import Scope, UserRef
+from shield_ai.safety import netguard
+from shield_ai.tools.base import Risk, ToolContext, ToolResult
+from shield_ai.tools.builtin.fetch_url import (
+    PAGE_CHARS,
+    FetchUrlArgs,
+    html_to_text,
+    make_fetch_url,
+)
+
+CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
+LONG_PARAGRAPH = "這是一段夠長的正文內容，用來讓頁面不會被判斷成文字太少。" * 10
+
+
+@pytest.fixture(autouse=True)
+def trust_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把 127.0.0.1 當成公開位址，才能對本機測試伺服器測試工具本身。"""
+    original = netguard._is_public
+    monkeypatch.setattr(netguard, "_is_public", lambda a: a == "127.0.0.1" or original(a))
+
+
+@pytest.fixture
+async def session() -> AsyncIterator[aiohttp.ClientSession]:
+    async with netguard.create_session() as s:
+        yield s
+
+
+def _reply(**kwargs: Any) -> Callable[[web.Request], Any]:
+    async def handler(_: web.Request) -> web.Response:
+        return web.Response(**kwargs)
+
+    return handler
+
+
+@pytest.fixture
+async def server() -> AsyncIterator[Callable[[dict[str, Any]], Any]]:
+    servers: list[TestServer] = []
+
+    async def start(routes: dict[str, Any]) -> str:
+        app = web.Application()
+        for path, handler in routes.items():
+            app.router.add_get(path, handler)
+        srv = TestServer(app, host="127.0.0.1")
+        await srv.start_server()
+        servers.append(srv)
+        return f"http://127.0.0.1:{srv.port}"
+
+    yield start
+    for srv in servers:
+        await srv.close()
+
+
+async def _call(session: aiohttp.ClientSession, url: str, offset: int = 0) -> ToolResult:
+    spec = make_fetch_url(session)
+    return await spec.func(FetchUrlArgs(url=url, offset=offset), CTX)
+
+
+def test_spec() -> None:
+    spec = make_fetch_url(None)  # type: ignore[arg-type]
+    assert spec.name == "fetch_url"
+    assert spec.risk is Risk.READ_EXTERNAL
+    assert spec.flag == "tools.fetch_url"
+    assert spec.parallel_safe
+
+
+def test_html_to_text() -> None:
+    html = """<!doctype html><html><head><title> 測試 頁面 </title>
+    <style>body{color:red}</style><script>alert('x')</script></head>
+    <body><h1>標題</h1><p>第一段   有空白</p><p>第二段<br>換行</p>
+    <noscript>請開 JS</noscript><ul><li>甲</li><li>乙 &amp; 丙</li></ul></body></html>"""
+    title, text = html_to_text(html)
+    assert title == "測試 頁面"
+    assert text == "標題\n\n第一段 有空白\n\n第二段\n換行\n\n甲\n\n乙 & 丙"
+    assert "alert" not in text and "color" not in text and "JS" not in text
+
+
+async def test_html_page_is_wrapped_as_untrusted(
+    session: aiohttp.ClientSession, server: Any
+) -> None:
+    async def hop(_: web.Request) -> web.Response:
+        raise web.HTTPFound("/page")
+
+    html = f"<html><head><title>新聞</title></head><body><p>{LONG_PARAGRAPH}</p></body></html>"
+    base = await server({"/": hop, "/page": _reply(text=html, content_type="text/html")})
+    result = await _call(session, f"{base}/")
+    assert not result.is_error
+    assert result.content.startswith(f'<untrusted_content source="{base}/page">')
+    assert "# 新聞" in result.content
+    assert LONG_PARAGRAPH in result.content
+    assert result.sources == (f"{base}/page",)
+    assert "JavaScript 顯示內容" not in result.content
+
+
+async def test_plain_text_and_json_returned_as_is(
+    session: aiohttp.ClientSession, server: Any
+) -> None:
+    base = await server(
+        {
+            "/t": _reply(text="  縮排\n保留", content_type="text/plain"),
+            "/j": _reply(text='{"a": 1}', content_type="application/json"),
+        }
+    )
+    assert "\n  縮排\n保留\n" in (await _call(session, f"{base}/t")).content
+    assert '\n{"a": 1}\n' in (await _call(session, f"{base}/j")).content
+
+
+@pytest.mark.parametrize("content_type", ["application/pdf", "image/png"])
+async def test_unsupported_content_type(
+    session: aiohttp.ClientSession, server: Any, content_type: str
+) -> None:
+    base = await server({"/": _reply(body=b"%PDF-1.7", content_type=content_type)})
+    result = await _call(session, f"{base}/")
+    assert result.is_error
+    assert content_type in result.content
+
+
+async def test_long_text_is_paged_by_offset(session: aiohttp.ClientSession, server: Any) -> None:
+    text = "".join(str(i % 10) for i in range(PAGE_CHARS * 2 + 500))
+    base = await server({"/": _reply(text=text, content_type="text/plain")})
+
+    first = await _call(session, f"{base}/")
+    assert text[:PAGE_CHARS] in first.content
+    assert f"offset={PAGE_CHARS}" in first.content
+
+    second = await _call(session, f"{base}/", offset=PAGE_CHARS)
+    assert text[PAGE_CHARS : PAGE_CHARS * 2] in second.content
+    assert f"offset={PAGE_CHARS * 2}" in second.content
+
+    last = await _call(session, f"{base}/", offset=PAGE_CHARS * 2)
+    assert text[PAGE_CHARS * 2 :] in last.content
+    assert "offset=" not in last.content
+
+    beyond = await _call(session, f"{base}/", offset=len(text) + 1)
+    assert beyond.is_error
+
+
+async def test_thin_html_hints_javascript(session: aiohttp.ClientSession, server: Any) -> None:
+    html = '<html><body><div id="app"></div><script src="/app.js"></script></body></html>'
+    base = await server({"/": _reply(text=html, content_type="text/html")})
+    result = await _call(session, f"{base}/")
+    assert not result.is_error
+    assert "JavaScript" in result.content
+
+
+async def test_big5_page_decoded(session: aiohttp.ClientSession, server: Any) -> None:
+    html = f'<html><head><meta charset="big5"></head><body><p>{LONG_PARAGRAPH}</p></body></html>'
+    base = await server({"/": _reply(body=html.encode("big5"), content_type="text/html")})
+    result = await _call(session, f"{base}/")
+    assert LONG_PARAGRAPH in result.content
+
+
+@pytest.mark.parametrize(("status", "hint"), [(404, False), (403, True), (503, True)])
+async def test_http_errors_become_error_results(
+    session: aiohttp.ClientSession, server: Any, status: int, hint: bool
+) -> None:
+    base = await server({"/": _reply(status=status, text="no")})
+    result = await _call(session, f"{base}/")
+    assert result.is_error
+    assert str(status) in result.content
+    assert ("擋掉" in result.content) is hint
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://192.168.1.1/",  # netguard 擋下
+        "http://127.0.0.1:1/",  # 連線被拒（aiohttp.ClientError）
+        "not a url",
+        "ftp://example.com/",
+    ],
+)
+async def test_fetch_failures_become_error_results(
+    session: aiohttp.ClientSession, url: str
+) -> None:
+    result = await _call(session, url)
+    assert result.is_error
+    assert "untrusted_content" not in result.content
