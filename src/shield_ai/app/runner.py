@@ -8,6 +8,7 @@ from pathlib import Path
 import structlog
 
 from shield_ai.adapters.discord.client import ShieldBot
+from shield_ai.app.backup import daily_backup
 from shield_ai.app.settings import Settings
 
 log = structlog.get_logger(__name__)
@@ -33,6 +34,11 @@ async def run(settings: Settings) -> None:
 
         loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
 
-    async with bot:
-        await bot.start(settings.discord_token.get_secret_value())
+    backup = asyncio.create_task(daily_backup(settings)) if settings.backup_enabled else None
+    try:
+        async with bot:
+            await bot.start(settings.discord_token.get_secret_value())
+    finally:
+        if backup is not None:
+            backup.cancel()
     log.info("已關閉")
