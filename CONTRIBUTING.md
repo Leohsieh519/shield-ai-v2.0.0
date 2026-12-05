@@ -11,10 +11,11 @@
 ## 1. 開始之前
 
 1. 讀 [`docs/DECISIONS.md`](docs/DECISIONS.md)，以及 [`docs/01-architecture.md`](docs/01-architecture.md) §10「模組邊界規則」。
-2. 工作一律從 **Issue** 開始。Issue 要寫清楚範圍與**驗收條件**，大小以「一個 AI 工作階段能完成」為準。
-3. 兩個任務有相依時，先在 Issue 確認共用介面，再平行開發。
+2. 工作一律從 **Issue** 開始。Issue 要寫清楚範圍與**驗收條件**，大小以「一個 AI 工作階段能完成」為準。兩位都可以開 Issue 並自己認領（範圍在 [`docs/03-roadmap.md`](docs/03-roadmap.md) 之內）。
+3. 會動到**共用介面**（`docs/01-architecture.md` §5 的 Protocol、DB schema、設定格式、指令名稱）的 Issue，要先在 Issue 取得另一位同意再動手；兩個任務有相依時，也先在 Issue 確認共用介面，再平行開發。
 4. 認領 Issue：把自己設為 Assignee，避免兩邊做同一件事。工作是依 Issue 動態分配，不固定誰負責哪個模組。
 5. 架構層級的變更先更新 `docs/DECISIONS.md` 或寫 ADR（`docs/adr/`）。
+6. 兩邊的協調（交接、請對方確認、卡住的地方）一律寫在 **Issue / PR 留言**。兩邊的 AI 開工前都會讀 Issue，留在個人對話裡的內容另一邊看不到。
 
 ## 2. 開發環境（macOS 與 Windows 都適用）
 
@@ -45,6 +46,7 @@ uv run python -m shield_ai    # 啟動 bot
 | `docs/` | 文件 | `docs/admin-guide` |
 | `chore/` | 建置、CI、相依 | `chore/ci-mypy` |
 
+- **例外**：工具限制只能推到特定前綴的分支時（例如 Claude Code 雲端環境只能推 `claude/...`），可以用那個前綴。PR 標題仍須遵守 Conventional Commits，因為 squash 合併後，`main` 上的 commit 訊息就是 PR 標題。
 - 分支保持短命，大功能拆成小 PR。
 - PR 落後 `main` 時，用 `gh pr update-branch` 跟上；有衝突就在本機 `git merge origin/main` 解決後再推。**不用 rebase**（需要 force push，而且會讓已經給的核准失效，`AGENTS.md` §5）。
 
