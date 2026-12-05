@@ -1,0 +1,232 @@
+"""AgentLoop 整合測試：FakeProvider 依腳本回應，不打真實 API。"""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
+
+import pytest
+from pydantic import BaseModel, Field
+
+from shield_ai.agent.events import (
+    AgentEvent,
+    TextDelta,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnCompleted,
+    TurnFailed,
+)
+from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.agent.loop import UNTRUSTED_NOTICE, AgentLoop
+from shield_ai.providers.base import (
+    ChatChunk,
+    ChatRequest,
+    ProviderError,
+    ToolCallDelta,
+    Usage,
+)
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=2), "台中天氣？")
+
+
+def text(*parts: str, usage: Usage | None = None) -> list[ChatChunk]:
+    return [ChatChunk(text_delta=p) for p in parts] + [
+        ChatChunk(usage=usage or Usage(10, 5), finish_reason="stop")
+    ]
+
+
+def calls(*items: tuple[str, str, dict[str, Any] | str], reasoning: str = "") -> list[ChatChunk]:
+    chunks = [ChatChunk(reasoning_delta=reasoning)] if reasoning else []
+    for i, (call_id, name, args) in enumerate(items):
+        raw = args if isinstance(args, str) else json.dumps(args)
+        chunks.append(ChatChunk(tool_call_delta=ToolCallDelta(i, id=call_id, name=name)))
+        chunks.append(ChatChunk(tool_call_delta=ToolCallDelta(i, arguments_delta=raw)))
+    return [*chunks, ChatChunk(usage=Usage(10, 5), finish_reason="tool_calls")]
+
+
+class FakeProvider:
+    def __init__(self, *steps: list[ChatChunk] | Exception) -> None:
+        self.steps = list(steps)
+        self.requests: list[ChatRequest] = []
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        self.requests.append(request)
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        for chunk in step:
+            await asyncio.sleep(0)
+            yield chunk
+
+
+class EchoArgs(BaseModel):
+    value: str = Field(max_length=10)
+
+
+def make_tool(
+    name: str,
+    *,
+    risk: Risk = Risk.NONE,
+    parallel_safe: bool = False,
+    delay: float = 0,
+    fail: bool = False,
+    timeout_s: float = 20,
+    log: list[str] | None = None,
+) -> ToolSpec:
+    async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        if log is not None:
+            log.append(f"start {name}")
+        await asyncio.sleep(delay)
+        if fail:
+            raise RuntimeError("boom")
+        if log is not None:
+            log.append(f"end {name}")
+        return ToolResult(f"{name}:{args.value}:{ctx.session_id}")
+
+    return ToolSpec(
+        name=name,
+        description=f"{name} 工具",
+        args_model=EchoArgs,
+        func=func,
+        risk=risk,
+        timeout_s=timeout_s,
+        parallel_safe=parallel_safe,
+    )
+
+
+async def run(
+    provider: FakeProvider, tools: Sequence[ToolSpec] = (), **kwargs: Any
+) -> list[AgentEvent]:
+    loop = AgentLoop(
+        provider, model="m", model_name="Fake", tools=tools, system_prompt="你是輝盾", **kwargs
+    )
+    return [e async for e in loop.run_turn(INBOUND, session_id="s1")]
+
+
+def tool_messages(request: ChatRequest) -> dict[str, str]:
+    return {m.tool_call_id or "": m.content for m in request.messages if m.role == "tool"}
+
+
+async def test_plain_answer() -> None:
+    provider = FakeProvider(text("晴", "天"))
+    events = await run(provider)
+    assert events == [
+        TextDelta("晴"),
+        TextDelta("天"),
+        TurnCompleted("晴天", model="Fake", usage=Usage(10, 5)),
+    ]
+    request = provider.requests[0]
+    assert request.messages[0].role == "system"
+    assert "你是輝盾" in request.messages[0].content
+    assert UNTRUSTED_NOTICE in request.messages[0].content
+    assert request.messages[1].content == "台中天氣？"
+
+
+async def test_runs_every_tool_call_and_feeds_results_back() -> None:
+    provider = FakeProvider(
+        calls(("c0", "a", {"value": "1"}), ("c1", "b", {"value": "2"}), reasoning="先查"),
+        text("好了"),
+    )
+    events = await run(provider, [make_tool("a"), make_tool("b")])
+
+    assert [type(e) for e in events] == [
+        ToolCallStarted,
+        ToolCallFinished,
+        ToolCallStarted,
+        ToolCallFinished,
+        TextDelta,
+        TurnCompleted,
+    ]
+    assert events[0] == ToolCallStarted("c0", "a", {"value": "1"})
+    assert events[-1] == TurnCompleted("好了", model="Fake", usage=Usage(20, 10))
+
+    second = provider.requests[1]
+    assistant = second.messages[2]
+    assert [c.name for c in assistant.tool_calls] == ["a", "b"]
+    assert assistant.reasoning == "先查"
+    assert tool_messages(second) == {"c0": "a:1:s1", "c1": "b:2:s1"}
+
+
+async def test_parallel_safe_tools_run_concurrently() -> None:
+    log: list[str] = []
+    tools = [make_tool(n, parallel_safe=True, delay=0.05, log=log) for n in ("a", "b")]
+    provider = FakeProvider(
+        calls(("c0", "a", {"value": "1"}), ("c1", "b", {"value": "2"})), text("ok")
+    )
+    await run(provider, tools)
+    assert log == ["start a", "start b", "end a", "end b"]
+
+
+async def test_serial_tools_run_one_after_another() -> None:
+    log: list[str] = []
+    tools = [make_tool(n, delay=0.01, log=log) for n in ("a", "b")]
+    provider = FakeProvider(
+        calls(("c0", "a", {"value": "1"}), ("c1", "b", {"value": "2"})), text("ok")
+    )
+    await run(provider, tools)
+    assert log == ["start a", "end a", "start b", "end b"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "expected"),
+    [
+        (make_tool("a"), "{not json", "合法的 JSON"),
+        (make_tool("a"), "[1]", "JSON 物件"),
+        (make_tool("a"), {"value": "x" * 20}, "參數不正確：value"),
+        (make_tool("other"), {"value": "1"}, "沒有名為 a 的工具"),
+        (make_tool("a", fail=True), {"value": "1"}, "執行失敗（RuntimeError）"),
+        (make_tool("a", delay=1, timeout_s=0.05), {"value": "1"}, "逾時"),
+        (make_tool("a", risk=Risk.DANGEROUS), {"value": "1"}, "需要使用者核准"),
+    ],
+)
+async def test_tool_problems_go_back_to_the_model(
+    tool: ToolSpec, args: dict[str, Any] | str, expected: str
+) -> None:
+    provider = FakeProvider(calls(("c0", "a", args)), text("換個方法"))
+    events = await run(provider, [tool])
+    finished = next(e for e in events if isinstance(e, ToolCallFinished))
+    assert not finished.ok
+    assert expected in tool_messages(provider.requests[1])["c0"]
+    assert isinstance(events[-1], TurnCompleted)
+
+
+async def test_dangerous_tool_is_never_called() -> None:
+    log: list[str] = []
+    provider = FakeProvider(calls(("c0", "a", {"value": "1"})), text("ok"))
+    await run(provider, [make_tool("a", risk=Risk.DANGEROUS, log=log)])
+    assert log == []
+
+
+async def test_last_step_forces_no_tools() -> None:
+    provider = FakeProvider(
+        calls(("c0", "a", {"value": "1"})),
+        calls(("c1", "a", {"value": "2"})),
+        [ChatChunk(text_delta="總結"), *calls(("c2", "a", {"value": "3"}))],
+    )
+    log: list[str] = []
+    events = await run(provider, [make_tool("a", log=log)], max_steps=3)
+    assert [r.tool_choice for r in provider.requests] == ["auto", "auto", "none"]
+    assert log.count("start a") == 2  # 最後一步要求的工具不執行
+    assert events[-1] == TurnCompleted("總結", model="Fake", usage=Usage(30, 15))
+
+
+async def test_provider_error_becomes_turn_failed() -> None:
+    events = await run(FakeProvider(ProviderError("HTTP 429", status=429, retryable=True)))
+    assert events == [TurnFailed("模型暫時無法回應，請稍後再試", retryable=True)]
+
+
+async def test_cancel_stops_the_turn() -> None:
+    provider = FakeProvider(text("一", "二", "三"))
+    loop = AgentLoop(provider, model="m", model_name="Fake", tools=(), system_prompt="")
+    events: list[AgentEvent] = []
+    async for event in loop.run_turn(INBOUND, session_id="s1"):
+        events.append(event)
+        if event == TextDelta("一"):
+            await loop.cancel("s1")
+    assert events == [TextDelta("一"), TurnFailed("已停止")]
+
+    # 取消只影響那一次；同一個 session id 之後可以再用
+    provider.steps.append(text("好"))
+    again = [e async for e in loop.run_turn(INBOUND, session_id="s1")]
+    assert isinstance(again[-1], TurnCompleted)
