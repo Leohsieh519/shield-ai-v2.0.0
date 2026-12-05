@@ -9,7 +9,7 @@ Phase 0 只有部署、DB、日誌、備份需要的欄位；之後的欄位由�
 
 import base64
 import binascii
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import (
@@ -22,6 +22,12 @@ from pydantic_settings import (
 _KEY_BYTES = 32
 
 
+def decode_key(value: SecretStr) -> bytes:
+    """把 MASTER_KEY / BACKUP_KEY（URL-safe base64）轉成 32 bytes 的原始金鑰。"""
+    raw = value.get_secret_value()
+    return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+
+
 def _check_key(value: SecretStr | None) -> SecretStr | None:
     """MASTER_KEY / BACKUP_KEY 必須是 32 bytes 的 URL-safe base64。
 
@@ -29,9 +35,8 @@ def _check_key(value: SecretStr | None) -> SecretStr | None:
     """
     if value is None:
         return None
-    raw = value.get_secret_value()
     try:
-        decoded = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+        decoded = decode_key(value)
     except (binascii.Error, ValueError):
         decoded = b""
     if len(decoded) != _KEY_BYTES:
@@ -120,13 +125,15 @@ class SettingsError(SystemExit):
     """設定有錯：啟動時立即結束，訊息列出出錯的欄位。"""
 
 
-def load_settings() -> Settings:
+def load_settings(**overrides: Any) -> Settings:
     """讀取並驗證設定；有錯就丟出 `SettingsError`（行程以非 0 結束）。
+
+    `overrides` 會蓋過所有來源，給不需要 Discord 的指令列工具用（例如還原備份）。
 
     錯誤訊息只列欄位與原因，**不含輸入值**，避免把格式錯誤的金鑰印到主控台。
     """
     try:
-        return Settings()  # type: ignore[call-arg]  # 必填欄位由環境變數 / .env 提供
+        return Settings(**overrides)
     except ValidationError as exc:
         lines = []
         for err in exc.errors(include_input=False, include_url=False):

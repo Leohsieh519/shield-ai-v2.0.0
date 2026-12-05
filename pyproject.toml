@@ -8,6 +8,8 @@ requires-python = ">=3.12,<3.13"
 # 避免平行開發時多個 PR 同時改 uv.lock 而衝突。之後的 Phase 由各自的 Issue 再加。
 dependencies = [
     "discord.py>=2.7",
+    # R2 備份的 HTTP client（discord.py 本來就依賴它，不增加磁碟用量）
+    "aiohttp>=3.9",
     "pydantic-settings>=2.6",
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
@@ -28,6 +30,8 @@ dev = [
     "import-linter>=2.1",
     "pre-commit>=4.0",
     "types-pyyaml",
+    # 只用來在測試中比對 R2 SigV4 簽章，不會裝到主機上
+    "botocore>=1.35",
 ]
 
 [build-system]
