@@ -71,6 +71,17 @@ async def test_sends_card_to_thread_or_channel() -> None:
     assert agent.cancelled == []
 
 
+async def test_ignores_commands_other_than_ask() -> None:
+    # `&新對話` 不能被當成空白問題送進 Agent（PR #56 審查意見）
+    channel = FakeChannel()
+    agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
+    handle = make_inbound_handler(agent, lambda _: channel)  # type: ignore[arg-type,return-value]
+    scope = Scope(channel_id=10)
+    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="新對話")
+    await handle(message)
+    assert agent.sessions == [] and channel.sent == 0
+
+
 async def test_deleted_card_cancels_agent() -> None:
     channel = FakeChannel(deleted=True)
     events: list[AgentEvent] = [TextDelta(str(i)) for i in range(50)]
