@@ -119,3 +119,17 @@ async def test_wrong_key_cannot_decrypt(
     monkeypatch.setattr(__name__ + "._current_key", WRONG_KEY)
     with pytest.raises(InvalidTag):
         await _read(engine, "secret")
+
+
+def test_utc_datetime_round_trip() -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from shield_ai.storage.types import UTCDateTime
+
+    column = UTCDateTime()
+    taipei = datetime(2026, 12, 6, 20, tzinfo=timezone(timedelta(hours=8)))
+    stored = column.process_bind_param(taipei, None)  # type: ignore[arg-type]
+    assert stored == datetime(2026, 12, 6, 12)  # 轉成 UTC、去掉時區
+    assert column.process_result_value(stored, None) == datetime(2026, 12, 6, 12, tzinfo=UTC)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="時區"):
+        column.process_bind_param(datetime(2026, 12, 6), None)  # type: ignore[arg-type]

@@ -1,9 +1,11 @@
-"""ORM 的共同基底。各 Phase 的 Issue 在這裡加資料表，再用
-`alembic revision --autogenerate` 產生 migration。
-"""
+"""ORM 資料表。各 Phase 的 Issue 在這裡加資料表，再寫對應的 migration。"""
 
-from sqlalchemy import MetaData
-from sqlalchemy.orm import DeclarativeBase
+from datetime import datetime
+
+from sqlalchemy import BigInteger, ForeignKey, Index, MetaData, Text
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from shield_ai.storage.types import CompressedText, UTCDateTime
 
 # 約束一律有固定名稱：SQLite 的 ALTER 要靠 Alembic batch 模式重建資料表，
 # 沒有名稱的約束之後無法刪除或修改。
@@ -18,3 +20,36 @@ NAMING_CONVENTION = {
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class Conversation(Base):
+    """一位使用者在一個地方的一段對話（11 §2.1、D11）。"""
+
+    __tablename__ = "conversations"
+    __table_args__ = (Index("ix_conversations_user_place", "user_id", "place_id", "ended_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    place_id: Mapped[int] = mapped_column(BigInteger)
+    """討論串裡是 thread_id，否則是 channel_id（私訊是 DM channel）。"""
+    guild_id: Mapped[int | None] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    last_active_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """`/新對話` 或閒置逾時後寫入；NULL 表示進行中。"""
+
+
+class ConversationMessage(Base):
+    """對話中的一則問答。跨回合只保存使用者問題與最終回答，不保存工具呼叫與結果。"""
+
+    __tablename__ = "conversation_messages"
+    __table_args__ = (Index("ix_conversation_messages_conversation", "conversation_id", "id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    role: Mapped[str] = mapped_column(Text)
+    """`user` 或 `assistant`。"""
+    content: Mapped[str] = mapped_column(CompressedText)
+    reasoning: Mapped[str | None] = mapped_column(CompressedText)
+    """assistant 的思考內容：DeepSeek 帶工具時要求送回（05 §7）。"""
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)

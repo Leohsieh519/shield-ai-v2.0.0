@@ -257,6 +257,9 @@ run_turn(session, inbound):
 依 [`DECISIONS.md`](DECISIONS.md) D2–D7：**入口只有 `/` 與 `&` 指令、不開討論串、卡片原地更新。**
 
 - **對話（Conversation）**：一位使用者在一個地方（某頻道或私訊）同時只有一段對話。在同一個地方再次 `&問` 就是接續；`/新對話` 或閒置 12 小時後結束。
+  - 「地方」在討論串裡是 thread_id，否則是 channel_id（`memory/session.py` 的 `place_id()`）。
+  - 跨回合只保存**使用者問題與最終回答**（含 assistant 的思考內容，05 §7），不保存工具呼叫與結果。
+  - 送進模型的歷史是滑動視窗：**最近 10 輪，而且總字數（含思考內容）不超過 30,000 字**，一輪問答不拆開。更舊的仍保存在 DB；滾動摘要是 Phase 3。
 - **分支**：回覆某張卡片（自己或別人的）並加上前綴，會從那張卡片分支出一段新的對話。只帶入那段對話**公開顯示過的問答**，不帶入原擁有者的記憶與設定（[`11-user-flows.md`](11-user-flows.md) §2.2）。資料上，`conversations` 表有 `parent_conversation_id` 與 `branch_from_message_id`。
 - **前綴解析**：`adapters/discord/prefix.py` 只對訊息開頭做 NFKC 正規化與大小寫折疊來比對前綴（預設 `&`），內容則從原始訊息中切出、**完整保留空白與換行**；不是指令名稱時視為 `問`；私訊不需要前綴（11 文件 §1.1–§1.5，D12、D14、D15）。
 - **卡片發送**：在 bot 能發訊息的地方，Slash 指令只用 interaction 回覆簡短確認，卡片由 bot 另外發送（D13）。
@@ -383,7 +386,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 ## 7. 資料與儲存
 
 - **SQLAlchemy 2.0 async + Alembic**：預設 SQLite（aiosqlite，WAL），需要時切換到託管 PostgreSQL，只改 `DATABASE_URL`（判斷方式見 [`09-deployment.md`](09-deployment.md) §4）。
-- 主要資料表：`users`、`user_profiles`、`guild_settings`、`flags`、`quotas`、`usage_events`、`conversations`、`sessions`、`messages`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`browser_profiles`、`credentials`（鑰匙圈，加密）。
+- 主要資料表：`users`、`user_profiles`、`guild_settings`、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`browser_profiles`、`credentials`（鑰匙圈，加密）。
 - 各領域的資料表另見：模型與費用（05 文件 §8）、Skills / 擴充 / 連接器（06 文件 §7）、記憶（10 文件 §9）。
 - 不使用 Redis：單一行程部署，速率限制與設定快取都放在記憶體中（介面保留，之後多行程時再換）。
 - 資料保留政策可設定（例如對話內容 30 天後刪除，統計數字保留）。
