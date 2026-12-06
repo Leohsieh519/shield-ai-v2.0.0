@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -18,13 +19,16 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
+from shield_ai.memory.session import ConversationMemory
 from shield_ai.providers.base import (
     ChatChunk,
     ChatRequest,
+    Message,
     ProviderError,
     ToolCallDelta,
     Usage,
 )
+from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=2), "台中天氣？")
@@ -258,3 +262,114 @@ async def test_input_at_the_limit_is_accepted() -> None:
 
 def test_default_limit_is_50000() -> None:
     assert MAX_INPUT_CHARS == 50_000
+
+
+# --- 跨回合歷史（#52）---
+
+
+def ask(text_: str, *, user: int = 1, channel: int = 2) -> InboundMessage:
+    return InboundMessage("discord", UserRef(user, "Leo"), Scope(channel_id=channel), text_)
+
+
+async def run_with(
+    provider: FakeProvider, memory: ConversationMemory, inbound: InboundMessage
+) -> list[AgentEvent]:
+    loop = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[make_tool("echo")],
+        system_prompt="你是輝盾",
+        memory=memory,
+    )
+    return [e async for e in loop.run_turn(inbound, session_id="s")]
+
+
+def thinking(answer: str, reasoning: str) -> list[ChatChunk]:
+    return [ChatChunk(reasoning_delta=reasoning), *text(answer)]
+
+
+async def test_second_turn_carries_previous_qa(conversation_repo: ConversationRepo) -> None:
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(thinking("台中晴天", "想一下"), text("後天下雨"))
+    first = await run_with(provider, memory, ask("台中天氣？"))
+    second = await run_with(provider, memory, ask("那後天呢？"))
+
+    assert isinstance(first[-1], TurnCompleted) and first[-1].new_conversation
+    assert isinstance(second[-1], TurnCompleted) and not second[-1].new_conversation
+    assert provider.requests[1].messages[1:] == (
+        Message("user", "台中天氣？"),
+        Message("assistant", "台中晴天", reasoning="想一下"),
+        Message("user", "那後天呢？"),
+    )
+
+
+async def test_other_user_does_not_see_history(conversation_repo: ConversationRepo) -> None:
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(text("A 的回答"), text("B 的回答"))
+    await run_with(provider, memory, ask("A 的問題", user=1))
+    await run_with(provider, memory, ask("B 的問題", user=2))
+    assert [m.role for m in provider.requests[1].messages] == ["system", "user"]
+
+
+async def test_tool_results_not_saved(conversation_repo: ConversationRepo) -> None:
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(calls(("c1", "echo", {"value": "x"})), text("用工具查到了"), text("ok"))
+    await run_with(provider, memory, ask("查一下"))
+    await run_with(provider, memory, ask("再來"))
+    roles = [m.role for m in provider.requests[2].messages]
+    assert roles == ["system", "user", "assistant", "user"]
+    assert provider.requests[2].messages[2].content == "用工具查到了"
+
+
+async def test_failed_turn_not_saved(conversation_repo: ConversationRepo) -> None:
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(ProviderError("x", retryable=True), text("ok"))
+    failed = await run_with(provider, memory, ask("第一題"))
+    assert isinstance(failed[-1], TurnFailed)
+    done = await run_with(provider, memory, ask("第二題"))
+    assert [m.role for m in provider.requests[1].messages] == ["system", "user"]
+    assert isinstance(done[-1], TurnCompleted) and done[-1].new_conversation
+
+
+async def test_saved_before_turn_completed_is_yielded(
+    conversation_repo: ConversationRepo,
+) -> None:
+    """呼叫端收到 TurnCompleted 就停止讀取（Renderer 會 break）：這時歷史必須已經存好。"""
+    memory = ConversationMemory(conversation_repo)
+    loop = AgentLoop(
+        FakeProvider(text("答")),
+        model="m",
+        model_name="F",
+        tools=(),
+        system_prompt="",
+        memory=memory,
+    )
+    stream = loop.run_turn(ask("問"), session_id="s")
+    async for event in stream:
+        if isinstance(event, TurnCompleted):
+            break
+    await stream.aclose()  # type: ignore[attr-defined]
+    assert len((await memory.load(1, Scope(channel_id=2))).history) == 2
+
+
+async def test_idle_marks_new_conversation(conversation_repo: ConversationRepo) -> None:
+    now = [datetime(2026, 12, 6, tzinfo=UTC)]
+    memory = ConversationMemory(conversation_repo, clock=lambda: now[0])
+    provider = FakeProvider(text("a"), text("b"))
+    await run_with(provider, memory, ask("q1"))
+    now[0] += timedelta(hours=13)
+    events = await run_with(provider, memory, ask("q2"))
+    assert isinstance(events[-1], TurnCompleted) and events[-1].new_conversation
+    assert [m.role for m in provider.requests[1].messages] == ["system", "user"]
+
+
+class BrokenMemory(ConversationMemory):
+    async def save_turn(self, *args: object, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+
+async def test_save_failure_still_answers(conversation_repo: ConversationRepo) -> None:
+    events = await run_with(FakeProvider(text("答")), BrokenMemory(conversation_repo), ask("問"))
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].text == "答"

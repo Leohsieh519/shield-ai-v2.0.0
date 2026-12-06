@@ -83,6 +83,8 @@ class TurnCompleted:
     fallback_from: str | None = None
     """改用備援模型時，原本選擇的模型（卡片 footer 要註明，05 §5）。"""
     usage: Usage | None = None
+    new_conversation: bool = False
+    """這次回答開始了新的對話（沒有可接續的歷史）；卡片頁尾顯示「-# 🆕 新對話」（11 §2.1）。"""
 
 
 @dataclass(frozen=True, slots=True)
