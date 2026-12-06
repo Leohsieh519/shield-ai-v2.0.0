@@ -3,7 +3,9 @@
 每一步呼叫模型、邊收邊吐 `TextDelta`；模型要用工具就全部執行，把結果帶回下一步，
 直到模型不再呼叫工具，或步數用完（最後一步強制不給工具，讓模型用已有結果總結）。
 
-尚未包含（之後的 Issue）：輸入 / 輸出審查、跨回合歷史與壓縮、`resume` 的等待狀態儲存、
+跨回合歷史由 `ConversationMemory` 提供：開頭載入、回答完成時保存（失敗、取消不保存）。
+
+尚未包含（之後的 Issue）：輸入 / 輸出審查、歷史壓縮、`resume` 的等待狀態儲存、
 成本記錄、Router 選模型、ToolRegistry。
 """
 
@@ -26,6 +28,7 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.protocol import Answers
+from shield_ai.memory.session import ConversationMemory, LoadedConversation
 from shield_ai.providers.base import (
     ChatProvider,
     ChatRequest,
@@ -109,7 +112,9 @@ class AgentLoop:
         max_steps: int = 12,
         max_input_chars: int = MAX_INPUT_CHARS,
         params: GenParams | None = None,
+        memory: ConversationMemory | None = None,
     ) -> None:
+        """`memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）。"""
         self._provider = provider
         self._model = model
         self._model_name = model_name
@@ -121,13 +126,13 @@ class AgentLoop:
         self._max_steps = max_steps
         self._max_input_chars = max_input_chars
         self._params = params or GenParams()
+        self._memory = memory
         self._cancelled: set[str] = set()
 
     async def run_turn(
         self, inbound: InboundMessage, *, session_id: str
     ) -> AsyncIterator[AgentEvent]:
         ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
-        messages = [Message("system", self._system), Message("user", inbound.text)]
         usage: Usage | None = None
         answer: list[str] = []
         try:
@@ -139,6 +144,15 @@ class AgentLoop:
                     "請縮短後再試一次。"
                 )
                 return
+            loaded = (
+                await self._memory.load(inbound.user.id, inbound.scope) if self._memory else None
+            )
+            history = loaded.history if loaded else ()
+            messages = [
+                Message("system", self._system),
+                *history,
+                Message("user", inbound.text),
+            ]
             for step in range(self._max_steps):
                 last = step == self._max_steps - 1
                 request = ChatRequest(
@@ -183,7 +197,19 @@ class AgentLoop:
                     )
                 )
                 if not calls:
-                    yield TurnCompleted("".join(answer), model=self._model_name, usage=usage)
+                    final = "".join(answer)
+                    # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
+                    # 這個 generator，yield 之後的程式不一定會執行。
+                    if self._memory is not None and loaded is not None:
+                        await self._save(
+                            self._memory, loaded, inbound.text, final, "".join(reasoning) or None
+                        )
+                    yield TurnCompleted(
+                        final,
+                        model=self._model_name,
+                        usage=usage,
+                        new_conversation=loaded is not None and loaded.is_new,
+                    )
                     return
 
                 prepared = [self._prepare(c) for c in calls]
@@ -202,6 +228,20 @@ class AgentLoop:
             yield TurnFailed("模型暫時無法回應，請稍後再試", retryable=exc.retryable)
         finally:
             self._cancelled.discard(session_id)
+
+    @staticmethod
+    async def _save(
+        memory: ConversationMemory,
+        loaded: LoadedConversation,
+        question: str,
+        answer: str,
+        reasoning: str | None,
+    ) -> None:
+        try:
+            await memory.save_turn(loaded, question, answer, reasoning)
+        except Exception as exc:
+            # 回答已經產生，DB 寫入失敗（例如磁碟滿）不該讓使用者拿不到回答；只是這輪不會被記住。
+            log.warning("memory_save_failed", error=type(exc).__name__)
 
     def resume(self, session_id: str, answers: Answers) -> AsyncIterator[AgentEvent]:
         """暫停 / 恢復要把等待狀態存進 DB，和 `ask_user`、Session 儲存一起做。"""

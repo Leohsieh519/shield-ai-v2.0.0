@@ -20,10 +20,11 @@
 import os
 import zlib
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from sqlalchemy import LargeBinary
+from sqlalchemy import DateTime, LargeBinary
 from sqlalchemy.engine import Dialect
 from sqlalchemy.types import TypeDecorator
 
@@ -94,3 +95,24 @@ class EncryptedCompressed(TypeDecorator[str]):
         nonce, sealed = data[1 : 1 + _NONCE_BYTES], data[1 + _NONCE_BYTES :]
         # 金鑰錯誤或資料被竄改時，AESGCM 會丟出 cryptography 的 InvalidTag
         return decompress_text(AESGCM(self._key()).decrypt(nonce, sealed, None))
+
+
+class UTCDateTime(TypeDecorator[datetime]):
+    """時間欄位：一律存 UTC、讀出來是帶時區的 `datetime`。
+
+    SQLite 不保存時區，讀回來的是 naive `datetime`，直接和 `datetime.now(UTC)` 比較會出錯；
+    這裡統一轉成 UTC 存、讀出時補上 UTC。換成 PostgreSQL 時行為相同。
+    """
+
+    impl = DateTime
+    cache_ok = True
+
+    def process_bind_param(self, value: datetime | None, dialect: Dialect) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError("時間必須帶時區（例如 datetime.now(UTC)）")
+        return value.astimezone(UTC).replace(tzinfo=None)
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> datetime | None:
+        return None if value is None else value.replace(tzinfo=UTC)

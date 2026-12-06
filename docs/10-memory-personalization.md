@@ -206,6 +206,11 @@
 ## 9. 資料表
 
 ```
+conversations(id, user_id, place_id, guild_id,           -- 對話（11 §2.1）；place_id 見 01 §5.4
+              created_at, last_active_at, ended_at)
+conversation_messages(id, conversation_id, role[user|assistant],
+                      content, reasoning, created_at)     -- content / reasoning 用 CompressedText
+
 user_profiles(user_id PK, display_name, language, timezone, city,
               tone, length, emoji, cite_sources, custom_about, custom_style,
               memory_enabled, auto_learn, use_in_public, updated_at)
