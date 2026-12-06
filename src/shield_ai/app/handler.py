@@ -8,6 +8,7 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.client import InboundHandler
+from shield_ai.adapters.discord.prefix import ASK
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.protocol import Agent
@@ -33,6 +34,10 @@ def make_inbound_handler(agent: Agent, channel: ChannelLookup) -> InboundHandler
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。"""
 
     async def handle(inbound: InboundMessage) -> None:
+        if inbound.command != ASK:
+            # 目前只接 `問`。`&新對話` 等其他指令由 Discord 端接上（重設對話用
+            # `AgentServices.memory.reset`）；在那之前忽略，不要當成空白問題送進 Agent 花 token。
+            return
         session_id = uuid.uuid4().hex
         renderer = AnswerRenderer(ChannelSink(channel(place_id(inbound.scope))))
         state = await renderer.run(agent.run_turn(inbound, session_id=session_id))
