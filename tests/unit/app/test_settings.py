@@ -19,7 +19,8 @@ ENV_NAMES = [
     "BACKUP_R2_ACCESS_KEY_ID",
     "BACKUP_R2_SECRET_ACCESS_KEY",
     "BACKUP_R2_BUCKET",
-    "DEEPSEEK_API_KEYS",
+    "AGENT_API_KEYS",
+    "AGENT_BASE_URL",
 ]
 
 
@@ -87,7 +88,7 @@ def test_dotenv_is_read_and_empty_values_are_unset(tmp_path: Path) -> None:
     # 從 .env.example 複製、沒填的欄位（`KEY=`）視為沒設定
     (tmp_path / ".env").write_text(
         f"DISCORD_TOKEN=t\nMASTER_KEY={KEY}\nBACKUP_KEY=\nDEV_GUILD_ID=\n"
-        "BACKUP_R2_ACCOUNT_ID=\nBACKUP_R2_BUCKET=\nDEEPSEEK_API_KEYS=\n",
+        "BACKUP_R2_ACCOUNT_ID=\nBACKUP_R2_BUCKET=\nAGENT_API_KEYS=\n",
         encoding="utf-8",
     )
     settings = load_settings()
@@ -137,9 +138,17 @@ def test_repo_default_yaml_is_valid() -> None:
     Settings(_env_file=None, discord_token="t", master_key=KEY, **data)
 
 
-def test_deepseek_uses_first_key(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_agent_uses_first_key(monkeypatch: pytest.MonkeyPatch) -> None:
     _required(monkeypatch)
-    assert load_settings().deepseek_api_key is None
-    monkeypatch.setenv("DEEPSEEK_API_KEYS", " key-a , key-b")
-    key = load_settings().deepseek_api_key
+    assert load_settings().agent_api_key is None
+    monkeypatch.setenv("AGENT_API_KEYS", " key-a , key-b")
+    key = load_settings().agent_api_key
     assert key is not None and key.get_secret_value() == "key-a"
+
+
+def test_agent_endpoint_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 不鎖定 DeepSeek 官方：第三方供應商只要改端點，價格預設不分時段
+    _required(monkeypatch)
+    assert load_settings().agent_price_schedule == "flat"
+    monkeypatch.setenv("AGENT_BASE_URL", "https://example.test/v1")
+    assert load_settings().agent_base_url == "https://example.test/v1"

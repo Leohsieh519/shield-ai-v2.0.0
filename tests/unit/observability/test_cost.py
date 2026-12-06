@@ -45,6 +45,19 @@ async def test_recorder_writes_event(usage_repo: UsageRepo) -> None:
     assert await usage_repo.cost_since(MONDAY) == pytest.approx((1000 * 0.3 + 500 * 1.2) / 1e6)
 
 
+@pytest.mark.parametrize(("deepseek", "expected"), [(False, 1.0), (True, 0.5)])
+async def test_offpeak_discount_only_with_deepseek_schedule(
+    usage_repo: UsageRepo, deepseek: bool, expected: float
+) -> None:
+    saturday = MONDAY + timedelta(days=5)
+    kwargs = {"is_peak": is_deepseek_peak} if deepseek else {}
+    recorder = UsageRecorder(usage_repo, price=Price(1, 1, 1), clock=lambda: saturday, **kwargs)
+    await recorder.record(
+        user_id=1, guild_id=None, session_id="s", model="m", usage=Usage(1_000_000, 0)
+    )
+    assert await usage_repo.cost_since(MONDAY) == pytest.approx(expected)
+
+
 class BrokenRepo(UsageRepo):
     def __init__(self) -> None:
         pass

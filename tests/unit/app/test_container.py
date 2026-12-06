@@ -20,7 +20,7 @@ async def test_no_key_disables_agent(tmp_path: Path) -> None:
 
 
 async def test_builds_agent_with_memory(tmp_path: Path) -> None:
-    settings = _settings(tmp_path, deepseek_api_keys="fake-key", memory_max_turns=3)
+    settings = _settings(tmp_path, agent_api_keys="fake-key", memory_max_turns=3)
     async with agent_services(settings) as services:
         assert services is not None
         assert services.agent._memory is services.memory

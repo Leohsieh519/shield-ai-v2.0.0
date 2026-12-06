@@ -7,7 +7,9 @@ log_level: INFO
 database_url: sqlite+aiosqlite:///data/shield.db
 
 # ── Agent（Phase 1）──
-deepseek_base_url: https://api.deepseek.com
+# 任何 OpenAI 相容端點（DeepSeek 官方、第三方供應商…）；金鑰放 .env 的 AGENT_API_KEYS。
+# 換供應商時 agent_model 要改成該供應商的模型 ID，價格也要一起改
+agent_base_url: https://api.deepseek.com
 agent_model: deepseek-flash
 # 輸入長度上限（字）；更長的文件交給 Phase 2 的輸入管線
 agent_max_input_chars: 50000
@@ -15,10 +17,13 @@ agent_max_input_chars: 50000
 memory_max_turns: 10
 memory_max_chars: 30000
 memory_idle_hours: 12
-# 價格（USD / 每百萬 token）：填尖峰價，離峰自動打 5 折。DeepSeek 官方價格頁 2026-12-06 查證
+# 價格（USD / 每百萬 token）。預設值是 DeepSeek 官方 deepseek-flash 的尖峰價（2026-12-06 查證）
 agent_price_input: 0.3
 agent_price_cache_hit: 0.006
 agent_price_output: 1.2
+# flat = 不分時段（第三方供應商）；deepseek = 上面填尖峰價，離峰自動打 5 折（只限 DeepSeek 官方端點）。
+# 預設 flat：用官方端點時會高估離峰成本，但換成第三方時不會因為忘了改而低估
+agent_price_schedule: flat
 # 試用期總量上限；「一天」「一個月」以台灣時間計算
 quota_daily_turns_per_user: 50
 quota_daily_budget_usd: 3.0

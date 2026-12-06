@@ -13,7 +13,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
-from shield_ai.observability.cost import Price, UsageRecorder
+from shield_ai.observability.cost import Price, UsageRecorder, always_peak, is_deepseek_peak
 from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
 from shield_ai.safety import netguard
 from shield_ai.storage.conversations import ConversationRepo
@@ -40,10 +40,10 @@ class AgentServices:
 
 @asynccontextmanager
 async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | None]:
-    """組出 Agent；沒有設定 DeepSeek 金鑰時給 None（bot 照常上線，只是不回答問題）。"""
-    api_key = settings.deepseek_api_key
+    """組出 Agent；沒有設定模型金鑰時給 None（bot 照常上線，只是不回答問題）。"""
+    api_key = settings.agent_api_key
     if api_key is None:
-        log.warning("未設定 DEEPSEEK_API_KEYS，不啟用 Agent")
+        log.warning("未設定 AGENT_API_KEYS，不啟用 Agent")
         yield None
         return
 
@@ -60,7 +60,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
             provider = OpenAIChatProvider(
-                http, base_url=settings.deepseek_base_url, api_key=api_key.get_secret_value()
+                http, base_url=settings.agent_base_url, api_key=api_key.get_secret_value()
             )
             agent = AgentLoop(
                 provider,
@@ -82,6 +82,11 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                         input=settings.agent_price_input,
                         cache_hit=settings.agent_price_cache_hit,
                         output=settings.agent_price_output,
+                    ),
+                    is_peak=(
+                        is_deepseek_peak
+                        if settings.agent_price_schedule == "deepseek"
+                        else always_peak
                     ),
                 ),
             )

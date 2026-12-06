@@ -382,8 +382,7 @@ async def test_save_failure_still_answers(conversation_repo: ConversationRepo) -
 
 
 async def test_records_usage_for_every_model_call(usage_repo: UsageRepo) -> None:
-    peak = datetime(2026, 12, 7, 2, tzinfo=UTC)  # 星期一尖峰
-    recorder = UsageRecorder(usage_repo, price=Price(1, 1, 1), clock=lambda: peak)
+    recorder = UsageRecorder(usage_repo, price=Price(1, 1, 1))
     provider = FakeProvider(calls(("c1", "a", {"value": "x"})), ProviderError("x", retryable=True))
     events = await run(provider, [make_tool("a")], recorder=recorder)
     assert isinstance(events[-1], TurnFailed)

@@ -71,19 +71,22 @@ class Settings(BaseSettings):
     # ── 儲存 ──
     database_url: str = "sqlite+aiosqlite:///data/shield.db"
 
-    # ── Agent（Phase 1：DeepSeek 先行）──
+    # ── Agent（Phase 1：單一端點；catalog 做好後改在 /admin 設定供應商，05 §2）──
+    # 任何 OpenAI 相容端點都可以：DeepSeek 官方、代管開源模型的第三方供應商…
     # 逗號分隔多把金鑰；P1 先用第一把（KeyPool 之後做）。沒填 = 不啟用 Agent，bot 照常上線
-    deepseek_api_keys: SecretStr | None = None
-    deepseek_base_url: str = "https://api.deepseek.com"
+    agent_api_keys: SecretStr | None = None
+    agent_base_url: str = "https://api.deepseek.com"
     agent_model: str = "deepseek-flash"
     agent_max_input_chars: int = 50_000
     memory_max_turns: int = 10
     memory_max_chars: int = 30_000
     memory_idle_hours: float = 12
-    # 價格：USD / 每百萬 token，填尖峰價（離峰自動打 5 折，observability/cost.py）
+    # 價格：USD / 每百萬 token。schedule 是 deepseek 時填尖峰價，離峰自動打 5 折
+    # （只有 DeepSeek 官方端點有離峰價）；flat = 不分時段，第三方供應商用這個
     agent_price_input: float = 0.3
     agent_price_cache_hit: float = 0.006
     agent_price_output: float = 1.2
+    agent_price_schedule: Literal["flat", "deepseek"] = "flat"
     # 試用期總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
     quota_daily_turns_per_user: int = 50
     quota_daily_budget_usd: float = 3.0
@@ -123,11 +126,11 @@ class Settings(BaseSettings):
         return self.backup_r2_bucket is not None
 
     @property
-    def deepseek_api_key(self) -> SecretStr | None:
-        """`DEEPSEEK_API_KEYS` 的第一把；沒填時是 None。"""
-        if self.deepseek_api_keys is None:
+    def agent_api_key(self) -> SecretStr | None:
+        """`AGENT_API_KEYS` 的第一把；沒填時是 None。"""
+        if self.agent_api_keys is None:
             return None
-        first = self.deepseek_api_keys.get_secret_value().split(",")[0].strip()
+        first = self.agent_api_keys.get_secret_value().split(",")[0].strip()
         return SecretStr(first) if first else None
 
     @classmethod
