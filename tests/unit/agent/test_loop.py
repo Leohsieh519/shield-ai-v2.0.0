@@ -20,7 +20,7 @@ from shield_ai.agent.events import (
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
 from shield_ai.control.quotas import TrialQuota
-from shield_ai.memory.session import ConversationMemory
+from shield_ai.memory.session import ConversationMemory, LoadedConversation
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
     ChatChunk,
@@ -376,6 +376,27 @@ async def test_save_failure_still_answers(conversation_repo: ConversationRepo) -
     events = await run_with(FakeProvider(text("答")), BrokenMemory(conversation_repo), ask("問"))
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].text == "答"
+
+
+class UnreadableMemory(ConversationMemory):
+    saved = 0
+
+    async def load(self, *args: object, **kwargs: object) -> LoadedConversation:
+        raise OSError("database is locked")
+
+    async def save_turn(self, *args: object, **kwargs: object) -> None:
+        self.saved += 1
+
+
+async def test_load_failure_answers_without_history(conversation_repo: ConversationRepo) -> None:
+    # #63：讀 DB 失敗不能讓使用者拿不到回答；這輪也不保存，免得多開一段對話
+    memory = UnreadableMemory(conversation_repo)
+    provider = FakeProvider(text("答"))
+    events = await run_with(provider, memory, ask("問"))
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == "答"
+    assert not events[-1].new_conversation
+    assert [m.role for m in provider.requests[0].messages] == ["system", "user"]
+    assert memory.saved == 0
 
 
 # --- 成本記錄與試用期上限（#57）---
