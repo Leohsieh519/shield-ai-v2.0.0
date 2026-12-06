@@ -155,13 +155,18 @@ class AgentLoop:
                 )
                 return
             if self._quota is not None:
-                refusal = await self._quota.check(inbound.user.id)
+                try:
+                    refusal = await self._quota.check(inbound.user.id)
+                except Exception as exc:
+                    # 讀不到用量時拒絕（fail-closed，#63）：DB 壞掉時用量通常也記不進去，
+                    # 放行等於花費完全不受控。多半是短暫被鎖住，所以標成可重試。
+                    log.error("quota_check_failed", error=type(exc).__name__)
+                    yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+                    return
                 if refusal is not None:
                     yield TurnFailed(refusal)
                     return
-            loaded = (
-                await self._memory.load(inbound.user.id, inbound.scope) if self._memory else None
-            )
+            loaded = await self._load(self._memory, inbound) if self._memory else None
             history = loaded.history if loaded else ()
             messages = [
                 Message("system", self._system),
@@ -255,6 +260,18 @@ class AgentLoop:
             yield TurnFailed("模型暫時無法回應，請稍後再試", retryable=exc.retryable)
         finally:
             self._cancelled.discard(session_id)
+
+    @staticmethod
+    async def _load(
+        memory: ConversationMemory, inbound: InboundMessage
+    ) -> LoadedConversation | None:
+        try:
+            return await memory.load(inbound.user.id, inbound.scope)
+        except Exception as exc:
+            # 讀 DB 失敗（例如被鎖住）時不帶歷史照常回答。回傳 None 也代表這輪不保存：
+            # 不知道進行中的對話是哪一段，硬存會多開一段新對話，把原本的對話切斷。
+            log.warning("memory_load_failed", error=type(exc).__name__)
+            return None
 
     @staticmethod
     async def _save(
