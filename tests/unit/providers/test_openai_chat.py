@@ -13,7 +13,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider, ProviderError
+from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider, ProviderError, parse_chunk
 from shield_ai.providers.base import (
     ChatChunk,
     ChatRequest,
@@ -125,6 +125,37 @@ async def test_reasoning_comes_before_text(serve: Any) -> None:
     chunks = await collect(provider)
     assert [c.reasoning_delta for c in chunks if c.reasoning_delta] == ["先想", "一下"]
     assert [c.text_delta for c in chunks if c.text_delta] == ["答案"]
+
+
+def _chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+
+def test_openrouter_reasoning_details() -> None:
+    # OpenRouter 串流的思考內容放在 delta.reasoning_details（文件 2026-12-06 查證）
+    delta = {
+        "reasoning_details": [
+            {"type": "reasoning.text", "text": "先想"},
+            {"type": "reasoning.encrypted", "data": "密文"},
+            {"type": "reasoning.summary", "summary": "摘要"},
+        ]
+    }
+    assert [c.reasoning_delta for c in parse_chunk(_chunk(delta))] == ["先想摘要"]
+
+
+def test_reasoning_not_duplicated_when_both_fields_present() -> None:
+    delta = {
+        "reasoning_content": "先想",
+        "reasoning_details": [{"type": "reasoning.text", "text": "先想"}],
+    }
+    assert [c.reasoning_delta for c in parse_chunk(_chunk(delta))] == ["先想"]
+
+
+def test_openrouter_midstream_error_is_retryable() -> None:
+    # OpenRouter 中途出錯時 HTTP 仍是 200，chunk 帶 finish_reason "error"
+    with pytest.raises(ProviderError) as exc:
+        parse_chunk(_chunk({}, finish="error"))
+    assert exc.value.retryable
 
 
 async def test_parallel_tool_call_fragments(serve: Any) -> None:
