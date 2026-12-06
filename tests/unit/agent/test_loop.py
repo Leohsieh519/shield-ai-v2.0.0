@@ -413,6 +413,23 @@ async def test_records_usage_for_every_model_call(usage_repo: UsageRepo) -> None
     assert await usage_repo.cost_since(since) == pytest.approx(15 / 1e6)  # Usage(10, 5)
 
 
+class UnreadableQuota(TrialQuota):
+    async def check(self, user_id: int) -> str | None:
+        raise OSError("database is locked")
+
+
+async def test_quota_check_failure_refuses(usage_repo: UsageRepo) -> None:
+    # #63：讀不到用量時拒絕（fail-closed），不呼叫模型
+    quota = UnreadableQuota(
+        usage_repo, daily_turns_per_user=1, daily_budget_usd=1, monthly_budget_usd=1
+    )
+    provider = FakeProvider(text("不該呼叫"))
+    events = await run(provider, quota=quota)
+    assert isinstance(events[-1], TurnFailed) and events[-1].retryable
+    assert "暫時無法使用" in events[-1].message
+    assert provider.requests == []
+
+
 async def test_quota_refusal_skips_model(usage_repo: UsageRepo) -> None:
     quota = TrialQuota(usage_repo, daily_turns_per_user=0, daily_budget_usd=1, monthly_budget_usd=1)
     provider = FakeProvider(text("不該呼叫"))

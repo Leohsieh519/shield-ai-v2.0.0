@@ -155,7 +155,14 @@ class AgentLoop:
                 )
                 return
             if self._quota is not None:
-                refusal = await self._quota.check(inbound.user.id)
+                try:
+                    refusal = await self._quota.check(inbound.user.id)
+                except Exception as exc:
+                    # 讀不到用量時拒絕（fail-closed，#63）：DB 壞掉時用量通常也記不進去，
+                    # 放行等於花費完全不受控。多半是短暫被鎖住，所以標成可重試。
+                    log.error("quota_check_failed", error=type(exc).__name__)
+                    yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+                    return
                 if refusal is not None:
                     yield TurnFailed(refusal)
                     return
