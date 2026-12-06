@@ -39,6 +39,9 @@ class ShieldBot(commands.Bot):
             max_messages=200,
             member_cache_flags=discord.MemberCacheFlags.none(),
             chunk_guilds_at_startup=False,
+            # 模型輸出可能被 prompt injection 塞進 @everyone / <@id>：預設一律不通知任何人，
+            # 真的需要 @ 人的訊息再個別允許。
+            allowed_mentions=discord.AllowedMentions.none(),
         )
         self._dev_guild_id = dev_guild_id
         self._sync_state_path = sync_state_path

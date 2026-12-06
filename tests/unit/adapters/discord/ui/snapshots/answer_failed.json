@@ -1,0 +1,21 @@
+[
+  {
+    "type": 17,
+    "accent_color": 15680580,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "查到一半"
+      },
+      {
+        "type": 10,
+        "content": "❌ 模型暫時無法使用"
+      },
+      {
+        "type": 10,
+        "content": "-# 2.0 秒"
+      }
+    ]
+  }
+]

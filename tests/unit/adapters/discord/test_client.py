@@ -28,6 +28,9 @@ async def test_bot_memory_settings(tmp_path: Path) -> None:
     bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s")
     assert bot.intents.members is False
     assert bot.intents.message_content is True
+    mentions = bot.allowed_mentions
+    assert mentions is not None
+    assert not (mentions.everyone or mentions.users or mentions.roles or mentions.replied_user)
     assert bot._connection.max_messages == 200
     await bot.close()
 

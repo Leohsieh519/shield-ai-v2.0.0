@@ -1,0 +1,105 @@
+"""回答卡快照測試（07 §9）。
+
+改版時用 `UPDATE_SNAPSHOTS=1 uv run pytest` 更新快照，PR 可以看到 JSON 差異。
+"""
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from shield_ai.adapters.discord.ui import theme
+from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT, within_limits
+from shield_ai.adapters.discord.ui.cards.answer import (
+    MAX_PLAN_ITEMS,
+    AnswerState,
+    render_answer,
+    tool_status,
+)
+from shield_ai.agent.events import PlanItem
+
+SNAPSHOTS = Path(__file__).parent / "snapshots"
+PLAN = (
+    PlanItem("確認研究範圍", "done"),
+    PlanItem("搜尋官方政策文件", "in_progress"),
+    PlanItem("整理成報告", "pending"),
+)
+
+CASES: dict[str, tuple[AnswerState, str]] = {
+    "thinking": (AnswerState(), ""),
+    "tool_running": (AnswerState(status=tool_status("web_search")), ""),
+    "streaming": (AnswerState(text="台中明天", status=None), "台中明天"),
+    "streaming_with_tool": (
+        AnswerState(text="先查一下", status=tool_status("fetch_url")),
+        "先查一下",
+    ),
+    "done": (
+        AnswerState(text="明天晴。", status=None, done=True, model="deepseek-chat", elapsed_s=3.21),
+        "明天晴。",
+    ),
+    "done_fallback": (
+        AnswerState(
+            text="明天晴。",
+            status=None,
+            done=True,
+            model="qwen-plus",
+            fallback_from="deepseek-chat",
+            elapsed_s=8.0,
+        ),
+        "明天晴。",
+    ),
+    "failed": (
+        AnswerState(text="查到一半", status=None, error="模型暫時無法使用", elapsed_s=2.0),
+        "查到一半",
+    ),
+    "with_plan": (AnswerState(text="進行中", status=None, plan=PLAN), "進行中"),
+}
+
+
+def _components(state: AnswerState, part: str, **kwargs: Any) -> Any:
+    return render_answer(state, part, **kwargs).to_components()  # type: ignore[no-untyped-call]
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_snapshot(name: str) -> None:
+    state, part = CASES[name]
+    actual = json.dumps(_components(state, part), ensure_ascii=False, indent=2) + "\n"
+    path = SNAPSHOTS / f"answer_{name}.json"
+    if os.environ.get("UPDATE_SNAPSHOTS"):
+        path.write_text(actual, encoding="utf-8", newline="\n")
+    assert actual == path.read_text(encoding="utf-8")
+
+
+def test_status_line_never_contains_tool_arguments() -> None:
+    assert tool_status("web_search") == "🔎 使用 web_search…"
+
+
+def test_failed_card_is_red_without_cursor() -> None:
+    state, part = CASES["failed"]
+    (container,) = _components(state, part)
+    assert container["accent_color"] == theme.RED
+    assert theme.CURSOR not in json.dumps(container, ensure_ascii=False)
+
+
+def test_only_last_part_has_cursor_and_footer() -> None:
+    state = AnswerState(text="x", status=None)
+    first = json.dumps(_components(state, "第一段", first=True, last=False), ensure_ascii=False)
+    last = json.dumps(_components(state, "第二段", first=False, last=True), ensure_ascii=False)
+    assert theme.CURSOR not in first and theme.CURSOR in last
+
+
+def test_worst_case_fits_budget() -> None:
+    plan = tuple(PlanItem("很長的步驟說明" * 20, "pending") for _ in range(MAX_PLAN_ITEMS + 5))
+    state = AnswerState(
+        text="字",
+        status=tool_status("web_search"),
+        plan=plan,
+        error="模型暫時無法使用",
+        model="m" * 200,
+        fallback_from="f" * 200,
+        elapsed_s=999.9,
+    )
+    view = render_answer(state, "字" * CHUNK_LIMIT)
+    assert within_limits(view)

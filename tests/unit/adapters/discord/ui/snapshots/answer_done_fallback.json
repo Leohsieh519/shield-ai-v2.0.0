@@ -1,0 +1,17 @@
+[
+  {
+    "type": 17,
+    "accent_color": null,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "明天晴。"
+      },
+      {
+        "type": 10,
+        "content": "-# qwen-plus（deepseek-chat 無法使用，已改用備援） ・ 8.0 秒"
+      }
+    ]
+  }
+]
