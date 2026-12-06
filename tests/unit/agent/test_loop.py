@@ -19,7 +19,9 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
+from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
+from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
     ChatChunk,
     ChatRequest,
@@ -29,6 +31,7 @@ from shield_ai.providers.base import (
     Usage,
 )
 from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=2), "台中天氣？")
@@ -373,3 +376,25 @@ async def test_save_failure_still_answers(conversation_repo: ConversationRepo) -
     events = await run_with(FakeProvider(text("答")), BrokenMemory(conversation_repo), ask("問"))
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].text == "答"
+
+
+# --- 成本記錄與試用期上限（#57）---
+
+
+async def test_records_usage_for_every_model_call(usage_repo: UsageRepo) -> None:
+    recorder = UsageRecorder(usage_repo, price=Price(1, 1, 1))
+    provider = FakeProvider(calls(("c1", "a", {"value": "x"})), ProviderError("x", retryable=True))
+    events = await run(provider, [make_tool("a")], recorder=recorder)
+    assert isinstance(events[-1], TurnFailed)
+    # 第二步失敗了，第一步的用量仍然記下來
+    since = datetime(2000, 1, 1, tzinfo=UTC)
+    assert await usage_repo.turns_since(1, since) == 1
+    assert await usage_repo.cost_since(since) == pytest.approx(15 / 1e6)  # Usage(10, 5)
+
+
+async def test_quota_refusal_skips_model(usage_repo: UsageRepo) -> None:
+    quota = TrialQuota(usage_repo, daily_turns_per_user=0, daily_budget_usd=1, monthly_budget_usd=1)
+    provider = FakeProvider(text("不該呼叫"))
+    events = await run(provider, quota=quota)
+    assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message
+    assert provider.requests == []

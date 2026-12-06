@@ -1,6 +1,6 @@
 """OpenAI 相容 Chat Completions 的串流適配器（DeepSeek、Qwen、OpenRouter…）。
 
-DeepSeek 的欄位差異見 docs/05-model-management.md §7。
+DeepSeek 的欄位差異見 docs/05-model-management.md §7；OpenRouter 的差異見同一份 §7.1。
 """
 
 import json
@@ -20,6 +20,20 @@ from shield_ai.providers.base import (
 )
 
 _FINISH_REASONS: frozenset[str] = frozenset(get_args(FinishReason))
+# OpenRouter 的 reasoning_details 裡看得懂的類型與文字欄位；reasoning.encrypted 是密文，略過
+_REASONING_DETAIL_FIELDS = {"reasoning.text": "text", "reasoning.summary": "summary"}
+
+
+def _reasoning(delta: dict[str, Any]) -> str:
+    """思考內容：DeepSeek 等用 `reasoning_content` 字串，OpenRouter 用 `reasoning_details` 陣列。"""
+    if delta.get("reasoning_content"):
+        return str(delta["reasoning_content"])
+    parts = []
+    for detail in delta.get("reasoning_details") or []:
+        field = _REASONING_DETAIL_FIELDS.get(detail.get("type", ""))
+        if field and detail.get(field):
+            parts.append(str(detail[field]))
+    return "".join(parts)
 
 
 def _message_json(message: Message) -> dict[str, Any]:
@@ -86,8 +100,8 @@ def parse_chunk(data: dict[str, Any]) -> list[ChatChunk]:
     chunks: list[ChatChunk] = []
     for choice in data.get("choices") or []:
         delta = choice.get("delta") or {}
-        if delta.get("reasoning_content"):
-            chunks.append(ChatChunk(reasoning_delta=delta["reasoning_content"]))
+        if reasoning := _reasoning(delta):
+            chunks.append(ChatChunk(reasoning_delta=reasoning))
         if delta.get("content"):
             chunks.append(ChatChunk(text_delta=delta["content"]))
         for call in delta.get("tool_calls") or []:

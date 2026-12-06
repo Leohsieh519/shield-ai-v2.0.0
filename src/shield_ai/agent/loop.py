@@ -4,9 +4,10 @@
 直到模型不再呼叫工具，或步數用完（最後一步強制不給工具，讓模型用已有結果總結）。
 
 跨回合歷史由 `ConversationMemory` 提供：開頭載入、回答完成時保存（失敗、取消不保存）。
+試用期上限在回合開始前檢查（`TrialQuota`）；每次呼叫模型後寫一筆用量（`UsageRecorder`）。
 
 尚未包含（之後的 Issue）：輸入 / 輸出審查、歷史壓縮、`resume` 的等待狀態儲存、
-成本記錄、Router 選模型、ToolRegistry。
+Router 選模型、ToolRegistry。
 """
 
 import asyncio
@@ -28,7 +29,9 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.protocol import Answers
+from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
+from shield_ai.observability.cost import UsageRecorder
 from shield_ai.providers.base import (
     ChatProvider,
     ChatRequest,
@@ -113,8 +116,13 @@ class AgentLoop:
         max_input_chars: int = MAX_INPUT_CHARS,
         params: GenParams | None = None,
         memory: ConversationMemory | None = None,
+        quota: TrialQuota | None = None,
+        recorder: UsageRecorder | None = None,
     ) -> None:
-        """`memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）。"""
+        """`memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）。
+
+        `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
+        """
         self._provider = provider
         self._model = model
         self._model_name = model_name
@@ -127,6 +135,8 @@ class AgentLoop:
         self._max_input_chars = max_input_chars
         self._params = params or GenParams()
         self._memory = memory
+        self._quota = quota
+        self._recorder = recorder
         self._cancelled: set[str] = set()
 
     async def run_turn(
@@ -144,6 +154,11 @@ class AgentLoop:
                     "請縮短後再試一次。"
                 )
                 return
+            if self._quota is not None:
+                refusal = await self._quota.check(inbound.user.id)
+                if refusal is not None:
+                    yield TurnFailed(refusal)
+                    return
             loaded = (
                 await self._memory.load(inbound.user.id, inbound.scope) if self._memory else None
             )
@@ -165,6 +180,7 @@ class AgentLoop:
                 text: list[str] = []
                 reasoning: list[str] = []
                 partial: dict[int, _PartialCall] = {}
+                step_usage: Usage | None = None
                 async for chunk in self._provider.stream(request):
                     if session_id in self._cancelled:
                         yield TurnFailed("已停止")
@@ -177,8 +193,19 @@ class AgentLoop:
                     if chunk.tool_call_delta:
                         _merge(partial, chunk.tool_call_delta)
                     if chunk.usage:
-                        usage = _add(usage, chunk.usage)
+                        step_usage = _add(step_usage, chunk.usage)
                 answer.extend(text)
+                if step_usage is not None:
+                    usage = _add(usage, step_usage)
+                    # 每次呼叫都記：之後的步驟失敗了，這一步的錢也已經花掉。
+                    if self._recorder is not None:
+                        await self._recorder.record(
+                            user_id=inbound.user.id,
+                            guild_id=inbound.scope.guild_id,
+                            session_id=session_id,
+                            model=self._model,
+                            usage=step_usage,
+                        )
 
                 # 最後一步就算模型仍要求工具也不執行，直接用目前的文字結束。
                 calls = (

@@ -210,7 +210,17 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 - **串流**：一定要帶 `stream_options: {"include_usage": true}`；用量放在最後一個 chunk（和 `finish_reason` 同一個），之後是 `data: [DONE]`。
 - **`finish_reason`** 除了 `stop` / `length` / `tool_calls` / `content_filter`，還有 `insufficient_system_resource` 與 `aborted`：適配器把這兩種轉成可重試的 `ProviderError`。
 - **前綴快取是自動的**（存在磁碟、盡力而為），只有前綴完全相同才會命中，命中數在 `usage.prompt_cache_hit_tokens`。所以 system prompt 和工具清單的**順序必須固定**，動態內容（時間、記憶）要放在後面。這也是架構文件中「工具用遮罩停用、不從清單刪除」的另一個理由。
-- 尖峰 / 離峰計價不同：成本統計要能依時段計價（這點官方三頁未提及，實作成本記錄時再查證價格頁）。
+- **尖峰 / 離峰計價**（價格頁 2026-12-06 查證）：尖峰是 UTC 週一到週五 01:00–04:00、06:00–10:00，其他時間（含週末、中國國定假日全天）是離峰，價格是尖峰的一半。`deepseek-flash` 尖峰價（USD / 每百萬 token）：cache hit 0.006、cache miss 0.3、output 1.2；`deepseek-v4-pro`：0.044、1.32、3.96。成本記錄見 `observability/cost.py`（國定假日無法判斷，一律照尖峰計）。**離峰折扣只屬於官方端點**：透過第三方供應商使用 DeepSeek 開源模型時價格不分時段，所以 P1 設定預設 `agent_price_schedule: flat`，用官方端點時才改成 `deepseek`。
+- 價格頁也列出伺服器端的 Search / Fetch API：2026-11-18 起不再另外計費，結果算成模型 token 用量。做 `web_search` 時可以評估。
+
+### 7.1 OpenRouter 的差異
+
+對照官方文件（2026-12-06：reasoning-tokens、usage-accounting、streaming 三頁）。Phase 1 把 `agent_base_url` 設成 `https://openrouter.ai/api/v1` 就能用，`agent_price_schedule` 用 `flat`：
+
+- **思考內容**：串流放在 `delta.reasoning_details` 陣列（`reasoning.text` 的 `text`、`reasoning.summary` 的 `summary`；`reasoning.encrypted` 是密文），適配器合併成 `reasoning_delta`。同時有 `reasoning_content` 時以它為準，不重複。送回歷史時接受 `reasoning_content`（文件寫明是 `reasoning` 的別名）。
+- **用量**：預設就附在 `[DONE]` 前的最後一個 chunk；`stream_options` 已失效但不會報錯。快取命中在 `prompt_tokens_details.cached_tokens`。這個 chunk 會再帶一次 `finish_reason`，agent loop 不靠它判斷流程，不受影響。
+- **錯誤**：串流中途出錯時 HTTP 仍是 200，chunk 帶 `finish_reason: "error"`，適配器轉成可重試的 `ProviderError`。
+- **之後可以用**：`usage.cost` 是實際收費（單位是 credits，文件沒寫和美元的換算），catalog 做好後可以直接記錄，不必自己用價格換算。
 
 ## 8. 資料表
 

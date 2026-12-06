@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, ForeignKey, Index, MetaData, Text
+from sqlalchemy import BigInteger, Float, ForeignKey, Index, Integer, MetaData, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from shield_ai.storage.types import CompressedText, UTCDateTime
@@ -52,4 +52,29 @@ class ConversationMessage(Base):
     content: Mapped[str] = mapped_column(CompressedText)
     reasoning: Mapped[str | None] = mapped_column(CompressedText)
     """assistant 的思考內容：DeepSeek 帶工具時要求送回（05 §7）。"""
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class UsageEvent(Base):
+    """每次呼叫模型一筆（05 §4）。試用期用來算總量；正式計費時再填 `points`。"""
+
+    __tablename__ = "usage_events"
+    __table_args__ = (
+        Index("ix_usage_events_user_created", "user_id", "created_at"),
+        Index("ix_usage_events_created", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    guild_id: Mapped[int | None] = mapped_column(BigInteger)
+    session_id: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(Text)
+    """`chat`；之後審查用 `moderation`（02 §5）。"""
+    input_tokens: Mapped[int] = mapped_column(Integer)
+    output_tokens: Mapped[int] = mapped_column(Integer)
+    cached_tokens: Mapped[int] = mapped_column(Integer)
+    reasoning_tokens: Mapped[int] = mapped_column(Integer)
+    cost_usd: Mapped[float] = mapped_column(Float)
+    points: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
