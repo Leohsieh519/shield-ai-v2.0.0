@@ -10,6 +10,7 @@ from shield_ai import __version__
 from shield_ai.app.runner import run
 from shield_ai.app.settings import load_settings
 from shield_ai.observability.logging import configure_logging
+from shield_ai.storage.migrate import upgrade_to_head
 
 
 def main() -> None:
@@ -23,6 +24,8 @@ def main() -> None:
         glibc=platform.libc_ver()[1] or None,
         app_env=settings.app_env,
     )
+    # 在 event loop 之外跑：Alembic 的 env.py 會自己 asyncio.run。
+    upgrade_to_head(settings.database_url)
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(run(settings))
 

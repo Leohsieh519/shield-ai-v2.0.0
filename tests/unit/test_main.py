@@ -31,6 +31,7 @@ def test_main_loads_settings_and_runs(
     entry.main()
     assert len(received) == 1
     assert __version__ in capsys.readouterr().out
+    assert (tmp_path / "data" / "shield.db").exists()  # 啟動前已執行 migration
 
 
 def test_main_exits_on_bad_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

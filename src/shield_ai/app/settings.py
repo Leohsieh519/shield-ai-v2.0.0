@@ -4,7 +4,7 @@
 金鑰只放 `.env`（主機上是 `/home/container/.env`，docs/09-deployment.md §6），
 YAML 只放不敏感的預設值。
 
-Phase 0 只有部署、DB、日誌、備份需要的欄位；之後的欄位由各 Phase 的 Issue 再加。
+各 Phase 的欄位由該 Phase 的 Issue 加入（Phase 1：Agent 與對話記憶）。
 """
 
 import base64
@@ -71,6 +71,16 @@ class Settings(BaseSettings):
     # ── 儲存 ──
     database_url: str = "sqlite+aiosqlite:///data/shield.db"
 
+    # ── Agent（Phase 1：DeepSeek 先行）──
+    # 逗號分隔多把金鑰；P1 先用第一把（KeyPool 之後做）。沒填 = 不啟用 Agent，bot 照常上線
+    deepseek_api_keys: SecretStr | None = None
+    deepseek_base_url: str = "https://api.deepseek.com"
+    agent_model: str = "deepseek-flash"
+    agent_max_input_chars: int = 50_000
+    memory_max_turns: int = 10
+    memory_max_chars: int = 30_000
+    memory_idle_hours: float = 12
+
     # ── 金鑰（H11）──
     master_key: SecretStr
     backup_key: SecretStr | None = None
@@ -103,6 +113,14 @@ class Settings(BaseSettings):
     @property
     def backup_enabled(self) -> bool:
         return self.backup_r2_bucket is not None
+
+    @property
+    def deepseek_api_key(self) -> SecretStr | None:
+        """`DEEPSEEK_API_KEYS` 的第一把；沒填時是 None。"""
+        if self.deepseek_api_keys is None:
+            return None
+        first = self.deepseek_api_keys.get_secret_value().split(",")[0].strip()
+        return SecretStr(first) if first else None
 
     @classmethod
     def settings_customise_sources(

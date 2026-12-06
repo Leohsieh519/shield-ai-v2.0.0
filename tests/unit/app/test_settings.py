@@ -19,6 +19,7 @@ ENV_NAMES = [
     "BACKUP_R2_ACCESS_KEY_ID",
     "BACKUP_R2_SECRET_ACCESS_KEY",
     "BACKUP_R2_BUCKET",
+    "DEEPSEEK_API_KEYS",
 ]
 
 
@@ -134,3 +135,11 @@ def test_repo_default_yaml_is_valid() -> None:
     data = yaml.safe_load(repo_yaml.read_text(encoding="utf-8"))
     assert set(data) <= set(Settings.model_fields)
     Settings(_env_file=None, discord_token="t", master_key=KEY, **data)
+
+
+def test_deepseek_uses_first_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    _required(monkeypatch)
+    assert load_settings().deepseek_api_key is None
+    monkeypatch.setenv("DEEPSEEK_API_KEYS", " key-a , key-b")
+    key = load_settings().deepseek_api_key
+    assert key is not None and key.get_secret_value() == "key-a"

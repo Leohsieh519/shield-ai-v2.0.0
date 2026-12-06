@@ -1,0 +1,28 @@
+import secrets
+from pathlib import Path
+
+from shield_ai.app.container import agent_services
+from shield_ai.app.settings import Settings
+
+
+def _settings(tmp_path: Path, **kwargs: object) -> Settings:
+    return Settings(
+        discord_token="t",  # type: ignore[arg-type]
+        master_key=secrets.token_urlsafe(32),  # type: ignore[arg-type]
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'c.db'}",
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+async def test_no_key_disables_agent(tmp_path: Path) -> None:
+    async with agent_services(_settings(tmp_path)) as services:
+        assert services is None
+
+
+async def test_builds_agent_with_memory(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, deepseek_api_keys="fake-key", memory_max_turns=3)
+    async with agent_services(settings) as services:
+        assert services is not None
+        assert services.agent._memory is services.memory
+        assert services.memory._max_turns == 3
+        assert set(services.agent._tools) == {"fetch_url"}
