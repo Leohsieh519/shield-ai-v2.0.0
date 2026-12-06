@@ -19,6 +19,8 @@ from shield_ai.safety import netguard
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.usage import UsageRepo
+from shield_ai.tools.builtin.calculate import make_calculate
+from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 
 log = structlog.get_logger(__name__)
@@ -66,7 +68,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 provider,
                 model=settings.agent_model,
                 model_name=settings.agent_model,
-                tools=[make_fetch_url(web)],
+                # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
+                tools=[make_fetch_url(web), make_calculate(), make_current_time()],
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
