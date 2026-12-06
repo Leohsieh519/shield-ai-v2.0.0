@@ -11,11 +11,14 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.app.settings import Settings
+from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
+from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
 from shield_ai.safety import netguard
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
+from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 
 log = structlog.get_logger(__name__)
@@ -48,8 +51,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
     try:
         # 模型 API 和抓網頁分開兩個 session：抓網頁的要經過 netguard、不保存 Cookie。
         async with aiohttp.ClientSession() as http, netguard.create_session() as web:
+            sessions = async_sessionmaker(engine, expire_on_commit=False)
+            usage = UsageRepo(sessions)
             memory = ConversationMemory(
-                ConversationRepo(async_sessionmaker(engine, expire_on_commit=False)),
+                ConversationRepo(sessions),
                 max_turns=settings.memory_max_turns,
                 max_chars=settings.memory_max_chars,
                 idle=timedelta(hours=settings.memory_idle_hours),
@@ -65,6 +70,20 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
+                quota=TrialQuota(
+                    usage,
+                    daily_turns_per_user=settings.quota_daily_turns_per_user,
+                    daily_budget_usd=settings.quota_daily_budget_usd,
+                    monthly_budget_usd=settings.quota_monthly_budget_usd,
+                ),
+                recorder=UsageRecorder(
+                    usage,
+                    price=Price(
+                        input=settings.agent_price_input,
+                        cache_hit=settings.agent_price_cache_hit,
+                        output=settings.agent_price_output,
+                    ),
+                ),
             )
             yield AgentServices(agent, memory)
     finally:

@@ -80,6 +80,14 @@ class Settings(BaseSettings):
     memory_max_turns: int = 10
     memory_max_chars: int = 30_000
     memory_idle_hours: float = 12
+    # 價格：USD / 每百萬 token，填尖峰價（離峰自動打 5 折，observability/cost.py）
+    agent_price_input: float = 0.3
+    agent_price_cache_hit: float = 0.006
+    agent_price_output: float = 1.2
+    # 試用期總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
+    quota_daily_turns_per_user: int = 50
+    quota_daily_budget_usd: float = 3.0
+    quota_monthly_budget_usd: float = 50.0
 
     # ── 金鑰（H11）──
     master_key: SecretStr

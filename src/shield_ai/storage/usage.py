@@ -1,0 +1,63 @@
+"""`usage_events` 的 repository（01 §10：只有 `storage/` 碰 SQL）。"""
+
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import distinct, func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.storage.models import UsageEvent
+
+
+@dataclass(frozen=True, slots=True)
+class UsageRecord:
+    user_id: int
+    guild_id: int | None
+    session_id: str
+    model: str
+    purpose: str
+    input_tokens: int
+    output_tokens: int
+    cached_tokens: int
+    reasoning_tokens: int
+    cost_usd: float
+    created_at: datetime
+
+
+class UsageRepo:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        self._sessions = sessions
+
+    async def add(self, record: UsageRecord) -> None:
+        async with self._sessions.begin() as session:
+            session.add(
+                UsageEvent(
+                    user_id=record.user_id,
+                    guild_id=record.guild_id,
+                    session_id=record.session_id,
+                    model=record.model,
+                    purpose=record.purpose,
+                    input_tokens=record.input_tokens,
+                    output_tokens=record.output_tokens,
+                    cached_tokens=record.cached_tokens,
+                    reasoning_tokens=record.reasoning_tokens,
+                    cost_usd=record.cost_usd,
+                    created_at=record.created_at,
+                )
+            )
+
+    async def turns_since(self, user_id: int, since: datetime) -> int:
+        """這位使用者從 `since` 起用了幾個回合（不同的 session_id）。"""
+        stmt = select(func.count(distinct(UsageEvent.session_id))).where(
+            UsageEvent.user_id == user_id, UsageEvent.created_at >= since
+        )
+        async with self._sessions() as session:
+            return int((await session.execute(stmt)).scalar_one())
+
+    async def cost_since(self, since: datetime) -> float:
+        """全域從 `since` 起的總花費（USD）。"""
+        stmt = select(func.coalesce(func.sum(UsageEvent.cost_usd), 0.0)).where(
+            UsageEvent.created_at >= since
+        )
+        async with self._sessions() as session:
+            return float((await session.execute(stmt)).scalar_one())

@@ -210,7 +210,8 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 - **串流**：一定要帶 `stream_options: {"include_usage": true}`；用量放在最後一個 chunk（和 `finish_reason` 同一個），之後是 `data: [DONE]`。
 - **`finish_reason`** 除了 `stop` / `length` / `tool_calls` / `content_filter`，還有 `insufficient_system_resource` 與 `aborted`：適配器把這兩種轉成可重試的 `ProviderError`。
 - **前綴快取是自動的**（存在磁碟、盡力而為），只有前綴完全相同才會命中，命中數在 `usage.prompt_cache_hit_tokens`。所以 system prompt 和工具清單的**順序必須固定**，動態內容（時間、記憶）要放在後面。這也是架構文件中「工具用遮罩停用、不從清單刪除」的另一個理由。
-- 尖峰 / 離峰計價不同：成本統計要能依時段計價（這點官方三頁未提及，實作成本記錄時再查證價格頁）。
+- **尖峰 / 離峰計價**（價格頁 2026-12-06 查證）：尖峰是 UTC 週一到週五 01:00–04:00、06:00–10:00，其他時間（含週末、中國國定假日全天）是離峰，價格是尖峰的一半。`deepseek-flash` 尖峰價（USD / 每百萬 token）：cache hit 0.006、cache miss 0.3、output 1.2；`deepseek-v4-pro`：0.044、1.32、3.96。成本記錄見 `observability/cost.py`（國定假日無法判斷，一律照尖峰計）。
+- 價格頁也列出伺服器端的 Search / Fetch API：2026-11-18 起不再另外計費，結果算成模型 token 用量。做 `web_search` 時可以評估。
 
 ## 8. 資料表
 
