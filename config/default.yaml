@@ -5,3 +5,13 @@
 app_env: development
 log_level: INFO
 database_url: sqlite+aiosqlite:///data/shield.db
+
+# ── Agent（Phase 1）──
+deepseek_base_url: https://api.deepseek.com
+agent_model: deepseek-flash
+# 輸入長度上限（字）；更長的文件交給 Phase 2 的輸入管線
+agent_max_input_chars: 50000
+# 對話記憶：送進模型的歷史最多幾輪、總字數上限（含思考內容）、閒置多久算結束
+memory_max_turns: 10
+memory_max_chars: 30000
+memory_idle_hours: 12

@@ -1,0 +1,71 @@
+"""組裝 Agent 的依賴（01 §10 第 4 點：只有這裡組裝，模組本身不讀設定）。"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import timedelta
+
+import aiohttp
+import structlog
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from shield_ai.agent.loop import AgentLoop
+from shield_ai.app.settings import Settings
+from shield_ai.memory.session import ConversationMemory
+from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
+from shield_ai.safety import netguard
+from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.storage.db import create_engine
+from shield_ai.tools.builtin.fetch_url import make_fetch_url
+
+log = structlog.get_logger(__name__)
+
+SYSTEM_PROMPT = (
+    "你是「輝盾 AI」，在 Discord 上回答使用者的問題。\n"
+    "- 預設用繁體中文（台灣用語）回答；使用者用其他語言提問時，用該語言回答。\n"
+    "- 回答簡潔、有條理，適合在聊天室閱讀。\n"
+    "- 不確定或查不到時直接說明，不要編造。"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentServices:
+    agent: AgentLoop
+    memory: ConversationMemory
+    """Discord 端 `/新對話` 用 `memory.reset(user_id, scope)`。"""
+
+
+@asynccontextmanager
+async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | None]:
+    """組出 Agent；沒有設定 DeepSeek 金鑰時給 None（bot 照常上線，只是不回答問題）。"""
+    api_key = settings.deepseek_api_key
+    if api_key is None:
+        log.warning("未設定 DEEPSEEK_API_KEYS，不啟用 Agent")
+        yield None
+        return
+
+    engine = create_engine(settings.database_url)
+    try:
+        # 模型 API 和抓網頁分開兩個 session：抓網頁的要經過 netguard、不保存 Cookie。
+        async with aiohttp.ClientSession() as http, netguard.create_session() as web:
+            memory = ConversationMemory(
+                ConversationRepo(async_sessionmaker(engine, expire_on_commit=False)),
+                max_turns=settings.memory_max_turns,
+                max_chars=settings.memory_max_chars,
+                idle=timedelta(hours=settings.memory_idle_hours),
+            )
+            provider = OpenAIChatProvider(
+                http, base_url=settings.deepseek_base_url, api_key=api_key.get_secret_value()
+            )
+            agent = AgentLoop(
+                provider,
+                model=settings.agent_model,
+                model_name=settings.agent_model,
+                tools=[make_fetch_url(web)],
+                system_prompt=SYSTEM_PROMPT,
+                max_input_chars=settings.agent_max_input_chars,
+                memory=memory,
+            )
+            yield AgentServices(agent, memory)
+    finally:
+        await engine.dispose()
