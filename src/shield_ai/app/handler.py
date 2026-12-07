@@ -143,11 +143,12 @@ class PendingQuestions:
         # 連點兩下、或「送出」和「用推薦值」同時按：只處理第一次
         if session_id in self._answering or message is None:
             return False
-        # 已經回答完才送到的答案（例如另一個裝置先按了）：不要把寫好的回答蓋成錯誤
-        if await self.waiting(session_id) is None:
-            return False
+        # 檢查和加入之間不能有 await，否則幾乎同時的兩次點擊會都通過
         self._answering.add(session_id)
         try:
+            # 已經回答完才送到的答案（例如另一個裝置先按了）：不要把寫好的回答蓋成錯誤
+            if await self.waiting(session_id) is None:
+                return False
             renderer = AnswerRenderer(
                 ChannelSink(message.channel),
                 stop_id=stop_custom_id(session_id, owner_id),
