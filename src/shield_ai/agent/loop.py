@@ -353,12 +353,22 @@ class AgentLoop:
     async def resume(self, session_id: str, answers: Answers) -> AsyncIterator[AgentEvent]:
         """回答 `QuestionAsked` 後從下一步繼續；狀態從 DB 讀回，bot 重啟後也能呼叫。"""
         try:
-            waiting = await self._sessions.take_waiting(session_id) if self._sessions else None
-            turn = load(waiting.state) if waiting is not None else None
-            if waiting is None or turn is None or waiting.expires_at < self._clock():
+            try:
+                waiting = await self._sessions.take_waiting(session_id) if self._sessions else None
+                turn = load(waiting.state) if waiting is not None else None
+            except Exception as exc:
+                # DB 讀不到或狀態壞掉：回覆可重試的錯誤，不要讓卡片停住沒有訊息
+                log.error("session_load_failed", error=type(exc).__name__)
+                yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+                return
+            if (
+                waiting is None
+                or turn is None
+                or turn.ask_call_id is None
+                or waiting.expires_at < self._clock()
+            ):
                 yield TurnFailed("這個提問已經結束或過期了，請重新提問。")
                 return
-            assert turn.ask_call_id is not None
             turn.messages.append(
                 Message(
                     "tool",

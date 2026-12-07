@@ -36,7 +36,9 @@ class SessionRepo:
         now: datetime,
         expires_at: datetime,
     ) -> None:
+        """同時刪掉已經過期的等待紀錄：沒人回答的提問不會永遠留在 DB（每列都含完整 messages）。"""
         async with self._sessions.begin() as session:
+            await session.execute(delete(AgentSession).where(AgentSession.expires_at < now))
             await session.merge(
                 AgentSession(
                     id=session_id,
