@@ -65,19 +65,24 @@ async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> N
     async def handler(inbound: InboundMessage, *, anchor: int | None = None) -> None:
         pass
 
-    cases: list[tuple[Any, Any, set[str]]] = [
-        (None, None, {"ping"}),
-        (handler, reset, {"ping", "ask", "newchat"}),
+    async def stop(session_id: str) -> bool:
+        return True
+
+    cases: list[tuple[Any, Any, Any, set[str], int]] = [
+        (None, None, None, {"ping"}, 0),
+        (handler, reset, stop, {"ping", "ask", "newchat"}, 1),
     ]
-    for on_inbound, on_new_chat, expected in cases:
+    for on_inbound, on_new_chat, on_stop, expected, dynamic_items in cases:
         bot = ShieldBot(
             dev_guild_id=None,
             sync_state_path=tmp_path / "s",
             on_inbound=on_inbound,
             on_new_chat=on_new_chat,
+            on_stop=on_stop,
         )
         bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
         await bot.setup_hook()
         assert {c.name for c in bot.tree.get_commands()} == expected
+        assert len(bot._connection._view_store._dynamic_items) == dynamic_items
         await bot.close()
         (tmp_path / "s").unlink()

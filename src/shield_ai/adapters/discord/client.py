@@ -14,6 +14,7 @@ from shield_ai.adapters.discord.commands import (
     make_newchat_command,
 )
 from shield_ai.adapters.discord.inbound import to_inbound
+from shield_ai.adapters.discord.interactions import StopHandler, make_stop_button
 from shield_ai.adapters.discord.sync import sync_if_changed
 
 
@@ -30,6 +31,7 @@ class ShieldBot(commands.Bot):
         sync_state_path: Path,
         on_inbound: InboundHandler | None = None,
         on_new_chat: NewChatHandler | None = None,
+        on_stop: StopHandler | None = None,
     ) -> None:
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
@@ -51,6 +53,7 @@ class ShieldBot(commands.Bot):
         self._sync_state_path = sync_state_path
         self._on_inbound = on_inbound
         self._on_new_chat = on_new_chat
+        self._on_stop = on_stop
 
     async def setup_hook(self) -> None:
         await self.tree.set_translator(ZhTwTranslator())
@@ -60,6 +63,8 @@ class ShieldBot(commands.Bot):
             self.tree.add_command(make_ask_command(self._on_inbound))
         if self._on_new_chat is not None:
             self.tree.add_command(make_newchat_command(self._on_new_chat))
+        if self._on_stop is not None:
+            self.add_dynamic_items(make_stop_button(self._on_stop))
         await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
 
     async def on_message(self, message: discord.Message) -> None:

@@ -46,10 +46,11 @@ class AnswerRenderer:
         self,
         sink: MessageSink,
         *,
+        stop_id: str | None = None,
         interval_s: float = EDIT_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.state = AnswerState()
+        self.state = AnswerState(stop_id=stop_id)
         self._sink = sink
         self._interval_s = interval_s
         self._clock = clock

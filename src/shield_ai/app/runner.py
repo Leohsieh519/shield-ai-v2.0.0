@@ -8,9 +8,11 @@ from pathlib import Path
 import structlog
 
 from shield_ai.adapters.discord.client import ShieldBot
+from shield_ai.adapters.discord.commands import InboundHandler, NewChatHandler
+from shield_ai.adapters.discord.interactions import StopHandler
 from shield_ai.app.backup import daily_backup
 from shield_ai.app.container import AgentServices, agent_services
-from shield_ai.app.handler import make_inbound_handler
+from shield_ai.app.handler import RunningAnswers, make_inbound_handler
 from shield_ai.app.settings import Settings
 
 log = structlog.get_logger(__name__)
@@ -27,20 +29,24 @@ async def run(settings: Settings) -> None:
 
 async def _run_bot(settings: Settings, services: AgentServices | None) -> None:
     # handler 透過 bot 找頻道，bot 又要在建立時拿到 handler：用 closure 延後取用 bot。
-    handler = (
-        make_inbound_handler(
+    handler: InboundHandler | None = None
+    new_chat: NewChatHandler | None = None
+    stop: StopHandler | None = None
+    if services is not None:
+        running = RunningAnswers(services.agent)
+        handler = make_inbound_handler(
             services.agent,
             services.memory.reset,
             lambda channel_id: bot.get_partial_messageable(channel_id),
+            running,
         )
-        if services is not None
-        else None
-    )
+        new_chat, stop = services.memory.reset, running.stop
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,
         sync_state_path=SYNC_STATE_PATH,
         on_inbound=handler,
-        on_new_chat=services.memory.reset if services is not None else None,
+        on_new_chat=new_chat,
+        on_stop=stop,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

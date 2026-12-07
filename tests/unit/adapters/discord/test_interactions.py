@@ -1,0 +1,84 @@
+"""回答卡「⏹ 停止」按鈕（07 §8：檢查版本、按的人、狀態）。"""
+
+import re
+from typing import Any
+
+import pytest
+
+from shield_ai.adapters.discord.interactions import (
+    STOP_FINISHED,
+    make_stop_button,
+    stop_custom_id,
+    stop_not_owner,
+)
+from shield_ai.adapters.discord.ui import theme
+
+
+class FakeResponse:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, bool]] = []
+        self.deferred = False
+
+    async def send_message(self, content: str, *, ephemeral: bool = False) -> None:
+        self.sent.append((content, ephemeral))
+
+    async def defer(self) -> None:
+        self.deferred = True
+
+
+class FakeInteraction:
+    def __init__(self, user_id: int) -> None:
+        self.user = type("U", (), {"id": user_id})()
+        self.response = FakeResponse()
+
+
+class FakeRunning:
+    def __init__(self, running: set[str]) -> None:
+        self.running = running
+        self.stopped: list[str] = []
+
+    async def stop(self, session_id: str) -> bool:
+        if session_id not in self.running:
+            return False
+        self.stopped.append(session_id)
+        return True
+
+
+async def press(custom_id: str, user_id: int, running: FakeRunning) -> FakeInteraction:
+    button_cls = make_stop_button(running.stop)
+    match = re.fullmatch(button_cls.__discord_ui_compiled_template__, custom_id)  # type: ignore[attr-defined]
+    assert match is not None
+    button = await button_cls.from_custom_id(None, None, match)  # type: ignore[arg-type]
+    interaction = FakeInteraction(user_id)
+    await button.callback(interaction)  # type: ignore[arg-type]
+    return interaction
+
+
+async def test_owner_stops_running_answer() -> None:
+    running = FakeRunning({"abc"})
+    interaction = await press(stop_custom_id("abc", 7), 7, running)
+    assert running.stopped == ["abc"]
+    assert interaction.response.deferred and interaction.response.sent == []
+
+
+@pytest.mark.parametrize(
+    ("custom_id", "user_id", "reply"),
+    [
+        (stop_custom_id("abc", 7), 8, stop_not_owner(7)),
+        (stop_custom_id("done", 7), 7, STOP_FINISHED),
+        ("sa:0:stop:abc:7", 7, theme.EXPIRED_BUTTON),
+    ],
+)
+async def test_refusals_are_ephemeral_and_do_not_stop(
+    custom_id: str, user_id: int, reply: str
+) -> None:
+    running = FakeRunning({"abc"})
+    interaction = await press(custom_id, user_id, running)
+    assert running.stopped == []
+    assert interaction.response.sent == [(reply, True)]
+
+
+def test_template_only_matches_stop_action() -> None:
+    template: Any = make_stop_button(FakeRunning(set()).stop).__discord_ui_compiled_template__  # type: ignore[attr-defined]
+    assert re.fullmatch(template, stop_custom_id("abc", 7))
+    assert not re.fullmatch(template, "sa:1:ask:abc:q1=opt2")

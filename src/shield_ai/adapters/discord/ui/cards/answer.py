@@ -6,6 +6,7 @@
 
 from dataclasses import dataclass
 
+import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ui import theme
@@ -30,6 +31,8 @@ class AnswerState:
     model: str | None = None
     fallback_from: str | None = None
     elapsed_s: float | None = None
+    stop_id: str | None = None
+    """停止按鈕的 `custom_id`；有值時，進行中的卡片顯示「⏹ 停止」。"""
     new_conversation: bool = False
     """這次回答開始了新的對話；頁尾加上「🆕 新對話」（11 §2.1）。"""
     deleted: bool = False
@@ -85,6 +88,14 @@ def render_answer(
         footer = _footer(state) if state.done or state.error is not None else ""
         if footer:
             items.append(ui.TextDisplay(footer))
+        if streaming and state.stop_id is not None:
+            stop = ui.Button[ui.LayoutView](
+                style=discord.ButtonStyle.secondary,
+                label=theme.STOP_LABEL,
+                emoji=theme.STOP_EMOJI,
+                custom_id=state.stop_id,
+            )
+            items.append(ui.ActionRow(stop))
 
     accent = theme.RED if state.error is not None else theme.ANSWER_COLOR
     view = ui.LayoutView(timeout=None)

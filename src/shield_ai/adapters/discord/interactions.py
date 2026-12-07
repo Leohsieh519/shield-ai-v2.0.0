@@ -1,0 +1,69 @@
+"""卡片按鈕的 handler（docs/07-interaction-ui.md §8）。
+
+用 `DynamicItem` 依 `custom_id` 樣式比對註冊：handler 只靠 `custom_id` 裡的資料判斷，
+bot 重啟後舊卡片上的按鈕按下去也會有回應。
+"""
+
+import re
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import discord
+from discord import ui
+
+from shield_ai.adapters.discord.ui import ids, theme
+
+STOP = "stop"
+
+StopHandler = Callable[[str], Awaitable[bool]]
+"""`session_id` → 停止這次回答；回答已經結束（或 bot 重啟過）時回傳 False。"""
+
+STOP_FINISHED = "這個回答已經結束了。"
+
+
+def stop_custom_id(session_id: str, owner_id: int) -> str:
+    """停止按鈕的 `custom_id`：參數放提問者的 user id，只有他能按。"""
+    return ids.encode(STOP, session_id, str(owner_id))
+
+
+def stop_not_owner(owner_id: int) -> str:
+    return f"只有提問的 <@{owner_id}> 可以停止。"
+
+
+_STOP_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(STOP))
+
+
+def make_stop_button(stop: StopHandler) -> type[ui.DynamicItem[ui.Button[Any]]]:
+    """回答卡「⏹ 停止」的 handler；`stop` 由 app 層提供（呼叫 `Agent.cancel`）。"""
+
+    class StopButton(ui.DynamicItem[ui.Button[Any]], template=_STOP_TEMPLATE):
+        def __init__(self, custom_id: str) -> None:
+            super().__init__(
+                ui.Button(label=theme.STOP_LABEL, emoji=theme.STOP_EMOJI, custom_id=custom_id)
+            )
+            parsed = ids.decode(custom_id)
+            # template 已保證格式正確
+            assert parsed is not None
+            self.parsed = parsed
+
+        @classmethod
+        async def from_custom_id(
+            cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+        ) -> "StopButton":
+            return cls(match.string)
+
+        async def callback(self, interaction: discord.Interaction) -> None:
+            if self.parsed.expired:
+                await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
+                return
+            owner_id = int(self.parsed.param)
+            if interaction.user.id != owner_id:
+                await interaction.response.send_message(stop_not_owner(owner_id), ephemeral=True)
+                return
+            if not await stop(self.parsed.session_id):
+                await interaction.response.send_message(STOP_FINISHED, ephemeral=True)
+                return
+            # 卡片會自己更新成「已停止」，這裡只要確認收到
+            await interaction.response.defer()
+
+    return StopButton
