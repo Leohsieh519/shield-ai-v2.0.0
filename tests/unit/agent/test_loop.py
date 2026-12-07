@@ -746,3 +746,14 @@ async def test_typed_answers_are_moderated(session_repo: SessionRepo) -> None:
     assert guard.seen == ["台中天氣？", "壞話"]  # confirm 的 bool 不送審
     assert len(provider.requests) == 1
     assert await session_repo.peek_waiting("s1") is None  # 提問結束，不能再回答
+
+
+class UnreadableSessions(SessionRepo):
+    async def take_waiting(self, session_id: str) -> None:
+        raise OSError("database is locked")
+
+
+async def test_session_load_failure_is_retryable(session_repo: SessionRepo) -> None:
+    broken = UnreadableSessions(session_repo._sessions)
+    events = await collect(ask_loop(FakeProvider(), broken).resume("s1", {}))
+    assert events == [TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)]

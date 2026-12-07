@@ -42,3 +42,19 @@ async def test_peek_does_not_take(session_repo: SessionRepo) -> None:
     assert peeked is not None and peeked.state == "狀態"
     assert await session_repo.take_waiting("s1") is not None
     assert await session_repo.peek_waiting("s1") is None
+
+
+async def test_save_removes_expired_rows(session_repo: SessionRepo) -> None:
+    await save(session_repo, "old")  # NOW + 1 小時過期
+    later = NOW + timedelta(hours=2)
+    await session_repo.save_waiting(
+        "new",
+        user_id=1,
+        guild_id=None,
+        place_id=2,
+        state="{}",
+        now=later,
+        expires_at=later + timedelta(hours=1),
+    )
+    assert await session_repo.take_waiting("old") is None
+    assert await session_repo.take_waiting("new") is not None
