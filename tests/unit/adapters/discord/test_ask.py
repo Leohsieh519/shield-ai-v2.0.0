@@ -11,6 +11,7 @@ from shield_ai.adapters.discord.ask import (
     ASK_FINISHED,
     FormModal,
     TextModal,
+    Waiting,
     ask_not_owner,
     make_ask_items,
 )
@@ -69,8 +70,10 @@ class FakeHandler:
         self._accept = accept
         self.answers: list[dict[str, Answer]] = []
 
-    async def questions(self, session_id: str) -> tuple[Question, ...] | None:
-        return self._questions if session_id == SESSION else None
+    async def waiting(self, session_id: str) -> Waiting | None:
+        if session_id != SESSION or self._questions is None:
+            return None
+        return Waiting(OWNER, self._questions)
 
     async def answer(
         self,
@@ -133,6 +136,8 @@ async def test_choice_submits_answer(
     ("custom_id", "user_id", "reply"),
     [
         (cid(0, "1"), 8, ask_not_owner(OWNER)),
+        # custom_id 被改成自己的 id 也沒用：以 DB 的提問者為準
+        (choice_id(SESSION, 8, 0, "1"), 8, ask_not_owner(OWNER)),
         (cid(0, "1", session_id="b" * 32), OWNER, ASK_FINISHED),
         (f"sa:0:ask:{SESSION}:{OWNER}_0_1", OWNER, theme.EXPIRED_BUTTON),
         (cid(5, "1"), OWNER, theme.EXPIRED_BUTTON),
