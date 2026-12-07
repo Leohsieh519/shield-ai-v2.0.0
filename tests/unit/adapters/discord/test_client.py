@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 from shield_ai.adapters.discord.client import ShieldBot, ping
 from shield_ai.agent.inbound import InboundMessage
@@ -55,3 +56,16 @@ async def test_on_message_forwards_inbound(tmp_path: Path) -> None:
     await bot.on_message(FakeMessage("你好"))  # type: ignore[arg-type]
     await bot.close()
     assert [(m.command, m.text) for m in received] == [("問", "你好")]
+
+
+async def test_newchat_registered_only_with_handler(tmp_path: Path) -> None:
+    async def reset(user_id: int, scope: Any) -> None:
+        pass
+
+    for on_new_chat, expected in [(None, {"ping"}), (reset, {"ping", "newchat"})]:
+        bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", on_new_chat=on_new_chat)
+        bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+        await bot.setup_hook()
+        assert {c.name for c in bot.tree.get_commands()} == expected
+        await bot.close()
+        (tmp_path / "s").unlink()

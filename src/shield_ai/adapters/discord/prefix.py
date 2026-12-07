@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 ASK = "問"
+NEW_CHAT = "新對話"
 
 _OPTIONS = {"-m": "model", "-a": "assistant"}
 

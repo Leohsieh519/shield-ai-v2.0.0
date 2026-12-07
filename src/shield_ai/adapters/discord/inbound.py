@@ -8,7 +8,7 @@
 import discord
 import structlog
 
-from shield_ai.adapters.discord.prefix import ParsedCommand, parse_prefix_command
+from shield_ai.adapters.discord.prefix import NEW_CHAT, ParsedCommand, parse_prefix_command
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope, UserRef
 
 DEFAULT_PREFIXES = ("&",)
@@ -18,8 +18,8 @@ PREFIX_COMMANDS = {
     "問": "問",
     "ask": "問",
     "q": "問",
-    "新對話": "新對話",
-    "newchat": "新對話",
+    NEW_CHAT: NEW_CHAT,
+    "newchat": NEW_CHAT,
 }
 """前綴可用的指令名稱與別名（D18）。其他指令在各自的 Issue 實作時再加。"""
 
@@ -48,9 +48,8 @@ def _user(message: discord.Message) -> UserRef:
     )
 
 
-def _scope(message: discord.Message) -> Scope:
-    channel = message.channel
-    guild_id = message.guild.id if message.guild else None
+def scope_of(channel: discord.abc.Snowflake, guild_id: int | None) -> Scope:
+    """訊息或 Slash 指令所在的頻道 → `Scope`；`&問` 和 `/新對話` 都用這個，才會對到同一段對話。"""
     if isinstance(channel, discord.Thread) and channel.parent_id is not None:
         return Scope(channel_id=channel.parent_id, guild_id=guild_id, thread_id=channel.id)
     return Scope(channel_id=channel.id, guild_id=guild_id)
@@ -99,7 +98,7 @@ async def to_inbound(message: discord.Message) -> InboundMessage | None:
     return InboundMessage(
         platform="discord",
         user=_user(message),
-        scope=_scope(message),
+        scope=scope_of(message.channel, message.guild.id if message.guild else None),
         text=parsed.content,
         attachments=tuple(
             AttachmentRef(

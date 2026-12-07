@@ -1,4 +1,4 @@
-"""Discord Bot 本體：`/ping`，以及把前綴指令與私訊轉成 `InboundMessage`。"""
+"""Discord Bot 本體：`/ping`、`/新對話`，以及把前綴指令與私訊轉成 `InboundMessage`。"""
 
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -7,6 +7,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from shield_ai.adapters.discord.commands import (
+    NewChatHandler,
+    ZhTwTranslator,
+    make_newchat_command,
+)
 from shield_ai.adapters.discord.inbound import to_inbound
 from shield_ai.adapters.discord.sync import sync_if_changed
 from shield_ai.agent.inbound import InboundMessage
@@ -26,6 +31,7 @@ class ShieldBot(commands.Bot):
         dev_guild_id: int | None,
         sync_state_path: Path,
         on_inbound: InboundHandler | None = None,
+        on_new_chat: NewChatHandler | None = None,
     ) -> None:
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
@@ -46,9 +52,14 @@ class ShieldBot(commands.Bot):
         self._dev_guild_id = dev_guild_id
         self._sync_state_path = sync_state_path
         self._on_inbound = on_inbound
+        self._on_new_chat = on_new_chat
 
     async def setup_hook(self) -> None:
+        await self.tree.set_translator(ZhTwTranslator())
         self.tree.add_command(ping)
+        # 沒有啟用 Agent（沒有模型金鑰）時就沒有對話可以結束，不註冊
+        if self._on_new_chat is not None:
+            self.tree.add_command(make_newchat_command(self._on_new_chat))
         await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
 
     async def on_message(self, message: discord.Message) -> None:

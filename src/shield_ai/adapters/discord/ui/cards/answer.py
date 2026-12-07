@@ -30,6 +30,8 @@ class AnswerState:
     model: str | None = None
     fallback_from: str | None = None
     elapsed_s: float | None = None
+    new_conversation: bool = False
+    """這次回答開始了新的對話；頁尾加上「🆕 新對話」（11 §2.1）。"""
     deleted: bool = False
     """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
 
@@ -58,6 +60,8 @@ def _footer(state: AnswerState) -> str:
         parts.append(model)
     if state.elapsed_s is not None:
         parts.append(f"{state.elapsed_s:.1f} 秒")
+    if state.new_conversation:
+        parts.append("🆕 新對話")
     return "-# " + " ・ ".join(parts) if parts else ""
 
 

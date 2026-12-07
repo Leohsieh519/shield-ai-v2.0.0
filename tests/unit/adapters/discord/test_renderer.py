@@ -77,6 +77,13 @@ async def test_streams_and_finishes_with_footer() -> None:
     assert _texts(sink.messages[0]) == ["明天晴。", "-# deepseek-chat ・ 1.5 秒"]
 
 
+async def test_new_conversation_footer() -> None:
+    sink = FakeSink()
+    events = [TurnCompleted(text="明天晴。", model="deepseek-chat", new_conversation=True)]
+    await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
+    assert _texts(sink.messages[0]) == ["明天晴。", "-# deepseek-chat ・ 1.5 秒 ・ 🆕 新對話"]
+
+
 async def test_fast_deltas_are_throttled() -> None:
     sink = FakeSink()
     deltas: list[AgentEvent] = [TextDelta(str(i)) for i in range(50)]
