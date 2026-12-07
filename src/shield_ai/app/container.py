@@ -19,9 +19,11 @@ from shield_ai.safety import netguard
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.usage import UsageRepo
+from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin.calculate import make_calculate
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
+from shield_ai.tools.builtin.web_search import make_web_search
 
 log = structlog.get_logger(__name__)
 
@@ -38,6 +40,19 @@ class AgentServices:
     agent: AgentLoop
     memory: ConversationMemory
     """Discord 端 `/新對話` 用 `memory.reset(user_id, scope)`。"""
+
+
+def _tools(
+    settings: Settings, http: aiohttp.ClientSession, web: aiohttp.ClientSession
+) -> list[ToolSpec]:
+    # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
+    tools = [make_fetch_url(web), make_calculate(), make_current_time()]
+    if settings.exa_api_key is None:
+        log.warning("未設定 EXA_API_KEY，不提供 web_search")
+    else:
+        # Exa 是固定的 API 網址，用一般 session；web 是給任意網址用的 netguard session
+        tools.insert(0, make_web_search(http, settings.exa_api_key.get_secret_value()))
+    return tools
 
 
 @asynccontextmanager
@@ -68,8 +83,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 provider,
                 model=settings.agent_model,
                 model_name=settings.agent_model,
-                # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
-                tools=[make_fetch_url(web), make_calculate(), make_current_time()],
+                tools=_tools(settings, http, web),
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,

@@ -20,6 +20,7 @@ ENV_NAMES = [
     "BACKUP_R2_SECRET_ACCESS_KEY",
     "BACKUP_R2_BUCKET",
     "AGENT_API_KEYS",
+    "EXA_API_KEY",
     "AGENT_BASE_URL",
 ]
 
@@ -88,13 +89,14 @@ def test_dotenv_is_read_and_empty_values_are_unset(tmp_path: Path) -> None:
     # 從 .env.example 複製、沒填的欄位（`KEY=`）視為沒設定
     (tmp_path / ".env").write_text(
         f"DISCORD_TOKEN=t\nMASTER_KEY={KEY}\nBACKUP_KEY=\nDEV_GUILD_ID=\n"
-        "BACKUP_R2_ACCOUNT_ID=\nBACKUP_R2_BUCKET=\nAGENT_API_KEYS=\n",
+        "BACKUP_R2_ACCOUNT_ID=\nBACKUP_R2_BUCKET=\nAGENT_API_KEYS=\nEXA_API_KEY=\n",
         encoding="utf-8",
     )
     settings = load_settings()
     assert settings.discord_token.get_secret_value() == "t"
     assert settings.backup_key is None
     assert settings.dev_guild_id is None
+    assert settings.exa_api_key is None
     assert not settings.backup_enabled
 
 
