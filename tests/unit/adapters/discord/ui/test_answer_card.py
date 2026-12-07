@@ -50,6 +50,17 @@ CASES: dict[str, tuple[AnswerState, str]] = {
         ),
         "明天晴。",
     ),
+    "done_new_conversation": (
+        AnswerState(
+            text="明天晴。",
+            status=None,
+            done=True,
+            model="deepseek-chat",
+            elapsed_s=3.21,
+            new_conversation=True,
+        ),
+        "明天晴。",
+    ),
     "failed": (
         AnswerState(text="查到一半", status=None, error="模型暫時無法使用", elapsed_s=2.0),
         "查到一半",
@@ -100,6 +111,7 @@ def test_worst_case_fits_budget() -> None:
         model="m" * 200,
         fallback_from="f" * 200,
         elapsed_s=999.9,
+        new_conversation=True,
     )
     view = render_answer(state, "字" * CHUNK_LIMIT)
     assert within_limits(view)

@@ -38,7 +38,13 @@ async def sync_if_changed(
     guild = discord.Object(id=guild_id) if guild_id is not None else None
     if guild is not None:
         tree.copy_global_to(guild=guild)
-    payload = [cmd.to_dict(tree) for cmd in tree.get_commands(guild=guild)]
+    # 和 `tree.sync` 送出的內容一致：有 translator 時包含在地化名稱，改了繁中名稱也會重新同步。
+    commands = tree.get_commands(guild=guild)
+    translator = tree.translator
+    if translator is not None:
+        payload = [await cmd.get_translated_payload(tree, translator) for cmd in commands]
+    else:
+        payload = [cmd.to_dict(tree) for cmd in commands]
     target = f"guild:{guild_id}" if guild_id is not None else "global"
     digest = commands_digest(target, payload)
 

@@ -8,9 +8,8 @@ from pathlib import Path
 import structlog
 
 from shield_ai.adapters.discord.client import ShieldBot
-from shield_ai.agent.loop import AgentLoop
 from shield_ai.app.backup import daily_backup
-from shield_ai.app.container import agent_services
+from shield_ai.app.container import AgentServices, agent_services
 from shield_ai.app.handler import make_inbound_handler
 from shield_ai.app.settings import Settings
 
@@ -22,19 +21,26 @@ SYNC_STATE_PATH = Path("data/command_sync.sha256")
 
 async def run(settings: Settings) -> None:
     async with agent_services(settings) as services:
-        await _run_bot(settings, services.agent if services else None)
+        await _run_bot(settings, services)
     log.info("已關閉")
 
 
-async def _run_bot(settings: Settings, agent: AgentLoop | None) -> None:
+async def _run_bot(settings: Settings, services: AgentServices | None) -> None:
     # handler 透過 bot 找頻道，bot 又要在建立時拿到 handler：用 closure 延後取用 bot。
     handler = (
-        make_inbound_handler(agent, lambda channel_id: bot.get_partial_messageable(channel_id))
-        if agent is not None
+        make_inbound_handler(
+            services.agent,
+            services.memory.reset,
+            lambda channel_id: bot.get_partial_messageable(channel_id),
+        )
+        if services is not None
         else None
     )
     bot = ShieldBot(
-        dev_guild_id=settings.dev_guild_id, sync_state_path=SYNC_STATE_PATH, on_inbound=handler
+        dev_guild_id=settings.dev_guild_id,
+        sync_state_path=SYNC_STATE_PATH,
+        on_inbound=handler,
+        on_new_chat=services.memory.reset if services is not None else None,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

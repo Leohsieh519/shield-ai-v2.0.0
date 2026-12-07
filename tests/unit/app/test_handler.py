@@ -5,10 +5,13 @@ from unittest.mock import MagicMock
 
 import discord
 
+from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY
 from shield_ai.agent.events import AgentEvent, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
 from shield_ai.app.handler import make_inbound_handler
+from shield_ai.memory.session import ConversationMemory
+from shield_ai.storage.conversations import ConversationRepo
 
 
 class FakeMessage:
@@ -26,9 +29,12 @@ class FakeChannel:
         self.deleted = deleted
         self.sent = 0
         self.edits = 0
+        self.texts: list[str] = []
 
-    async def send(self, *, view: Any) -> FakeMessage:
+    async def send(self, content: str | None = None, *, view: Any = None) -> FakeMessage:
         self.sent += 1
+        if content is not None:
+            self.texts.append(content)
         return FakeMessage(self)
 
 
@@ -54,6 +60,10 @@ class FakeAgent:
         self.cancelled.append(session_id)
 
 
+async def no_reset(user_id: int, scope: Scope) -> None:
+    raise AssertionError("不該重設對話")
+
+
 def inbound(scope: Scope) -> InboundMessage:
     return InboundMessage("discord", UserRef(1, "Leo"), scope, "台中天氣？")
 
@@ -61,7 +71,7 @@ def inbound(scope: Scope) -> InboundMessage:
 async def test_sends_card_to_thread_or_channel() -> None:
     channels: dict[int, FakeChannel] = {10: FakeChannel(), 20: FakeChannel()}
     agent = FakeAgent([TextDelta("晴"), TurnCompleted(text="晴", model="m")])
-    handle = make_inbound_handler(agent, channels.__getitem__)  # type: ignore[arg-type]
+    handle = make_inbound_handler(agent, no_reset, channels.__getitem__)  # type: ignore[arg-type]
 
     await handle(inbound(Scope(channel_id=10, thread_id=20)))
     assert channels[20].sent == 1 and channels[10].sent == 0
@@ -71,21 +81,65 @@ async def test_sends_card_to_thread_or_channel() -> None:
     assert agent.cancelled == []
 
 
-async def test_ignores_commands_other_than_ask() -> None:
-    # `&新對話` 不能被當成空白問題送進 Agent（PR #56 審查意見）
+async def test_ignores_unimplemented_commands() -> None:
+    # 還沒實作的指令不能被當成空白問題送進 Agent（PR #56 審查意見）
     channel = FakeChannel()
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
-    handle = make_inbound_handler(agent, lambda _: channel)  # type: ignore[arg-type,return-value]
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel)  # type: ignore[arg-type,return-value]
     scope = Scope(channel_id=10)
-    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="新對話")
+    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="設定")
     await handle(message)
     assert agent.sessions == [] and channel.sent == 0
+
+
+async def ask(memory: ConversationMemory, user_id: int, scope: Scope) -> None:
+    await memory.save_turn(await memory.load(user_id, scope), "q", "a", None)
+
+
+async def test_newchat_resets_only_own_conversation_here(
+    conversation_repo: ConversationRepo,
+) -> None:
+    memory = ConversationMemory(conversation_repo)
+    here = Scope(channel_id=10, guild_id=1)
+    thread = Scope(channel_id=10, guild_id=1, thread_id=30)
+    dm = Scope(channel_id=99)
+    for user_id, scope in [(1, here), (2, here), (1, thread), (1, dm)]:
+        await ask(memory, user_id, scope)
+
+    channels = {10: FakeChannel(), 30: FakeChannel(), 99: FakeChannel()}
+    agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
+    handle = make_inbound_handler(agent, memory.reset, channels.__getitem__)  # type: ignore[arg-type]
+    await handle(InboundMessage("discord", UserRef(1, "Leo"), here, "", command="新對話"))
+
+    assert (await memory.load(1, here)).is_new
+    assert not (await memory.load(2, here)).is_new  # 同頻道其他人
+    assert not (await memory.load(1, thread)).is_new  # 同一人在討論串
+    assert not (await memory.load(1, dm)).is_new  # 同一人在私訊
+    assert agent.sessions == []  # 不送進模型
+    assert channels[10].texts == [f"<@1> {NEW_CHAT_REPLY}"]
+
+
+async def test_newchat_in_thread_and_dm_replies_there() -> None:
+    resets: list[tuple[int, Scope]] = []
+
+    async def reset(user_id: int, scope: Scope) -> None:
+        resets.append((user_id, scope))
+
+    channels = {30: FakeChannel(), 99: FakeChannel()}
+    handle = make_inbound_handler(FakeAgent([]), reset, channels.__getitem__)  # type: ignore[arg-type]
+    thread = Scope(channel_id=10, guild_id=1, thread_id=30)
+    dm = Scope(channel_id=99)
+    await handle(InboundMessage("discord", UserRef(1, "Leo"), thread, "", command="新對話"))
+    await handle(InboundMessage("discord", UserRef(1, "Leo"), dm, "", command="新對話"))
+    assert resets == [(1, thread), (1, dm)]
+    assert channels[30].texts == [f"<@1> {NEW_CHAT_REPLY}"]
+    assert channels[99].texts == [NEW_CHAT_REPLY]  # 私訊不用標出是誰
 
 
 async def test_deleted_card_cancels_agent() -> None:
     channel = FakeChannel(deleted=True)
     events: list[AgentEvent] = [TextDelta(str(i)) for i in range(50)]
     agent = FakeAgent(events, delay=0.05)
-    handle = make_inbound_handler(agent, lambda _: channel)  # type: ignore[arg-type,return-value]
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel)  # type: ignore[arg-type,return-value]
     await asyncio.wait_for(handle(inbound(Scope(channel_id=10))), timeout=5)
     assert agent.cancelled == agent.sessions

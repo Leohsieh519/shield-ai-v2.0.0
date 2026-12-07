@@ -103,9 +103,12 @@ class AnswerRenderer:
                     s.status = None if s.text else "💭 整理結果中…"
             case PlanUpdated(items=items):
                 s.plan = items
-            case TurnCompleted(text=text, model=model, fallback_from=fallback):
+            case TurnCompleted(
+                text=text, model=model, fallback_from=fallback, new_conversation=new
+            ):
                 s.text = text or s.text
                 s.done, s.status, s.model, s.fallback_from = True, None, model, fallback
+                s.new_conversation = new
             case TurnFailed(message=message):
                 s.error, s.status = message, None
             case QuestionAsked():
