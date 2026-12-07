@@ -38,8 +38,8 @@ def _is_paste(attachment: discord.Attachment) -> bool:
     )
 
 
-def _user(message: discord.Message) -> UserRef:
-    author = message.author
+def user_ref(author: discord.User | discord.Member) -> UserRef:
+    """訊息作者或下 Slash 指令的人 → `UserRef`。"""
     roles = author.roles if isinstance(author, discord.Member) else []
     return UserRef(
         id=author.id,
@@ -97,7 +97,7 @@ async def to_inbound(message: discord.Message) -> InboundMessage | None:
     )
     return InboundMessage(
         platform="discord",
-        user=_user(message),
+        user=user_ref(message.author),
         scope=scope_of(message.channel, message.guild.id if message.guild else None),
         text=parsed.content,
         attachments=tuple(

@@ -58,12 +58,24 @@ async def test_on_message_forwards_inbound(tmp_path: Path) -> None:
     assert [(m.command, m.text) for m in received] == [("問", "你好")]
 
 
-async def test_newchat_registered_only_with_handler(tmp_path: Path) -> None:
+async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> None:
     async def reset(user_id: int, scope: Any) -> None:
         pass
 
-    for on_new_chat, expected in [(None, {"ping"}), (reset, {"ping", "newchat"})]:
-        bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", on_new_chat=on_new_chat)
+    async def handler(inbound: InboundMessage, *, anchor: int | None = None) -> None:
+        pass
+
+    cases: list[tuple[Any, Any, set[str]]] = [
+        (None, None, {"ping"}),
+        (handler, reset, {"ping", "ask", "newchat"}),
+    ]
+    for on_inbound, on_new_chat, expected in cases:
+        bot = ShieldBot(
+            dev_guild_id=None,
+            sync_state_path=tmp_path / "s",
+            on_inbound=on_inbound,
+            on_new_chat=on_new_chat,
+        )
         bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
         await bot.setup_hook()
         assert {c.name for c in bot.tree.get_commands()} == expected
