@@ -316,7 +316,7 @@ git push origin origin/main:deploy     # 快轉 deploy 到目前的 main（也�
 1. Discord Developer Portal：建立測試用的應用程式，取得 bot token；邀請時勾 `bot` 與 `applications.commands`。Phase 0 **不需要**開 Message Content Intent（Phase 1 的 `&問` 才需要）。
 2. 面板 Startup：Git Repo Address 填 repo、Git Branch 填 `main`、Git Access Token 填唯讀的 fine-grained PAT、入口檔名 `main.py`、requirements 檔名 `requirements.txt`、Auto Update 開啟。
 3. 面板 Files：在 `/home/container/.env` 填 `DISCORD_TOKEN`、`MASTER_KEY`（`python -c "import secrets; print(secrets.token_urlsafe(32))"`）、`DEV_GUILD_ID`（測試伺服器 ID，指令會立刻出現）。
-   啟用 Agent（Phase 1）時還要填 `AGENT_API_KEYS` 與 `NVIDIA_NIM_API_KEY`（內容審查，02 §4.5；**測試與正式主機必填**，沒填時審查關閉，只限本機開發），要搜尋功能再填 `EXA_API_KEY`。
+   啟用 Agent（Phase 1）時還要填 `AGENT_API_KEYS` 與 `NVIDIA_NIM_API_KEY`（內容審查，02 §4.5；**測試與正式主機必填**，`APP_ENV=production` 時沒填會拒絕啟動；本機開發沒填時審查關閉），要搜尋功能再填 `EXA_API_KEY`。
 4. 按 Restart → 主控台出現 JSON 日誌 `"event": "啟動"`（含 Python 與 glibc 版本）與 `"已同步指令"` → 在測試伺服器輸入 `/ping`，回「pong」。再重啟一次，日誌應該是「指令定義沒有變更，略過同步」。
 
 - 磁碟目標：程式 + `.local` 相依 < 100 MB（§4 的預算）。CI 加一步：在乾淨的 python:3.12-slim 裡 `pip install --prefix` 後量大小，超過就失敗。

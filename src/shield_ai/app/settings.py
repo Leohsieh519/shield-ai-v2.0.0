@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     # web_search 用的 Exa 金鑰；沒填 = 不提供 web_search 工具
     exa_api_key: SecretStr | None = None
     # 內容審查（02 §4.5）：NVIDIA NIM 的安全分類模型，依序是主要模型與備援。
-    # 沒填金鑰 = 審查關閉（本機開發用）；測試與正式主機必須填（09 §6）。
+    # 沒填金鑰 = 審查關閉（本機開發用）；APP_ENV=production 且啟用 Agent 時沒填會拒絕啟動。
     # 模型目錄（#65）做好後改由 /admin 的 moderation 角色設定
     nvidia_nim_api_key: SecretStr | None = None
     moderation_base_url: str = "https://integrate.api.nvidia.com/v1"
@@ -127,6 +127,15 @@ class Settings(BaseSettings):
             raise ValueError("BACKUP_R2_* 必須全部填寫，或全部留空（不備份）")
         if self.backup_enabled and self.backup_key is None:
             raise ValueError("有設定 R2 備份時必須填寫 BACKUP_KEY")
+        # 正式環境不能悄悄沒有內容審查（02 §4.3）；沒啟用 Agent 時不需要
+        if (
+            self.app_env == "production"
+            and self.agent_api_key is not None
+            and self.nim_api_key is None
+        ):
+            raise ValueError(
+                "APP_ENV=production 啟用 Agent 時必須填寫 NVIDIA_NIM_API_KEY（內容審查）"
+            )
         return self
 
     @property
