@@ -27,7 +27,13 @@ async def test_builds_agent_with_memory(tmp_path: Path) -> None:
         assert services is not None
         assert services.agent._memory is services.memory
         assert services.memory._max_turns == 3
-        assert list(services.agent._tools) == ["fetch_url", "calculate", "current_time", "plan"]
+        assert list(services.agent._tools) == [
+            "fetch_url",
+            "calculate",
+            "current_time",
+            "plan",
+            "ask_user",
+        ]
 
 
 async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
@@ -40,4 +46,5 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
             "calculate",
             "current_time",
             "plan",
+            "ask_user",
         ]

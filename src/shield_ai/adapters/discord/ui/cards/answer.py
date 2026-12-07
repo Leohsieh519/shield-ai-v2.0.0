@@ -10,7 +10,8 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ui import theme
-from shield_ai.agent.events import PlanItem
+from shield_ai.adapters.discord.ui.cards.question import render_questions
+from shield_ai.agent.events import PlanItem, QuestionAsked
 
 MAX_PLAN_ITEMS = 10
 """計畫最多顯示 10 步，其餘摺疊（07 §1 限制 3）。"""
@@ -18,6 +19,15 @@ MAX_PLAN_ITEM_CHARS = 24
 """每一步的字數上限：計畫 + 3500 字的答案 + 頁尾才放得進 4000 字。"""
 
 _PLAN_ICONS = {"done": "✅", "in_progress": "⏳", "pending": "⬜"}
+
+
+@dataclass(frozen=True, slots=True)
+class Asking:
+    """等待使用者回答 `ask_user`：卡片下面加上提問區塊（07 §6.3）。"""
+
+    event: QuestionAsked
+    session_id: str
+    owner_id: int
 
 
 @dataclass(slots=True)
@@ -33,6 +43,9 @@ class AnswerState:
     elapsed_s: float | None = None
     stop_id: str | None = None
     """停止按鈕的 `custom_id`；有值時，進行中的卡片顯示「⏹ 停止」。"""
+    asking: Asking | None = None
+    answered: str | None = None
+    """回答完提問後的一行紀錄，例如「✔ 期間：今年」。"""
     new_conversation: bool = False
     """這次回答開始了新的對話；頁尾加上「🆕 新對話」（11 §2.1）。"""
     deleted: bool = False
@@ -73,10 +86,12 @@ def render_answer(
 ) -> ui.LayoutView:
     """`part` 是這則訊息要顯示的答案段落（Renderer 用 `split_text` 切好）。"""
     items: list[ui.Item[ui.LayoutView]] = []
+    if first and state.answered:
+        items.append(ui.TextDisplay(f"-# {state.answered}"))
     if first and state.plan:
         items.append(ui.TextDisplay(_plan_text(state.plan)))
         items.append(ui.Separator())
-    streaming = last and not state.done and state.error is None
+    streaming = last and not state.done and state.error is None and state.asking is None
     body = part + (theme.CURSOR if streaming and part else "")
     if body:
         items.append(ui.TextDisplay(body))
@@ -100,6 +115,16 @@ def render_answer(
     accent = theme.RED if state.error is not None else theme.ANSWER_COLOR
     view = ui.LayoutView(timeout=None)
     view.add_item(ui.Container(*items, accent_color=accent))
+    if last and state.asking is not None:
+        asking = state.asking
+        view.add_item(
+            render_questions(
+                asking.event.questions,
+                asking.event.reason,
+                session_id=asking.session_id,
+                owner_id=asking.owner_id,
+            )
+        )
     return view
 
 

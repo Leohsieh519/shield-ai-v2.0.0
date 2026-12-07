@@ -68,17 +68,19 @@ async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> N
     async def stop(session_id: str) -> bool:
         return True
 
-    cases: list[tuple[Any, Any, Any, set[str], int]] = [
-        (None, None, None, {"ping"}, 0),
-        (handler, reset, stop, {"ping", "ask", "newchat"}, 1),
+    ask = object()  # 註冊時不會呼叫
+    cases: list[tuple[Any, Any, Any, Any, set[str], int]] = [
+        (None, None, None, None, {"ping"}, 0),
+        (handler, reset, stop, ask, {"ping", "ask", "newchat"}, 3),  # 停止鈕、提問按鈕、下拉選單
     ]
-    for on_inbound, on_new_chat, on_stop, expected, dynamic_items in cases:
+    for on_inbound, on_new_chat, on_stop, on_ask, expected, dynamic_items in cases:
         bot = ShieldBot(
             dev_guild_id=None,
             sync_state_path=tmp_path / "s",
             on_inbound=on_inbound,
             on_new_chat=on_new_chat,
             on_stop=on_stop,
+            on_ask=on_ask,
         )
         bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
         await bot.setup_hook()

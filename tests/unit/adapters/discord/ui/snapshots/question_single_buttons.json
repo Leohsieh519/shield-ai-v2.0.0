@@ -1,0 +1,71 @@
+[
+  {
+    "type": 17,
+    "accent_color": 9133302,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "### ❓ 需要你回答"
+      },
+      {
+        "type": 14,
+        "divider": true,
+        "spacing": 1
+      },
+      {
+        "type": 10,
+        "content": "**報告要涵蓋哪段期間？**"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 1,
+            "disabled": false,
+            "label": "2026 全年（推薦）",
+            "custom_id": "sa:1:ask:ffffffffffffffffffffffffffffffff:7_0_0"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "只看下半年",
+            "custom_id": "sa:1:ask:ffffffffffffffffffffffffffffffff:7_0_1"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "2024–2026",
+            "custom_id": "sa:1:ask:ffffffffffffffffffffffffffffffff:7_0_2"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "其他…",
+            "custom_id": "sa:1:ask:ffffffffffffffffffffffffffffffff:7_0_other"
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "⏭ 用推薦值",
+            "custom_id": "sa:1:ask:ffffffffffffffffffffffffffffffff:7_-1_rec"
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "-# 只有提問的人可以回答 ・ 選「其他」可以自己輸入"
+      }
+    ]
+  }
+]

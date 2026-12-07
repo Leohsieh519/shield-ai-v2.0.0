@@ -52,6 +52,16 @@ class SessionRepo:
                 )
             )
 
+    async def peek_waiting(self, session_id: str) -> WaitingSession | None:
+        """只讀不刪（UI 顯示題目用）。"""
+        async with self._sessions() as session:
+            row = await session.scalar(
+                select(AgentSession).where(
+                    AgentSession.id == session_id, AgentSession.status == WAITING
+                )
+            )
+        return None if row is None else WaitingSession(row.user_id, row.state, row.expires_at)
+
     async def take_waiting(self, session_id: str) -> WaitingSession | None:
         """取出並刪除：同一個提問只能回答一次（例如兩個人同時按、或重複點擊）。"""
         async with self._sessions.begin() as session:

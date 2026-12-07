@@ -3,6 +3,7 @@
 - `&問` / 私訊 / `/問` → Agent → 回答卡。`/問` 的卡片回覆它的確認訊息（`anchor`）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
+- 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
 """
 
 import uuid
@@ -13,13 +14,18 @@ from typing import Any
 import discord
 from discord import ui
 
+from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY, InboundHandler, NewChatHandler
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.prefix import ASK, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer
+from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
+from shield_ai.agent.events import Question
 from shield_ai.agent.inbound import InboundMessage, MessageRef
 from shield_ai.agent.protocol import Agent
+from shield_ai.agent.turn import load
 from shield_ai.memory.session import place_id
+from shield_ai.storage.sessions import SessionRepo
 
 ChannelLookup = Callable[[int], discord.abc.Messageable]
 
@@ -99,6 +105,7 @@ def make_inbound_handler(
         renderer = AnswerRenderer(
             ChannelSink(channel(place), reply_to),
             stop_id=stop_custom_id(session_id, inbound.user.id),
+            asker=(session_id, inbound.user.id),
         )
         with running.track(session_id):
             state = await renderer.run(agent.run_turn(inbound, session_id=session_id))
@@ -107,3 +114,52 @@ def make_inbound_handler(
             await agent.cancel(session_id)
 
     return handle
+
+
+class PendingQuestions:
+    """提問區塊的 `AskHandler`：題目從 DB 的等待狀態讀，回答後在同一張卡片上繼續（07 §6）。"""
+
+    def __init__(self, agent: Agent, sessions: SessionRepo, running: RunningAnswers) -> None:
+        self._agent = agent
+        self._sessions = sessions
+        self._running = running
+        self._answering: set[str] = set()
+
+    async def waiting(self, session_id: str) -> Waiting | None:
+        waiting = await self._sessions.peek_waiting(session_id)
+        turn = load(waiting.state) if waiting is not None else None
+        if waiting is None or turn is None:
+            return None
+        return Waiting(waiting.user_id, turn.questions)
+
+    async def answer(
+        self,
+        session_id: str,
+        owner_id: int,
+        questions: tuple[Question, ...],
+        answers: dict[str, Answer],
+        message: discord.Message | None,
+    ) -> bool:
+        # 連點兩下、或「送出」和「用推薦值」同時按：只處理第一次
+        if session_id in self._answering or message is None:
+            return False
+        # 檢查和加入之間不能有 await，否則幾乎同時的兩次點擊會都通過
+        self._answering.add(session_id)
+        try:
+            # 已經回答完才送到的答案（例如另一個裝置先按了）：不要把寫好的回答蓋成錯誤
+            if await self.waiting(session_id) is None:
+                return False
+            renderer = AnswerRenderer(
+                ChannelSink(message.channel),
+                stop_id=stop_custom_id(session_id, owner_id),
+                asker=(session_id, owner_id),
+                handles=[message],
+                answered=summarize(questions, answers),
+            )
+            with self._running.track(session_id):
+                state = await renderer.run(self._agent.resume(session_id, answers))
+            if state.deleted:
+                await self._agent.cancel(session_id)
+        finally:
+            self._answering.discard(session_id)
+        return True

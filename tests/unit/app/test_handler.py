@@ -1,19 +1,23 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock
 
 import discord
 
+from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY
 from shield_ai.adapters.discord.interactions import stop_custom_id
-from shield_ai.agent.events import AgentEvent, TextDelta, TurnCompleted
+from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
-from shield_ai.app.handler import RunningAnswers, make_inbound_handler
+from shield_ai.agent.turn import Turn, dump
+from shield_ai.app.handler import PendingQuestions, RunningAnswers, make_inbound_handler
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.storage.sessions import SessionRepo
 
 
 class FakeMessage:
@@ -206,3 +210,104 @@ async def test_deleted_card_cancels_agent() -> None:
     handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     await asyncio.wait_for(handle(inbound(Scope(channel_id=10))), timeout=5)
     assert agent.cancelled == agent.sessions
+
+
+PERIOD = Question("period", "要哪段期間？", "single", (Option("全年"), Option("下半年")))
+
+
+class ResumingAgent(FakeAgent):
+    def __init__(self, events: list[AgentEvent], delay: float = 0) -> None:
+        super().__init__(events, delay)
+        self.resumed: list[tuple[str, Answers]] = []
+
+    async def _resume(self, session_id: str, answers: Answers) -> AsyncIterator[AgentEvent]:
+        self.resumed.append((session_id, answers))
+        for event in self.events:
+            await asyncio.sleep(self.delay)
+            yield event
+
+    def resume(self, session_id: str, answers: Answers) -> AsyncIterator[AgentEvent]:
+        return self._resume(session_id, answers)
+
+
+async def waiting(repo: SessionRepo, session_id: str) -> None:
+    turn = Turn(inbound(Scope(channel_id=10)), [], None, questions=(PERIOD,))
+    now = datetime.now(UTC)
+    await repo.save_waiting(
+        session_id,
+        user_id=1,
+        guild_id=None,
+        place_id=10,
+        state=dump(turn),
+        now=now,
+        expires_at=now + timedelta(hours=1),
+    )
+
+
+async def test_pending_questions_read_from_waiting_state(session_repo: SessionRepo) -> None:
+    agent = ResumingAgent([])
+    pending = PendingQuestions(agent, session_repo, RunningAnswers(agent))  # type: ignore[arg-type]
+    await waiting(session_repo, "s1")
+    assert await pending.waiting("s1") == Waiting(1, (PERIOD,))
+    assert await pending.waiting("nope") is None
+
+
+async def test_answer_continues_on_same_card(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    message = FakeMessage(channel)
+    agent = ResumingAgent([TextDelta("全年"), TurnCompleted(text="全年", model="m")])
+    pending = PendingQuestions(agent, session_repo, RunningAnswers(agent))  # type: ignore[arg-type]
+    await waiting(session_repo, "s1")
+    accepted = await pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, message)  # type: ignore[arg-type]
+    assert accepted
+    assert agent.resumed == [("s1", {"period": "全年"})]
+    assert channel.sent == 0 and channel.edits >= 1
+
+
+async def test_answer_only_once_and_stoppable_while_running(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    agent = ResumingAgent([TextDelta(str(i)) for i in range(5)], delay=0.05)
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    pending = PendingQuestions(agent, session_repo, running)  # type: ignore[arg-type]
+    await waiting(session_repo, "s1")
+    first = asyncio.create_task(
+        pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel))  # type: ignore[arg-type]
+    )
+    await asyncio.sleep(0.01)
+    assert not await pending.answer("s1", 1, (PERIOD,), {}, FakeMessage(channel))  # type: ignore[arg-type]
+    assert await running.stop("s1")
+    assert await first
+    assert len(agent.resumed) == 1 and agent.cancelled == ["s1"]
+
+
+async def test_answer_without_message_is_rejected(session_repo: SessionRepo) -> None:
+    agent = ResumingAgent([])
+    pending = PendingQuestions(agent, session_repo, RunningAnswers(agent))  # type: ignore[arg-type]
+    assert not await pending.answer("s1", 1, (PERIOD,), {}, None)
+    assert agent.resumed == []
+
+
+async def test_late_answer_does_not_touch_finished_card(session_repo: SessionRepo) -> None:
+    # 另一個裝置先回答完（等待紀錄已被取走），Modal 才送出
+    channel = FakeChannel()
+    agent = ResumingAgent([TextDelta("全年"), TurnCompleted(text="全年", model="m")])
+    pending = PendingQuestions(agent, session_repo, RunningAnswers(agent))  # type: ignore[arg-type]
+    await waiting(session_repo, "s1")
+    await session_repo.take_waiting("s1")
+    late = await pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel))  # type: ignore[arg-type]
+    assert not late
+    assert agent.resumed == [] and channel.edits == 0 and channel.sent == 0
+
+
+async def test_double_click_answers_once(session_repo: SessionRepo) -> None:
+    # 兩次點擊幾乎同時到：中間沒有 sleep，第一個還沒開始跑
+    channel = FakeChannel()
+    agent = ResumingAgent([TextDelta("全年"), TurnCompleted(text="全年", model="m")])
+    pending = PendingQuestions(agent, session_repo, RunningAnswers(agent))  # type: ignore[arg-type]
+    await waiting(session_repo, "s1")
+    results = await asyncio.gather(
+        pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel)),  # type: ignore[arg-type]
+        pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel)),  # type: ignore[arg-type]
+    )
+    assert sorted(results) == [False, True]
+    assert len(agent.resumed) == 1
