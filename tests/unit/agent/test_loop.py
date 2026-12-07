@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from shield_ai.agent.events import (
     AgentEvent,
+    PlanItem,
+    PlanUpdated,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -19,6 +21,7 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
+from shield_ai.agent.planner import Planner
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
 from shield_ai.observability.cost import Price, UsageRecorder
@@ -436,3 +439,78 @@ async def test_quota_refusal_skips_model(usage_repo: UsageRepo) -> None:
     events = await run(provider, quota=quota)
     assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message
     assert provider.requests == []
+
+
+# ── plan 工具（01 §5.5）──
+
+STEPS = [
+    {"text": "查天氣", "status": "done"},
+    {"text": "整理建議", "status": "in_progress"},
+]
+
+
+def plan_loop(provider: FakeProvider, planner: Planner, **kwargs: object) -> AgentLoop:
+    return AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[make_tool("echo")],
+        system_prompt="你是輝盾",
+        planner=planner,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+async def test_plan_emits_update_and_is_recited_at_tail() -> None:
+    planner = Planner()
+    provider = FakeProvider(calls(("c1", "plan", {"steps": STEPS})), text("好了"))
+    events = [e async for e in plan_loop(provider, planner).run_turn(INBOUND, session_id="s1")]
+
+    expected = (PlanItem("查天氣", "done"), PlanItem("整理建議", "in_progress"))
+    assert PlanUpdated(expected) in events
+    assert events.index(PlanUpdated(expected)) > events.index(
+        ToolCallFinished("c1", "plan", ok=True)
+    )
+    assert isinstance(events[-1], TurnCompleted)
+
+    first, second = provider.requests
+    assert first.messages[-1].role == "user"  # 還沒有計畫時不附
+    tail = second.messages[-1]
+    assert tail.role == "system"
+    assert "[x] 查天氣\n[>] 整理建議" in tail.content
+    assert second.messages[-2].role == "tool"
+    assert planner.get("s1") == ()  # 回合結束清掉
+
+
+async def test_tool_order_keeps_plan_last() -> None:
+    provider = FakeProvider(text("ok"))
+    await plan_loop(provider, Planner()).run_turn(INBOUND, session_id="s1").__anext__()
+    assert [t.name for t in provider.requests[0].tools] == ["echo", "plan"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"steps": []},
+        {"steps": [{"text": "x", "status": "maybe"}]},
+        {"steps": [{"text": "長" * 81, "status": "done"}]},
+    ],
+)
+async def test_invalid_plan_is_an_error_without_update(args: dict[str, object]) -> None:
+    planner = Planner()
+    provider = FakeProvider(calls(("c1", "plan", args)), text("好了"))
+    events = [e async for e in plan_loop(provider, planner).run_turn(INBOUND, session_id="s1")]
+    assert not any(isinstance(e, PlanUpdated) for e in events)
+    assert any(isinstance(e, ToolCallFinished) and not e.ok for e in events)
+    assert provider.requests[1].messages[-1].role == "tool"  # 沒有計畫就不附
+
+
+async def test_recitation_not_saved_to_memory(conversation_repo: ConversationRepo) -> None:
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(calls(("c1", "plan", {"steps": STEPS})), text("答案"), text("ok"))
+    agent = plan_loop(provider, Planner(), memory=memory)
+    _ = [e async for e in agent.run_turn(INBOUND, session_id="s1")]
+    _ = [e async for e in agent.run_turn(INBOUND, session_id="s2")]
+    third = provider.requests[2]
+    assert [m.role for m in third.messages] == ["system", "user", "assistant", "user"]
+    assert all("目前的計畫" not in m.content for m in third.messages)

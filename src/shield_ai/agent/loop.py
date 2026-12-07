@@ -21,6 +21,7 @@ from pydantic import BaseModel, ValidationError
 
 from shield_ai.agent.events import (
     AgentEvent,
+    PlanUpdated,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -28,6 +29,7 @@ from shield_ai.agent.events import (
     TurnFailed,
 )
 from shield_ai.agent.inbound import InboundMessage
+from shield_ai.agent.planner import PLAN_TOOL, Planner
 from shield_ai.agent.protocol import Answers
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
@@ -118,11 +120,15 @@ class AgentLoop:
         memory: ConversationMemory | None = None,
         quota: TrialQuota | None = None,
         recorder: UsageRecorder | None = None,
+        planner: Planner | None = None,
     ) -> None:
         """`memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
+        `planner` 有值時提供 `plan` 工具，排在 `tools` 之後（既有工具的順序不變，05 §7）。
         """
+        if planner is not None:
+            tools = [*tools, planner.tool()]
         self._provider = provider
         self._model = model
         self._model_name = model_name
@@ -137,6 +143,7 @@ class AgentLoop:
         self._memory = memory
         self._quota = quota
         self._recorder = recorder
+        self._planner = planner
         self._cancelled: set[str] = set()
 
     async def run_turn(
@@ -175,9 +182,13 @@ class AgentLoop:
             ]
             for step in range(self._max_steps):
                 last = step == self._max_steps - 1
+                # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
+                recitation = (
+                    self._planner.recitation(session_id) if self._planner is not None else None
+                )
                 request = ChatRequest(
                     model=self._model,
-                    messages=tuple(messages),
+                    messages=(*messages, recitation) if recitation else tuple(messages),
                     tools=self._schemas,
                     tool_choice="none" if last else "auto",
                     params=self._params,
@@ -248,6 +259,10 @@ class AgentLoop:
                 results: dict[str, ToolResult] = {}
                 async for event in self._execute(prepared, ctx, results):
                     yield event
+                if self._planner is not None and any(
+                    p.call.name == PLAN_TOOL and not results[p.call.id].is_error for p in prepared
+                ):
+                    yield PlanUpdated(self._planner.get(session_id))
                 messages.extend(
                     Message("tool", results[p.call.id].content, tool_call_id=p.call.id)
                     for p in prepared
@@ -260,6 +275,8 @@ class AgentLoop:
             yield TurnFailed("模型暫時無法回應，請稍後再試", retryable=exc.retryable)
         finally:
             self._cancelled.discard(session_id)
+            if self._planner is not None:
+                self._planner.clear(session_id)
 
     @staticmethod
     async def _load(
