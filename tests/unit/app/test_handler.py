@@ -297,3 +297,17 @@ async def test_late_answer_does_not_touch_finished_card(session_repo: SessionRep
     late = await pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel))  # type: ignore[arg-type]
     assert not late
     assert agent.resumed == [] and channel.edits == 0 and channel.sent == 0
+
+
+async def test_double_click_answers_once(session_repo: SessionRepo) -> None:
+    # 兩次點擊幾乎同時到：中間沒有 sleep，第一個還沒開始跑
+    channel = FakeChannel()
+    agent = ResumingAgent([TextDelta("全年"), TurnCompleted(text="全年", model="m")])
+    pending = PendingQuestions(agent, session_repo, RunningAnswers(agent))  # type: ignore[arg-type]
+    await waiting(session_repo, "s1")
+    results = await asyncio.gather(
+        pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel)),  # type: ignore[arg-type]
+        pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel)),  # type: ignore[arg-type]
+    )
+    assert sorted(results) == [False, True]
+    assert len(agent.resumed) == 1
