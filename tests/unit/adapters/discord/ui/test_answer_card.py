@@ -65,6 +65,10 @@ CASES: dict[str, tuple[AnswerState, str]] = {
         AnswerState(text="查到一半", status=None, error="模型暫時無法使用", elapsed_s=2.0),
         "查到一半",
     ),
+    "streaming_with_stop": (
+        AnswerState(text="台中明天", status=None, stop_id="sa:1:stop:abc123:7"),
+        "台中明天",
+    ),
     "with_plan": (AnswerState(text="進行中", status=None, plan=PLAN), "進行中"),
 }
 
@@ -112,6 +116,30 @@ def test_worst_case_fits_budget() -> None:
         fallback_from="f" * 200,
         elapsed_s=999.9,
         new_conversation=True,
+        stop_id="sa:1:stop:" + "f" * 32 + ":" + "9" * 20,
     )
     view = render_answer(state, "字" * CHUNK_LIMIT)
     assert within_limits(view)
+
+
+def _has_button(state: AnswerState, **kwargs: Any) -> bool:
+    return '"custom_id": "sa:1:stop:' in json.dumps(_components(state, "x", **kwargs))
+
+
+@pytest.mark.parametrize(
+    ("state", "shown"),
+    [
+        (AnswerState(stop_id="sa:1:stop:s:7"), True),  # 思考中
+        (AnswerState(text="x", status=None, stop_id="sa:1:stop:s:7"), True),
+        (AnswerState(text="x", done=True, stop_id="sa:1:stop:s:7"), False),
+        (AnswerState(text="x", error="已停止", stop_id="sa:1:stop:s:7"), False),
+        (AnswerState(text="x", status=None), False),  # 沒有 stop_id
+    ],
+)
+def test_stop_button_only_while_running(state: AnswerState, shown: bool) -> None:
+    assert _has_button(state) is shown
+
+
+def test_stop_button_only_on_last_part() -> None:
+    state = AnswerState(text="x", status=None, stop_id="sa:1:stop:s:7")
+    assert not _has_button(state, first=True, last=False)

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import MagicMock
@@ -6,10 +7,11 @@ from unittest.mock import MagicMock
 import discord
 
 from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY
+from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.agent.events import AgentEvent, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
-from shield_ai.app.handler import make_inbound_handler
+from shield_ai.app.handler import RunningAnswers, make_inbound_handler
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.storage.conversations import ConversationRepo
 
@@ -79,7 +81,7 @@ def inbound(scope: Scope) -> InboundMessage:
 async def test_sends_card_to_thread_or_channel() -> None:
     channels: dict[int, FakeChannel] = {10: FakeChannel(), 20: FakeChannel()}
     agent = FakeAgent([TextDelta("晴"), TurnCompleted(text="晴", model="m")])
-    handle = make_inbound_handler(agent, no_reset, channels.__getitem__)  # type: ignore[arg-type]
+    handle = make_inbound_handler(agent, no_reset, channels.__getitem__, RunningAnswers(agent))  # type: ignore[arg-type]
 
     await handle(inbound(Scope(channel_id=10, thread_id=20)))
     assert channels[20].sent == 1 and channels[10].sent == 0
@@ -93,7 +95,7 @@ async def test_slash_card_replies_to_confirmation_only_first_part() -> None:
     channel = FakeChannel()
     long_answer = "字" * 5000  # 超過一則訊息，拆成兩則
     agent = FakeAgent([TurnCompleted(text=long_answer, model="m")])
-    handle = make_inbound_handler(agent, no_reset, {30: channel}.__getitem__)  # type: ignore[arg-type]
+    handle = make_inbound_handler(agent, no_reset, {30: channel}.__getitem__, RunningAnswers(agent))  # type: ignore[arg-type]
     await handle(inbound(Scope(channel_id=10, thread_id=30)), anchor=555)
     assert channel.sent == 2
     first, second = channel.references
@@ -105,16 +107,47 @@ async def test_slash_card_replies_to_confirmation_only_first_part() -> None:
 async def test_prefix_card_is_not_a_reply() -> None:
     channel = FakeChannel()
     agent = FakeAgent([TurnCompleted(text="晴", model="m")])
-    handle = make_inbound_handler(agent, no_reset, lambda _: channel)  # type: ignore[arg-type,return-value]
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     await handle(inbound(Scope(channel_id=10)))
     assert channel.references == [None]
+
+
+async def test_stop_button_cancels_only_while_running() -> None:
+    channel = FakeChannel()
+    agent = FakeAgent([TextDelta(str(i)) for i in range(20)], delay=0.05)
+    running = RunningAnswers(agent)
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel, running)  # type: ignore[arg-type,return-value]
+    task = asyncio.create_task(handle(inbound(Scope(channel_id=10))))
+    await asyncio.sleep(0.1)
+    (session_id,) = agent.sessions
+    assert await running.stop(session_id) is True
+    assert agent.cancelled == [session_id]
+    await task
+    assert await running.stop(session_id) is False  # 結束後不能再停止
+    assert agent.cancelled == [session_id]
+
+
+async def test_card_carries_stop_button_for_asker() -> None:
+    views: list[Any] = []
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            views.append(kwargs.get("view"))
+            return await super().send(content, **kwargs)
+
+    channel = RecordingChannel()
+    agent = FakeAgent([TurnCompleted(text="晴", model="m")])
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
+    await handle(inbound(Scope(channel_id=10)))
+    first = json.dumps(views[0].to_components(), ensure_ascii=False)
+    assert stop_custom_id(agent.sessions[0], 1) in first  # 第一次送出時還在思考中
 
 
 async def test_ignores_unimplemented_commands() -> None:
     # 還沒實作的指令不能被當成空白問題送進 Agent（PR #56 審查意見）
     channel = FakeChannel()
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
-    handle = make_inbound_handler(agent, no_reset, lambda _: channel)  # type: ignore[arg-type,return-value]
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     scope = Scope(channel_id=10)
     message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="設定")
     await handle(message)
@@ -137,7 +170,7 @@ async def test_newchat_resets_only_own_conversation_here(
 
     channels = {10: FakeChannel(), 30: FakeChannel(), 99: FakeChannel()}
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
-    handle = make_inbound_handler(agent, memory.reset, channels.__getitem__)  # type: ignore[arg-type]
+    handle = make_inbound_handler(agent, memory.reset, channels.__getitem__, RunningAnswers(agent))  # type: ignore[arg-type]
     await handle(InboundMessage("discord", UserRef(1, "Leo"), here, "", command="新對話"))
 
     assert (await memory.load(1, here)).is_new
@@ -155,7 +188,8 @@ async def test_newchat_in_thread_and_dm_replies_there() -> None:
         resets.append((user_id, scope))
 
     channels = {30: FakeChannel(), 99: FakeChannel()}
-    handle = make_inbound_handler(FakeAgent([]), reset, channels.__getitem__)  # type: ignore[arg-type]
+    agent = FakeAgent([])
+    handle = make_inbound_handler(agent, reset, channels.__getitem__, RunningAnswers(agent))  # type: ignore[arg-type]
     thread = Scope(channel_id=10, guild_id=1, thread_id=30)
     dm = Scope(channel_id=99)
     await handle(InboundMessage("discord", UserRef(1, "Leo"), thread, "", command="新對話"))
@@ -169,6 +203,6 @@ async def test_deleted_card_cancels_agent() -> None:
     channel = FakeChannel(deleted=True)
     events: list[AgentEvent] = [TextDelta(str(i)) for i in range(50)]
     agent = FakeAgent(events, delay=0.05)
-    handle = make_inbound_handler(agent, no_reset, lambda _: channel)  # type: ignore[arg-type,return-value]
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     await asyncio.wait_for(handle(inbound(Scope(channel_id=10))), timeout=5)
     assert agent.cancelled == agent.sessions

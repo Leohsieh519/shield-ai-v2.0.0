@@ -2,16 +2,19 @@
 
 - `&問` / 私訊 / `/問` → Agent → 回答卡。`/問` 的卡片回覆它的確認訊息（`anchor`）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
+- 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 """
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import discord
 from discord import ui
 
 from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY, InboundHandler, NewChatHandler
+from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.prefix import ASK, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.agent.inbound import InboundMessage, MessageRef
@@ -46,12 +49,36 @@ class ChannelSink:
         await handle.edit(view=view)
 
 
+class RunningAnswers:
+    """進行中的回答（只在記憶體；Session 持久化是 Phase 3，bot 重啟後舊卡片不能停止）。"""
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+        self._sessions: set[str] = set()
+
+    async def stop(self, session_id: str) -> bool:
+        """停止按鈕：回答已經結束時回傳 False。"""
+        if session_id not in self._sessions:
+            return False
+        await self._agent.cancel(session_id)
+        return True
+
+    @contextmanager
+    def track(self, session_id: str) -> Iterator[None]:
+        self._sessions.add(session_id)
+        try:
+            yield
+        finally:
+            self._sessions.discard(session_id)
+
+
 def make_inbound_handler(
-    agent: Agent, reset: NewChatHandler, channel: ChannelLookup
+    agent: Agent, reset: NewChatHandler, channel: ChannelLookup, running: RunningAnswers
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
-    `reset` 是 `ConversationMemory.reset`，和 Slash `/新對話` 共用。
+    `reset` 是 `ConversationMemory.reset`，和 Slash `/新對話` 共用；
+    `running` 的 `stop` 接到 bot 的停止按鈕。
     """
 
     async def handle(inbound: InboundMessage, *, anchor: int | None = None) -> None:
@@ -69,8 +96,12 @@ def make_inbound_handler(
         session_id = uuid.uuid4().hex
         place = place_id(inbound.scope)
         reply_to = MessageRef(place, anchor) if anchor is not None else None
-        renderer = AnswerRenderer(ChannelSink(channel(place), reply_to))
-        state = await renderer.run(agent.run_turn(inbound, session_id=session_id))
+        renderer = AnswerRenderer(
+            ChannelSink(channel(place), reply_to),
+            stop_id=stop_custom_id(session_id, inbound.user.id),
+        )
+        with running.track(session_id):
+            state = await renderer.run(agent.run_turn(inbound, session_id=session_id))
         if state.deleted:
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
