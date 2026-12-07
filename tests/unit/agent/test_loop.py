@@ -11,8 +11,10 @@ from pydantic import BaseModel, Field
 
 from shield_ai.agent.events import (
     AgentEvent,
+    Option,
     PlanItem,
     PlanUpdated,
+    QuestionAsked,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -34,6 +36,7 @@ from shield_ai.providers.base import (
     Usage,
 )
 from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
@@ -514,3 +517,180 @@ async def test_recitation_not_saved_to_memory(conversation_repo: ConversationRep
     third = provider.requests[2]
     assert [m.role for m in third.messages] == ["system", "user", "assistant", "user"]
     assert all("目前的計畫" not in m.content for m in third.messages)
+
+
+# ── ask_user：暫停與恢復（07 §6.1）──
+
+ASK = {
+    "questions": [
+        {
+            "id": "period",
+            "prompt": "要看哪段期間？",
+            "kind": "single",
+            "options": [{"label": "今年", "recommended": True}, {"label": "去年"}],
+        },
+        {"id": "ok", "prompt": "要附來源嗎？", "kind": "confirm"},
+    ],
+    "reason": "範圍會影響結果",
+}
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 12, 7, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def ask_loop(
+    provider: FakeProvider, sessions: SessionRepo, *, clock: Clock | None = None, **kwargs: Any
+) -> AgentLoop:
+    return AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[make_tool("echo")],
+        system_prompt="你是輝盾",
+        sessions=sessions,
+        clock=clock or Clock(),
+        **kwargs,
+    )
+
+
+async def collect(events: AsyncIterator[AgentEvent]) -> list[AgentEvent]:
+    return [e async for e in events]
+
+
+async def test_ask_user_pauses_and_resume_continues(
+    session_repo: SessionRepo, conversation_repo: ConversationRepo
+) -> None:
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(
+        calls(("c1", "ask_user", ASK), ("c2", "echo", {"value": "x"})), text("今年的結果")
+    )
+    paused = await collect(
+        ask_loop(provider, session_repo, memory=memory).run_turn(INBOUND, session_id="s1")
+    )
+
+    asked = paused[-1]
+    assert isinstance(asked, QuestionAsked)
+    assert [q.id for q in asked.questions] == ["period", "ok"]
+    assert asked.questions[0].options[0] == Option("今年", None, True)
+    assert asked.reason == "範圍會影響結果"
+    assert ToolCallFinished("c2", "echo", ok=True) in paused  # 同一步的其他工具照常執行
+    assert (await memory.load(1, INBOUND.scope)).is_new  # 暫停時不保存對話
+
+    # 模擬 bot 重啟：換一個新的 AgentLoop，只靠 DB 的狀態繼續
+    resumed = await collect(
+        ask_loop(provider, session_repo, memory=memory).resume(
+            "s1", {"period": "今年", "ok": False}
+        )
+    )
+    assert resumed[-1] == TurnCompleted(
+        "今年的結果", model="Fake", usage=Usage(20, 10), new_conversation=True
+    )
+    second = provider.requests[1]
+    assert tool_messages(second) == {
+        "c2": "echo:x:s1",
+        "c1": "使用者的回答：\n- 要看哪段期間？\n  回答：今年\n- 要附來源嗎？\n  回答：否",
+    }
+    assert [m.role for m in second.messages] == ["system", "user", "assistant", "tool", "tool"]
+    history = (await memory.load(1, INBOUND.scope)).history
+    assert [m.content for m in history] == ["台中天氣？", "今年的結果"]
+
+    # 同一個提問只能回答一次
+    again = await collect(ask_loop(provider, session_repo).resume("s1", {}))
+    assert again == [TurnFailed("這個提問已經結束或過期了，請重新提問。")]
+
+
+async def test_expired_question_cannot_resume(session_repo: SessionRepo) -> None:
+    clock = Clock()
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    await collect(ask_loop(provider, session_repo, clock=clock).run_turn(INBOUND, session_id="s1"))
+    clock.now += timedelta(hours=25)
+    events = await collect(ask_loop(provider, session_repo, clock=clock).resume("s1", {}))
+    assert isinstance(events[-1], TurnFailed)
+
+
+async def test_cancel_waiting_question(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    agent = ask_loop(provider, session_repo)
+    await collect(agent.run_turn(INBOUND, session_id="s1"))
+    await agent.cancel("s1")
+    assert agent._cancelled == set()  # 沒在執行的 session 不會留在取消清單裡
+    events = await collect(agent.resume("s1", {"period": "今年"}))
+    assert isinstance(events[-1], TurnFailed)
+
+
+async def test_only_first_ask_user_is_asked(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(calls(("c1", "ask_user", ASK), ("c2", "ask_user", ASK)), text("ok"))
+    agent = ask_loop(provider, session_repo)
+    paused = await collect(agent.run_turn(INBOUND, session_id="s1"))
+    assert isinstance(paused[-1], QuestionAsked)
+    assert (
+        ToolCallFinished(
+            "c2", "ask_user", ok=False, error="一次只能呼叫一個 ask_user，請把題目合併"
+        )
+        in paused
+    )
+    await collect(agent.resume("s1", {}))
+    assert "回答：（沒有回答）" in tool_messages(provider.requests[1])["c1"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"questions": []},
+        {
+            "questions": [
+                {"id": "a", "prompt": "選", "kind": "single", "options": [{"label": "唯一"}]}
+            ]
+        },
+        {
+            "questions": [
+                {"id": "a", "prompt": "?", "kind": "confirm"},
+                {"id": "a", "prompt": "?", "kind": "text"},
+            ]
+        },
+    ],
+)
+async def test_invalid_ask_user_goes_back_to_model(
+    session_repo: SessionRepo, args: dict[str, Any]
+) -> None:
+    provider = FakeProvider(calls(("c1", "ask_user", args)), text("改用預設"))
+    events = await collect(ask_loop(provider, session_repo).run_turn(INBOUND, session_id="s1"))
+    assert not any(isinstance(e, QuestionAsked) for e in events)
+    assert isinstance(events[-1], TurnCompleted)
+
+
+async def test_plan_survives_pause(session_repo: SessionRepo) -> None:
+    steps = [{"text": "確認範圍", "status": "in_progress"}]
+    provider = FakeProvider(
+        calls(("c0", "plan", {"steps": steps}), ("c1", "ask_user", ASK)), text("好")
+    )
+    await collect(
+        ask_loop(provider, session_repo, planner=Planner()).run_turn(INBOUND, session_id="s1")
+    )
+    await collect(ask_loop(provider, session_repo, planner=Planner()).resume("s1", {}))
+    assert "[>] 確認範圍" in provider.requests[1].messages[-1].content
+
+
+async def test_ask_user_only_offered_with_session_store(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(text("ok"), text("ok"))
+    await collect(ask_loop(provider, session_repo).run_turn(INBOUND, session_id="s1"))
+    await run(provider, [make_tool("echo")])
+    assert [t.name for t in provider.requests[0].tools] == ["echo", "ask_user"]
+    assert "ask_user" in provider.requests[0].messages[0].content  # 07 §6.4 的提問規則
+    assert [t.name for t in provider.requests[1].tools] == ["echo"]
+
+
+class UnreadableSessions(SessionRepo):
+    async def take_waiting(self, session_id: str) -> None:
+        raise OSError("database is locked")
+
+
+async def test_session_load_failure_is_retryable(session_repo: SessionRepo) -> None:
+    broken = UnreadableSessions(session_repo._sessions)
+    events = await collect(ask_loop(FakeProvider(), broken).resume("s1", {}))
+    assert events == [TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)]

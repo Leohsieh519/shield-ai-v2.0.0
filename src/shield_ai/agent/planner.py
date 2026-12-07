@@ -42,6 +42,11 @@ class Planner:
     def get(self, session_id: str) -> tuple[PlanItem, ...]:
         return self._plans.get(session_id, ())
 
+    def restore(self, session_id: str, items: tuple[PlanItem, ...]) -> None:
+        """`resume` 時放回暫停前的計畫。"""
+        if items:
+            self._plans[session_id] = items
+
     def clear(self, session_id: str) -> None:
         self._plans.pop(session_id, None)
 

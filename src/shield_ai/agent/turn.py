@@ -1,0 +1,115 @@
+"""一個回合進行到一半的狀態：`ask_user` 暫停時存進 DB，`resume` 時讀回（07 §6.1）。
+
+只在 `agent/` 內部使用；存進 DB 的是這裡的 JSON，storage 不解析。
+"""
+
+import json
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from shield_ai.agent.events import Option, PlanItem, Question
+from shield_ai.agent.inbound import (
+    AttachmentRef,
+    InboundMessage,
+    MessageRef,
+    Scope,
+    UserRef,
+)
+from shield_ai.memory.session import LoadedConversation
+from shield_ai.providers.base import Message, ToolCall, Usage
+
+VERSION = 1
+"""格式版本：之後改格式時，讀到舊版可以回覆「已過期」而不是讀錯。"""
+
+
+@dataclass(slots=True)
+class Turn:
+    inbound: InboundMessage
+    messages: list[Message]
+    loaded: LoadedConversation | None
+    """對話記憶；None 表示這回合不保存（沒有記憶或讀取失敗）。`history` 已經在 `messages` 裡。"""
+    step: int = 0
+    answer: list[str] = field(default_factory=list)
+    usage: Usage | None = None
+    # 以下只在等待回答時有值
+    ask_call_id: str | None = None
+    questions: tuple[Question, ...] = ()
+    plan: tuple[PlanItem, ...] = ()
+
+
+def dump(turn: Turn) -> str:
+    loaded = turn.loaded
+    data = {
+        "v": VERSION,
+        "inbound": asdict(turn.inbound),
+        "messages": [asdict(m) for m in turn.messages],
+        "loaded": None
+        if loaded is None
+        else {
+            "user_id": loaded.user_id,
+            "place_id": loaded.place_id,
+            "guild_id": loaded.guild_id,
+            "conversation_id": loaded.conversation_id,
+        },
+        "step": turn.step,
+        "answer": turn.answer,
+        "usage": None if turn.usage is None else asdict(turn.usage),
+        "ask_call_id": turn.ask_call_id,
+        "questions": [asdict(q) for q in turn.questions],
+        "plan": [asdict(p) for p in turn.plan],
+    }
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _inbound(d: dict[str, Any]) -> InboundMessage:
+    reply_to = d["reply_to"]
+    return InboundMessage(
+        platform=d["platform"],
+        user=UserRef(d["user"]["id"], d["user"]["display_name"], tuple(d["user"]["role_ids"])),
+        scope=Scope(**d["scope"]),
+        text=d["text"],
+        attachments=tuple(AttachmentRef(**a) for a in d["attachments"]),
+        reply_to=None if reply_to is None else MessageRef(**reply_to),
+        command=d["command"],
+        model=d["model"],
+        assistant=d["assistant"],
+    )
+
+
+def _message(d: dict[str, Any]) -> Message:
+    return Message(
+        role=d["role"],
+        content=d["content"],
+        tool_calls=tuple(ToolCall(**c) for c in d["tool_calls"]),
+        tool_call_id=d["tool_call_id"],
+        reasoning=d["reasoning"],
+    )
+
+
+def _question(d: dict[str, Any]) -> Question:
+    return Question(
+        d["id"],
+        d["prompt"],
+        d["kind"],
+        tuple(Option(**o) for o in d["options"]),
+        d["allow_other"],
+    )
+
+
+def load(raw: str) -> Turn | None:
+    """格式版本不符時回傳 None。"""
+    data = json.loads(raw)
+    if data.get("v") != VERSION:
+        return None
+    loaded = data["loaded"]
+    return Turn(
+        inbound=_inbound(data["inbound"]),
+        messages=[_message(m) for m in data["messages"]],
+        loaded=None if loaded is None else LoadedConversation(**loaded, history=()),
+        step=data["step"],
+        answer=list(data["answer"]),
+        usage=None if data["usage"] is None else Usage(**data["usage"]),
+        ask_call_id=data["ask_call_id"],
+        questions=tuple(_question(q) for q in data["questions"]),
+        plan=tuple(PlanItem(**p) for p in data["plan"]),
+    )
