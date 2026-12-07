@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     agent_price_cache_hit: float = 0.006
     agent_price_output: float = 1.2
     agent_price_schedule: Literal["flat", "deepseek"] = "flat"
+    # web_search 用的 Exa 金鑰；沒填 = 不提供 web_search 工具
+    exa_api_key: SecretStr | None = None
     # 試用期總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
     quota_daily_turns_per_user: int = 50
     quota_daily_budget_usd: float = 3.0
