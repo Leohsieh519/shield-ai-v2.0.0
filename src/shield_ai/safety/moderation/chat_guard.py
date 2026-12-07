@@ -4,7 +4,7 @@ API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只
 回應是 `{"User Safety": "safe" | "unsafe", "Safety Categories": "Violence, ..."}`。
 
 - 待審內容是不可信的外部內容：只放在 user 訊息裡，不拼進任何指令。
-- 模型的 context 有限：長內容切段平行審查，任何一段不安全就算不安全。
+- 模型的 context 有限：長內容切段審查（同時最多 `MAX_CONCURRENT` 段），任何一段不安全就算不安全。
 - 金鑰只放在 header，不寫進日誌或錯誤訊息；日誌不記原文。
 """
 
@@ -24,6 +24,8 @@ NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
 CHUNK_CHARS = 4_000
 """每段字數：8B 模型的 context 約 8k token，留空間給模板。"""
 TIMEOUT_S = 15
+MAX_CONCURRENT = 3
+"""長內容同時送審的段數上限：一次送太多容易碰到 429，全部失敗就變成 fail-closed。"""
 
 # 依 NemoGuard / Nemotron Safety Guard 的分類名稱（小寫）對應到統一分類表
 CATEGORY_MAP: dict[str, Category] = {
@@ -78,6 +80,7 @@ class ChatGuard:
         self._api_key = api_key
         self._model = model
         self._url = f"{base_url.rstrip('/')}/chat/completions"
+        self._limit = asyncio.Semaphore(MAX_CONCURRENT)
 
     async def classify(self, text: str) -> tuple[CategoryScore, ...]:
         results = await asyncio.gather(*(self._classify(part) for part in chunks(text)))
@@ -85,6 +88,10 @@ class ChatGuard:
         return tuple(CategoryScore(c, 1.0) for c in sorted(categories))
 
     async def _classify(self, text: str) -> tuple[CategoryScore, ...]:
+        async with self._limit:
+            return await self._request(text)
+
+    async def _request(self, text: str) -> tuple[CategoryScore, ...]:
         body = {
             "model": self._model,
             "messages": [{"role": "user", "content": text}],

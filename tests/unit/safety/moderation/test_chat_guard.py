@@ -1,5 +1,6 @@
 """安全分類模型（NIM NemoGuard 類）：本機 fake server，不打真實 API。"""
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -11,7 +12,7 @@ from aiohttp.test_utils import TestServer
 
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
-from shield_ai.safety.moderation.chat_guard import ChatGuard, chunks, parse_verdict
+from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard, chunks, parse_verdict
 
 KEY = "fake-nim-key"  # 測試用的假金鑰；gitleaks:allow
 SEEN = web.AppKey("seen", list[tuple[dict[str, str], Any]])
@@ -119,3 +120,19 @@ async def test_http_error_raises_without_leaking_key(nim: Any) -> None:
 async def test_unreachable_raises() -> None:
     with pytest.raises(ModerationUnavailable):
         await classify("http://127.0.0.1:9/v1", "hi")
+
+
+async def test_long_text_limits_concurrent_requests(nim: Any) -> None:
+    active = peak = 0
+
+    async def slow(request: web.Request) -> web.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return web.json_response(completion('{"User Safety": "safe"}'))
+
+    base_url, _ = await nim(slow)
+    assert await classify(base_url, "字" * 40_000) == ()
+    assert peak == MAX_CONCURRENT

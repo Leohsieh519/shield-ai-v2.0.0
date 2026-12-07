@@ -757,3 +757,21 @@ async def test_session_load_failure_is_retryable(session_repo: SessionRepo) -> N
     broken = UnreadableSessions(session_repo._sessions)
     events = await collect(ask_loop(FakeProvider(), broken).resume("s1", {}))
     assert events == [TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)]
+
+
+async def test_quota_is_checked_before_moderation(usage_repo: UsageRepo) -> None:
+    quota = TrialQuota(usage_repo, daily_turns_per_user=0, daily_budget_usd=1, monthly_budget_usd=1)
+    guard = GuardStub()
+    events = await run(FakeProvider(), quota=quota, moderator=Moderator([guard]))
+    assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message
+    assert guard.seen == []  # 額度用完不打審查 API
+
+
+async def test_moderation_failure_on_answer_asks_to_ask_again(session_repo: SessionRepo) -> None:
+    guard = GuardStub()
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]))
+    await collect(agent.run_turn(INBOUND, session_id="s1"))
+    guard.broken = True
+    events = await collect(agent.resume("s1", {"period": "自己打的"}))
+    assert events == [TurnFailed("內容審查暫時無法使用，請稍後重新提問", retryable=True)]

@@ -190,9 +190,6 @@ class AgentLoop:
                     "請縮短後再試一次。"
                 )
                 return
-            if (blocked := await self._moderate(inbound.user.id, inbound.text)) is not None:
-                yield blocked
-                return
             if self._quota is not None:
                 try:
                     refusal = await self._quota.check(inbound.user.id)
@@ -205,6 +202,10 @@ class AgentLoop:
                 if refusal is not None:
                     yield TurnFailed(refusal)
                     return
+            # 配額之後才審查：額度用完的人不用再打一次審查 API
+            if (blocked := await self._moderate(inbound.user.id, inbound.text)) is not None:
+                yield blocked
+                return
             loaded = await self._load(self._memory, inbound) if self._memory else None
             history = loaded.history if loaded else ()
             messages = [
@@ -379,9 +380,14 @@ class AgentLoop:
             ):
                 yield TurnFailed("這個提問已經結束或過期了，請重新提問。")
                 return
-            # 自由輸入的回答和一般輸入一樣要審查；被擋時這個提問就結束了
+            # 自由輸入的回答和一般輸入一樣要審查。被擋或審查失敗時這個提問就結束了
+            # （等待紀錄已經取走），所以審查失敗時請使用者重新提問
             typed = "\n".join(a for a in answers.values() if isinstance(a, str))
-            if typed and (blocked := await self._moderate(turn.inbound.user.id, typed)):
+            if typed and (
+                blocked := await self._moderate(
+                    turn.inbound.user.id, typed, unavailable="內容審查暫時無法使用，請稍後重新提問"
+                )
+            ):
                 yield blocked
                 return
             turn.messages.append(
@@ -404,7 +410,13 @@ class AgentLoop:
         finally:
             self._finish(session_id)
 
-    async def _moderate(self, user_id: int, text: str) -> TurnFailed | None:
+    async def _moderate(
+        self,
+        user_id: int,
+        text: str,
+        *,
+        unavailable: str = "內容審查暫時無法使用，請稍後再試",
+    ) -> TurnFailed | None:
         """擋下時回傳要回覆的訊息（不重複原文）；審查無法使用時拒絕處理（fail-closed，02 §4.3）。"""
         if self._moderator is None:
             return None
@@ -412,7 +424,7 @@ class AgentLoop:
             verdict = await self._moderator.check(text)
         except ModerationUnavailable:
             log.error("moderation_unavailable")
-            return TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)
+            return TurnFailed(unavailable, retryable=True)
         if verdict.action is Action.BLOCK:
             # 只記使用者與分類；moderation_events 與審查佇列是 Phase 2
             log.warning(
