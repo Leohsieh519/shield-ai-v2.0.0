@@ -683,3 +683,14 @@ async def test_ask_user_only_offered_with_session_store(session_repo: SessionRep
     assert [t.name for t in provider.requests[0].tools] == ["echo", "ask_user"]
     assert "ask_user" in provider.requests[0].messages[0].content  # 07 §6.4 的提問規則
     assert [t.name for t in provider.requests[1].tools] == ["echo"]
+
+
+class UnreadableSessions(SessionRepo):
+    async def take_waiting(self, session_id: str) -> None:
+        raise OSError("database is locked")
+
+
+async def test_session_load_failure_is_retryable(session_repo: SessionRepo) -> None:
+    broken = UnreadableSessions(session_repo._sessions)
+    events = await collect(ask_loop(FakeProvider(), broken).resume("s1", {}))
+    assert events == [TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)]
