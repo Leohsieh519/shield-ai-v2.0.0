@@ -10,6 +10,7 @@ import structlog
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.agent.loop import AgentLoop
+from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
@@ -93,6 +94,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                     daily_budget_usd=settings.quota_daily_budget_usd,
                     monthly_budget_usd=settings.quota_monthly_budget_usd,
                 ),
+                planner=Planner(),
                 recorder=UsageRecorder(
                     usage,
                     price=Price(
