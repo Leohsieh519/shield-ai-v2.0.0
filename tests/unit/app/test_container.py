@@ -6,6 +6,8 @@ from shield_ai.app.settings import Settings
 
 
 def _settings(tmp_path: Path, **kwargs: object) -> Settings:
+    # 明確給值，不受開發者 shell 裡 export 的 EXA_API_KEY 影響
+    kwargs.setdefault("exa_api_key", None)
     return Settings(
         discord_token="t",  # type: ignore[arg-type]
         master_key=secrets.token_urlsafe(32),  # type: ignore[arg-type]
