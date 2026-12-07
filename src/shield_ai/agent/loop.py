@@ -9,7 +9,9 @@
 `ask_user` 會讓回合暫停：狀態存進 `sessions` 資料表、送出 `QuestionAsked`；
 使用者回答後 `resume` 從下一步繼續（07 §6.1）。
 
-尚未包含（之後的 Issue）：輸入 / 輸出審查、歷史壓縮、Router 選模型、ToolRegistry。
+使用者輸入（含提問的文字回答）送進模型前先經過內容審查（`Moderator`，02 §4）。
+
+尚未包含（之後的 Issue）：輸出審查、歷史壓縮、Router 選模型、ToolRegistry。
 """
 
 import asyncio
@@ -57,6 +59,9 @@ from shield_ai.providers.base import (
     ToolSchema,
     Usage,
 )
+from shield_ai.safety.moderation.base import ModerationUnavailable
+from shield_ai.safety.moderation.categories import Action
+from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
@@ -138,6 +143,7 @@ class AgentLoop:
         recorder: UsageRecorder | None = None,
         planner: Planner | None = None,
         sessions: SessionRepo | None = None,
+        moderator: Moderator | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）。
@@ -167,6 +173,7 @@ class AgentLoop:
         self._recorder = recorder
         self._planner = planner
         self._sessions = sessions
+        self._moderator = moderator
         self._clock = clock
         self._running: set[str] = set()
         self._cancelled: set[str] = set()
@@ -182,6 +189,9 @@ class AgentLoop:
                     f"內容太長（{len(inbound.text):,} 字），上限是 {self._max_input_chars:,} 字。"
                     "請縮短後再試一次。"
                 )
+                return
+            if (blocked := await self._moderate(inbound.user.id, inbound.text)) is not None:
+                yield blocked
                 return
             if self._quota is not None:
                 try:
@@ -359,6 +369,11 @@ class AgentLoop:
                 yield TurnFailed("這個提問已經結束或過期了，請重新提問。")
                 return
             assert turn.ask_call_id is not None
+            # 自由輸入的回答和一般輸入一樣要審查；被擋時這個提問就結束了
+            typed = "\n".join(a for a in answers.values() if isinstance(a, str))
+            if typed and (blocked := await self._moderate(turn.inbound.user.id, typed)):
+                yield blocked
+                return
             turn.messages.append(
                 Message(
                     "tool",
@@ -378,6 +393,25 @@ class AgentLoop:
             yield TurnFailed("模型暫時無法回應，請稍後再試", retryable=exc.retryable)
         finally:
             self._finish(session_id)
+
+    async def _moderate(self, user_id: int, text: str) -> TurnFailed | None:
+        """擋下時回傳要回覆的訊息（不重複原文）；審查無法使用時拒絕處理（fail-closed，02 §4.3）。"""
+        if self._moderator is None:
+            return None
+        try:
+            verdict = await self._moderator.check(text)
+        except ModerationUnavailable:
+            log.error("moderation_unavailable")
+            return TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)
+        if verdict.action is Action.BLOCK:
+            # 只記使用者與分類；moderation_events 與審查佇列是 Phase 2
+            log.warning(
+                "moderation_blocked",
+                user_id=user_id,
+                categories=sorted(c.value for c in verdict.categories),
+            )
+            return TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
+        return None
 
     @staticmethod
     async def _load(

@@ -17,6 +17,8 @@ from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder, always_peak, is_deepseek_peak
 from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
 from shield_ai.safety import netguard
+from shield_ai.safety.moderation.chat_guard import ChatGuard
+from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.sessions import SessionRepo
@@ -57,6 +59,24 @@ def _tools(
         # Exa 是固定的 API 網址，用一般 session；web 是給任意網址用的 netguard session
         tools.insert(0, make_web_search(http, settings.exa_api_key.get_secret_value()))
     return tools
+
+
+def _moderator(settings: Settings, http: aiohttp.ClientSession) -> Moderator | None:
+    api_key = settings.nim_api_key
+    if api_key is None:
+        log.warning("未設定 NVIDIA_NIM_API_KEY，內容審查關閉（只限本機開發）")
+        return None
+    return Moderator(
+        [
+            ChatGuard(
+                http,
+                api_key=api_key.get_secret_value(),
+                model=model,
+                base_url=settings.moderation_base_url,
+            )
+            for model in settings.moderation_models
+        ]
+    )
 
 
 @asynccontextmanager
@@ -100,6 +120,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 ),
                 planner=Planner(),
                 sessions=session_repo,
+                moderator=_moderator(settings, http),
                 recorder=UsageRecorder(
                     usage,
                     price=Price(

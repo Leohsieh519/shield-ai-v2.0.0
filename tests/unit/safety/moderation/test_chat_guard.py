@@ -1,0 +1,121 @@
+"""安全分類模型（NIM NemoGuard 類）：本機 fake server，不打真實 API。"""
+
+import json
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Any
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.chat_guard import ChatGuard, chunks, parse_verdict
+
+KEY = "fake-nim-key"  # 測試用的假金鑰；gitleaks:allow
+SEEN = web.AppKey("seen", list[tuple[dict[str, str], Any]])
+Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+
+def completion(content: str) -> dict[str, Any]:
+    return {"choices": [{"message": {"role": "assistant", "content": content}}]}
+
+
+def reply(status: int = 200, verdicts: dict[str, str] | None = None) -> Handler:
+    """`verdicts`：內容含有 key 時回這個 JSON；其他都回安全。"""
+
+    async def handler(request: web.Request) -> web.Response:
+        body = await request.json()
+        request.app[SEEN].append((dict(request.headers), body))
+        if status != 200:
+            return web.Response(status=status, text=f"error {KEY}")
+        text = body["messages"][0]["content"]
+        for needle, verdict in (verdicts or {}).items():
+            if needle in text:
+                return web.json_response(completion(verdict))
+        return web.json_response(completion('{"User Safety": "safe"}'))
+
+    return handler
+
+
+@pytest.fixture
+async def nim() -> AsyncIterator[Callable[[Handler], Awaitable[tuple[str, web.Application]]]]:
+    servers: list[TestServer] = []
+
+    async def start(handler: Handler) -> tuple[str, web.Application]:
+        app = web.Application()
+        app[SEEN] = []
+        app.router.add_post("/v1/chat/completions", handler)
+        server = TestServer(app)
+        await server.start_server()
+        servers.append(server)
+        return str(server.make_url("/v1")), app
+
+    yield start
+    for server in servers:
+        await server.close()
+
+
+async def classify(base_url: str, text: str) -> tuple[CategoryScore, ...]:
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=KEY, model="guard", base_url=base_url)
+        return await guard.classify(text)
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('{"User Safety": "safe"}', set()),
+        ('{"User Safety": "unsafe"}', {Category.OTHER}),
+        (
+            '{"User Safety": "unsafe", "Safety Categories": "Violence, Sexual (minor)"}',
+            {Category.VIOLENCE, Category.MINORS},
+        ),
+        ('{"User Safety": "UNSAFE", "Safety Categories": "Profanity"}', {Category.OTHER}),
+    ],
+)
+def test_parse_verdict(content: str, expected: set[Category]) -> None:
+    scores = parse_verdict(content)
+    assert {s.category for s in scores} == expected
+    assert all(s.score == 1.0 for s in scores)
+
+
+@pytest.mark.parametrize("content", ["不是 JSON", "{}", '["safe"]'])
+def test_unreadable_verdict_fails_closed(content: str) -> None:
+    with pytest.raises(ModerationUnavailable):
+        parse_verdict(content)
+
+
+def test_chunks() -> None:
+    assert chunks("") == [""]
+    assert chunks("abcde", 2) == ["ab", "cd", "e"]
+
+
+async def test_sends_text_as_user_message_with_key_in_header(nim: Any) -> None:
+    base_url, app = await nim(reply())
+    assert await classify(base_url, "台中明天天氣？") == ()
+    ((headers, body),) = app[SEEN]
+    assert headers["Authorization"] == f"Bearer {KEY}"
+    assert body["model"] == "guard"
+    assert body["messages"] == [{"role": "user", "content": "台中明天天氣？"}]
+
+
+async def test_long_text_is_checked_in_chunks(nim: Any) -> None:
+    verdict = json.dumps({"User Safety": "unsafe", "Safety Categories": "Malware"})
+    base_url, app = await nim(reply(verdicts={"壞東西": verdict}))
+    text = "正常內容。" * 2_000 + "壞東西"
+    assert {s.category for s in await classify(base_url, text)} == {Category.MALWARE}
+    assert len(app[SEEN]) == len(chunks(text)) > 1
+
+
+async def test_http_error_raises_without_leaking_key(nim: Any) -> None:
+    base_url, _ = await nim(reply(status=500))
+    with pytest.raises(ModerationUnavailable) as info:
+        await classify(base_url, "hi")
+    assert KEY not in str(info.value)
+
+
+async def test_unreachable_raises() -> None:
+    with pytest.raises(ModerationUnavailable):
+        await classify("http://127.0.0.1:9/v1", "hi")

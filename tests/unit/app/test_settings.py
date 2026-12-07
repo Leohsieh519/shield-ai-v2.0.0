@@ -21,6 +21,7 @@ ENV_NAMES = [
     "BACKUP_R2_BUCKET",
     "AGENT_API_KEYS",
     "EXA_API_KEY",
+    "NVIDIA_NIM_API_KEY",
     "AGENT_BASE_URL",
 ]
 
@@ -146,6 +147,16 @@ def test_agent_uses_first_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENT_API_KEYS", " key-a , key-b")
     key = load_settings().agent_api_key
     assert key is not None and key.get_secret_value() == "key-a"
+
+
+def test_moderation_uses_first_nim_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    _required(monkeypatch)
+    assert load_settings().nim_api_key is None
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nim-a,nim-b")
+    settings = load_settings()
+    assert settings.nim_api_key is not None
+    assert settings.nim_api_key.get_secret_value() == "nim-a"
+    assert settings.moderation_models == ["nvidia/llama-3.1-nemoguard-8b-content-safety"]
 
 
 def test_agent_endpoint_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:

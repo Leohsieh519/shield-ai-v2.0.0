@@ -89,6 +89,12 @@ class Settings(BaseSettings):
     agent_price_schedule: Literal["flat", "deepseek"] = "flat"
     # web_search 用的 Exa 金鑰；沒填 = 不提供 web_search 工具
     exa_api_key: SecretStr | None = None
+    # 內容審查（02 §4.5）：NVIDIA NIM 的安全分類模型，依序是主要模型與備援。
+    # 沒填金鑰 = 審查關閉（本機開發用）；測試與正式主機必須填（09 §6）。
+    # 模型目錄（#65）做好後改由 /admin 的 moderation 角色設定
+    nvidia_nim_api_key: SecretStr | None = None
+    moderation_base_url: str = "https://integrate.api.nvidia.com/v1"
+    moderation_models: list[str] = ["nvidia/llama-3.1-nemoguard-8b-content-safety"]
     # 試用期總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
     quota_daily_turns_per_user: int = 50
     quota_daily_budget_usd: float = 3.0
@@ -133,6 +139,14 @@ class Settings(BaseSettings):
         if self.agent_api_keys is None:
             return None
         first = self.agent_api_keys.get_secret_value().split(",")[0].strip()
+        return SecretStr(first) if first else None
+
+    @property
+    def nim_api_key(self) -> SecretStr | None:
+        """`NVIDIA_NIM_API_KEY` 的第一把；沒填時是 None。"""
+        if self.nvidia_nim_api_key is None:
+            return None
+        first = self.nvidia_nim_api_key.get_secret_value().split(",")[0].strip()
         return SecretStr(first) if first else None
 
     @classmethod

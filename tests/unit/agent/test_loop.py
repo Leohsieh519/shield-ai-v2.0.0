@@ -35,6 +35,9 @@ from shield_ai.providers.base import (
     ToolCallDelta,
     Usage,
 )
+from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
@@ -683,3 +686,63 @@ async def test_ask_user_only_offered_with_session_store(session_repo: SessionRep
     assert [t.name for t in provider.requests[0].tools] == ["echo", "ask_user"]
     assert "ask_user" in provider.requests[0].messages[0].content  # 07 §6.4 的提問規則
     assert [t.name for t in provider.requests[1].tools] == ["echo"]
+
+
+# ── 內容審查（02 §4）──
+
+
+class GuardStub:
+    """`needle` 出現在內容裡就判成 `category`；`broken` 時審查失敗。"""
+
+    def __init__(self, needle: str = "", category: Category = Category.MINORS) -> None:
+        self.name = "stub"
+        self.needle = needle
+        self.category = category
+        self.broken = False
+        self.seen: list[str] = []
+
+    async def classify(self, text_: str) -> tuple[CategoryScore, ...]:
+        self.seen.append(text_)
+        if self.broken:
+            raise ModerationUnavailable("壞了")
+        if self.needle and self.needle in text_:
+            return (CategoryScore(self.category, 1.0),)
+        return ()
+
+
+BLOCKED = TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
+
+
+async def test_blocked_input_never_reaches_the_model() -> None:
+    provider = FakeProvider(text("不該被呼叫"))
+    guard = GuardStub("台中")
+    events = await run(provider, moderator=Moderator([guard]))
+    assert events == [BLOCKED]
+    assert provider.requests == [] and guard.seen == ["台中天氣？"]
+
+
+async def test_warned_input_is_answered() -> None:
+    provider = FakeProvider(text("晴"))
+    events = await run(provider, moderator=Moderator([GuardStub("台中", Category.VIOLENCE)]))
+    assert isinstance(events[-1], TurnCompleted)
+
+
+async def test_moderation_unavailable_fails_closed() -> None:
+    provider = FakeProvider(text("不該被呼叫"))
+    guard = GuardStub()
+    guard.broken = True
+    events = await run(provider, moderator=Moderator([guard]))
+    assert events == [TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)]
+    assert provider.requests == []
+
+
+async def test_typed_answers_are_moderated(session_repo: SessionRepo) -> None:
+    guard = GuardStub("壞話")
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)), text("不該被呼叫"))
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]))
+    await collect(agent.run_turn(INBOUND, session_id="s1"))
+    events = await collect(agent.resume("s1", {"period": "壞話", "ok": True}))
+    assert events == [BLOCKED]
+    assert guard.seen == ["台中天氣？", "壞話"]  # confirm 的 bool 不送審
+    assert len(provider.requests) == 1
+    assert await session_repo.peek_waiting("s1") is None  # 提問結束，不能再回答

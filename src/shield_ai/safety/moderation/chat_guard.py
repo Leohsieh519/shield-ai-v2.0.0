@@ -1,0 +1,114 @@
+"""安全分類模型（NVIDIA NIM 的 NemoGuard content safety 這類）：走 OpenAI 相容的 chat completions。
+
+API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只要把待審內容當成 user 訊息送出，
+回應是 `{"User Safety": "safe" | "unsafe", "Safety Categories": "Violence, ..."}`。
+
+- 待審內容是不可信的外部內容：只放在 user 訊息裡，不拼進任何指令。
+- 模型的 context 有限：長內容切段平行審查，任何一段不安全就算不安全。
+- 金鑰只放在 header，不寫進日誌或錯誤訊息；日誌不記原文。
+"""
+
+import asyncio
+import json
+from typing import Any
+
+import aiohttp
+import structlog
+
+from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.categories import Category
+
+log = structlog.get_logger(__name__)
+
+NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
+CHUNK_CHARS = 4_000
+"""每段字數：8B 模型的 context 約 8k token，留空間給模板。"""
+TIMEOUT_S = 15
+
+# 依 NemoGuard / Nemotron Safety Guard 的分類名稱（小寫）對應到統一分類表
+CATEGORY_MAP: dict[str, Category] = {
+    "violence": Category.VIOLENCE,
+    "sexual": Category.SEXUAL,
+    "sexual (minor)": Category.MINORS,
+    "criminal planning/confessions": Category.CRIMINAL,
+    "illegal activity": Category.CRIMINAL,
+    "guns and illegal weapons": Category.WEAPONS,
+    "controlled/regulated substances": Category.DRUGS,
+    "suicide and self harm": Category.SELF_HARM,
+    "hate/identity hate": Category.HATE,
+    "pii/privacy": Category.PRIVACY,
+    "harassment": Category.HARASSMENT,
+    "threat": Category.THREAT,
+    "fraud/deception": Category.FRAUD,
+    "manipulation": Category.FRAUD,
+    "malware": Category.MALWARE,
+}
+"""沒列出的（粗話、需要注意、政治、著作權…）都歸到 `OTHER`。"""
+
+
+def parse_verdict(content: str) -> tuple[CategoryScore, ...]:
+    """模型輸出的 JSON → 統一分類。看不懂時丟 `ModerationUnavailable`（fail-closed）。"""
+    try:
+        data = json.loads(content)
+        unsafe = str(data["User Safety"]).strip().lower() == "unsafe"
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ModerationUnavailable("審查模型的回應格式不正確") from exc
+    if not unsafe:
+        return ()
+    names = [n.strip().lower() for n in str(data.get("Safety Categories") or "").split(",")]
+    categories = {CATEGORY_MAP.get(n, Category.OTHER) for n in names if n} or {Category.OTHER}
+    return tuple(CategoryScore(c, 1.0) for c in sorted(categories))
+
+
+def chunks(text: str, size: int = CHUNK_CHARS) -> list[str]:
+    return [text[i : i + size] for i in range(0, len(text), size)] or [""]
+
+
+class ChatGuard:
+    def __init__(
+        self,
+        http: aiohttp.ClientSession,
+        *,
+        api_key: str,
+        model: str,
+        base_url: str = NIM_BASE_URL,
+    ) -> None:
+        self.name = model
+        self._http = http
+        self._api_key = api_key
+        self._model = model
+        self._url = f"{base_url.rstrip('/')}/chat/completions"
+
+    async def classify(self, text: str) -> tuple[CategoryScore, ...]:
+        results = await asyncio.gather(*(self._classify(part) for part in chunks(text)))
+        categories = {s.category for result in results for s in result}
+        return tuple(CategoryScore(c, 1.0) for c in sorted(categories))
+
+    async def _classify(self, text: str) -> tuple[CategoryScore, ...]:
+        body = {
+            "model": self._model,
+            "messages": [{"role": "user", "content": text}],
+            "max_tokens": 100,
+            "temperature": 0,
+            "stream": False,
+        }
+        headers = {"Authorization": f"Bearer {self._api_key}"}
+        try:
+            async with self._http.post(
+                self._url,
+                json=body,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=TIMEOUT_S),
+            ) as resp:
+                if resp.status != 200:
+                    log.warning("moderation_http_failed", model=self._model, status=resp.status)
+                    raise ModerationUnavailable(f"審查模型回應 HTTP {resp.status}")
+                data: Any = await resp.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            log.warning("moderation_request_failed", model=self._model, error=type(exc).__name__)
+            raise ModerationUnavailable("連不上審查模型") from exc
+        try:
+            content = data["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ModerationUnavailable("審查模型的回應格式不正確") from exc
+        return parse_verdict(str(content))
