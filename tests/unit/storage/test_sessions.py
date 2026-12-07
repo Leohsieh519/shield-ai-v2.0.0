@@ -34,3 +34,11 @@ async def test_delete_and_missing(session_repo: SessionRepo) -> None:
     await session_repo.delete("s1")
     await session_repo.delete("nope")
     assert await session_repo.take_waiting("s1") is None
+
+
+async def test_peek_does_not_take(session_repo: SessionRepo) -> None:
+    await save(session_repo, "s1", "狀態")
+    peeked = await session_repo.peek_waiting("s1")
+    assert peeked is not None and peeked.state == "狀態"
+    assert await session_repo.take_waiting("s1") is not None
+    assert await session_repo.peek_waiting("s1") is None

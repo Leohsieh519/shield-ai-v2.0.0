@@ -7,12 +7,13 @@ from pathlib import Path
 
 import structlog
 
+from shield_ai.adapters.discord.ask import AskHandler
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.commands import InboundHandler, NewChatHandler
 from shield_ai.adapters.discord.interactions import StopHandler
 from shield_ai.app.backup import daily_backup
 from shield_ai.app.container import AgentServices, agent_services
-from shield_ai.app.handler import RunningAnswers, make_inbound_handler
+from shield_ai.app.handler import PendingQuestions, RunningAnswers, make_inbound_handler
 from shield_ai.app.settings import Settings
 
 log = structlog.get_logger(__name__)
@@ -32,6 +33,7 @@ async def _run_bot(settings: Settings, services: AgentServices | None) -> None:
     handler: InboundHandler | None = None
     new_chat: NewChatHandler | None = None
     stop: StopHandler | None = None
+    ask: AskHandler | None = None
     if services is not None:
         running = RunningAnswers(services.agent)
         handler = make_inbound_handler(
@@ -41,12 +43,14 @@ async def _run_bot(settings: Settings, services: AgentServices | None) -> None:
             running,
         )
         new_chat, stop = services.memory.reset, running.stop
+        ask = PendingQuestions(services.agent, services.sessions, running)
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,
         sync_state_path=SYNC_STATE_PATH,
         on_inbound=handler,
         on_new_chat=new_chat,
         on_stop=stop,
+        on_ask=ask,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

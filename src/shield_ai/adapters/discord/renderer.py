@@ -7,7 +7,7 @@
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import aclosing
 from typing import Any, Protocol, cast
 
@@ -16,7 +16,12 @@ import structlog
 from discord import ui
 
 from shield_ai.adapters.discord.ui.budget import split_text, within_limits
-from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer, tool_status
+from shield_ai.adapters.discord.ui.cards.answer import (
+    AnswerState,
+    Asking,
+    render_answer,
+    tool_status,
+)
 from shield_ai.agent.events import (
     AgentEvent,
     PlanUpdated,
@@ -47,15 +52,24 @@ class AnswerRenderer:
         sink: MessageSink,
         *,
         stop_id: str | None = None,
+        asker: tuple[str, int] | None = None,
+        handles: Sequence[Any] = (),
+        answered: str | None = None,
         interval_s: float = EDIT_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.state = AnswerState(stop_id=stop_id)
+        """`asker` 是 `(session_id, 提問者 id)`，Agent 提問時提問區塊的按鈕要用。
+
+        `handles` 是已經發出的卡片訊息（回答提問後繼續時，原地編輯同一張卡片）。
+        """
+        self.state = AnswerState(stop_id=stop_id, answered=answered)
+        self._asker = asker
         self._sink = sink
         self._interval_s = interval_s
         self._clock = clock
-        self._handles: list[Any] = []
-        self._shown: list[list[dict[str, Any]]] = []
+        self._handles: list[Any] = list(handles)
+        # None：這則訊息還沒用這個 renderer 畫過，第一次一定要編輯
+        self._shown: list[list[dict[str, Any]] | None] = [None] * len(self._handles)
         self._dirty = False
         self._running_tools = 0
         self._lock = asyncio.Lock()
@@ -113,8 +127,12 @@ class AnswerRenderer:
             case TurnFailed(message=message):
                 s.error, s.status = message, None
             case QuestionAsked():
-                # 提問卡是之後的 Issue；先讓卡片停在一般狀態。
-                s.status = "❓ 有問題需要你回答（提問卡尚未支援）"
+                s.status = None
+                if self._asker is not None:
+                    session_id, owner_id = self._asker
+                    s.asking = Asking(event, session_id, owner_id)
+                else:
+                    s.error = "需要回答問題，但這裡沒辦法顯示提問卡"
 
     async def _tick(self) -> None:
         while not self.state.deleted:

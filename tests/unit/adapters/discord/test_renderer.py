@@ -13,6 +13,9 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT
 from shield_ai.agent.events import (
     AgentEvent,
+    Option,
+    Question,
+    QuestionAsked,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -214,3 +217,37 @@ async def test_status_stays_until_all_parallel_tools_finish() -> None:
     assert renderer.state.status is not None
     renderer._apply(ToolCallFinished("b", "fetch_url", ok=True))
     assert renderer.state.status == "💭 整理結果中…"
+
+
+ASKED = QuestionAsked(
+    (Question("period", "要哪段期間？", "single", (Option("全年"), Option("下半年"))),),
+    reason="資料很多",
+)
+
+
+async def test_question_adds_purple_block_to_same_card() -> None:
+    sink = FakeSink()
+    state = await AnswerRenderer(sink, stop_id="stop", asker=("s" * 32, 7)).run(
+        _events([TextDelta("我先確認一下。"), ASKED])
+    )
+    assert state.asking is not None and sink.sends == 1
+    question, *_ = json.loads(sink.messages[0])[1:]
+    assert question["accent_color"] == theme.QUESTION_COLOR
+    assert "⏹" not in sink.messages[0]  # 等待回答時沒有在跑，不放停止鈕
+    assert f"sa:1:ask:{'s' * 32}:7_0_1" in sink.messages[0]
+
+
+async def test_question_without_asker_shows_error() -> None:
+    sink = FakeSink()
+    state = await AnswerRenderer(sink).run(_events([ASKED]))
+    assert state.asking is None and state.error is not None
+
+
+async def test_resume_edits_existing_card_with_answered_line() -> None:
+    sink = FakeSink()
+    await AnswerRenderer(sink, asker=("s" * 32, 7)).run(_events([ASKED]))
+    renderer = AnswerRenderer(sink, handles=[0], answered="✔ 要哪段期間？：全年")
+    await renderer.run(_events([TextDelta("全年"), TurnCompleted(text="全年", model="m")]))
+    assert (sink.sends, len(sink.messages)) == (1, 1)
+    assert len(json.loads(sink.messages[0])) == 1  # 提問區塊收掉
+    assert _texts(sink.messages[0])[:2] == ["-# ✔ 要哪段期間？：全年", "全年"]

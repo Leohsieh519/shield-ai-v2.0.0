@@ -1,0 +1,45 @@
+[
+  {
+    "type": 17,
+    "accent_color": 9133302,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "### ❓ 需要你決定幾件事\n-# 為了讓報告符合你的需求"
+      },
+      {
+        "type": 14,
+        "divider": true,
+        "spacing": 1
+      },
+      {
+        "type": 10,
+        "content": "**1. 報告要涵蓋哪段期間？**\n-# 2026 全年（推薦） / 只看下半年 / 2024–2026 / 其他\n**2. 輸出格式？**\n-# 格式 0（推薦） / 格式 1 / 格式 2 / 格式 3 / 格式 4 / 格式 5 / 格式 6 / 格式 7 / 其他\n**3. 要寄出嗎？**\n-# 是 / 否\n**4. 還有什麼要補充？**\n-# 自由輸入"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 1,
+            "disabled": false,
+            "label": "📝 回答",
+            "custom_id": "sa:1:ask:ffffffffffffffffffffffffffffffff:7_-1_form"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "⏭ 用推薦值",
+            "custom_id": "sa:1:ask:ffffffffffffffffffffffffffffffff:7_-1_rec"
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "-# 只有提問的人可以回答 ・ 選「其他」可以自己輸入"
+      }
+    ]
+  }
+]

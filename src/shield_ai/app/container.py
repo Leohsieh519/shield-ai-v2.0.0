@@ -19,6 +19,7 @@ from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
 from shield_ai.safety import netguard
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
+from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin.calculate import make_calculate
@@ -41,6 +42,8 @@ class AgentServices:
     agent: AgentLoop
     memory: ConversationMemory
     """Discord 端 `/新對話` 用 `memory.reset(user_id, scope)`。"""
+    sessions: SessionRepo
+    """等待回答的提問（提問區塊讀題目用）。"""
 
 
 def _tools(
@@ -71,6 +74,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
         async with aiohttp.ClientSession() as http, netguard.create_session() as web:
             sessions = async_sessionmaker(engine, expire_on_commit=False)
             usage = UsageRepo(sessions)
+            session_repo = SessionRepo(sessions)
             memory = ConversationMemory(
                 ConversationRepo(sessions),
                 max_turns=settings.memory_max_turns,
@@ -95,6 +99,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                     monthly_budget_usd=settings.quota_monthly_budget_usd,
                 ),
                 planner=Planner(),
+                sessions=session_repo,
                 recorder=UsageRecorder(
                     usage,
                     price=Price(
@@ -109,6 +114,6 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                     ),
                 ),
             )
-            yield AgentServices(agent, memory)
+            yield AgentServices(agent, memory, session_repo)
     finally:
         await engine.dispose()
