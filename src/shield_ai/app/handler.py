@@ -14,6 +14,7 @@ from typing import Any
 import discord
 from discord import ui
 
+from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY, InboundHandler, NewChatHandler
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.prefix import ASK, NEW_CHAT
@@ -124,10 +125,12 @@ class PendingQuestions:
         self._running = running
         self._answering: set[str] = set()
 
-    async def questions(self, session_id: str) -> tuple[Question, ...] | None:
+    async def waiting(self, session_id: str) -> Waiting | None:
         waiting = await self._sessions.peek_waiting(session_id)
         turn = load(waiting.state) if waiting is not None else None
-        return turn.questions if turn is not None else None
+        if waiting is None or turn is None:
+            return None
+        return Waiting(waiting.user_id, turn.questions)
 
     async def answer(
         self,
@@ -139,6 +142,9 @@ class PendingQuestions:
     ) -> bool:
         # 連點兩下、或「送出」和「用推薦值」同時按：只處理第一次
         if session_id in self._answering or message is None:
+            return False
+        # 已經回答完才送到的答案（例如另一個裝置先按了）：不要把寫好的回答蓋成錯誤
+        if await self.waiting(session_id) is None:
             return False
         self._answering.add(session_id)
         try:

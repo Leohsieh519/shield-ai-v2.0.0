@@ -1,11 +1,12 @@
 """提問區塊的按鈕、下拉選單與 Modal（docs/07-interaction-ui.md §6.2、§6.3、§8）。
 
 用 `DynamicItem` 依 `custom_id` 樣式註冊，bot 重啟後舊卡片照樣能回答。題目本身不放在
-`custom_id` 裡，按下時向 `AskHandler.questions` 讀（app 層從 DB 的等待狀態讀回）。
+`custom_id` 裡，按下時向 `AskHandler.waiting` 讀（app 層從 DB 的等待狀態讀回）。
 """
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 import discord
@@ -36,9 +37,16 @@ DESCRIPTION_CHARS = 100
 TEXT_ANSWER_CHARS = 1000
 
 
+@dataclass(frozen=True, slots=True)
+class Waiting:
+    owner_id: int
+    """提問的人（以 DB 的等待紀錄為準，不只看 custom_id）。"""
+    questions: tuple[Question, ...]
+
+
 class AskHandler(Protocol):
-    async def questions(self, session_id: str) -> tuple[Question, ...] | None:
-        """還在等待回答的題目；已經回答、取消或過期時回傳 None。"""
+    async def waiting(self, session_id: str) -> Waiting | None:
+        """還在等待回答的提問；已經回答、取消或過期時回傳 None。"""
         ...
 
     async def answer(
@@ -186,13 +194,14 @@ async def _on_choice(
     if parsed is None or choice is None or parsed.expired:
         await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
         return
-    if interaction.user.id != choice.owner_id:
-        await interaction.response.send_message(ask_not_owner(choice.owner_id), ephemeral=True)
-        return
-    session_id, owner_id = parsed.session_id, choice.owner_id
-    questions = await handler.questions(session_id)
-    if not questions:
+    session_id = parsed.session_id
+    waiting = await handler.waiting(session_id)
+    if waiting is None or not waiting.questions:
         await interaction.response.send_message(ASK_FINISHED, ephemeral=True)
+        return
+    owner_id, questions = waiting.owner_id, waiting.questions
+    if interaction.user.id != owner_id:
+        await interaction.response.send_message(ask_not_owner(owner_id), ephemeral=True)
         return
 
     picked = choice.choice
