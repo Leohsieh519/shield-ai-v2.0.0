@@ -1,6 +1,6 @@
 """前綴指令與私訊的處理（接到 `ShieldBot` 的 `on_inbound`）。
 
-- `&問` / 私訊 → Agent → 回答卡。
+- `&問` / 私訊 / `/問` → Agent → 回答卡。`/問` 的卡片回覆它的確認訊息（`anchor`）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
 """
 
@@ -11,11 +11,10 @@ from typing import Any
 import discord
 from discord import ui
 
-from shield_ai.adapters.discord.client import InboundHandler
-from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY, NewChatHandler
+from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY, InboundHandler, NewChatHandler
 from shield_ai.adapters.discord.prefix import ASK, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer
-from shield_ai.agent.inbound import InboundMessage
+from shield_ai.agent.inbound import InboundMessage, MessageRef
 from shield_ai.agent.protocol import Agent
 from shield_ai.memory.session import place_id
 
@@ -25,11 +24,23 @@ ChannelLookup = Callable[[int], discord.abc.Messageable]
 class ChannelSink:
     """`AnswerRenderer` 的 `MessageSink`：在頻道發卡片、之後原地編輯。"""
 
-    def __init__(self, channel: discord.abc.Messageable) -> None:
+    def __init__(
+        self, channel: discord.abc.Messageable, reply_to: MessageRef | None = None
+    ) -> None:
         self._channel = channel
+        self._reply_to = reply_to
 
     async def send(self, view: ui.LayoutView) -> Any:
-        return await self._channel.send(view=view)
+        # 長答案拆成多則時，只有第一則回覆確認訊息
+        reply_to, self._reply_to = self._reply_to, None
+        if reply_to is None:
+            return await self._channel.send(view=view)
+        reference = discord.MessageReference(
+            message_id=reply_to.message_id,
+            channel_id=reply_to.channel_id,
+            fail_if_not_exists=False,
+        )
+        return await self._channel.send(view=view, reference=reference)
 
     async def edit(self, handle: Any, view: ui.LayoutView) -> None:
         await handle.edit(view=view)
@@ -43,7 +54,7 @@ def make_inbound_handler(
     `reset` 是 `ConversationMemory.reset`，和 Slash `/新對話` 共用。
     """
 
-    async def handle(inbound: InboundMessage) -> None:
+    async def handle(inbound: InboundMessage, *, anchor: int | None = None) -> None:
         if inbound.command == NEW_CHAT:
             # 不送進模型、不計用量。前綴指令沒辦法回 ephemeral，在伺服器裡標出是誰的對話。
             await reset(inbound.user.id, inbound.scope)
@@ -56,7 +67,9 @@ def make_inbound_handler(
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。
             return
         session_id = uuid.uuid4().hex
-        renderer = AnswerRenderer(ChannelSink(channel(place_id(inbound.scope))))
+        place = place_id(inbound.scope)
+        reply_to = MessageRef(place, anchor) if anchor is not None else None
+        renderer = AnswerRenderer(ChannelSink(channel(place), reply_to))
         state = await renderer.run(agent.run_turn(inbound, session_id=session_id))
         if state.deleted:
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。

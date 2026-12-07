@@ -30,9 +30,17 @@ class FakeChannel:
         self.sent = 0
         self.edits = 0
         self.texts: list[str] = []
+        self.references: list[discord.MessageReference | None] = []
 
-    async def send(self, content: str | None = None, *, view: Any = None) -> FakeMessage:
+    async def send(
+        self,
+        content: str | None = None,
+        *,
+        view: Any = None,
+        reference: discord.MessageReference | None = None,
+    ) -> FakeMessage:
         self.sent += 1
+        self.references.append(reference)
         if content is not None:
             self.texts.append(content)
         return FakeMessage(self)
@@ -79,6 +87,27 @@ async def test_sends_card_to_thread_or_channel() -> None:
     assert channels[10].sent == 1
     assert len(set(agent.sessions)) == 2  # 每次一個新的 session_id
     assert agent.cancelled == []
+
+
+async def test_slash_card_replies_to_confirmation_only_first_part() -> None:
+    channel = FakeChannel()
+    long_answer = "字" * 5000  # 超過一則訊息，拆成兩則
+    agent = FakeAgent([TurnCompleted(text=long_answer, model="m")])
+    handle = make_inbound_handler(agent, no_reset, {30: channel}.__getitem__)  # type: ignore[arg-type]
+    await handle(inbound(Scope(channel_id=10, thread_id=30)), anchor=555)
+    assert channel.sent == 2
+    first, second = channel.references
+    assert first is not None and (first.message_id, first.channel_id) == (555, 30)
+    assert first.fail_if_not_exists is False
+    assert second is None
+
+
+async def test_prefix_card_is_not_a_reply() -> None:
+    channel = FakeChannel()
+    agent = FakeAgent([TurnCompleted(text="晴", model="m")])
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel)  # type: ignore[arg-type,return-value]
+    await handle(inbound(Scope(channel_id=10)))
+    assert channel.references == [None]
 
 
 async def test_ignores_unimplemented_commands() -> None:
