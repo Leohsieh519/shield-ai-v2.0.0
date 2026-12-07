@@ -1,0 +1,46 @@
+"""暫停狀態的序列化：存進 DB 再讀回要完全一樣。"""
+
+import json
+
+from shield_ai.agent.events import Option, PlanItem, Question
+from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope, UserRef
+from shield_ai.agent.turn import Turn, dump, load
+from shield_ai.memory.session import LoadedConversation
+from shield_ai.providers.base import Message, ToolCall, Usage
+
+
+def test_round_trip_keeps_every_field() -> None:
+    turn = Turn(
+        inbound=InboundMessage(
+            "discord",
+            UserRef(1, "小明", (10, 11)),
+            Scope(channel_id=2, guild_id=3, thread_id=4),
+            "第一行\n第二行",
+            attachments=(AttachmentRef(5, "a.txt", 6, "https://cdn/a", "text/plain"),),
+            reply_to=MessageRef(2, 7),
+            model="m",
+        ),
+        messages=[
+            Message("system", "s"),
+            Message(
+                "assistant", "", tool_calls=(ToolCall("c1", "ask_user", "{}"),), reasoning="想"
+            ),
+            Message("tool", "結果", tool_call_id="c0"),
+        ],
+        loaded=LoadedConversation(1, 4, 3, 9, ()),
+        step=2,
+        answer=["部分"],
+        usage=Usage(10, 5, 2, 1),
+        ask_call_id="c1",
+        questions=(Question("q", "選？", "single", (Option("A", "說明", True), Option("B"))),),
+        plan=(PlanItem("步驟", "in_progress"),),
+    )
+    assert load(dump(turn)) == turn
+
+
+def test_unknown_version_is_rejected() -> None:
+    raw = json.loads(
+        dump(Turn(InboundMessage("discord", UserRef(1, "u"), Scope(2), "q"), [], None))
+    )
+    raw["v"] = 999
+    assert load(json.dumps(raw)) is None

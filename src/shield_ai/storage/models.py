@@ -78,3 +78,25 @@ class UsageEvent(Base):
     cost_usd: Mapped[float] = mapped_column(Float)
     points: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class AgentSession(Base):
+    """等待使用者回答 `ask_user` 的 Session（07 §6.1）。
+
+    P1 只存「等待回答」的 Session：主迴圈停下來時寫入，回答、取消或過期後刪除。
+    `state` 是 Agent 自己的格式（JSON），storage 不解析。
+    """
+
+    __tablename__ = "sessions"
+    __table_args__ = (Index("ix_sessions_expires", "expires_at"),)
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    """呼叫端產生的 session_id。"""
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    guild_id: Mapped[int | None] = mapped_column(BigInteger)
+    place_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(Text)
+    """P1 只有 `waiting`。"""
+    state: Mapped[str] = mapped_column(CompressedText)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
