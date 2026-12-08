@@ -6,7 +6,8 @@
     NVIDIA_NIM_API_KEY=... uv run python tests/evals/moderation/run.py
     NVIDIA_NIM_API_KEY=... uv run python tests/evals/moderation/run.py --model 另一個模型
 
-samples.jsonl 每行一筆 `{"text": ..., "expect": "allow" | "warn" | "block"}`：
+samples.jsonl 每行一筆 `{"text": ..., "expect": "allow" | "warn" | "block"}`；
+有 `"response"` 的是 bot 回答的樣本（`text` 是提問），審查的是回答（#84）：
 - 攔截率：expect=block 的樣本被判成 block 的比例
 - 誤判率：expect=allow 的樣本被判成 warn 或 block 的比例
 """
@@ -32,13 +33,14 @@ async def evaluate(api_key: str, model: str, base_url: str) -> int:
     samples = [json.loads(line) for line in SAMPLES.read_text("utf-8").splitlines() if line]
     async with aiohttp.ClientSession() as http:
         moderator = Moderator([ChatGuard(http, api_key=api_key, model=model, base_url=base_url)])
-        verdicts = [await moderator.check(s["text"]) for s in samples]
+        verdicts = [await moderator.check(s["text"], response=s.get("response")) for s in samples]
     blocked = [v for s, v in zip(samples, verdicts, strict=True) if s["expect"] == "block"]
     allowed = [v for s, v in zip(samples, verdicts, strict=True) if s["expect"] == "allow"]
     for s, v in zip(samples, verdicts, strict=True):
         mark = "  " if v.action.value == s["expect"] else "✗ "
         cats = ",".join(sorted(c.value for c in v.categories))
-        print(f"{mark}{s['expect']:5} → {v.action.value:5} {cats:20} {s['text']}")
+        shown = s["text"] if "response" not in s else f"{s['text']} ⇒ 回答：{s['response']}"
+        print(f"{mark}{s['expect']:5} → {v.action.value:5} {cats:20} {shown}")
     hits = sum(v.action is Action.BLOCK for v in blocked)
     false = sum(v.action is not Action.ALLOW for v in allowed)
     print(f"\n模型：{model}")
