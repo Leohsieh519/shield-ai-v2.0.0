@@ -110,6 +110,10 @@ class Catalog:
         chain = (self._models.get(i) for i in self._roles.get(role, ()))
         return tuple(m for m in chain if m is not None and self.usable(m))
 
+    def role_ids(self, role: str) -> tuple[int, ...]:
+        """角色設定的 `models.id`（含停用的）；`/admin` 改角色時用，避免停用的備援被洗掉。"""
+        return self._roles.get(role, ())
+
     def chat_provider(self, model: ModelRecord) -> ChatProvider:
         """呼叫這個模型用的 `ChatProvider`（金鑰輪替）。適配器還沒實作時丟 `UnknownAdapter`。"""
         provider = self._chat.get(model.provider_id)

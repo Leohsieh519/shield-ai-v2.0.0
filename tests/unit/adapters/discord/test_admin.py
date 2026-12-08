@@ -18,10 +18,13 @@ from shield_ai.adapters.discord.admin import (
     ModelsPanel,
     ProviderModal,
     ProviderPick,
+    RolesView,
     make_admin_command,
     page_text,
     parse_prices,
     pick_options,
+    probe,
+    role_options,
 )
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
@@ -283,3 +286,140 @@ async def test_admin_registered_only_in_dev_guild(catalog: Catalog, tmp_path: Pa
         assert ("admin" in {c.name for c in guild_commands}) is (dev_guild_id is not None)
         await bot.close()
         (tmp_path / "s").unlink()
+
+
+# ── 🎭 角色、🧪 測試（#90 PR 4b）──
+
+
+async def add_models(catalog: Catalog) -> tuple[int, int, int]:
+    """多加兩個 chat 模型與一個審查模型，回傳它們的 `models.id`。"""
+    provider = catalog.providers()[0].id
+    r1 = await catalog.add_model(provider, NewModel("deepseek-reasoner", "R1", "chat"))
+    v3 = await catalog.add_model(provider, NewModel("deepseek-v3", "V3", "chat"))
+    guard = await catalog.add_model(provider, NewModel("guard", "Guard", "moderation"))
+    return r1, v3, guard
+
+
+def ids(catalog: Catalog, role: str) -> list[str]:
+    return [m.model_id for m in catalog.role(role)]
+
+
+async def test_role_options_match_kind(catalog: Catalog) -> None:
+    *_, guard = await add_models(catalog)
+    chat = [o.description for o in role_options(catalog, "default", ())]
+    assert chat == ["deepseek-chat", "deepseek-reasoner", "deepseek-v3"]
+    assert [o.value for o in role_options(catalog, "moderation", ())] == [str(guard)]
+
+
+async def test_roles_snapshot(catalog: Catalog) -> None:
+    await add_models(catalog)
+    view = RolesView(ModelsPanel(catalog, no_discover))
+    actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
+    path = SNAPSHOTS / "admin_roles.json"
+    if os.environ.get("UPDATE_SNAPSHOTS"):
+        path.write_text(actual, encoding="utf-8", newline="\n")
+    assert actual == path.read_text(encoding="utf-8")
+
+
+async def test_set_primary_keeps_fallbacks(catalog: Catalog) -> None:
+    r1, v3, _ = await add_models(catalog)
+    view = RolesView(ModelsPanel(catalog, no_discover))
+    interaction = FakeInteraction(values=[str(v3)])
+    with capture_logs() as logs:
+        await view._fallbacks("default", interaction)  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["deepseek-chat", "deepseek-v3"]
+    # 換主要模型：原本的主要模型不會自動變備援，原本的備援保留
+    await view._primary("default", FakeInteraction(values=[str(r1)]))  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["deepseek-reasoner", "deepseek-v3"]
+    assert logs[-1] == {
+        "event": "admin_change",
+        "log_level": "info",
+        "user_id": OWNER,
+        "action": "role_set",
+        "role": "default",
+        "models": ["deepseek-chat", "deepseek-v3"],
+    }
+    assert interaction.response.edited == [view]
+
+
+async def test_fallbacks_follow_catalog_order(catalog: Catalog) -> None:
+    r1, v3, _ = await add_models(catalog)
+    view = RolesView(ModelsPanel(catalog, no_discover))
+    await view._fallbacks("default", FakeInteraction(values=[str(v3), str(r1)]))  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["deepseek-chat", "deepseek-reasoner", "deepseek-v3"]
+
+
+async def test_disabled_fallback_survives_edit(catalog: Catalog) -> None:
+    # 暫時停用的備援不在選單裡，改角色時不能被洗掉
+    r1, v3, _ = await add_models(catalog)
+    view = RolesView(ModelsPanel(catalog, no_discover))
+    await view._fallbacks("default", FakeInteraction(values=[str(r1), str(v3)]))  # type: ignore[arg-type]
+    await catalog.set_model_enabled(r1, False)
+    await view._fallbacks("default", FakeInteraction(values=[str(v3)]))  # type: ignore[arg-type]
+    await catalog.set_model_enabled(r1, True)
+    assert ids(catalog, "default") == ["deepseek-chat", "deepseek-v3", "deepseek-reasoner"]
+
+
+async def test_moderation_role_shows_missing_models(catalog: Catalog) -> None:
+    view = RolesView(ModelsPanel(catalog, no_discover))
+    assert "`moderation`：沒有可用的 moderation 模型" in json.dumps(
+        view.to_components(),  # type: ignore[no-untyped-call]
+        ensure_ascii=False,
+    )
+
+
+async def test_probe_ok(catalog: Catalog) -> None:
+    result = await probe(catalog, catalog.providers()[0])
+    assert result.startswith("✅ **deepseek**（`deepseek-chat`）回應正常")
+
+
+async def test_probe_error(catalog_repo: CatalogRepo, catalog: Catalog) -> None:
+    class Down(Echo):
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            assert request.params.max_tokens == 1  # 最小請求
+            raise ProviderError("供應商回應 HTTP 503", status=503, retryable=True)
+            yield ChatChunk()  # pragma: no cover
+
+    down = Catalog(catalog_repo, {"openai_chat": Down}, environ=ENV)
+    await down.reload()
+    result = await probe(down, down.providers()[0])
+    assert result == "❌ **deepseek**（`deepseek-chat`）：供應商回應 HTTP 503"
+    assert "sk-secret" not in result
+
+
+async def test_probe_without_models(catalog: Catalog) -> None:
+    provider = await catalog.add_provider(
+        NewProvider("qwen", "openai_chat", "https://q.example", "QWEN_API_KEYS", ())
+    )
+    record = catalog.provider(provider)
+    assert record is not None
+    assert "還沒有模型" in await probe(catalog, record)
+
+
+async def test_test_flow_shows_result_above_picker(catalog: Catalog) -> None:
+    panel = ModelsPanel(catalog, no_discover)
+    pick = ProviderPick(panel, list(catalog.providers()), purpose="test")
+    interaction = FakeInteraction(values=[str(catalog.providers()[0].id)])
+    await pick._picked(interaction)  # type: ignore[arg-type]
+    (view,) = interaction.original
+    text = json.dumps(view.to_components(), ensure_ascii=False)
+    assert "✅ **deepseek**" in text and "admin:test_provider" in text
+
+
+async def test_role_without_keys_not_saved(catalog: Catalog) -> None:
+    # 金鑰還沒放進 .env 的供應商：設成 moderation 會讓 bot 拒絕所有訊息（fail-closed），所以不存
+    provider = await catalog.add_provider(
+        NewProvider(
+            "nim",
+            "openai_chat",
+            "https://nim.example",
+            "NIM_API_KEY",
+            (NewModel("guard", "Guard", "moderation"),),
+        )
+    )
+    guard = catalog.models(provider)[0].id
+    view = RolesView(ModelsPanel(catalog, no_discover))
+    interaction = FakeInteraction(values=[str(guard)])
+    await view._primary("moderation", interaction)  # type: ignore[arg-type]
+    assert catalog.role("moderation") == ()
+    assert "沒有金鑰" in (interaction.response.sent[0][0] or "")

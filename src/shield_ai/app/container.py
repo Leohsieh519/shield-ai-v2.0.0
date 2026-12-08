@@ -99,8 +99,8 @@ def key_env(settings: Settings, env_file: str = ".env") -> dict[str, str]:
     return env
 
 
-def _moderator(catalog: Catalog, http: aiohttp.ClientSession) -> Moderator | None:
-    """依 `moderation` 角色的主要模型與備援建立審查器（#89）。"""
+def _guards(catalog: Catalog, http: aiohttp.ClientSession) -> list[ChatGuard]:
+    """`moderation` 角色目前的主要模型與備援；每次審查都重讀，金鑰也每次輪替（#90）。"""
     guards = []
     for model in catalog.role("moderation"):
         provider = catalog.provider(model.provider_id)
@@ -110,11 +110,17 @@ def _moderator(catalog: Catalog, http: aiohttp.ClientSession) -> Moderator | Non
         guards.append(
             ChatGuard(http, api_key=key, model=model.model_id, base_url=provider.base_url)
         )
-    if not guards:
-        # APP_ENV=production 時設定驗證已經要求審查金鑰（#83），走到這裡只會是本機開發
+    return guards
+
+
+def _moderator(catalog: Catalog, http: aiohttp.ClientSession) -> Moderator | None:
+    """依 `moderation` 角色建立審查器（#89）。之後在 `/admin` 改角色不用重啟（#90）。"""
+    if not _guards(catalog, http):
+        # APP_ENV=production 時設定驗證已經要求審查金鑰（#83），走到這裡只會是本機開發。
+        # 啟動時就關閉的話，之後在 /admin 設定 moderation 角色要重啟才會開啟。
         log.warning("沒有可用的審查模型或金鑰，內容審查關閉（只限本機開發）")
         return None
-    return Moderator(guards)
+    return Moderator(lambda: _guards(catalog, http))
 
 
 def catalog_seed(
