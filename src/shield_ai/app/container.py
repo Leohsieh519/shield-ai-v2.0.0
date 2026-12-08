@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from urllib.parse import urlsplit
 
 import aiohttp
 import structlog
@@ -19,6 +20,7 @@ from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import ChatGuard
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.sessions import SessionRepo
@@ -82,6 +84,45 @@ def _moderator(settings: Settings, http: aiohttp.ClientSession) -> Moderator | N
     )
 
 
+def catalog_seed(
+    settings: Settings,
+) -> tuple[list[NewProvider], dict[str, list[tuple[str, str]]]]:
+    """目錄是空的時候，從目前的設定建出供應商、模型與角色（不退化：現有的 .env 不用改）。"""
+    chat_name = urlsplit(settings.agent_base_url).hostname or settings.agent_base_url
+    guard_name = urlsplit(settings.moderation_base_url).hostname or settings.moderation_base_url
+    if guard_name == chat_name:
+        guard_name = f"{guard_name}（審查）"
+    chat = NewProvider(
+        name=chat_name,
+        adapter="openai_chat",
+        base_url=settings.agent_base_url,
+        key_ref="AGENT_API_KEYS",
+        models=(
+            NewModel(
+                settings.agent_model,
+                settings.agent_model,
+                "chat",
+                price_in=settings.agent_price_input,
+                price_out=settings.agent_price_output,
+                price_cache_hit=settings.agent_price_cache_hit,
+            ),
+        ),
+        extra={"price_schedule": settings.agent_price_schedule},
+    )
+    guard = NewProvider(
+        name=guard_name,
+        adapter="openai_chat",
+        base_url=settings.moderation_base_url,
+        key_ref="NVIDIA_NIM_API_KEY",
+        models=tuple(NewModel(m, m, "moderation") for m in settings.moderation_models),
+    )
+    roles = {
+        "default": [(chat_name, settings.agent_model)],
+        "moderation": [(guard_name, m) for m in settings.moderation_models],
+    }
+    return [chat, guard], roles
+
+
 @asynccontextmanager
 async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | None]:
     """組出 Agent；沒有設定模型金鑰時給 None（bot 照常上線，只是不回答問題）。"""
@@ -96,6 +137,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
         # 模型 API 和抓網頁分開兩個 session：抓網頁的要經過 netguard、不保存 Cookie。
         async with aiohttp.ClientSession() as http, netguard.create_session() as web:
             sessions = async_sessionmaker(engine, expire_on_commit=False)
+            # 目前執行期還是讀設定；#89 才改成從目錄取模型
+            if await CatalogRepo(sessions).seed_if_empty(*catalog_seed(settings)):
+                log.info("已從設定建立模型目錄")
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)
             memory = ConversationMemory(

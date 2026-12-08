@@ -1,8 +1,21 @@
 """ORM 資料表。各 Phase 的 Issue 在這裡加資料表，再寫對應的 migration。"""
 
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import BigInteger, Float, ForeignKey, Index, Integer, MetaData, Text
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    MetaData,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from shield_ai.storage.types import CompressedText, UTCDateTime
@@ -100,3 +113,78 @@ class AgentSession(Base):
     state: Mapped[str] = mapped_column(CompressedText)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class Provider(Base):
+    """模型供應商：一個 API 端點 + 一組金鑰（05 §2、§8）。"""
+
+    __tablename__ = "providers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(Text, unique=True)
+    adapter: Mapped[str] = mapped_column(Text)
+    """適配器名稱，P1 只有 `openai_chat`。"""
+    base_url: Mapped[str] = mapped_column(Text)
+    key_ref: Mapped[str | None] = mapped_column(Text)
+    """放金鑰的**環境變數名稱**（例如 `AGENT_API_KEYS`）；金鑰本身不進 DB（05 §2）。"""
+    key_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
+    """只限 Owner 的選用做法（加密存 DB），P1 不寫入。"""
+    rpm: Mapped[int | None] = mapped_column(Integer)
+    tpm: Mapped[int | None] = mapped_column(Integer)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    extra_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    """適配器專屬設定，例如 `price_schedule: flat | deepseek`（尖峰 / 離峰計價，#65）。"""
+
+
+class Model(Base):
+    """某個供應商上的一個模型，加上能力、價格、倍率（05 §8）。"""
+
+    __tablename__ = "models"
+    __table_args__ = (UniqueConstraint("provider_id", "model_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    provider_id: Mapped[int] = mapped_column(ForeignKey("providers.id"))
+    model_id: Mapped[str] = mapped_column(Text)
+    """供應商那邊的模型 ID（送進 API 的字串）。"""
+    alias: Mapped[str | None] = mapped_column(Text)
+    display_name: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    """`chat`、`moderation` 或 `judgment`。"""
+    capabilities_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    price_in: Mapped[float] = mapped_column(Float, default=0.0)
+    """USD / 每百萬 token；尖峰 / 離峰依供應商的 `price_schedule`。"""
+    price_out: Mapped[float] = mapped_column(Float, default=0.0)
+    price_cache_hit: Mapped[float] = mapped_column(Float, default=0.0)
+    multiplier: Mapped[float] = mapped_column(Float, default=1.0)
+    """正式計費的點數倍率（05 §4 模式 B）；P1 不使用。"""
+    min_tier: Mapped[str | None] = mapped_column(Text)
+    """可以使用的最低等級（05 §4 模式 B）；P1 不使用。"""
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ModelRole(Base):
+    """角色（`default`、`moderation`…）的主要模型與備援順序（05 §5、§8）。
+
+    `scope_type` 是 `global` 時 `scope_id` 固定為 0；伺服器 / 頻道層級是 P2。
+    """
+
+    __tablename__ = "model_roles"
+
+    role: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope_type: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    model_id: Mapped[int] = mapped_column(ForeignKey("models.id"))
+    fallback_ids: Mapped[list[int]] = mapped_column(JSON, default=list)
+    """備援模型的 `models.id`，依序嘗試。"""
+
+
+class UserModelPref(Base):
+    """使用者選的模型（`/模型`）。P1 只有 `scope_type=global`、`scope_id=0`。"""
+
+    __tablename__ = "user_model_prefs"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    scope_type: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    model_id: Mapped[int] = mapped_column(ForeignKey("models.id"))
