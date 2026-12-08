@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from shield_ai.storage.models import Model, ModelRole, Provider
+from shield_ai.storage.models import Model, ModelRole, Provider, UserModelPref
 
 GLOBAL = "global"
 """P1 只有全域層級；伺服器 / 頻道層級是 P2。全域的 `scope_id` 固定為 0。"""
@@ -165,6 +165,12 @@ class CatalogRepo:
                 )
             else:
                 row.model_id, row.fallback_ids = first, rest
+
+    async def user_pref(self, user_id: int) -> int | None:
+        """使用者在全域選的模型（`models.id`）；設定介面是 `/模型`（#91）。"""
+        async with self._sessions() as session:
+            row = await session.get(UserModelPref, (user_id, GLOBAL, 0))
+            return row.model_id if row is not None else None
 
     async def providers(self) -> list[ProviderRecord]:
         async with self._sessions() as session:

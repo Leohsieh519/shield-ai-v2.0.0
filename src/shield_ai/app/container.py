@@ -1,5 +1,6 @@
 """組裝 Agent 的依賴（01 §10 第 4 點：只有這裡組裝，模組本身不讀設定）。"""
 
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -8,6 +9,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 import structlog
+from dotenv import dotenv_values
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.agent.loop import AgentLoop
@@ -16,7 +18,8 @@ from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder, always_peak, is_deepseek_peak
-from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
+from shield_ai.providers.catalog import Catalog, default_adapters
+from shield_ai.providers.router import Router, catalog_source
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import ChatGuard
 from shield_ai.safety.moderation.moderator import Moderator
@@ -66,22 +69,41 @@ def _tools(
     return tools
 
 
-def _moderator(settings: Settings, http: aiohttp.ClientSession) -> Moderator | None:
-    api_key = settings.nim_api_key
-    if api_key is None:
-        log.warning("未設定 NVIDIA_NIM_API_KEY，內容審查關閉（只限本機開發）")
+def key_env(settings: Settings, env_file: str = ".env") -> dict[str, str]:
+    """`key_ref` 指向的環境變數（目錄的供應商用名稱參照金鑰，05 §2）。
+
+    主機的金鑰放在 `.env`（面板不能設環境變數，09 §6），pydantic 讀 `.env` 時不會寫進
+    `os.environ`，所以這裡自己合併。設定裡已經有的兩把以設定為準（行為和之前一樣）。
+    """
+    env = {k: v for k, v in dotenv_values(env_file).items() if v}
+    env.update(os.environ)
+    for name, value in (
+        ("AGENT_API_KEYS", settings.agent_api_keys),
+        ("NVIDIA_NIM_API_KEY", settings.nvidia_nim_api_key),
+    ):
+        if value is None:
+            env.pop(name, None)
+        else:
+            env[name] = value.get_secret_value()
+    return env
+
+
+def _moderator(catalog: Catalog, http: aiohttp.ClientSession) -> Moderator | None:
+    """依 `moderation` 角色的主要模型與備援建立審查器（#89）。"""
+    guards = []
+    for model in catalog.role("moderation"):
+        provider = catalog.provider(model.provider_id)
+        key = catalog.key_pool(model.provider_id).acquire()
+        if provider is None or key is None:
+            continue
+        guards.append(
+            ChatGuard(http, api_key=key, model=model.model_id, base_url=provider.base_url)
+        )
+    if not guards:
+        # APP_ENV=production 時設定驗證已經要求審查金鑰（#83），走到這裡只會是本機開發
+        log.warning("沒有可用的審查模型或金鑰，內容審查關閉（只限本機開發）")
         return None
-    return Moderator(
-        [
-            ChatGuard(
-                http,
-                api_key=api_key.get_secret_value(),
-                model=model,
-                base_url=settings.moderation_base_url,
-            )
-            for model in settings.moderation_models
-        ]
-    )
+    return Moderator(guards)
 
 
 def catalog_seed(
@@ -137,9 +159,11 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
         # 模型 API 和抓網頁分開兩個 session：抓網頁的要經過 netguard、不保存 Cookie。
         async with aiohttp.ClientSession() as http, netguard.create_session() as web:
             sessions = async_sessionmaker(engine, expire_on_commit=False)
-            # 目前執行期還是讀設定；#89 才改成從目錄取模型
-            if await CatalogRepo(sessions).seed_if_empty(*catalog_seed(settings)):
+            catalog_repo = CatalogRepo(sessions)
+            if await catalog_repo.seed_if_empty(*catalog_seed(settings)):
                 log.info("已從設定建立模型目錄")
+            catalog = Catalog(catalog_repo, default_adapters(http), environ=key_env(settings))
+            await catalog.reload()
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)
             memory = ConversationMemory(
@@ -148,13 +172,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 max_chars=settings.memory_max_chars,
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
-            provider = OpenAIChatProvider(
-                http, base_url=settings.agent_base_url, api_key=api_key.get_secret_value()
-            )
             agent = AgentLoop(
-                provider,
-                model=settings.agent_model,
-                model_name=settings.agent_model,
+                Router(catalog_source(catalog, preference=catalog_repo.user_pref)),
                 tools=_tools(settings, http, web),
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
@@ -167,7 +186,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 ),
                 planner=Planner(),
                 sessions=session_repo,
-                moderator=_moderator(settings, http),
+                moderator=_moderator(catalog, http),
                 recorder=UsageRecorder(
                     usage,
                     price=Price(

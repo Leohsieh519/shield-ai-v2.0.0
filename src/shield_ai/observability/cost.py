@@ -1,7 +1,8 @@
 """Token → 金額換算與用量記錄（05 §4、§7）。
 
-價格先放設定（每百萬 token、USD）；catalog 的 `models` 表做好後改從 DB 讀。
-預設不分時段；只有 DeepSeek 官方端點有離峰價，要傳 `is_peak=is_deepseek_peak`。
+價格（每百萬 token、USD）來自模型目錄（`models` 表），由 Router 隨每次呼叫傳入（#89）；
+建構時給的價格只在沒有目錄時使用。預設不分時段；只有 DeepSeek 官方端點有離峰價
+（供應商的 `price_schedule: deepseek`，用 `is_deepseek_peak`）。
 
 DeepSeek 官方（價格頁，2026-12-06 查證）：
 - 尖峰：UTC 週一到週五 01:00–04:00、06:00–10:00；其他時間是離峰，價格是尖峰的一半。
@@ -70,9 +71,20 @@ class UsageRecorder:
         self._clock = clock
 
     async def record(
-        self, *, user_id: int, guild_id: int | None, session_id: str, model: str, usage: Usage
+        self,
+        *,
+        user_id: int,
+        guild_id: int | None,
+        session_id: str,
+        model: str,
+        usage: Usage,
+        price: Price | None = None,
+        is_peak: Callable[[datetime], bool] | None = None,
     ) -> None:
+        """`price` / `is_peak` 是這次呼叫的模型的價格；沒給時用建構時的設定。"""
         now = self._clock()
+        price = price or self._price
+        is_peak = is_peak or self._is_peak
         record = UsageRecord(
             user_id=user_id,
             guild_id=guild_id,
@@ -83,7 +95,7 @@ class UsageRecorder:
             output_tokens=usage.output_tokens,
             cached_tokens=usage.cached_tokens,
             reasoning_tokens=usage.reasoning_tokens,
-            cost_usd=cost_usd(usage, self._price, peak=self._is_peak(now)),
+            cost_usd=cost_usd(usage, price, peak=is_peak(now)),
             created_at=now,
         )
         try:

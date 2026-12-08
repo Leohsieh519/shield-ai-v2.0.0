@@ -35,6 +35,7 @@ from shield_ai.providers.base import (
     ToolCallDelta,
     Usage,
 )
+from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
@@ -775,3 +776,29 @@ async def test_moderation_failure_on_answer_asks_to_ask_again(session_repo: Sess
     guard.broken = True
     events = await collect(agent.resume("s1", {"period": "自己打的"}))
     assert events == [TurnFailed("內容審查暫時無法使用，請稍後重新提問", retryable=True)]
+
+
+# ── Router（#89）──
+
+
+async def test_fallback_model_is_shown_and_priced(usage_repo: UsageRepo) -> None:
+    class Down:
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            raise ProviderError("x", status=503, retryable=True)
+            yield ChatChunk()  # pragma: no cover
+
+    backup = FakeProvider(text("備援的回答", usage=Usage(1_000_000, 0)))
+    price = Price(2, 0, 0)
+
+    async def source(user_id: int) -> tuple[Choice, ...]:
+        return (Choice("1", "p", "主要", Down()), Choice("2", "b", "備援", backup, price=price))
+
+    recorder = UsageRecorder(usage_repo, price=Price(1, 1, 1))
+    loop = AgentLoop(Router(source), tools=[], system_prompt="你是輝盾", recorder=recorder)
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s")]
+    done = events[-1]
+    assert isinstance(done, TurnCompleted)
+    assert (done.model, done.fallback_from) == ("備援", "主要")
+    assert backup.requests[0].model == "b"
+    # 用備援模型的價格（2 USD / 百萬 input token），不是 recorder 的預設價格
+    assert await usage_repo.cost_since(datetime(2000, 1, 1, tzinfo=UTC)) == pytest.approx(2.0)
