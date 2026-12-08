@@ -5,6 +5,7 @@
 """
 
 import os
+import re
 import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 
@@ -13,6 +14,13 @@ import structlog
 from shield_ai.providers.base import ChatChunk, ChatProvider, ChatRequest, ProviderError
 
 log = structlog.get_logger(__name__)
+
+KEY_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*_API_KEYS?")
+"""`key_ref` 可以指向的環境變數名稱：必須以 `_API_KEY` 或 `_API_KEYS` 結尾（#97 審查）。
+
+目錄的金鑰會當成 `Authorization` 送到供應商的 `base_url`。限制名稱，避免打錯字或擁有者帳號
+被盜時，把 `DISCORD_TOKEN`、`MASTER_KEY` 這類主機機密送到第三方。
+"""
 
 COOLDOWN_S = 60.0
 """429 之後這把金鑰暫停使用的秒數。"""

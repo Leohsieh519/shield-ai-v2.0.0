@@ -13,7 +13,7 @@
 有審查時，最終回答也要審查通過才送出（#84）：不逐字吐 `TextDelta`，整段產生完、審查通過後
 才放在 `TurnCompleted` 一次送出；被擋的回答不顯示、不存進對話記憶。
 
-尚未包含（之後的 Issue）：歷史壓縮、Router 選模型、ToolRegistry。
+尚未包含（之後的 Issue）：歷史壓縮、ToolRegistry。
 """
 
 import asyncio
@@ -62,6 +62,7 @@ from shield_ai.providers.base import (
     ToolSchema,
     Usage,
 )
+from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
@@ -141,10 +142,10 @@ class AgentLoop:
 
     def __init__(
         self,
-        provider: ChatProvider,
+        provider: ChatProvider | Router,
         *,
-        model: str,
-        model_name: str,
+        model: str = "",
+        model_name: str = "",
         tools: Sequence[ToolSpec],
         system_prompt: str,
         max_steps: int = 12,
@@ -158,7 +159,10 @@ class AgentLoop:
         moderator: Moderator | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        """`memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）。
+        """`provider` 是 `Router` 時依它選模型與備援（#89）；是單一 `ChatProvider` 時固定用
+        `model`（顯示成 `model_name`），測試與沒有模型目錄時用。
+
+        `memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
@@ -169,9 +173,9 @@ class AgentLoop:
         if sessions is not None:
             tools = [*tools, ask_user_tool()]
             system_prompt = f"{system_prompt}\n\n{ASK_RULES}"
-        self._provider = provider
-        self._model = model
-        self._model_name = model_name
+        self._router = (
+            provider if isinstance(provider, Router) else Router.fixed(provider, model, model_name)
+        )
         self._tools = {t.name: t for t in tools}
         self._schemas = tuple(
             ToolSchema(t.name, t.description, t.args_model.model_json_schema()) for t in tools
@@ -246,13 +250,17 @@ class AgentLoop:
         inbound = turn.inbound
         ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
         messages = turn.messages
+        # 每一步都重新選模型：主要模型恢復了就換回來；用了備援時 footer 註明原本的選擇
+        fallback_from: str | None = None
+        used: Choice | None = None
         for step in range(turn.step, self._max_steps):
             turn.step = step
             last = step == self._max_steps - 1
             # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
             recitation = self._planner.recitation(session_id) if self._planner is not None else None
+            choices = await self._router.choices(inbound.user.id)
             request = ChatRequest(
-                model=self._model,
+                model="",  # Router 換成實際模型的 ID
                 messages=(*messages, recitation) if recitation else tuple(messages),
                 tools=self._schemas,
                 tool_choice="none" if last else "auto",
@@ -262,7 +270,8 @@ class AgentLoop:
             reasoning: list[str] = []
             partial: dict[int, _PartialCall] = {}
             step_usage: Usage | None = None
-            async for chunk in self._provider.stream(request):
+            # `used` 在迴圈之後才用（記錄用量、footer）
+            async for used, chunk in self._router.stream(choices, request):  # noqa: B007
                 if session_id in self._cancelled:
                     yield TurnFailed("已停止")
                     return
@@ -278,7 +287,9 @@ class AgentLoop:
                 if chunk.usage:
                     step_usage = _add(step_usage, chunk.usage)
             turn.answer.extend(text)
-            if step_usage is not None:
+            if used is not None and used.key != choices[0].key:
+                fallback_from = choices[0].name
+            if step_usage is not None and used is not None:
                 turn.usage = _add(turn.usage, step_usage)
                 # 每次呼叫都記：之後的步驟失敗了，這一步的錢也已經花掉。
                 if self._recorder is not None:
@@ -286,8 +297,10 @@ class AgentLoop:
                         user_id=inbound.user.id,
                         guild_id=inbound.scope.guild_id,
                         session_id=session_id,
-                        model=self._model,
+                        model=used.model_id,
                         usage=step_usage,
+                        price=used.price,
+                        is_peak=used.is_peak,
                     )
 
             # 最後一步就算模型仍要求工具也不執行，直接用目前的文字結束。
@@ -320,7 +333,8 @@ class AgentLoop:
                     )
                 yield TurnCompleted(
                     final,
-                    model=self._model_name,
+                    model=used.name if used is not None else choices[0].name,
+                    fallback_from=fallback_from,
                     usage=turn.usage,
                     new_conversation=turn.loaded is not None and turn.loaded.is_new,
                 )

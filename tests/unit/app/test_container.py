@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from shield_ai.app.container import agent_services, catalog_seed
+from shield_ai.app.container import agent_services, catalog_seed, key_env
 from shield_ai.app.settings import Settings
 from shield_ai.storage.catalog import CatalogRepo, ModelRecord, ProviderRecord, RoleRecord
 from shield_ai.storage.db import create_engine
@@ -76,9 +76,13 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
         ]
 
 
-async def test_moderation_only_with_nim_key(tmp_path: Path) -> None:
+async def test_moderation_off_without_nim_key(tmp_path: Path) -> None:
     async with agent_services(_settings(tmp_path, agent_api_keys="k")) as services:
         assert services is not None and services.agent._moderator is None
+
+
+async def test_moderation_from_role(tmp_path: Path) -> None:
+    # 審查模型來自目錄的 moderation 角色（第一次啟動時從設定匯入）
     settings = _settings(
         tmp_path,
         agent_api_keys="k",
@@ -88,6 +92,27 @@ async def test_moderation_only_with_nim_key(tmp_path: Path) -> None:
     async with agent_services(settings) as services:
         assert services is not None and services.agent._moderator is not None
         assert [p.name for p in services.agent._moderator._providers] == ["guard-a", "guard-b"]
+
+
+def test_key_env_reads_dotenv_and_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 主機的金鑰在 .env：/admin 新增的供應商（例如 QWEN_API_KEYS）也要讀得到
+    env_file = tmp_path / ".env"
+    env_file.write_text("QWEN_API_KEYS=q1,q2\nAGENT_API_KEYS=from-file\nEMPTY_API_KEY=\n")
+    monkeypatch.delenv("QWEN_API_KEYS", raising=False)
+    env = key_env(_settings(tmp_path, agent_api_keys="from-settings"), str(env_file))
+    assert env["QWEN_API_KEYS"] == "q1,q2"
+    assert env["AGENT_API_KEYS"] == "from-settings"  # 設定已經有的以設定為準
+    assert "NVIDIA_NIM_API_KEY" not in env and "EMPTY_API_KEY" not in env
+
+
+def test_key_env_hides_other_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # #97 審查：目錄只能參照 *_API_KEY(S)，主機的其他機密不能被 /admin 的 key_env 指到
+    env_file = tmp_path / ".env"
+    env_file.write_text("DISCORD_TOKEN=bot\nMASTER_KEY=master\nBACKUP_KEY=backup\n")
+    monkeypatch.setenv("DISCORD_TOKEN", "bot")
+    monkeypatch.setenv("SOME_API_KEY_BACKUP", "x")  # 只是包含 API_KEY 不算
+    env = key_env(_settings(tmp_path), str(env_file))
+    assert not {"DISCORD_TOKEN", "MASTER_KEY", "BACKUP_KEY", "SOME_API_KEY_BACKUP"} & env.keys()
 
 
 async def test_catalog_seeded_from_settings(tmp_path: Path) -> None:
