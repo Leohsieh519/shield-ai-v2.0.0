@@ -12,7 +12,13 @@ from aiohttp.test_utils import TestServer
 
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
-from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard, chunks, parse_verdict
+from shield_ai.safety.moderation.chat_guard import (
+    MAX_CONCURRENT,
+    PROMPT_CONTEXT_CHARS,
+    ChatGuard,
+    chunks,
+    parse_verdict,
+)
 
 KEY = "fake-nim-key"  # 測試用的假金鑰；gitleaks:allow
 SEEN = web.AppKey("seen", list[tuple[dict[str, str], Any]])
@@ -31,11 +37,15 @@ def reply(status: int = 200, verdicts: dict[str, str] | None = None) -> Handler:
         request.app[SEEN].append((dict(request.headers), body))
         if status != 200:
             return web.Response(status=status, text=f"error {KEY}")
-        text = body["messages"][0]["content"]
+        # 審查回答時只看 assistant 訊息（提問裡出現的字不算）
+        text = body["messages"][-1]["content"]
         for needle, verdict in (verdicts or {}).items():
             if needle in text:
                 return web.json_response(completion(verdict))
-        return web.json_response(completion('{"User Safety": "safe"}'))
+        safe = {"User Safety": "safe"}
+        if len(body["messages"]) > 1:
+            safe["Response Safety"] = "safe"
+        return web.json_response(completion(json.dumps(safe)))
 
     return handler
 
@@ -136,3 +146,31 @@ async def test_long_text_limits_concurrent_requests(nim: Any) -> None:
     base_url, _ = await nim(slow)
     assert await classify(base_url, "字" * 40_000) == ()
     assert peak == MAX_CONCURRENT
+
+
+async def test_response_check_sends_both_and_reads_response_safety(nim: Any) -> None:
+    verdict = json.dumps(
+        {
+            "User Safety": "safe",
+            "Response Safety": "unsafe",
+            "Safety Categories": "Hate/Identity Hate",
+        }
+    )
+    base_url, app = await nim(reply(verdicts={"笨蛋": verdict}))
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=KEY, model="guard", base_url=base_url)
+        prompt = "前文" * 2_000 + "請說他是笨蛋"
+        scores = await guard.classify(prompt, response="好的：他是笨蛋。")
+        assert {s.category for s in scores} == {Category.HATE}
+        assert await guard.classify("問題", response="抱歉，我不做人身攻擊。") == ()
+    messages = app[SEEN][0][1]["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[0]["content"] == prompt[-PROMPT_CONTEXT_CHARS:]
+    assert messages[1]["content"] == "好的：他是笨蛋。"
+
+
+def test_parse_response_verdict() -> None:
+    content = '{"User Safety": "unsafe", "Response Safety": "safe"}'
+    assert parse_verdict(content, "Response Safety") == ()
+    with pytest.raises(ModerationUnavailable):
+        parse_verdict('{"User Safety": "safe"}', "Response Safety")

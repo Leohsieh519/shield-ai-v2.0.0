@@ -12,9 +12,13 @@ class FakeProvider:
         self.name = name
         self._scores = scores
         self.calls = 0
+        self.responses: list[str | None] = []
 
-    async def classify(self, text: str) -> tuple[CategoryScore, ...]:
+    async def classify(
+        self, text: str, *, response: str | None = None
+    ) -> tuple[CategoryScore, ...]:
         self.calls += 1
+        self.responses.append(response)
         if self._scores is None:
             raise ModerationUnavailable("壞了")
         return self._scores
@@ -63,3 +67,9 @@ async def test_all_failed_raises() -> None:
 def test_needs_a_provider() -> None:
     with pytest.raises(ValueError):
         Moderator([])
+
+
+async def test_passes_response_through() -> None:
+    provider = FakeProvider("a", (CategoryScore(Category.HATE, 1.0),))
+    verdict = await Moderator([provider]).check("問題", response="回答")
+    assert verdict.action is Action.BLOCK and provider.responses == ["回答"]

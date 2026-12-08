@@ -1,9 +1,11 @@
 """安全分類模型（NVIDIA NIM 的 Nemotron Safety Guard 這類）：走 OpenAI 相容的 chat completions。
 
 API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只要把待審內容當成 user 訊息送出，
-回應是 `{"User Safety": "safe" | "unsafe", "Safety Categories": "Violence, ..."}`。
+回應是 `{"User Safety": "safe" | "unsafe", "Safety Categories": "Violence, ..."}`；
+連同 assistant 訊息（bot 的回答）一起送時，多一個 `Response Safety`。
 
-- 待審內容是不可信的外部內容：只放在 user 訊息裡，不拼進任何指令。
+- 待審內容是不可信的外部內容：只放在 user（使用者輸入）/ assistant（bot 回答）訊息裡，
+  不拼進任何指令。
 - 模型的 context 有限：長內容切段審查（同時最多 `MAX_CONCURRENT` 段），任何一段不安全就算不安全。
 - 金鑰只放在 header，不寫進日誌或錯誤訊息；日誌不記原文。
 """
@@ -23,6 +25,8 @@ log = structlog.get_logger(__name__)
 NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
 CHUNK_CHARS = 4_000
 """每段字數：8B 模型的 context 約 8k token，留空間給模板。"""
+PROMPT_CONTEXT_CHARS = 2_000
+"""審查回答時附上的提問長度（取最後一段）：模型要看提問才判斷得出回答是否不當。"""
 TIMEOUT_S = 15
 MAX_CONCURRENT = 3
 """長內容同時送審的段數上限：一次送太多容易碰到 429，全部失敗就變成 fail-closed。"""
@@ -48,11 +52,14 @@ CATEGORY_MAP: dict[str, Category] = {
 """沒列出的（粗話、需要注意、政治、著作權…）都歸到 `OTHER`。"""
 
 
-def parse_verdict(content: str) -> tuple[CategoryScore, ...]:
-    """模型輸出的 JSON → 統一分類。看不懂時丟 `ModerationUnavailable`（fail-closed）。"""
+def parse_verdict(content: str, key: str = "User Safety") -> tuple[CategoryScore, ...]:
+    """模型輸出的 JSON → 統一分類。看不懂時丟 `ModerationUnavailable`（fail-closed）。
+
+    `key` 是 `User Safety`（審查使用者輸入）或 `Response Safety`（審查 bot 回答）。
+    """
     try:
         data = json.loads(content)
-        unsafe = str(data["User Safety"]).strip().lower() == "unsafe"
+        unsafe = str(data[key]).strip().lower() == "unsafe"
     except (ValueError, KeyError, TypeError) as exc:
         raise ModerationUnavailable("審查模型的回應格式不正確") from exc
     if not unsafe:
@@ -82,19 +89,30 @@ class ChatGuard:
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._limit = asyncio.Semaphore(MAX_CONCURRENT)
 
-    async def classify(self, text: str) -> tuple[CategoryScore, ...]:
-        results = await asyncio.gather(*(self._classify(part) for part in chunks(text)))
+    async def classify(
+        self, text: str, *, response: str | None = None
+    ) -> tuple[CategoryScore, ...]:
+        parts: list[tuple[str, str | None]]
+        if response is None:
+            parts = [(part, None) for part in chunks(text)]
+        else:
+            prompt = text[-PROMPT_CONTEXT_CHARS:]
+            parts = [(prompt, part) for part in chunks(response)]
+        results = await asyncio.gather(*(self._classify(u, a) for u, a in parts))
         categories = {s.category for result in results for s in result}
         return tuple(CategoryScore(c, 1.0) for c in sorted(categories))
 
-    async def _classify(self, text: str) -> tuple[CategoryScore, ...]:
+    async def _classify(self, text: str, response: str | None) -> tuple[CategoryScore, ...]:
         async with self._limit:
-            return await self._request(text)
+            return await self._request(text, response)
 
-    async def _request(self, text: str) -> tuple[CategoryScore, ...]:
+    async def _request(self, text: str, response: str | None) -> tuple[CategoryScore, ...]:
+        messages = [{"role": "user", "content": text}]
+        if response is not None:
+            messages.append({"role": "assistant", "content": response})
         body = {
             "model": self._model,
-            "messages": [{"role": "user", "content": text}],
+            "messages": messages,
             "max_tokens": 100,
             "temperature": 0,
             "stream": False,
@@ -118,4 +136,4 @@ class ChatGuard:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModerationUnavailable("審查模型的回應格式不正確") from exc
-        return parse_verdict(str(content))
+        return parse_verdict(str(content), "User Safety" if response is None else "Response Safety")

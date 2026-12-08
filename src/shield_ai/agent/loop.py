@@ -10,8 +10,10 @@
 使用者回答後 `resume` 從下一步繼續（07 §6.1）。
 
 使用者輸入（含提問的文字回答）送進模型前先經過內容審查（`Moderator`，02 §4）。
+有審查時，最終回答也要通過輸出審查才送出（#84）：這時不逐字送出 `TextDelta`，
+整段產生完、審查通過後才在 `TurnCompleted` 一次給出，違規內容完全不會顯示。
 
-尚未包含（之後的 Issue）：輸出審查、歷史壓縮、Router 選模型、ToolRegistry。
+尚未包含（之後的 Issue）：歷史壓縮、Router 選模型、ToolRegistry。
 """
 
 import asyncio
@@ -256,7 +258,8 @@ class AgentLoop:
                     return
                 if chunk.text_delta:
                     text.append(chunk.text_delta)
-                    yield TextDelta(chunk.text_delta)
+                    if self._moderator is None:
+                        yield TextDelta(chunk.text_delta)
                 if chunk.reasoning_delta:
                     reasoning.append(chunk.reasoning_delta)
                 if chunk.tool_call_delta:
@@ -292,6 +295,10 @@ class AgentLoop:
             )
             if not calls:
                 final = "".join(turn.answer)
+                # 輸出審查：被擋或審查失敗時不顯示、也不保存這個回答
+                if (blocked := await self._moderate_answer(inbound, final)) is not None:
+                    yield blocked
+                    return
                 # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
                 # 這個 generator，yield 之後的程式不一定會執行。
                 if self._memory is not None and turn.loaded is not None:
@@ -433,6 +440,25 @@ class AgentLoop:
                 categories=sorted(c.value for c in verdict.categories),
             )
             return TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
+        return None
+
+    async def _moderate_answer(self, inbound: InboundMessage, answer: str) -> TurnFailed | None:
+        """回答送出前的輸出審查（#84）。只看 block 分類；warn 的回答照常顯示。"""
+        if self._moderator is None or not answer:
+            return None
+        try:
+            verdict = await self._moderator.check(inbound.text, response=answer)
+        except ModerationUnavailable:
+            log.error("moderation_unavailable", target="output")
+            return TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)
+        if verdict.action is Action.BLOCK:
+            log.warning(
+                "moderation_blocked",
+                target="output",
+                user_id=inbound.user.id,
+                categories=sorted(c.value for c in verdict.categories),
+            )
+            return TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
         return None
 
     @staticmethod

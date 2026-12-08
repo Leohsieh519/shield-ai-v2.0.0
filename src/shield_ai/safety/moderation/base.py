@@ -20,6 +20,12 @@ class ModerationUnavailable(Exception):
 class ModerationProvider(Protocol):
     name: str
 
-    async def classify(self, text: str) -> tuple[CategoryScore, ...]:
-        """只回傳有疑慮的分類；全部安全時回傳空的 tuple。失敗時丟 `ModerationUnavailable`。"""
+    async def classify(
+        self, text: str, *, response: str | None = None
+    ) -> tuple[CategoryScore, ...]:
+        """只回傳有疑慮的分類；全部安全時回傳空的 tuple。失敗時丟 `ModerationUnavailable`。
+
+        `response` 是 None 時審查 `text`（使用者輸入）；有值時審查「`text` 這個提問下的
+        `response`（bot 回答）」，只回傳回答的分類。
+        """
         ...

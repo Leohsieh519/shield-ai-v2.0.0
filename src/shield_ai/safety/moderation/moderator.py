@@ -28,7 +28,7 @@ class Moderator:
             raise ValueError("至少要有一個審查模型")
         self._providers = tuple(providers)
 
-    async def check(self, text: str) -> Verdict:
+    async def check(self, text: str, *, response: str | None = None) -> Verdict:
         """主要模型失敗就換備援；全部失敗時丟 `ModerationUnavailable`，呼叫端要拒絕處理。
 
         日誌只記分類、模型、延遲，不記原文。
@@ -36,7 +36,7 @@ class Moderator:
         for provider in self._providers:
             started = time.monotonic()
             try:
-                scores = await provider.classify(text)
+                scores = await provider.classify(text, response=response)
             except ModerationUnavailable as exc:
                 log.warning("moderation_provider_failed", provider=provider.name, error=str(exc))
                 continue
@@ -44,6 +44,7 @@ class Moderator:
             verdict = Verdict(decide(categories), categories, provider.name)
             log.info(
                 "moderation_checked",
+                target="input" if response is None else "output",
                 provider=provider.name,
                 action=verdict.action.value,
                 categories=sorted(c.value for c in categories),
