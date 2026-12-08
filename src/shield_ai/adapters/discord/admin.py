@@ -9,7 +9,6 @@
 角色設定與 🧪 測試在 PR 4b。
 """
 
-import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -23,6 +22,7 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.providers.base import ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
+from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.storage.catalog import NewModel, NewProvider, ProviderRecord
 
 log = structlog.get_logger(__name__)
@@ -38,7 +38,6 @@ PANEL_TIMEOUT_S = 14 * 60
 """ephemeral 面板靠 interaction 編輯，15 分鐘後就改不了。"""
 PAGE_CHARS = 3500
 MAX_OPTIONS = 25
-ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 DENIED = "⛔ 只有 bot 的擁有者可以使用 /admin。"
 
 
@@ -78,6 +77,7 @@ def page_text(catalog: Catalog) -> str:
     for role in ROLES:
         chain = " → ".join(m.display_name for m in catalog.role(role)) or "（沒有可用的模型）"
         lines.append(f"- `{role}`：{chain}")
+    lines.append("-# `moderation` 角色改了要重啟 bot 才會生效。")
     lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）。")
     return _clip("\n".join(lines), PAGE_CHARS)
 
@@ -216,9 +216,10 @@ class ProviderModal(_OwnerOnly, ui.Modal, title="新增供應商"):
         if not base_url.startswith("https://"):
             await interaction.response.send_message("Base URL 要用 https://。", ephemeral=True)
             return
-        if not ENV_NAME.match(key_env):
+        if not KEY_ENV_NAME.fullmatch(key_env):
             await interaction.response.send_message(
-                "環境變數名稱只能有大寫英文、數字和底線（例如 `QWEN_API_KEYS`）。"
+                "環境變數名稱只能有大寫英文、數字和底線，而且要以 `_API_KEY` 或 `_API_KEYS` "
+                "結尾（例如 `QWEN_API_KEYS`）。"
                 "請填名稱，金鑰本身放在主機的 `.env`。",
                 ephemeral=True,
             )

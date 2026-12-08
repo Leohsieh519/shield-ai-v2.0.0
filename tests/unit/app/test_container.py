@@ -95,14 +95,24 @@ async def test_moderation_from_role(tmp_path: Path) -> None:
 
 
 def test_key_env_reads_dotenv_and_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # 主機的金鑰在 .env：/admin 新增的供應商（例如 QWEN_KEYS）也要讀得到
+    # 主機的金鑰在 .env：/admin 新增的供應商（例如 QWEN_API_KEYS）也要讀得到
     env_file = tmp_path / ".env"
-    env_file.write_text("QWEN_KEYS=q1,q2\nAGENT_API_KEYS=from-file\nEMPTY=\n")
-    monkeypatch.delenv("QWEN_KEYS", raising=False)
+    env_file.write_text("QWEN_API_KEYS=q1,q2\nAGENT_API_KEYS=from-file\nEMPTY_API_KEY=\n")
+    monkeypatch.delenv("QWEN_API_KEYS", raising=False)
     env = key_env(_settings(tmp_path, agent_api_keys="from-settings"), str(env_file))
-    assert env["QWEN_KEYS"] == "q1,q2"
+    assert env["QWEN_API_KEYS"] == "q1,q2"
     assert env["AGENT_API_KEYS"] == "from-settings"  # 設定已經有的以設定為準
-    assert "NVIDIA_NIM_API_KEY" not in env and "EMPTY" not in env
+    assert "NVIDIA_NIM_API_KEY" not in env and "EMPTY_API_KEY" not in env
+
+
+def test_key_env_hides_other_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # #97 審查：目錄只能參照 *_API_KEY(S)，主機的其他機密不能被 /admin 的 key_env 指到
+    env_file = tmp_path / ".env"
+    env_file.write_text("DISCORD_TOKEN=bot\nMASTER_KEY=master\nBACKUP_KEY=backup\n")
+    monkeypatch.setenv("DISCORD_TOKEN", "bot")
+    monkeypatch.setenv("SOME_API_KEY_BACKUP", "x")  # 只是包含 API_KEY 不算
+    env = key_env(_settings(tmp_path), str(env_file))
+    assert not {"DISCORD_TOKEN", "MASTER_KEY", "BACKUP_KEY", "SOME_API_KEY_BACKUP"} & env.keys()
 
 
 async def test_catalog_seeded_from_settings(tmp_path: Path) -> None:

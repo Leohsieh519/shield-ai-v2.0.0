@@ -180,13 +180,13 @@ async def test_toggle_model_and_audit(catalog: Catalog) -> None:
 async def test_add_provider(catalog: Catalog) -> None:
     panel = ModelsPanel(catalog, no_discover)
     modal = ProviderModal(panel)
-    fill(modal, name="qwen", base_url="https://dashscope.example/v1", key_env="QWEN_KEYS")
+    fill(modal, name="qwen", base_url="https://dashscope.example/v1", key_env="QWEN_API_KEYS")
     interaction = FakeInteraction()
     with capture_logs() as logs:
         await modal.on_submit(interaction)  # type: ignore[arg-type]
     assert [p.name for p in catalog.providers()] == ["deepseek", "qwen"]
     assert interaction.response.edited == [panel]
-    assert logs[-1]["key_env"] == "QWEN_KEYS"
+    assert logs[-1]["key_env"] == "QWEN_API_KEYS"
     # 名稱重複
     again = FakeInteraction()
     await modal.on_submit(again)  # type: ignore[arg-type]
@@ -196,8 +196,11 @@ async def test_add_provider(catalog: Catalog) -> None:
 @pytest.mark.parametrize(
     ("base_url", "key_env", "message"),
     [
-        ("http://x.example", "QWEN_KEYS", "https"),
+        ("http://x.example", "QWEN_API_KEYS", "https"),
         ("https://x.example", "sk-abc123", "環境變數名稱"),  # 把金鑰貼進來時拒絕
+        # #97 審查：不能指到主機的其他機密
+        ("https://x.example", "DISCORD_TOKEN", "_API_KEY"),
+        ("https://x.example", "MASTER_KEY", "_API_KEY"),
     ],
 )
 async def test_add_provider_rejects(
