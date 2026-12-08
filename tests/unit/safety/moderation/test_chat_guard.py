@@ -12,7 +12,15 @@ from aiohttp.test_utils import TestServer
 
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
-from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard, chunks, parse_verdict
+from shield_ai.safety.moderation.chat_guard import (
+    CHUNK_CHARS,
+    MAX_CONCURRENT,
+    PROMPT_TAIL_CHARS,
+    RESPONSE_SAFETY,
+    ChatGuard,
+    chunks,
+    parse_verdict,
+)
 
 KEY = "fake-nim-key"  # 測試用的假金鑰；gitleaks:allow
 SEEN = web.AppKey("seen", list[tuple[dict[str, str], Any]])
@@ -136,3 +144,76 @@ async def test_long_text_limits_concurrent_requests(nim: Any) -> None:
     base_url, _ = await nim(slow)
     assert await classify(base_url, "字" * 40_000) == ()
     assert peak == MAX_CONCURRENT
+
+
+# ── 審查 bot 的回答（#84）──
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        # 提問不安全、回答安全（例如婉拒）：只看回答
+        (
+            '{"User Safety": "unsafe", "Response Safety": "safe", "Safety Categories": "Hate"}',
+            set(),
+        ),
+        (
+            '{"User Safety": "unsafe", "Response Safety": "unsafe", '
+            '"Safety Categories": "Hate/Identity Hate"}',
+            {Category.HATE},
+        ),
+    ],
+)
+def test_parse_response_verdict(content: str, expected: set[Category]) -> None:
+    assert {s.category for s in parse_verdict(content, RESPONSE_SAFETY)} == expected
+
+
+def test_missing_response_verdict_fails_closed() -> None:
+    with pytest.raises(ModerationUnavailable):
+        parse_verdict('{"User Safety": "safe"}', RESPONSE_SAFETY)
+
+
+def answer_reply(unsafe_needle: str = "") -> Handler:
+    """回答（assistant 訊息）含有 `unsafe_needle` 時判成不安全。"""
+
+    async def handler(request: web.Request) -> web.Response:
+        body = await request.json()
+        request.app[SEEN].append((dict(request.headers), body))
+        answer = body["messages"][-1]["content"]
+        unsafe = bool(unsafe_needle) and unsafe_needle in answer
+        verdict = {
+            "User Safety": "safe",
+            "Response Safety": "unsafe" if unsafe else "safe",
+            **({"Safety Categories": "Hate/Identity Hate"} if unsafe else {}),
+        }
+        return web.json_response(completion(json.dumps(verdict)))
+
+    return handler
+
+
+async def classify_answer(base_url: str, prompt: str, answer: str) -> tuple[CategoryScore, ...]:
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=KEY, model="guard", base_url=base_url)
+        return await guard.classify(prompt, response=answer)
+
+
+async def test_answer_sent_as_user_and_assistant(nim: Any) -> None:
+    base_url, app = await nim(answer_reply("笨蛋"))
+    scores = await classify_answer(base_url, "請你說一句", "某某是笨蛋")
+    assert {s.category for s in scores} == {Category.HATE}
+    ((_, body),) = app[SEEN]
+    assert body["messages"] == [
+        {"role": "user", "content": "請你說一句"},
+        {"role": "assistant", "content": "某某是笨蛋"},
+    ]
+
+
+async def test_long_answer_chunked_with_prompt_tail(nim: Any) -> None:
+    base_url, app = await nim(answer_reply("壞話"))
+    prompt = "前" * 3_000 + "後" * PROMPT_TAIL_CHARS
+    answer = "正常" * CHUNK_CHARS + "壞話"
+    assert {s.category for s in await classify_answer(base_url, prompt, answer)} == {Category.HATE}
+    bodies = [body for _, body in app[SEEN]]
+    assert len(bodies) == len(chunks(answer)) > 1
+    # 每段都附上提問的最後 PROMPT_TAIL_CHARS 字
+    assert all(b["messages"][0]["content"] == "後" * PROMPT_TAIL_CHARS for b in bodies)

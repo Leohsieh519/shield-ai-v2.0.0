@@ -10,8 +10,10 @@
 使用者回答後 `resume` 從下一步繼續（07 §6.1）。
 
 使用者輸入（含提問的文字回答）送進模型前先經過內容審查（`Moderator`，02 §4）。
+有審查時，最終回答也要審查通過才送出（#84）：不逐字吐 `TextDelta`，整段產生完、審查通過後
+才放在 `TurnCompleted` 一次送出；被擋的回答不顯示、不存進對話記憶。
 
-尚未包含（之後的 Issue）：輸出審查、歷史壓縮、Router 選模型、ToolRegistry。
+尚未包含（之後的 Issue）：歷史壓縮、ToolRegistry。
 """
 
 import asyncio
@@ -35,6 +37,7 @@ from shield_ai.agent.ask_user import (
 from shield_ai.agent.events import (
     AgentEvent,
     PlanUpdated,
+    QuestionAsked,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -115,6 +118,15 @@ def _add(total: Usage | None, usage: Usage) -> Usage:
         cached_tokens=total.cached_tokens + usage.cached_tokens,
         reasoning_tokens=total.reasoning_tokens + usage.reasoning_tokens,
     )
+
+
+def _shown(event: QuestionAsked) -> str:
+    """提問卡上會顯示的、模型寫的文字：原因、題目、選項。"""
+    lines = [event.reason] if event.reason else []
+    for q in event.questions:
+        lines.append(q.prompt)
+        lines.extend(f"{o.label} {o.description or ''}".rstrip() for o in q.options)
+    return "\n".join(lines)
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -265,7 +277,9 @@ class AgentLoop:
                     return
                 if chunk.text_delta:
                     text.append(chunk.text_delta)
-                    yield TextDelta(chunk.text_delta)
+                    # 有輸出審查時先不顯示：審查通過才在 TurnCompleted 一次送出（#84 決定 A）
+                    if self._moderator is None:
+                        yield TextDelta(chunk.text_delta)
                 if chunk.reasoning_delta:
                     reasoning.append(chunk.reasoning_delta)
                 if chunk.tool_call_delta:
@@ -305,6 +319,12 @@ class AgentLoop:
             )
             if not calls:
                 final = "".join(turn.answer)
+                # 空白回答不用審查（有些審查服務遇到空內容會回錯誤，變成誤擋）
+                if final.strip() and (
+                    blocked := await self._moderate(inbound.user.id, inbound.text, response=final)
+                ):
+                    yield blocked
+                    return
                 # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
                 # 這個 generator，yield 之後的程式不一定會執行。
                 if self._memory is not None and turn.loaded is not None:
@@ -324,6 +344,7 @@ class AgentLoop:
             ask = self._pick_ask(prepared)
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask]
+            plan_before = self._planner.get(session_id) if self._planner is not None else ()
             async for event in self._execute(runnable, ctx, results):
                 yield event
             messages.extend(
@@ -333,7 +354,17 @@ class AgentLoop:
             if self._planner is not None and any(
                 p.call.name == PLAN_TOOL and not results[p.call.id].is_error for p in runnable
             ):
-                yield PlanUpdated(self._planner.get(session_id))
+                plan = self._planner.get(session_id)
+                # 計畫項目也是模型寫的、會顯示在卡片上：新出現的項目要審查（#84）。
+                # 之前的項目審查過了，只改狀態時不用再送審。
+                reviewed = {i.text for i in plan_before}
+                added = "\n".join(i.text for i in plan if i.text not in reviewed)
+                if added and (
+                    blocked := await self._moderate(inbound.user.id, inbound.text, response=added)
+                ):
+                    yield blocked
+                    return
+                yield PlanUpdated(plan)
             if session_id in self._cancelled:
                 yield TurnFailed("已停止")
                 return
@@ -356,6 +387,10 @@ class AgentLoop:
         """存下等待狀態並送出 `QuestionAsked`；之後由 `resume` 從下一步繼續。"""
         assert self._sessions is not None and isinstance(ask.args, AskUserArgs)
         event = to_event(ask.args)
+        # 題目與選項也是模型寫的、會顯示在提問卡上（#84）。被擋時不存等待狀態，回合結束
+        inbound = turn.inbound
+        if blocked := await self._moderate(inbound.user.id, inbound.text, response=_shown(event)):
+            return blocked
         turn.ask_call_id = ask.call.id
         turn.questions = event.questions
         turn.plan = self._planner.get(session_id) if self._planner is not None else ()
@@ -429,13 +464,17 @@ class AgentLoop:
         user_id: int,
         text: str,
         *,
+        response: str | None = None,
         unavailable: str = "內容審查暫時無法使用，請稍後再試",
     ) -> TurnFailed | None:
-        """擋下時回傳要回覆的訊息（不重複原文）；審查無法使用時拒絕處理（fail-closed，02 §4.3）。"""
+        """擋下時回傳要回覆的訊息（不重複原文）；審查無法使用時拒絕處理（fail-closed，02 §4.3）。
+
+        有 `response` 時審查的是 bot 的回答，`text` 是它的提問。
+        """
         if self._moderator is None:
             return None
         try:
-            verdict = await self._moderator.check(text)
+            verdict = await self._moderator.check(text, response=response)
         except ModerationUnavailable:
             log.error("moderation_unavailable")
             return TurnFailed(unavailable, retryable=True)
@@ -444,8 +483,11 @@ class AgentLoop:
             log.warning(
                 "moderation_blocked",
                 user_id=user_id,
+                target="input" if response is None else "response",
                 categories=sorted(c.value for c in verdict.categories),
             )
+            if response is not None:
+                return TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
             return TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
         return None
 

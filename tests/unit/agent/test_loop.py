@@ -701,12 +701,21 @@ class GuardStub:
         self.category = category
         self.broken = False
         self.seen: list[str] = []
+        """審查過的使用者輸入。"""
+        self.answers: list[tuple[str, str]] = []
+        """審查過的回答：(提問, 回答)。"""
 
-    async def classify(self, text_: str) -> tuple[CategoryScore, ...]:
-        self.seen.append(text_)
+    async def classify(
+        self, text_: str, *, response: str | None = None
+    ) -> tuple[CategoryScore, ...]:
+        if response is None:
+            self.seen.append(text_)
+        else:
+            self.answers.append((text_, response))
         if self.broken:
             raise ModerationUnavailable("壞了")
-        if self.needle and self.needle in text_:
+        target = text_ if response is None else response
+        if self.needle and self.needle in target:
             return (CategoryScore(self.category, 1.0),)
         return ()
 
@@ -802,3 +811,132 @@ async def test_fallback_model_is_shown_and_priced(usage_repo: UsageRepo) -> None
     assert backup.requests[0].model == "b"
     # 用備援模型的價格（2 USD / 百萬 input token），不是 recorder 的預設價格
     assert await usage_repo.cost_since(datetime(2000, 1, 1, tzinfo=UTC)) == pytest.approx(2.0)
+
+
+# ── 輸出審查（#84）──
+
+
+async def test_answer_shown_only_after_moderation() -> None:
+    # 有審查時不逐字送出，審查通過才在 TurnCompleted 一次給完整回答
+    guard = GuardStub()
+    events = await run(FakeProvider(text("晴", "天")), moderator=Moderator([guard]))
+    assert events == [TurnCompleted("晴天", model="Fake", usage=Usage(10, 5))]
+    assert guard.answers == [("台中天氣？", "晴天")]
+
+
+async def test_answer_includes_text_before_tool_calls() -> None:
+    # 呼叫工具前說的話也算回答的一部分，一起審查
+    guard = GuardStub()
+    provider = FakeProvider(
+        [ChatChunk(text_delta="我查一下。"), *calls(("c1", "echo", {"value": "x"}))],
+        text("晴天"),
+    )
+    events = await run(provider, [make_tool("echo")], moderator=Moderator([guard]))
+    assert not any(isinstance(e, TextDelta) for e in events)
+    assert events[-1] == TurnCompleted("我查一下。晴天", model="Fake", usage=Usage(20, 10))
+    assert guard.answers == [("台中天氣？", "我查一下。晴天")]
+
+
+async def test_blocked_answer_is_removed_and_not_saved(conversation_repo: ConversationRepo) -> None:
+    memory = ConversationMemory(conversation_repo)
+    loop = AgentLoop(
+        FakeProvider(text("某某是笨蛋")),
+        model="m",
+        model_name="Fake",
+        tools=[],
+        system_prompt="你是輝盾",
+        memory=memory,
+        moderator=Moderator([GuardStub("笨蛋", Category.HATE)]),
+    )
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s")]
+    assert events == [TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")]
+    loaded = await memory.load(INBOUND.user.id, INBOUND.scope)
+    assert loaded.history == ()  # 被擋的回答不存進對話記憶
+
+
+async def test_warned_answer_is_shown() -> None:
+    # 只到警告的分類（例如回答裡提到自傷求助資源）照常顯示
+    guard = GuardStub("1925", Category.SELF_HARM)
+    events = await run(FakeProvider(text("可以撥 1925")), moderator=Moderator([guard]))
+    assert events == [TurnCompleted("可以撥 1925", model="Fake", usage=Usage(10, 5))]
+
+
+async def test_answer_moderation_unavailable_fails_closed() -> None:
+    provider = FakeProvider(text("晴天"))
+
+    class BreaksOnAnswer(GuardStub):
+        async def classify(
+            self, text_: str, *, response: str | None = None
+        ) -> tuple[CategoryScore, ...]:
+            self.broken = response is not None
+            return await super().classify(text_, response=response)
+
+    guard = BreaksOnAnswer()
+    events = await run(provider, moderator=Moderator([guard]))
+    assert events == [TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)]
+
+
+REMOVED = TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
+
+
+async def test_question_text_is_moderated(session_repo: SessionRepo) -> None:
+    # 提問卡的題目、選項、原因也是模型寫的：被擋時不顯示、不存等待狀態
+    guard = GuardStub("去年")
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]))
+    events = await collect(agent.run_turn(INBOUND, session_id="s1"))
+    assert events[-1] == REMOVED
+    assert not any(isinstance(e, QuestionAsked) for e in events)
+    assert guard.answers == [
+        ("台中天氣？", "範圍會影響結果\n要看哪段期間？\n今年\n去年\n要附來源嗎？")
+    ]
+    assert await session_repo.peek_waiting("s1") is None
+
+
+async def test_question_moderation_unavailable_fails_closed(session_repo: SessionRepo) -> None:
+    guard = GuardStub()
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]))
+    guard.broken = True
+    events = await collect(agent.run_turn(INBOUND, session_id="s1"))
+    assert events[-1] == TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)
+
+
+async def test_plan_items_are_moderated() -> None:
+    guard = GuardStub("整理建議")
+    provider = FakeProvider(calls(("c1", "plan", {"steps": STEPS})), text("不該被呼叫"))
+    events = [
+        e
+        async for e in plan_loop(provider, Planner(), moderator=Moderator([guard])).run_turn(
+            INBOUND, session_id="s1"
+        )
+    ]
+    assert events[-1] == REMOVED
+    assert not any(isinstance(e, PlanUpdated) for e in events)
+    assert len(provider.requests) == 1
+
+
+async def test_plan_only_new_items_are_moderated() -> None:
+    # 只改狀態不再送審；新加的項目才送
+    guard = GuardStub()
+    later = [
+        {"text": "查天氣", "status": "done"},
+        {"text": "整理建議", "status": "done"},
+        {"text": "附上來源", "status": "in_progress"},
+    ]
+    provider = FakeProvider(
+        calls(("c1", "plan", {"steps": STEPS})),
+        calls(("c2", "plan", {"steps": later})),
+        text("好了"),
+    )
+    loop = plan_loop(provider, Planner(), moderator=Moderator([guard]))
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s1")]
+    assert isinstance(events[-1], TurnCompleted)
+    assert [r for _, r in guard.answers] == ["查天氣\n整理建議", "附上來源", "好了"]
+
+
+async def test_empty_answer_is_not_moderated() -> None:
+    guard = GuardStub()
+    events = await run(FakeProvider(text(" ")), moderator=Moderator([guard]))
+    assert guard.answers == []  # 輸入照常審查，空白回答不送審
+    assert isinstance(events[-1], TurnCompleted)
