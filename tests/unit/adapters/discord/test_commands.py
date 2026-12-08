@@ -15,6 +15,7 @@ from shield_ai.adapters.discord.commands import (
     make_ask_command,
     make_newchat_command,
 )
+from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 
 
@@ -22,6 +23,10 @@ class FakeResponse:
     def __init__(self) -> None:
         self.sent: list[tuple[str, bool]] = []
         self.modals: list[Any] = []
+        self.deferred: dict[str, Any] | None = None
+
+    async def defer(self, **kwargs: Any) -> None:
+        self.deferred = kwargs
 
     async def send_message(self, content: str, *, ephemeral: bool = False, **_: Any) -> None:
         self.sent.append((content, ephemeral))
@@ -38,11 +43,27 @@ class FakeUser(discord.User):
 
 
 class FakeInteraction:
-    def __init__(self, channel: Any, guild_id: int | None) -> None:
+    def __init__(
+        self,
+        channel: Any,
+        guild_id: int | None,
+        *,
+        bot_in_guild: bool = True,
+        can_send: bool = True,
+        bot_dm: bool = True,
+    ) -> None:
         self.channel = channel
         self.guild_id = guild_id
         self.user = FakeUser()
         self.response = FakeResponse()
+        self.context = app_commands.AppCommandContext(
+            guild=guild_id is not None, dm_channel=guild_id is None and bot_dm
+        )
+        self.app_permissions = discord.Permissions(send_messages=can_send)
+        self._bot_in_guild = bot_in_guild
+
+    def is_guild_integration(self) -> bool:
+        return self.guild_id is not None and self._bot_in_guild
 
     async def original_response(self) -> Any:
         return type("M", (), {"id": 555})()
@@ -92,9 +113,13 @@ async def test_newchat_registered_as_english_with_zh_tw_name() -> None:
 class Recorder:
     def __init__(self) -> None:
         self.calls: list[tuple[InboundMessage, int | None]] = []
+        self.sinks: list[Any] = []
 
-    async def __call__(self, inbound: InboundMessage, *, anchor: int | None = None) -> None:
+    async def __call__(
+        self, inbound: InboundMessage, *, anchor: int | None = None, sink: Any = None
+    ) -> None:
         self.calls.append((inbound, anchor))
+        self.sinks.append(sink)
 
 
 async def test_ask_confirms_publicly_then_hands_off_with_anchor() -> None:
@@ -148,3 +173,39 @@ def test_confirmation_is_one_line_clipped_and_escaped() -> None:
     assert first_line.endswith("…")
     assert subtext == "-# 回答在下方 ↓"
     assert ask_confirmation("小明", "短問題") == "💬 小明 問：短問題\n-# 回答在下方 ↓"
+
+
+@pytest.mark.parametrize(
+    ("guild_id", "kwargs", "expected"),
+    [
+        (1, {}, True),  # bot 在的伺服器
+        (1, {"bot_in_guild": False}, False),  # 使用者安裝的 App，bot 不在
+        (1, {"can_send": False}, False),  # 唯讀頻道
+        (None, {}, True),  # 和 bot 的私訊
+        (None, {"bot_dm": False}, False),  # 使用者之間的私訊、群組私訊
+    ],
+)
+def test_can_post(guild_id: int | None, kwargs: dict[str, bool], expected: bool) -> None:
+    interaction = FakeInteraction(type("C", (), {"id": 10})(), guild_id, **kwargs)
+    assert can_post(interaction) is expected  # type: ignore[arg-type]
+
+
+async def test_ask_where_bot_cannot_post_replies_in_interaction() -> None:
+    handle = Recorder()
+    interaction = FakeInteraction(type("C", (), {"id": 10})(), 1, bot_in_guild=False)
+    await make_ask_command(handle).callback(interaction, "你好")  # type: ignore[arg-type]
+    assert interaction.response.sent == []  # 沒有公開確認訊息：卡片本身就是回覆
+    assert interaction.response.deferred == {"thinking": True}
+    ((inbound, anchor),) = handle.calls
+    assert anchor is None and isinstance(handle.sinks[0], InteractionSink)
+    assert inbound.scope == Scope(channel_id=10, guild_id=1)
+
+
+async def test_commands_allow_user_install() -> None:
+    async def reset(user_id: int, scope: Scope) -> None:
+        pass
+
+    for command in (make_ask_command(Recorder()), make_newchat_command(reset)):
+        payload = await _translated_payload(command)
+        assert payload["integration_types"] == [0, 1]  # 伺服器安裝、使用者安裝
+        assert payload["contexts"] == [0, 1, 2]  # 伺服器、和 bot 的私訊、其他私訊

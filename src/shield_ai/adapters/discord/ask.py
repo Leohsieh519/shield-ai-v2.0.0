@@ -12,6 +12,8 @@ from typing import Any, Protocol
 import discord
 from discord import ui
 
+from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
+from shield_ai.adapters.discord.renderer import MessageSink
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.adapters.discord.ui.cards.question import (
     ASK,
@@ -56,8 +58,12 @@ class AskHandler(Protocol):
         questions: tuple[Question, ...],
         answers: dict[str, Answer],
         message: discord.Message | None,
+        sink: MessageSink | None = None,
     ) -> bool:
-        """交出答案並在同一張卡片（`message`）上繼續回答；已經有人交過答案時回傳 False。"""
+        """交出答案並在同一張卡片（`message`）上繼續回答；已經有人交過答案時回傳 False。
+
+        `sink` 有值時卡片經由它更新（bot 不能自己發訊息的地方，D6）。
+        """
         ...
 
 
@@ -86,7 +92,10 @@ async def _submit(
     answers: dict[str, Answer],
 ) -> None:
     await interaction.response.defer()
-    accepted = await handler.answer(session_id, owner_id, questions, answers, interaction.message)
+    message = interaction.message
+    # bot 不能自己發訊息的地方，卡片要經由這次 interaction 編輯（D6）
+    sink = None if can_post(interaction) else InteractionSink(interaction, original=message)
+    accepted = await handler.answer(session_id, owner_id, questions, answers, message, sink)
     if not accepted:
         await interaction.followup.send(ASK_BUSY, ephemeral=True)
 
