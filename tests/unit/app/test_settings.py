@@ -159,6 +159,20 @@ def test_moderation_uses_first_nim_key(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.moderation_models == ["nvidia/llama-3.1-nemotron-safety-guard-8b-v3"]
 
 
+def test_production_agent_requires_moderation_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    _required(monkeypatch)
+    monkeypatch.setenv("APP_ENV", "production")
+    load_settings()  # 沒啟用 Agent：不需要審查
+    monkeypatch.setenv("AGENT_API_KEYS", "key")
+    with pytest.raises(SettingsError, match="NVIDIA_NIM_API_KEY"):
+        load_settings()
+    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nim")
+    assert load_settings().nim_api_key is not None
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("NVIDIA_NIM_API_KEY")
+    assert load_settings().nim_api_key is None  # 本機開發可以不填
+
+
 def test_agent_endpoint_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
     # 不鎖定 DeepSeek 官方：第三方供應商只要改端點，價格預設不分時段
     _required(monkeypatch)
