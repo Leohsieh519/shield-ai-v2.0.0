@@ -3,12 +3,13 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
 from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY
+from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
@@ -311,3 +312,68 @@ async def test_double_click_answers_once(session_repo: SessionRepo) -> None:
     )
     assert sorted(results) == [False, True]
     assert len(agent.resumed) == 1
+
+
+# ── bot 不能自己發訊息的地方（D6）──
+
+
+class FakeDM:
+    def __init__(self, *, closed: bool = False) -> None:
+        self.closed = closed
+        self.messages: list[Any] = []
+
+    async def send(self, *, view: Any) -> Any:
+        if self.closed:
+            raise discord.Forbidden(MagicMock(status=403, reason="x"), "Cannot send messages")
+        message = MagicMock()
+        message.edit = AsyncMock()
+        self.messages.append(message)
+        return message
+
+
+class SlashInteraction:
+    def __init__(self, *, minutes_ago: float, closed_dm: bool = False) -> None:
+        self.created_at = discord.utils.utcnow() - timedelta(minutes=minutes_ago)
+        self.original_edits = 0
+        self.dm = FakeDM(closed=closed_dm)
+
+        async def create_dm() -> FakeDM:
+            return self.dm
+
+        self.user = type("U", (), {"create_dm": staticmethod(create_dm)})()
+
+    async def edit_original_response(self, *, view: Any) -> None:
+        self.original_edits += 1
+
+
+async def test_long_answer_moves_to_dm_after_deadline() -> None:
+    interaction = SlashInteraction(minutes_ago=13)  # 已經到轉私訊的時間
+    agent = FakeAgent([TextDelta(str(i)) for i in range(5)], delay=0.05)
+    handle = make_inbound_handler(agent, no_reset, lambda _: FakeChannel(), RunningAnswers(agent))  # type: ignore[arg-type,return-value]
+    sink = InteractionSink(interaction)  # type: ignore[arg-type]
+    await asyncio.wait_for(handle(inbound(Scope(channel_id=10, guild_id=1)), sink=sink), timeout=5)
+    (card,) = interaction.dm.messages
+    assert card.edit.await_count >= 1  # 之後的更新都在私訊那張
+    assert agent.cancelled == []
+
+
+async def test_dm_closed_stops_agent() -> None:
+    interaction = SlashInteraction(minutes_ago=13, closed_dm=True)
+    agent = FakeAgent([TextDelta(str(i)) for i in range(50)], delay=0.05)
+    handle = make_inbound_handler(agent, no_reset, lambda _: FakeChannel(), RunningAnswers(agent))  # type: ignore[arg-type,return-value]
+    sink = InteractionSink(interaction)  # type: ignore[arg-type]
+    task = asyncio.create_task(handle(inbound(Scope(channel_id=10, guild_id=1)), sink=sink))
+    for _ in range(50):
+        await asyncio.sleep(0.02)
+        if agent.cancelled:
+            break
+    assert agent.cancelled == agent.sessions and sink.stopped
+    task.cancel()
+
+
+async def test_short_answer_never_moves() -> None:
+    interaction = SlashInteraction(minutes_ago=0)
+    agent = FakeAgent([TextDelta("晴"), TurnCompleted(text="晴", model="m")])
+    handle = make_inbound_handler(agent, no_reset, lambda _: FakeChannel(), RunningAnswers(agent))  # type: ignore[arg-type,return-value]
+    await handle(inbound(Scope(channel_id=10, guild_id=1)), sink=InteractionSink(interaction))  # type: ignore[arg-type]
+    assert interaction.dm.messages == [] and interaction.original_edits >= 1
