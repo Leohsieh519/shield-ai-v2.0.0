@@ -24,6 +24,11 @@ agent_price_output: 1.2
 # flat = 不分時段（第三方供應商）；deepseek = 上面填尖峰價，離峰自動打 5 折（只限 DeepSeek 官方端點）。
 # 預設 flat：用官方端點時會高估離峰成本，但換成第三方時不會因為忘了改而低估
 agent_price_schedule: flat
+# 內容審查模型（NVIDIA NIM，依序是主要模型與備援）；金鑰放 .env 的 NVIDIA_NIM_API_KEY，
+# 沒填金鑰時審查關閉（只限本機開發）
+moderation_base_url: https://integrate.api.nvidia.com/v1
+moderation_models:
+  - nvidia/llama-3.1-nemotron-safety-guard-8b-v3
 # 試用期總量上限；「一天」「一個月」以台灣時間計算
 quota_daily_turns_per_user: 50
 quota_daily_budget_usd: 3.0
