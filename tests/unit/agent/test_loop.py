@@ -847,3 +847,69 @@ async def test_answer_moderation_unavailable_fails_closed() -> None:
     guard = BreaksOnAnswer()
     events = await run(provider, moderator=Moderator([guard]))
     assert events == [TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)]
+
+
+REMOVED = TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
+
+
+async def test_question_text_is_moderated(session_repo: SessionRepo) -> None:
+    # 提問卡的題目、選項、原因也是模型寫的：被擋時不顯示、不存等待狀態
+    guard = GuardStub("去年")
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]))
+    events = await collect(agent.run_turn(INBOUND, session_id="s1"))
+    assert events[-1] == REMOVED
+    assert not any(isinstance(e, QuestionAsked) for e in events)
+    assert guard.answers == [
+        ("台中天氣？", "範圍會影響結果\n要看哪段期間？\n今年\n去年\n要附來源嗎？")
+    ]
+    assert await session_repo.peek_waiting("s1") is None
+
+
+async def test_question_moderation_unavailable_fails_closed(session_repo: SessionRepo) -> None:
+    guard = GuardStub()
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]))
+    guard.broken = True
+    events = await collect(agent.run_turn(INBOUND, session_id="s1"))
+    assert events[-1] == TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)
+
+
+async def test_plan_items_are_moderated() -> None:
+    guard = GuardStub("整理建議")
+    provider = FakeProvider(calls(("c1", "plan", {"steps": STEPS})), text("不該被呼叫"))
+    events = [
+        e
+        async for e in plan_loop(provider, Planner(), moderator=Moderator([guard])).run_turn(
+            INBOUND, session_id="s1"
+        )
+    ]
+    assert events[-1] == REMOVED
+    assert not any(isinstance(e, PlanUpdated) for e in events)
+    assert len(provider.requests) == 1
+
+
+async def test_plan_only_new_items_are_moderated() -> None:
+    # 只改狀態不再送審；新加的項目才送
+    guard = GuardStub()
+    later = [
+        {"text": "查天氣", "status": "done"},
+        {"text": "整理建議", "status": "done"},
+        {"text": "附上來源", "status": "in_progress"},
+    ]
+    provider = FakeProvider(
+        calls(("c1", "plan", {"steps": STEPS})),
+        calls(("c2", "plan", {"steps": later})),
+        text("好了"),
+    )
+    loop = plan_loop(provider, Planner(), moderator=Moderator([guard]))
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s1")]
+    assert isinstance(events[-1], TurnCompleted)
+    assert [r for _, r in guard.answers] == ["查天氣\n整理建議", "附上來源", "好了"]
+
+
+async def test_empty_answer_is_not_moderated() -> None:
+    guard = GuardStub()
+    events = await run(FakeProvider(text(" ")), moderator=Moderator([guard]))
+    assert guard.answers == []  # 輸入照常審查，空白回答不送審
+    assert isinstance(events[-1], TurnCompleted)

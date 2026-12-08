@@ -37,6 +37,7 @@ from shield_ai.agent.ask_user import (
 from shield_ai.agent.events import (
     AgentEvent,
     PlanUpdated,
+    QuestionAsked,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -116,6 +117,15 @@ def _add(total: Usage | None, usage: Usage) -> Usage:
         cached_tokens=total.cached_tokens + usage.cached_tokens,
         reasoning_tokens=total.reasoning_tokens + usage.reasoning_tokens,
     )
+
+
+def _shown(event: QuestionAsked) -> str:
+    """提問卡上會顯示的、模型寫的文字：原因、題目、選項。"""
+    lines = [event.reason] if event.reason else []
+    for q in event.questions:
+        lines.append(q.prompt)
+        lines.extend(f"{o.label} {o.description or ''}".rstrip() for o in q.options)
+    return "\n".join(lines)
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -296,9 +306,10 @@ class AgentLoop:
             )
             if not calls:
                 final = "".join(turn.answer)
-                if (
+                # 空白回答不用審查（有些審查服務遇到空內容會回錯誤，變成誤擋）
+                if final.strip() and (
                     blocked := await self._moderate(inbound.user.id, inbound.text, response=final)
-                ) is not None:
+                ):
                     yield blocked
                     return
                 # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
@@ -319,6 +330,7 @@ class AgentLoop:
             ask = self._pick_ask(prepared)
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask]
+            plan_before = self._planner.get(session_id) if self._planner is not None else ()
             async for event in self._execute(runnable, ctx, results):
                 yield event
             messages.extend(
@@ -328,7 +340,17 @@ class AgentLoop:
             if self._planner is not None and any(
                 p.call.name == PLAN_TOOL and not results[p.call.id].is_error for p in runnable
             ):
-                yield PlanUpdated(self._planner.get(session_id))
+                plan = self._planner.get(session_id)
+                # 計畫項目也是模型寫的、會顯示在卡片上：新出現的項目要審查（#84）。
+                # 之前的項目審查過了，只改狀態時不用再送審。
+                reviewed = {i.text for i in plan_before}
+                added = "\n".join(i.text for i in plan if i.text not in reviewed)
+                if added and (
+                    blocked := await self._moderate(inbound.user.id, inbound.text, response=added)
+                ):
+                    yield blocked
+                    return
+                yield PlanUpdated(plan)
             if session_id in self._cancelled:
                 yield TurnFailed("已停止")
                 return
@@ -351,6 +373,10 @@ class AgentLoop:
         """存下等待狀態並送出 `QuestionAsked`；之後由 `resume` 從下一步繼續。"""
         assert self._sessions is not None and isinstance(ask.args, AskUserArgs)
         event = to_event(ask.args)
+        # 題目與選項也是模型寫的、會顯示在提問卡上（#84）。被擋時不存等待狀態，回合結束
+        inbound = turn.inbound
+        if blocked := await self._moderate(inbound.user.id, inbound.text, response=_shown(event)):
+            return blocked
         turn.ask_call_id = ask.call.id
         turn.questions = event.questions
         turn.plan = self._planner.get(session_id) if self._planner is not None else ()
