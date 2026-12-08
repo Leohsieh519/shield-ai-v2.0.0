@@ -7,6 +7,7 @@ from pathlib import Path
 
 import structlog
 
+from shield_ai.adapters.discord.admin import make_admin_command
 from shield_ai.adapters.discord.ask import AskHandler
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.commands import InboundHandler, NewChatHandler
@@ -51,6 +52,7 @@ async def _run_bot(settings: Settings, services: AgentServices | None) -> None:
         on_new_chat=new_chat,
         on_stop=stop,
         on_ask=ask,
+        admin=make_admin_command(services.catalog, services.discover) if services else None,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

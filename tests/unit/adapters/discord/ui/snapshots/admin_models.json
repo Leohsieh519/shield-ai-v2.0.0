@@ -1,0 +1,58 @@
+[
+  {
+    "type": 17,
+    "accent_color": 6583435,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "## 🤖 模型目錄\n### 🟢 deepseek\n`https://api.deepseek.com` · 金鑰 `DS_KEYS`（2 把）\n- 🟢 DeepSeek `deepseek-chat` · chat · $0.3 / $1.2\n### 角色\n- `default`：DeepSeek\n- `moderation`：（沒有可用的模型）\n-# 價格是每百萬 token 的 USD（輸入 / 輸出）。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 1,
+            "disabled": false,
+            "label": "🔍 新增模型",
+            "custom_id": "admin:explore"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "➕ 新增供應商",
+            "custom_id": "admin:add_provider"
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "admin:toggle",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "啟用 / 停用…",
+            "options": [
+              {
+                "label": "停用供應商 deepseek",
+                "value": "p:1",
+                "default": false
+              },
+              {
+                "label": "停用 DeepSeek",
+                "value": "m:1",
+                "default": false
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]
