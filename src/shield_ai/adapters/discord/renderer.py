@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import contextlib
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import aclosing
@@ -64,7 +65,7 @@ class AnswerRenderer:
         """
         self.state = AnswerState(stop_id=stop_id, answered=answered)
         self._asker = asker
-        self._sink = sink
+        self.sink = sink
         self._interval_s = interval_s
         self._clock = clock
         self._handles: list[Any] = list(handles)
@@ -134,6 +135,12 @@ class AnswerRenderer:
                 else:
                     s.error = "需要回答問題，但這裡沒辦法顯示提問卡"
 
+    @contextlib.asynccontextmanager
+    async def locked(self) -> AsyncIterator[None]:
+        """暫停更新卡片（例如轉私訊時，`InteractionSink.hand_off`）。"""
+        async with self._lock:
+            yield
+
     async def _tick(self) -> None:
         while not self.state.deleted:
             await asyncio.sleep(self._interval_s)
@@ -163,8 +170,8 @@ class AnswerRenderer:
                 log.warning("卡片超過元件或字數上限", part_index=i)
             shown: list[dict[str, Any]] = view.to_components()  # type: ignore[no-untyped-call]
             if i >= len(self._handles):
-                self._handles.append(await self._sink.send(view))
+                self._handles.append(await self.sink.send(view))
                 self._shown.append(shown)
             elif shown != self._shown[i]:
-                await self._sink.edit(self._handles[i], view)
+                await self.sink.edit(self._handles[i], view)
                 self._shown[i] = shown

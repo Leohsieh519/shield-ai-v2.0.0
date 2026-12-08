@@ -11,14 +11,24 @@ from discord import app_commands, ui
 from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.inbound import scope_of, user_ref
+from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
+from shield_ai.adapters.discord.renderer import MessageSink
 from shield_ai.agent.inbound import InboundMessage, Scope
 
 
 class InboundHandler(Protocol):
-    """處理一則 `InboundMessage`。`anchor` 是回答卡要回覆的訊息 id（`/問` 的確認訊息）。"""
+    """處理一則 `InboundMessage`。
+
+    `anchor` 是回答卡要回覆的訊息 id（`/問` 的確認訊息）。`sink` 有值時卡片寫在那裡
+    （bot 不能自己發訊息的地方，D6），沒有時由 bot 在頻道發卡片（D13）。
+    """
 
     def __call__(
-        self, inbound: InboundMessage, *, anchor: int | None = None
+        self,
+        inbound: InboundMessage,
+        *,
+        anchor: int | None = None,
+        sink: MessageSink | None = None,
     ) -> Awaitable[None]: ...
 
 
@@ -60,6 +70,8 @@ def make_newchat_command(reset: NewChatHandler) -> app_commands.Command[Any, ...
     @app_commands.command(
         name=locale_str("newchat", zh_TW="新對話"), description="清空目前的對話，從頭開始"
     )
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def newchat(interaction: discord.Interaction) -> None:
         await reset(interaction.user.id, _scope(interaction))
         await interaction.response.send_message(NEW_CHAT_REPLY, ephemeral=True)
@@ -80,12 +92,17 @@ def ask_confirmation(display_name: str, text: str) -> str:
 
 
 async def _ask(handle: InboundHandler, interaction: discord.Interaction, text: str) -> None:
-    # 先回 interaction（3 秒內），卡片由 bot 自己發，之後的更新沒有 15 分鐘限制（D13）
-    await interaction.response.send_message(ask_confirmation(interaction.user.display_name, text))
-    confirmation = await interaction.original_response()
     inbound = InboundMessage(
         platform="discord", user=user_ref(interaction.user), scope=_scope(interaction), text=text
     )
+    if not can_post(interaction):
+        # bot 不能自己發訊息：卡片就是 interaction 的回覆，約 13 分鐘後轉私訊（D6）
+        await interaction.response.defer(thinking=True)
+        await handle(inbound, sink=InteractionSink(interaction))
+        return
+    # 先回 interaction（3 秒內），卡片由 bot 自己發，之後的更新沒有 15 分鐘限制（D13）
+    await interaction.response.send_message(ask_confirmation(interaction.user.display_name, text))
+    confirmation = await interaction.original_response()
     await handle(inbound, anchor=confirmation.id)
 
 
@@ -108,6 +125,9 @@ def make_ask_command(handle: InboundHandler) -> app_commands.Command[Any, ..., N
     @app_commands.command(
         name=locale_str("ask", zh_TW="問"), description="向輝盾 AI 提問或交辦事情"
     )
+    # 使用者安裝的 App：bot 不在的伺服器、群組私訊也能用（D6）
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     @app_commands.rename(content=locale_str("content", zh_TW="內容"))
     @app_commands.describe(content="想問的內容；不填會開一個可以換行的輸入框")
     async def ask(
