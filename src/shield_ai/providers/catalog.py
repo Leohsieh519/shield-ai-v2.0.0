@@ -1,0 +1,151 @@
+"""執行期的模型目錄（05 §2、§8、#65）。
+
+從 DB 讀供應商、模型、角色存在記憶體；`/admin` 修改後重新載入，不用重啟。
+每個供應商一個 `KeyPool`（金鑰從環境變數讀），重新載入時 `key_ref` 沒變就沿用，
+冷卻與停用狀態不會因為重新載入而消失。
+
+公開方法是 #89（Router）、#90（`/admin`）、#91（`/模型`）的共用介面。
+"""
+
+import functools
+import os
+from collections.abc import Callable, Mapping, Sequence
+
+import aiohttp
+import structlog
+
+from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
+from shield_ai.providers.base import ChatProvider
+from shield_ai.providers.keypool import KeyPool, PooledProvider
+from shield_ai.storage.catalog import (
+    CatalogRepo,
+    ModelRecord,
+    NewModel,
+    NewProvider,
+    ProviderRecord,
+)
+
+log = structlog.get_logger(__name__)
+
+ProviderFactory = Callable[[ProviderRecord, str], ChatProvider]
+"""`(供應商, 金鑰)` → 這把金鑰的 `ChatProvider`。"""
+
+
+class UnknownAdapter(ValueError):
+    """還沒實作的適配器（P1 只有 `openai_chat`）。"""
+
+
+def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
+    def openai_chat(record: ProviderRecord, key: str) -> ChatProvider:
+        return OpenAIChatProvider(http, base_url=record.base_url, api_key=key)
+
+    return {"openai_chat": openai_chat}
+
+
+class Catalog:
+    def __init__(
+        self,
+        repo: CatalogRepo,
+        adapters: Mapping[str, ProviderFactory],
+        *,
+        environ: Mapping[str, str] = os.environ,
+    ) -> None:
+        self._repo = repo
+        self._adapters = adapters
+        self._environ = environ
+        self._providers: dict[int, ProviderRecord] = {}
+        self._models: dict[int, ModelRecord] = {}
+        self._roles: dict[str, tuple[int, ...]] = {}
+        self._pools: dict[int, KeyPool] = {}
+        self._chat: dict[int, ChatProvider] = {}
+
+    async def reload(self) -> None:
+        """重新從 DB 讀取。`/admin` 的修改方法會自己呼叫。"""
+        providers = {p.id: p for p in await self._repo.providers()}
+        models = {m.id: m for m in await self._repo.models()}
+        roles = {r.role: (r.model_id, *r.fallback_ids) for r in await self._repo.roles()}
+        pools: dict[int, KeyPool] = {}
+        chat: dict[int, ChatProvider] = {}
+        for p in providers.values():
+            old = self._providers.get(p.id)
+            if old is not None and old.key_ref == p.key_ref and p.id in self._pools:
+                pools[p.id] = self._pools[p.id]
+            else:
+                pools[p.id] = KeyPool.from_env(p.key_ref, environ=self._environ, name=p.name)
+            if not pools[p.id]:
+                log.warning("供應商沒有金鑰", provider=p.name, env=p.key_ref)
+            factory = self._adapters.get(p.adapter)
+            if factory is None:
+                log.warning("不支援的適配器", provider=p.name, adapter=p.adapter)
+                continue
+            chat[p.id] = PooledProvider(pools[p.id], functools.partial(factory, p))
+        self._providers, self._models, self._roles = providers, models, roles
+        self._pools, self._chat = pools, chat
+
+    # ── 讀取 ──
+
+    def providers(self) -> tuple[ProviderRecord, ...]:
+        return tuple(self._providers.values())
+
+    def provider(self, provider_id: int) -> ProviderRecord | None:
+        return self._providers.get(provider_id)
+
+    def models(self, provider_id: int | None = None) -> tuple[ModelRecord, ...]:
+        """全部模型（含停用的），可以只列某個供應商的。"""
+        return tuple(
+            m for m in self._models.values() if provider_id is None or m.provider_id == provider_id
+        )
+
+    def model(self, model_id: int) -> ModelRecord | None:
+        """`model_id` 是 `models.id`。"""
+        return self._models.get(model_id)
+
+    def usable(self, model: ModelRecord) -> bool:
+        """模型和它的供應商都啟用。"""
+        provider = self._providers.get(model.provider_id)
+        return model.enabled and provider is not None and provider.enabled
+
+    def role(self, role: str) -> tuple[ModelRecord, ...]:
+        """角色的主要模型與備援（依序），略過停用的；沒有設定時是空的。"""
+        chain = (self._models.get(i) for i in self._roles.get(role, ()))
+        return tuple(m for m in chain if m is not None and self.usable(m))
+
+    def chat_provider(self, model: ModelRecord) -> ChatProvider:
+        """呼叫這個模型用的 `ChatProvider`（金鑰輪替）。適配器還沒實作時丟 `UnknownAdapter`。"""
+        provider = self._chat.get(model.provider_id)
+        if provider is None:
+            raise UnknownAdapter(f"模型 {model.model_id} 的供應商適配器還沒實作")
+        return provider
+
+    def key_pool(self, provider_id: int) -> KeyPool:
+        """審查模型（`ChatGuard`）等不走 `ChatProvider` 的呼叫用。"""
+        return self._pools[provider_id]
+
+    # ── 修改（`/admin`，#90）：寫進 DB 後重新載入 ──
+
+    async def add_provider(self, provider: NewProvider) -> int:
+        if provider.adapter not in self._adapters:
+            raise UnknownAdapter(f"不支援的適配器：{provider.adapter}")
+        provider_id = await self._repo.add_provider(provider)
+        await self.reload()
+        return provider_id
+
+    async def add_model(self, provider_id: int, model: NewModel) -> int:
+        model_id = await self._repo.add_model(provider_id, model)
+        await self.reload()
+        return model_id
+
+    async def set_provider_enabled(self, provider_id: int, enabled: bool) -> None:
+        await self._repo.set_provider_enabled(provider_id, enabled)
+        await self.reload()
+
+    async def set_model_enabled(self, model_id: int, enabled: bool) -> None:
+        await self._repo.set_model_enabled(model_id, enabled)
+        await self.reload()
+
+    async def set_role(self, role: str, chain: Sequence[int]) -> None:
+        """`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援；不能是空的。"""
+        if not chain:
+            raise ValueError("角色至少要有一個模型")
+        await self._repo.set_role(role, chain)
+        await self.reload()

@@ -1,13 +1,14 @@
 """模型目錄資料表的 repository（05 §8）。
 
-P1 只有讀取與「空的時候匯入一次」；新增、啟用 / 停用等寫入介面在 `/admin`（#90）需要時加。
+讀取、「空的時候匯入一次」，以及 `/admin` 用的新增、啟用 / 停用、設定角色。
+執行期由 `providers.catalog.Catalog` 讀進記憶體使用（#88）。
 """
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.models import Model, ModelRole, Provider
@@ -100,19 +101,7 @@ class CatalogRepo:
                 session.add(provider)
                 await session.flush()
                 for order, m in enumerate(p.models):
-                    model = Model(
-                        provider_id=provider.id,
-                        model_id=m.model_id,
-                        display_name=m.display_name,
-                        kind=m.kind,
-                        price_in=m.price_in,
-                        price_out=m.price_out,
-                        price_cache_hit=m.price_cache_hit,
-                        sort_order=order,
-                    )
-                    session.add(model)
-                    await session.flush()
-                    ids[(p.name, m.model_id)] = model.id
+                    ids[(p.name, m.model_id)] = await _add_model(session, provider.id, m, order)
             for role, chain in roles.items():
                 if not chain:
                     continue
@@ -127,6 +116,55 @@ class CatalogRepo:
                     )
                 )
         return True
+
+    async def add_provider(self, p: NewProvider) -> int:
+        """新增供應商與它的模型，回傳 `providers.id`。名稱重複時丟 `IntegrityError`。"""
+        async with self._sessions.begin() as session:
+            provider = Provider(
+                name=p.name,
+                adapter=p.adapter,
+                base_url=p.base_url,
+                key_ref=p.key_ref,
+                extra_json=dict(p.extra),
+            )
+            session.add(provider)
+            await session.flush()
+            for order, m in enumerate(p.models):
+                await _add_model(session, provider.id, m, order)
+            return provider.id
+
+    async def add_model(self, provider_id: int, m: NewModel) -> int:
+        """在供應商底下新增模型（排在最後），回傳 `models.id`。"""
+        async with self._sessions.begin() as session:
+            last = await session.scalar(
+                select(func.max(Model.sort_order)).where(Model.provider_id == provider_id)
+            )
+            return await _add_model(session, provider_id, m, 0 if last is None else last + 1)
+
+    async def set_provider_enabled(self, provider_id: int, enabled: bool) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Provider).where(Provider.id == provider_id).values(enabled=enabled)
+            )
+
+    async def set_model_enabled(self, model_id: int, enabled: bool) -> None:
+        """`model_id` 是 `models.id`。"""
+        async with self._sessions.begin() as session:
+            await session.execute(update(Model).where(Model.id == model_id).values(enabled=enabled))
+
+    async def set_role(self, role: str, chain: Sequence[int]) -> None:
+        """設定全域角色：`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援。"""
+        first, *rest = chain
+        async with self._sessions.begin() as session:
+            row = await session.get(ModelRole, (role, GLOBAL, 0))
+            if row is None:
+                session.add(
+                    ModelRole(
+                        role=role, scope_type=GLOBAL, scope_id=0, model_id=first, fallback_ids=rest
+                    )
+                )
+            else:
+                row.model_id, row.fallback_ids = first, rest
 
     async def providers(self) -> list[ProviderRecord]:
         async with self._sessions() as session:
@@ -166,3 +204,19 @@ class CatalogRepo:
                 select(ModelRole).where(ModelRole.scope_type == GLOBAL).order_by(ModelRole.role)
             )
             return [RoleRecord(r.role, r.model_id, tuple(r.fallback_ids)) for r in rows]
+
+
+async def _add_model(session: AsyncSession, provider_id: int, m: NewModel, order: int) -> int:
+    model = Model(
+        provider_id=provider_id,
+        model_id=m.model_id,
+        display_name=m.display_name,
+        kind=m.kind,
+        price_in=m.price_in,
+        price_out=m.price_out,
+        price_cache_hit=m.price_cache_hit,
+        sort_order=order,
+    )
+    session.add(model)
+    await session.flush()
+    return model.id
