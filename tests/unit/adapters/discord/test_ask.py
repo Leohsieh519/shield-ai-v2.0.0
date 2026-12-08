@@ -4,7 +4,7 @@ import re
 from typing import Any
 
 import pytest
-from discord import ui
+from discord import app_commands, ui
 
 from shield_ai.adapters.discord.ask import (
     ASK_BUSY,
@@ -15,6 +15,7 @@ from shield_ai.adapters.discord.ask import (
     ask_not_owner,
     make_ask_items,
 )
+from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.cards.question import Answer, choice_id
 from shield_ai.agent.events import Option, Question
@@ -56,12 +57,17 @@ class FakeFollowup:
 
 
 class FakeInteraction:
-    def __init__(self, user_id: int, values: list[str] | None = None) -> None:
+    def __init__(
+        self, user_id: int, values: list[str] | None = None, *, bot_dm: bool = True
+    ) -> None:
         self.user = type("U", (), {"id": user_id})()
         self.response = FakeResponse()
         self.followup = FakeFollowup()
         self.message = object()
         self.data = {"values": values or []}
+        # 預設是和 bot 的私訊：bot 可以自己發訊息
+        self.guild_id = None
+        self.context = app_commands.AppCommandContext(dm_channel=bot_dm)
 
 
 class FakeHandler:
@@ -69,6 +75,7 @@ class FakeHandler:
         self._questions = questions
         self._accept = accept
         self.answers: list[dict[str, Answer]] = []
+        self.sinks: list[Any] = []
 
     async def waiting(self, session_id: str) -> Waiting | None:
         if session_id != SESSION or self._questions is None:
@@ -82,10 +89,12 @@ class FakeHandler:
         questions: tuple[Question, ...],
         answers: dict[str, Answer],
         message: Any,
+        sink: Any = None,
     ) -> bool:
         assert (session_id, owner_id, questions) == (SESSION, OWNER, self._questions)
         assert message is not None
         self.answers.append(answers)
+        self.sinks.append(sink)
         return self._accept
 
 
@@ -216,3 +225,22 @@ def test_templates_only_match_ask_action() -> None:
     assert re.fullmatch(button, cid(0, "3")) and not re.fullmatch(button, cid(0, "sel"))
     assert re.fullmatch(select, cid(0, "sel")) and not re.fullmatch(select, cid(0, "3"))
     assert not re.fullmatch(button, f"sa:1:stop:{SESSION}:{OWNER}")
+
+
+async def test_answer_where_bot_cannot_post_edits_through_interaction() -> None:
+    handler = FakeHandler((PERIOD,))
+    interaction = FakeInteraction(OWNER, bot_dm=False)  # 使用者之間的私訊（使用者安裝的 App）
+    for cls in make_ask_items(handler):
+        template = cls.__discord_ui_compiled_template__  # type: ignore[attr-defined]
+        if match := re.fullmatch(template, cid(0, "1")):
+            item = await cls.from_custom_id(None, None, match)  # type: ignore[arg-type]
+            await item.callback(interaction)  # type: ignore[arg-type]
+    (sink,) = handler.sinks
+    assert isinstance(sink, InteractionSink)
+    assert sink._original is interaction.message  # 編輯按鈕所在的那張卡片
+
+
+async def test_answer_where_bot_can_post_uses_channel() -> None:
+    handler = FakeHandler((PERIOD,))
+    await press(cid(0, "1"), handler)
+    assert handler.sinks == [None]

@@ -1,13 +1,15 @@
 """前綴指令與私訊的處理（接到 `ShieldBot` 的 `on_inbound`）。
 
-- `&問` / 私訊 / `/問` → Agent → 回答卡。`/問` 的卡片回覆它的確認訊息（`anchor`）。
+- `&問` / 私訊 / `/問` → Agent → 回答卡。`/問` 的卡片回覆它的確認訊息（`anchor`）；
+  bot 不能自己發訊息的地方，卡片寫在 interaction 回覆上（`sink`），約 13 分鐘後轉私訊（D6）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
 """
 
+import asyncio
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -16,11 +18,13 @@ from discord import ui
 
 from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY, InboundHandler, NewChatHandler
+from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.prefix import ASK, NEW_CHAT
-from shield_ai.adapters.discord.renderer import AnswerRenderer
+from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
+from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
-from shield_ai.agent.events import Question
+from shield_ai.agent.events import AgentEvent, Question
 from shield_ai.agent.inbound import InboundMessage, MessageRef
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
@@ -55,6 +59,30 @@ class ChannelSink:
         await handle.edit(view=view)
 
 
+async def run_card(
+    agent: Agent, session_id: str, renderer: AnswerRenderer, events: AsyncIterator[AgentEvent]
+) -> AnswerState:
+    """把事件畫到卡片上。卡片寫在 interaction 回覆上時，到時間轉私訊（D6）。"""
+    sink = renderer.sink
+    if not isinstance(sink, InteractionSink):
+        return await renderer.run(events)
+
+    async def hand_off_later() -> None:
+        delay = (sink.deadline - discord.utils.utcnow()).total_seconds()
+        await asyncio.sleep(max(0.0, delay))
+        async with renderer.locked():
+            moved = await sink.hand_off()
+        if not moved:
+            # 私訊傳不出去：卡片已經改成提示，不要讓 Agent 在背景繼續花錢
+            await agent.cancel(session_id)
+
+    timer = asyncio.create_task(hand_off_later())
+    try:
+        return await renderer.run(events)
+    finally:
+        timer.cancel()
+
+
 class RunningAnswers:
     """進行中的回答（只在記憶體；Session 持久化是 Phase 3，bot 重啟後舊卡片不能停止）。"""
 
@@ -87,7 +115,9 @@ def make_inbound_handler(
     `running` 的 `stop` 接到 bot 的停止按鈕。
     """
 
-    async def handle(inbound: InboundMessage, *, anchor: int | None = None) -> None:
+    async def handle(
+        inbound: InboundMessage, *, anchor: int | None = None, sink: MessageSink | None = None
+    ) -> None:
         if inbound.command == NEW_CHAT:
             # 不送進模型、不計用量。前綴指令沒辦法回 ephemeral，在伺服器裡標出是誰的對話。
             await reset(inbound.user.id, inbound.scope)
@@ -103,12 +133,14 @@ def make_inbound_handler(
         place = place_id(inbound.scope)
         reply_to = MessageRef(place, anchor) if anchor is not None else None
         renderer = AnswerRenderer(
-            ChannelSink(channel(place), reply_to),
+            sink or ChannelSink(channel(place), reply_to),
             stop_id=stop_custom_id(session_id, inbound.user.id),
             asker=(session_id, inbound.user.id),
         )
         with running.track(session_id):
-            state = await renderer.run(agent.run_turn(inbound, session_id=session_id))
+            state = await run_card(
+                agent, session_id, renderer, agent.run_turn(inbound, session_id=session_id)
+            )
         if state.deleted:
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
@@ -139,6 +171,7 @@ class PendingQuestions:
         questions: tuple[Question, ...],
         answers: dict[str, Answer],
         message: discord.Message | None,
+        sink: MessageSink | None = None,
     ) -> bool:
         # 連點兩下、或「送出」和「用推薦值」同時按：只處理第一次
         if session_id in self._answering or message is None:
@@ -150,14 +183,16 @@ class PendingQuestions:
             if await self.waiting(session_id) is None:
                 return False
             renderer = AnswerRenderer(
-                ChannelSink(message.channel),
+                sink or ChannelSink(message.channel),
                 stop_id=stop_custom_id(session_id, owner_id),
                 asker=(session_id, owner_id),
                 handles=[message],
                 answered=summarize(questions, answers),
             )
             with self._running.track(session_id):
-                state = await renderer.run(self._agent.resume(session_id, answers))
+                state = await run_card(
+                    self._agent, session_id, renderer, self._agent.resume(session_id, answers)
+                )
             if state.deleted:
                 await self._agent.cancel(session_id)
         finally:
