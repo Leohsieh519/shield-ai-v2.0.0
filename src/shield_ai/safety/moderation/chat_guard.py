@@ -1,4 +1,4 @@
-"""安全分類模型（NVIDIA NIM 的 NemoGuard content safety 這類）：走 OpenAI 相容的 chat completions。
+"""安全分類模型（NVIDIA NIM 的 Nemotron Safety Guard 這類）：走 OpenAI 相容的 chat completions。
 
 API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只要把待審內容當成 user 訊息送出，
 回應是 `{"User Safety": "safe" | "unsafe", "Safety Categories": "Violence, ..."}`。

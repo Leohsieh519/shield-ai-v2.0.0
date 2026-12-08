@@ -28,7 +28,7 @@ agent_price_schedule: flat
 # 沒填金鑰時審查關閉（只限本機開發）
 moderation_base_url: https://integrate.api.nvidia.com/v1
 moderation_models:
-  - nvidia/llama-3.1-nemoguard-8b-content-safety
+  - nvidia/llama-3.1-nemotron-safety-guard-8b-v3
 # 試用期總量上限；「一天」「一個月」以台灣時間計算
 quota_daily_turns_per_user: 50
 quota_daily_budget_usd: 3.0

@@ -94,7 +94,7 @@ class Settings(BaseSettings):
     # 模型目錄（#65）做好後改由 /admin 的 moderation 角色設定
     nvidia_nim_api_key: SecretStr | None = None
     moderation_base_url: str = "https://integrate.api.nvidia.com/v1"
-    moderation_models: list[str] = ["nvidia/llama-3.1-nemoguard-8b-content-safety"]
+    moderation_models: list[str] = ["nvidia/llama-3.1-nemotron-safety-guard-8b-v3"]
     # 試用期總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
     quota_daily_turns_per_user: int = 50
     quota_daily_budget_usd: float = 3.0
