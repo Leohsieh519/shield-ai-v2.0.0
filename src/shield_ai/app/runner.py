@@ -12,6 +12,7 @@ from shield_ai.adapters.discord.ask import AskHandler
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.commands import InboundHandler, NewChatHandler
 from shield_ai.adapters.discord.interactions import StopHandler
+from shield_ai.adapters.discord.model_command import make_model_command
 from shield_ai.app.backup import daily_backup
 from shield_ai.app.container import AgentServices, agent_services
 from shield_ai.app.handler import PendingQuestions, RunningAnswers, make_inbound_handler
@@ -53,6 +54,9 @@ async def _run_bot(settings: Settings, services: AgentServices | None) -> None:
         on_stop=stop,
         on_ask=ask,
         admin=make_admin_command(services.catalog, services.discover) if services else None,
+        model=make_model_command(services.catalog, services.quota.turns_today)
+        if services
+        else None,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

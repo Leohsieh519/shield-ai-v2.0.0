@@ -172,6 +172,20 @@ class CatalogRepo:
             row = await session.get(UserModelPref, (user_id, GLOBAL, 0))
             return row.model_id if row is not None else None
 
+    async def set_user_pref(self, user_id: int, model_id: int | None) -> None:
+        """設定使用者在全域選的模型；`None` 是清掉，改回跟隨預設。"""
+        async with self._sessions.begin() as session:
+            row = await session.get(UserModelPref, (user_id, GLOBAL, 0))
+            if model_id is None:
+                if row is not None:
+                    await session.delete(row)
+            elif row is None:
+                session.add(
+                    UserModelPref(user_id=user_id, scope_type=GLOBAL, scope_id=0, model_id=model_id)
+                )
+            else:
+                row.model_id = model_id
+
     async def providers(self) -> list[ProviderRecord]:
         async with self._sessions() as session:
             rows = await session.scalars(select(Provider).order_by(Provider.id))

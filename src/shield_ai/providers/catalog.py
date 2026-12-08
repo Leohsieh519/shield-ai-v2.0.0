@@ -121,6 +121,19 @@ class Catalog:
         """審查模型（`ChatGuard`）等不走 `ChatProvider` 的呼叫用。"""
         return self._pools[provider_id]
 
+    # ── 使用者偏好（`/模型`，#91）──
+
+    async def user_pref(self, user_id: int) -> int | None:
+        """使用者選的模型（`models.id`）；可能已經被停用，用之前要檢查 `usable`。"""
+        return await self._repo.user_pref(user_id)
+
+    async def set_user_pref(self, user_id: int, model_id: int | None) -> None:
+        await self._repo.set_user_pref(user_id, model_id)
+
+    def chat_models(self) -> tuple[ModelRecord, ...]:
+        """使用者可以選的模型：可以使用的聊天模型。"""
+        return tuple(m for m in self._models.values() if m.kind == "chat" and self.usable(m))
+
     # ── 修改（`/admin`，#90）：寫進 DB 後重新載入 ──
 
     async def add_provider(self, provider: NewProvider) -> int:
