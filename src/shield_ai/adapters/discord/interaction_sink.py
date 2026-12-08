@@ -7,9 +7,13 @@ interaction 回覆，而 interaction 的回覆權限只有 15 分鐘，所以：
 1. 卡片寫在 interaction 的原始回覆上，長答案的第二則以後用 followup。
 2. 從 interaction 建立起約 13 分鐘時（`hand_off`），在私訊發一張新卡片接著更新，
    原卡片改成「完成後私訊交給你」。renderer 照常編輯舊的 handle，這裡轉到私訊的訊息上。
-3. 私訊傳不出去（使用者關閉私訊）時，原卡片改成提示，之後的更新都略過，由呼叫端停止 Agent。
+3. 使用者安裝的 App 在 bot 不在的伺服器，一個 interaction 最多 5 則 followup（Discord 文件
+   Followup Messages）：要第 6 則 followup 時提前轉私訊，不讓長答案被截斷。
+4. 私訊傳不出去（使用者關閉私訊）時，原卡片改成提示，之後的更新都略過，並呼叫 `on_stopped`
+   讓呼叫端停止 Agent。
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -24,7 +28,9 @@ log = structlog.get_logger(__name__)
 HANDOFF_AFTER = timedelta(minutes=13)
 """interaction 的回覆權限是 15 分鐘，留 2 分鐘給轉移本身。"""
 HANDOFF_NOTICE = "⏳ 還在進行中，完成後會**私訊**交給你。"
-DM_FAILED = "⚠️ 回答超過 15 分鐘，但沒辦法私訊你，所以先停止了。請開啟私訊後再問一次。"
+DM_FAILED = "⚠️ 回答太長，需要改用私訊，但沒辦法私訊你，所以先停止了。請開啟私訊後再問一次。"
+FOLLOWUP_LIMIT = 5
+"""使用者安裝的 App 不在伺服器裡時，每個 interaction 的 followup 上限。"""
 
 
 def can_post(interaction: discord.Interaction) -> bool:
@@ -56,7 +62,10 @@ class InteractionSink:
         """`id(handle)` → `(handle, 最後的畫面)`：轉私訊時重發。"""
         self._dm: discord.abc.Messageable | None = None
         self._moved: dict[int, discord.Message] = {}
+        self._followups = 0
         self.stopped = False
+        self.on_stopped: Callable[[], Awaitable[None]] | None = None
+        """私訊傳不出去、停止更新時呼叫（停止 Agent，不要在背景繼續花錢）。"""
 
     @property
     def deadline(self) -> datetime:
@@ -64,6 +73,9 @@ class InteractionSink:
 
     async def send(self, view: ui.LayoutView) -> Any:
         if self.stopped:
+            return None
+        # 再送 followup 會被 Discord 拒絕，答案停在一半：提前轉私訊
+        if self._dm is None and self._followups_full() and not await self.hand_off():
             return None
         if self._dm is not None:
             return await self._dm.send(view=view)
@@ -74,8 +86,12 @@ class InteractionSink:
             handle = self._original
         else:
             handle = await self._interaction.followup.send(view=view, wait=True)
+            self._followups += 1
         self._views[id(handle)] = (handle, view)
         return handle
+
+    def _followups_full(self) -> bool:
+        return self._followups >= FOLLOWUP_LIMIT and not self._interaction.is_guild_integration()
 
     async def edit(self, handle: Any, view: ui.LayoutView) -> None:
         if self.stopped or handle is None:
@@ -95,7 +111,8 @@ class InteractionSink:
     async def hand_off(self) -> bool:
         """轉到私訊；私訊傳不出去時回傳 False（之後的更新都略過）。
 
-        要和 renderer 的更新錯開：呼叫端在 renderer 的鎖裡呼叫（`AnswerRenderer.locked`）。
+        要和 renderer 的更新錯開：在 renderer 的鎖裡呼叫（`AnswerRenderer.locked`；
+        `send` 本身就在 renderer 的鎖裡）。
         """
         if self._dm is not None or self.stopped:
             return not self.stopped
@@ -106,6 +123,8 @@ class InteractionSink:
             log.warning("轉私訊失敗", status=exc.status)
             self.stopped = True
             await self._try_notice(DM_FAILED)
+            if self.on_stopped is not None:
+                await self.on_stopped()
             return False
         self._dm, self._moved = dm, moved
         await self._try_notice(HANDOFF_NOTICE)

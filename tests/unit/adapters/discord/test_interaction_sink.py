@@ -9,6 +9,7 @@ from discord import ui
 
 from shield_ai.adapters.discord.interaction_sink import (
     DM_FAILED,
+    FOLLOWUP_LIMIT,
     HANDOFF_AFTER,
     HANDOFF_NOTICE,
     InteractionSink,
@@ -48,27 +49,35 @@ class FakeDM:
 
 
 class FakeFollowup:
-    def __init__(self) -> None:
+    def __init__(self, *, limit: int | None = None) -> None:
         self.messages: list[FakeMessage] = []
+        self.limit = limit
 
     async def send(self, *, view: ui.LayoutView, wait: bool) -> FakeMessage:
         assert wait
+        if self.limit is not None and len(self.messages) >= self.limit:
+            # Discord：bot 不在的伺服器，使用者安裝的 App 最多 5 則 followup
+            raise discord.HTTPException(MagicMock(status=400, reason="x"), "Max followups")
         message = FakeMessage("followup", texts(view))
         self.messages.append(message)
         return message
 
 
 class FakeInteraction:
-    def __init__(self, *, closed_dm: bool = False) -> None:
+    def __init__(self, *, closed_dm: bool = False, guild_install: bool = True) -> None:
         self.created_at = discord.utils.utcnow()
         self.original = ""
-        self.followup = FakeFollowup()
+        self.guild_install = guild_install
+        self.followup = FakeFollowup(limit=None if guild_install else FOLLOWUP_LIMIT)
         self.dm = FakeDM(closed=closed_dm)
 
         async def create_dm() -> FakeDM:
             return self.dm
 
         self.user = type("U", (), {"create_dm": staticmethod(create_dm)})()
+
+    def is_guild_integration(self) -> bool:
+        return self.guild_install
 
     async def edit_original_response(self, *, view: ui.LayoutView) -> None:
         self.original = texts(view)
@@ -125,3 +134,45 @@ async def test_existing_card_is_edited_through_interaction() -> None:
     assert "繼續" in interaction.original and card.shown == ""
     second = await sink.send(view("第二段"))
     assert second is interaction.followup.messages[0]
+
+
+async def test_user_install_moves_to_dm_before_running_out_of_followups() -> None:
+    """bot 不在的伺服器只有 5 則 followup：第 7 段開始改私訊，答案不會停在第 6 段。"""
+    interaction = FakeInteraction(guild_install=False)
+    sink = InteractionSink(interaction)  # type: ignore[arg-type]
+    handles = [await sink.send(view(f"第{i}段")) for i in range(1, 9)]
+    assert len(interaction.followup.messages) == FOLLOWUP_LIMIT
+    assert [m.shown for m in interaction.dm.messages[-2:]] == [
+        texts(view("第7段")),
+        texts(view("第8段")),
+    ]
+    assert all(h is not None for h in handles)
+    assert "私訊" in interaction.original
+    # 前 6 段也搬到私訊，之後的編輯照樣更新
+    await sink.edit(handles[0], view("第1段（更新）"))
+    assert texts(view("第1段（更新）")) in [m.shown for m in interaction.dm.messages]
+
+
+async def test_guild_install_has_no_followup_limit() -> None:
+    interaction = FakeInteraction()
+    sink = InteractionSink(interaction)  # type: ignore[arg-type]
+    for i in range(1, 9):
+        await sink.send(view(f"第{i}段"))
+    assert len(interaction.followup.messages) == 7
+    assert interaction.dm.messages == []
+
+
+async def test_out_of_followups_with_closed_dm_stops() -> None:
+    interaction = FakeInteraction(guild_install=False, closed_dm=True)
+    sink = InteractionSink(interaction)  # type: ignore[arg-type]
+    stopped: list[bool] = []
+
+    async def on_stopped() -> None:
+        stopped.append(True)
+
+    sink.on_stopped = on_stopped
+    for i in range(1, 7):
+        await sink.send(view(f"第{i}段"))
+    assert await sink.send(view("第7段")) is None
+    assert sink.stopped and stopped == [True]
+    assert "私訊" in interaction.original

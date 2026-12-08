@@ -67,14 +67,17 @@ async def run_card(
     if not isinstance(sink, InteractionSink):
         return await renderer.run(events)
 
+    async def stop() -> None:
+        # 私訊傳不出去：卡片已經改成提示，不要讓 Agent 在背景繼續花錢
+        await agent.cancel(session_id)
+
     async def hand_off_later() -> None:
         delay = (sink.deadline - discord.utils.utcnow()).total_seconds()
         await asyncio.sleep(max(0.0, delay))
         async with renderer.locked():
-            moved = await sink.hand_off()
-        if not moved:
-            # 私訊傳不出去：卡片已經改成提示，不要讓 Agent 在背景繼續花錢
-            await agent.cancel(session_id)
+            await sink.hand_off()
+
+    sink.on_stopped = stop
 
     timer = asyncio.create_task(hand_off_later())
     try:
