@@ -1,0 +1,3 @@
+# gitleaks 誤判（generic-api-key）：`placeholder="QWEN_API_KEYS", max_length=64` 被當成金鑰。
+# 後面的 commit 已經調整參數順序；這裡只忽略那個 commit 的這一行。
+38e7cd17af986d8f115fd6138715c64bc6aefedd:src/shield_ai/adapters/discord/admin.py:generic-api-key:201

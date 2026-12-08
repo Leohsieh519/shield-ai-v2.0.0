@@ -198,7 +198,9 @@ class ProviderModal(_OwnerOnly, ui.Modal, title="新增供應商"):
         label="Base URL（OpenAI 相容）", placeholder="https://api.example.com/v1"
     )
     key_env: ui.TextInput["ProviderModal"] = ui.TextInput(
-        label="放金鑰的環境變數名稱（不是金鑰）", placeholder="QWEN_API_KEYS", max_length=64
+        label="放金鑰的環境變數名稱（不是金鑰）",
+        max_length=64,
+        placeholder="QWEN_API_KEYS",
     )
 
     def __init__(self, panel: ModelsPanel) -> None:
