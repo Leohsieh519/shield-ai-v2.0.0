@@ -19,6 +19,7 @@ from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder, always_peak, is_deepseek_peak
 from shield_ai.providers.catalog import Catalog, default_adapters
+from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.router import Router, catalog_source
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import ChatGuard
@@ -74,9 +75,13 @@ def key_env(settings: Settings, env_file: str = ".env") -> dict[str, str]:
 
     主機的金鑰放在 `.env`（面板不能設環境變數，09 §6），pydantic 讀 `.env` 時不會寫進
     `os.environ`，所以這裡自己合併。設定裡已經有的兩把以設定為準（行為和之前一樣）。
+
+    只放行名稱符合 `KEY_ENV_NAME`（`*_API_KEY`、`*_API_KEYS`）的變數，其他主機機密
+    （`DISCORD_TOKEN`、`MASTER_KEY` 等）不會被目錄參照到。
     """
     env = {k: v for k, v in dotenv_values(env_file).items() if v}
     env.update(os.environ)
+    env = {k: v for k, v in env.items() if KEY_ENV_NAME.fullmatch(k)}
     for name, value in (
         ("AGENT_API_KEYS", settings.agent_api_keys),
         ("NVIDIA_NIM_API_KEY", settings.nvidia_nim_api_key),
