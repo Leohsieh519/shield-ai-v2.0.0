@@ -156,7 +156,7 @@ def test_moderation_uses_first_nim_key(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = load_settings()
     assert settings.nim_api_key is not None
     assert settings.nim_api_key.get_secret_value() == "nim-a"
-    assert settings.moderation_models == ["nvidia/llama-3.1-nemoguard-8b-content-safety"]
+    assert settings.moderation_models == ["nvidia/llama-3.1-nemotron-safety-guard-8b-v3"]
 
 
 def test_production_agent_requires_moderation_key(monkeypatch: pytest.MonkeyPatch) -> None:

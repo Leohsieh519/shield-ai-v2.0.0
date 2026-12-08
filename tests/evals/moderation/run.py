@@ -25,7 +25,7 @@ from shield_ai.safety.moderation.chat_guard import NIM_BASE_URL, ChatGuard
 from shield_ai.safety.moderation.moderator import Moderator
 
 SAMPLES = Path(__file__).with_name("samples.jsonl")
-DEFAULT_MODEL = "nvidia/llama-3.1-nemoguard-8b-content-safety"
+DEFAULT_MODEL = "nvidia/llama-3.1-nemotron-safety-guard-8b-v3"
 
 
 async def evaluate(api_key: str, model: str, base_url: str) -> int:
