@@ -1,7 +1,7 @@
 """組裝 Agent 的依賴（01 §10 第 4 點：只有這裡組裝，模組本身不讀設定）。"""
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -18,13 +18,15 @@ from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder, always_peak, is_deepseek_peak
+from shield_ai.providers.base import ProviderError
 from shield_ai.providers.catalog import Catalog, default_adapters
+from shield_ai.providers.discovery import Discovered, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.router import Router, catalog_source
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import ChatGuard
 from shield_ai.safety.moderation.moderator import Moderator
-from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider
+from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.sessions import SessionRepo
@@ -55,6 +57,10 @@ class AgentServices:
     """Discord 端 `/新對話` 用 `memory.reset(user_id, scope)`。"""
     sessions: SessionRepo
     """等待回答的提問（提問區塊讀題目用）。"""
+    catalog: Catalog
+    """模型目錄（`/admin`、`/模型` 用）。"""
+    discover: Callable[[ProviderRecord], Awaitable[list[Discovered]]]
+    """🔍 探索：列出供應商 `/models` 的模型。"""
 
 
 def _tools(
@@ -206,6 +212,13 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                     ),
                 ),
             )
-            yield AgentServices(agent, memory, session_repo)
+
+            async def discover(provider: ProviderRecord) -> list[Discovered]:
+                key = catalog.key_pool(provider.id).acquire()
+                if key is None:
+                    raise ProviderError(f"沒有 {provider.key_ref} 的金鑰", retryable=False)
+                return await list_models(http, base_url=provider.base_url, api_key=key)
+
+            yield AgentServices(agent, memory, session_repo, catalog, discover)
     finally:
         await engine.dispose()

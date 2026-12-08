@@ -1,0 +1,5 @@
+# gitleaks 誤判（generic-api-key）：admin.py 的 TextInput 把環境變數名稱的範例放在 placeholder，
+# 後面緊接著 max_length，整段被當成金鑰。之後的 commit 已經調整參數順序。
+# 下面只忽略那個 commit 的那一行，以及這個檔案第一版的說明（引用了同一段程式碼，也被誤判）。
+38e7cd17af986d8f115fd6138715c64bc6aefedd:src/shield_ai/adapters/discord/admin.py:generic-api-key:201
+1e21bc878f5dee9a15c0c2c0046665e038ca6d56:.gitleaksignore:generic-api-key:1

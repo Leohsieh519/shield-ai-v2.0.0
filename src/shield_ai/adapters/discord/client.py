@@ -1,6 +1,7 @@
 """Discord Bot 本體：`/ping`、`/問`、`/新對話`，以及把前綴指令與私訊轉成 `InboundMessage`。"""
 
 from pathlib import Path
+from typing import Any
 
 import discord
 from discord import app_commands
@@ -34,7 +35,9 @@ class ShieldBot(commands.Bot):
         on_new_chat: NewChatHandler | None = None,
         on_stop: StopHandler | None = None,
         on_ask: AskHandler | None = None,
+        admin: app_commands.Command[Any, ..., None] | None = None,
     ) -> None:
+        """`admin` 只註冊在 `dev_guild_id`（D19）；沒有設定測試伺服器時不註冊。"""
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
         intents = discord.Intents.default()
@@ -57,6 +60,7 @@ class ShieldBot(commands.Bot):
         self._on_new_chat = on_new_chat
         self._on_stop = on_stop
         self._on_ask = on_ask
+        self._admin = admin
 
     async def setup_hook(self) -> None:
         await self.tree.set_translator(ZhTwTranslator())
@@ -70,6 +74,8 @@ class ShieldBot(commands.Bot):
             self.add_dynamic_items(make_stop_button(self._on_stop))
         if self._on_ask is not None:
             self.add_dynamic_items(*make_ask_items(self._on_ask))
+        if self._admin is not None and self._dev_guild_id is not None:
+            self.tree.add_command(self._admin, guild=discord.Object(id=self._dev_guild_id))
         await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
 
     async def on_message(self, message: discord.Message) -> None:
