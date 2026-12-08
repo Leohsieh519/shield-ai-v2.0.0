@@ -1,8 +1,33 @@
 import secrets
 from pathlib import Path
 
-from shield_ai.app.container import agent_services
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from shield_ai.app.container import agent_services, catalog_seed
 from shield_ai.app.settings import Settings
+from shield_ai.storage.catalog import CatalogRepo, ModelRecord, ProviderRecord, RoleRecord
+from shield_ai.storage.db import create_engine
+from shield_ai.storage.models import Base
+
+
+@pytest.fixture(autouse=True)
+async def _tables(tmp_path: Path) -> None:
+    """正式啟動時由 migration 建表（__main__.py）；這裡直接建。"""
+    engine = create_engine(f"sqlite+aiosqlite:///{tmp_path / 'c.db'}")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await engine.dispose()
+
+
+async def _catalog(
+    tmp_path: Path,
+) -> tuple[list[ProviderRecord], list[ModelRecord], list[RoleRecord]]:
+    engine = create_engine(f"sqlite+aiosqlite:///{tmp_path / 'c.db'}")
+    repo = CatalogRepo(async_sessionmaker(engine, expire_on_commit=False))
+    result = (await repo.providers(), await repo.models(), await repo.roles())
+    await engine.dispose()
+    return result
 
 
 def _settings(tmp_path: Path, **kwargs: object) -> Settings:
@@ -63,3 +88,68 @@ async def test_moderation_only_with_nim_key(tmp_path: Path) -> None:
     async with agent_services(settings) as services:
         assert services is not None and services.agent._moderator is not None
         assert [p.name for p in services.agent._moderator._providers] == ["guard-a", "guard-b"]
+
+
+async def test_catalog_seeded_from_settings(tmp_path: Path) -> None:
+    # 不退化：catalog 是空的時候，照目前的設定建出聊天與審查兩組
+    settings = _settings(
+        tmp_path,
+        agent_api_keys="k",
+        agent_base_url="https://api.deepseek.com",
+        agent_model="deepseek-flash",
+        agent_price_input=0.3,
+        agent_price_output=1.2,
+        agent_price_cache_hit=0.006,
+        agent_price_schedule="deepseek",
+        moderation_models=["guard-a", "guard-b"],
+    )
+    async with agent_services(settings) as services:
+        assert services is not None
+    providers, models, roles = await _catalog(tmp_path)
+
+    assert [(p.name, p.base_url, p.key_ref, p.extra) for p in providers] == [
+        (
+            "api.deepseek.com",
+            "https://api.deepseek.com",
+            "AGENT_API_KEYS",
+            {"price_schedule": "deepseek"},
+        ),
+        (
+            "integrate.api.nvidia.com",
+            "https://integrate.api.nvidia.com/v1",
+            "NVIDIA_NIM_API_KEY",
+            {},
+        ),
+    ]
+    by_id = {m.model_id: m for m in models}
+    assert (by_id["deepseek-flash"].kind, by_id["deepseek-flash"].price_out) == ("chat", 1.2)
+    assert by_id["guard-a"].kind == by_id["guard-b"].kind == "moderation"
+    role = {r.role: r for r in roles}
+    assert role["default"].model_id == by_id["deepseek-flash"].id
+    assert role["moderation"].model_id == by_id["guard-a"].id
+    assert role["moderation"].fallback_ids == (by_id["guard-b"].id,)
+
+
+async def test_catalog_not_overwritten_on_restart(tmp_path: Path) -> None:
+    async with agent_services(_settings(tmp_path, agent_api_keys="k")):
+        pass
+    # 重啟時設定改了也不覆蓋：之後以 DB（/admin）為準
+    async with agent_services(_settings(tmp_path, agent_api_keys="k", agent_model="other")):
+        pass
+    _, models, _ = await _catalog(tmp_path)
+    assert [m.model_id for m in models if m.kind == "chat"] == ["deepseek-flash"]
+
+
+def test_seed_names_differ_when_same_host(tmp_path: Path) -> None:
+    # 聊天與審查用同一個端點時，供應商名稱（唯一）要分開
+    settings = _settings(
+        tmp_path,
+        agent_base_url="https://integrate.api.nvidia.com/v1",
+        moderation_base_url="https://integrate.api.nvidia.com/v1",
+    )
+    providers, roles = catalog_seed(settings)
+    assert [p.name for p in providers] == [
+        "integrate.api.nvidia.com",
+        "integrate.api.nvidia.com（審查）",
+    ]
+    assert roles["moderation"][0][0] == "integrate.api.nvidia.com（審查）"
