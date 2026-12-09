@@ -15,7 +15,7 @@
             "type": 2,
             "style": 1,
             "disabled": false,
-            "label": "🔍 新增模型",
+            "label": "➕ 新增模型",
             "custom_id": "admin:explore"
           },
           {
