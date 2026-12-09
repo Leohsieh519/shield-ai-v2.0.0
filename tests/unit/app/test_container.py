@@ -6,9 +6,25 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.app.container import agent_services, catalog_seed, key_env
 from shield_ai.app.settings import Settings
-from shield_ai.storage.catalog import CatalogRepo, ModelRecord, ProviderRecord, RoleRecord
+from shield_ai.providers.keypool import KEY_ENV_NAME
+from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
+from shield_ai.storage.catalog import (
+    CatalogRepo,
+    ModelRecord,
+    NewModel,
+    ProviderRecord,
+    RoleRecord,
+)
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.models import Base
+
+
+@pytest.fixture(autouse=True)
+def _no_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """在沒有 .env 的目錄執行，清掉開發者 shell 裡可能有的廠商金鑰。"""
+    monkeypatch.chdir(tmp_path)
+    for vendor in VENDORS:
+        monkeypatch.delenv(vendor.key_env, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +49,6 @@ async def _catalog(
 def _settings(tmp_path: Path, **kwargs: object) -> Settings:
     # 明確給值，不受開發者 shell 裡 export 的 EXA_API_KEY 影響
     kwargs.setdefault("exa_api_key", None)
-    kwargs.setdefault("nvidia_nim_api_key", None)
     return Settings(
         discord_token="t",  # type: ignore[arg-type]
         master_key=secrets.token_urlsafe(32),  # type: ignore[arg-type]
@@ -42,15 +57,16 @@ def _settings(tmp_path: Path, **kwargs: object) -> Settings:
     )
 
 
-async def test_no_key_disables_agent(tmp_path: Path) -> None:
+async def test_agent_without_keys(tmp_path: Path) -> None:
+    # #104：沒有主 key 了，Agent 一律建立；沒有能用的模型時回答「目前沒有可用的模型」
     async with agent_services(_settings(tmp_path)) as services:
-        assert services is None
+        assert services.catalog.providers() == ()
+        assert services.agent._moderator is None  # 本機開發：審查關閉
 
 
-async def test_builds_agent_with_memory(tmp_path: Path) -> None:
-    settings = _settings(tmp_path, agent_api_keys="fake-key", memory_max_turns=3)
-    async with agent_services(settings) as services:
-        assert services is not None
+async def test_builds_agent_with_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEYS", "fake-key")
+    async with agent_services(_settings(tmp_path, memory_max_turns=3)) as services:
         assert services.agent._memory is services.memory
         assert services.memory._max_turns == 3
         assert list(services.agent._tools) == [
@@ -63,9 +79,7 @@ async def test_builds_agent_with_memory(tmp_path: Path) -> None:
 
 
 async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
-    settings = _settings(tmp_path, agent_api_keys="fake-key", exa_api_key="fake-exa")
-    async with agent_services(settings) as services:
-        assert services is not None
+    async with agent_services(_settings(tmp_path, exa_api_key="fake-exa")) as services:
         assert list(services.agent._tools) == [
             "web_search",
             "fetch_url",
@@ -76,43 +90,45 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
         ]
 
 
-async def test_moderation_off_without_nim_key(tmp_path: Path) -> None:
-    async with agent_services(_settings(tmp_path, agent_api_keys="k")) as services:
-        assert services is not None and services.agent._moderator is None
+async def test_production_without_moderation_fails_closed(tmp_path: Path) -> None:
+    # 正式環境沒有審查模型：bot 照常上線，但審查器的鏈是空的 → 拒絕回答（02 §4.3）
+    async with agent_services(_settings(tmp_path, app_env="production")) as services:
+        moderator = services.agent._moderator
+        assert moderator is not None and list(moderator._providers()) == []
 
 
-async def test_moderation_from_role(tmp_path: Path) -> None:
-    # 審查模型來自目錄的 moderation 角色（第一次啟動時從設定匯入）
-    settings = _settings(
-        tmp_path,
-        agent_api_keys="k",
-        nvidia_nim_api_key="nim",
-        moderation_models=["guard-a", "guard-b"],
-    )
-    async with agent_services(settings) as services:
-        assert services is not None
+async def test_moderation_from_role(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 審查模型來自目錄的 moderation 角色（第一次啟動時依 NVIDIA_NIM_API_KEYS 建立）
+    monkeypatch.setenv("NVIDIA_NIM_API_KEYS", "nim")
+    async with agent_services(_settings(tmp_path)) as services:
+        catalog = services.catalog
         moderator = services.agent._moderator
         assert moderator is not None
-        assert [p.name for p in moderator._providers()] == ["guard-a", "guard-b"]
+        assert [p.name for p in moderator._providers()] == [
+            "nvidia/llama-3.1-nemotron-safety-guard-8b-v3"
+        ]
+        nim = catalog.providers()[0]
+        await catalog.add_model(nim.id, NewModel("guard-b", "guard-b", "moderation"))
+        first, second = (m.id for m in catalog.models(nim.id))
+        await catalog.set_role("moderation", [first, second])
         # 每次審查都建新的 ChatGuard，同時送審的上限仍依模型共用（#102）
-        first, again = moderator._providers()[0], moderator._providers()[0]
-        assert first is not again and first._limit is again._limit  # type: ignore[attr-defined]
-        assert first._limit is not moderator._providers()[1]._limit  # type: ignore[attr-defined]
+        a, again = moderator._providers()[0], moderator._providers()[0]
+        assert a is not again and a._limit is again._limit  # type: ignore[attr-defined]
+        assert a._limit is not moderator._providers()[1]._limit  # type: ignore[attr-defined]
         # /admin 改了角色，不用重啟就換成新的鏈（#90）
-        guard_b = services.catalog.role("moderation")[1]
-        await services.catalog.set_role("moderation", [guard_b.id])
+        await catalog.set_role("moderation", [second])
         assert [p.name for p in moderator._providers()] == ["guard-b"]
 
 
-def test_key_env_reads_dotenv_and_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_key_env_reads_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # 主機的金鑰在 .env：/admin 新增的供應商（例如 QWEN_API_KEYS）也要讀得到
     env_file = tmp_path / ".env"
-    env_file.write_text("QWEN_API_KEYS=q1,q2\nAGENT_API_KEYS=from-file\nEMPTY_API_KEY=\n")
-    monkeypatch.delenv("QWEN_API_KEYS", raising=False)
-    env = key_env(_settings(tmp_path, agent_api_keys="from-settings"), str(env_file))
+    env_file.write_text("QWEN_API_KEYS=q1,q2\nDEEPSEEK_API_KEYS=from-file\nEMPTY_API_KEY=\n")
+    monkeypatch.setenv("DEEPSEEK_API_KEYS", "from-environ")
+    env = key_env(str(env_file))
     assert env["QWEN_API_KEYS"] == "q1,q2"
-    assert env["AGENT_API_KEYS"] == "from-settings"  # 設定已經有的以設定為準
-    assert "NVIDIA_NIM_API_KEY" not in env and "EMPTY_API_KEY" not in env
+    assert env["DEEPSEEK_API_KEYS"] == "from-environ"  # 環境變數優先
+    assert "EMPTY_API_KEY" not in env
 
 
 def test_key_env_hides_other_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,70 +137,77 @@ def test_key_env_hides_other_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyP
     env_file.write_text("DISCORD_TOKEN=bot\nMASTER_KEY=master\nBACKUP_KEY=backup\n")
     monkeypatch.setenv("DISCORD_TOKEN", "bot")
     monkeypatch.setenv("SOME_API_KEY_BACKUP", "x")  # 只是包含 API_KEY 不算
-    env = key_env(_settings(tmp_path), str(env_file))
+    env = key_env(str(env_file))
     assert not {"DISCORD_TOKEN", "MASTER_KEY", "BACKUP_KEY", "SOME_API_KEY_BACKUP"} & env.keys()
 
 
-async def test_catalog_seeded_from_settings(tmp_path: Path) -> None:
-    # 不退化：catalog 是空的時候，照目前的設定建出聊天與審查兩組
-    settings = _settings(
-        tmp_path,
-        agent_api_keys="k",
-        agent_base_url="https://api.deepseek.com",
-        agent_model="deepseek-flash",
-        agent_price_input=0.3,
-        agent_price_output=1.2,
-        agent_price_cache_hit=0.006,
-        agent_price_schedule="deepseek",
-        moderation_models=["guard-a", "guard-b"],
-    )
-    async with agent_services(settings) as services:
-        assert services is not None
+async def test_catalog_seeded_from_vendor_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #104：目錄是空的時候，有金鑰的內建廠商建成供應商；DeepSeek 與 NIM 另外帶入角色
+    for name in ("DEEPSEEK_API_KEYS", "QWEN_API_KEYS", "NVIDIA_NIM_API_KEYS", "ANTHROPIC_API_KEYS"):
+        monkeypatch.setenv(name, "k")
+    async with agent_services(_settings(tmp_path)):
+        pass
     providers, models, roles = await _catalog(tmp_path)
 
+    # Anthropic 還沒有適配器，不建
     assert [(p.name, p.base_url, p.key_ref, p.extra) for p in providers] == [
         (
-            "api.deepseek.com",
+            "deepseek",
             "https://api.deepseek.com",
-            "AGENT_API_KEYS",
+            "DEEPSEEK_API_KEYS",
             {"price_schedule": "deepseek"},
         ),
         (
-            "integrate.api.nvidia.com",
+            "qwen",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "QWEN_API_KEYS",
+            {"price_schedule": "flat"},
+        ),
+        (
+            "nvidia-nim",
             "https://integrate.api.nvidia.com/v1",
-            "NVIDIA_NIM_API_KEY",
-            {},
+            "NVIDIA_NIM_API_KEYS",
+            {"price_schedule": "flat"},
         ),
     ]
     by_id = {m.model_id: m for m in models}
-    assert (by_id["deepseek-flash"].kind, by_id["deepseek-flash"].price_out) == ("chat", 1.2)
-    assert by_id["guard-a"].kind == by_id["guard-b"].kind == "moderation"
-    role = {r.role: r for r in roles}
-    assert role["default"].model_id == by_id["deepseek-flash"].id
-    assert role["moderation"].model_id == by_id["guard-a"].id
-    assert role["moderation"].fallback_ids == (by_id["guard-b"].id,)
-
-
-async def test_catalog_not_overwritten_on_restart(tmp_path: Path) -> None:
-    async with agent_services(_settings(tmp_path, agent_api_keys="k")):
-        pass
-    # 重啟時設定改了也不覆蓋：之後以 DB（/admin）為準
-    async with agent_services(_settings(tmp_path, agent_api_keys="k", agent_model="other")):
-        pass
-    _, models, _ = await _catalog(tmp_path)
-    assert [m.model_id for m in models if m.kind == "chat"] == ["deepseek-flash"]
-
-
-def test_seed_names_differ_when_same_host(tmp_path: Path) -> None:
-    # 聊天與審查用同一個端點時，供應商名稱（唯一）要分開
-    settings = _settings(
-        tmp_path,
-        agent_base_url="https://integrate.api.nvidia.com/v1",
-        moderation_base_url="https://integrate.api.nvidia.com/v1",
+    flash = by_id["deepseek-flash"]
+    assert (flash.kind, flash.price_in, flash.price_out, flash.price_cache_hit) == (
+        "chat",
+        0.3,
+        1.2,
+        0.006,
     )
-    providers, roles = catalog_seed(settings)
-    assert [p.name for p in providers] == [
-        "integrate.api.nvidia.com",
-        "integrate.api.nvidia.com（審查）",
-    ]
-    assert roles["moderation"][0][0] == "integrate.api.nvidia.com（審查）"
+    role = {r.role: r for r in roles}
+    assert role["default"].model_id == flash.id
+    assert role["moderation"].model_id == by_id["nvidia/llama-3.1-nemotron-safety-guard-8b-v3"].id
+
+
+async def test_catalog_not_overwritten_on_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEYS", "k")
+    async with agent_services(_settings(tmp_path)):
+        pass
+    # 重啟時多了金鑰也不覆蓋：之後以 DB（/admin）為準
+    monkeypatch.setenv("QWEN_API_KEYS", "k")
+    async with agent_services(_settings(tmp_path)):
+        pass
+    providers, _, _ = await _catalog(tmp_path)
+    assert [p.name for p in providers] == ["deepseek"]
+
+
+def test_seed_without_keys_is_empty() -> None:
+    # 沒有任何金鑰：不建目錄，下次啟動（補上金鑰後）再建
+    assert catalog_seed({}) == ([], {})
+
+
+def test_vendors_are_consistent() -> None:
+    assert len({v.name for v in VENDORS}) == len({v.key_env for v in VENDORS}) == len(VENDORS)
+    for v in VENDORS:
+        assert KEY_ENV_NAME.fullmatch(v.key_env) and v.key_env.endswith("_API_KEYS")
+        assert v.base_url.startswith("https://")
+    ready = {v.name for v in VENDORS if v.adapter is not None}
+    assert set(STARTER_MODELS) <= ready

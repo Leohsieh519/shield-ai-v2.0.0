@@ -19,10 +19,7 @@ ENV_NAMES = [
     "BACKUP_R2_ACCESS_KEY_ID",
     "BACKUP_R2_SECRET_ACCESS_KEY",
     "BACKUP_R2_BUCKET",
-    "AGENT_API_KEYS",
     "EXA_API_KEY",
-    "NVIDIA_NIM_API_KEY",
-    "AGENT_BASE_URL",
     "OWNER_IDS",
 ]
 
@@ -91,7 +88,7 @@ def test_dotenv_is_read_and_empty_values_are_unset(tmp_path: Path) -> None:
     # 從 .env.example 複製、沒填的欄位（`KEY=`）視為沒設定
     (tmp_path / ".env").write_text(
         f"DISCORD_TOKEN=t\nMASTER_KEY={KEY}\nBACKUP_KEY=\nDEV_GUILD_ID=\n"
-        "BACKUP_R2_ACCOUNT_ID=\nBACKUP_R2_BUCKET=\nAGENT_API_KEYS=\nEXA_API_KEY=\n",
+        "BACKUP_R2_ACCOUNT_ID=\nBACKUP_R2_BUCKET=\nEXA_API_KEY=\n",
         encoding="utf-8",
     )
     settings = load_settings()
@@ -140,46 +137,6 @@ def test_repo_default_yaml_is_valid() -> None:
     data = yaml.safe_load(repo_yaml.read_text(encoding="utf-8"))
     assert set(data) <= set(Settings.model_fields)
     Settings(_env_file=None, discord_token="t", master_key=KEY, **data)
-
-
-def test_agent_uses_first_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    _required(monkeypatch)
-    assert load_settings().agent_api_key is None
-    monkeypatch.setenv("AGENT_API_KEYS", " key-a , key-b")
-    key = load_settings().agent_api_key
-    assert key is not None and key.get_secret_value() == "key-a"
-
-
-def test_moderation_uses_first_nim_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    _required(monkeypatch)
-    assert load_settings().nim_api_key is None
-    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nim-a,nim-b")
-    settings = load_settings()
-    assert settings.nim_api_key is not None
-    assert settings.nim_api_key.get_secret_value() == "nim-a"
-    assert settings.moderation_models == ["nvidia/llama-3.1-nemotron-safety-guard-8b-v3"]
-
-
-def test_production_agent_requires_moderation_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    _required(monkeypatch)
-    monkeypatch.setenv("APP_ENV", "production")
-    load_settings()  # 沒啟用 Agent：不需要審查
-    monkeypatch.setenv("AGENT_API_KEYS", "key")
-    with pytest.raises(SettingsError, match="NVIDIA_NIM_API_KEY"):
-        load_settings()
-    monkeypatch.setenv("NVIDIA_NIM_API_KEY", "nim")
-    assert load_settings().nim_api_key is not None
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.delenv("NVIDIA_NIM_API_KEY")
-    assert load_settings().nim_api_key is None  # 本機開發可以不填
-
-
-def test_agent_endpoint_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 不鎖定 DeepSeek 官方：第三方供應商只要改端點，價格預設不分時段
-    _required(monkeypatch)
-    assert load_settings().agent_price_schedule == "flat"
-    monkeypatch.setenv("AGENT_BASE_URL", "https://example.test/v1")
-    assert load_settings().agent_base_url == "https://example.test/v1"
 
 
 def test_owner_ids_comma_separated(monkeypatch: pytest.MonkeyPatch) -> None:

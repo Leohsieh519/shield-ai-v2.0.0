@@ -126,7 +126,7 @@ class Provider(Base):
     """適配器名稱，P1 只有 `openai_chat`。"""
     base_url: Mapped[str] = mapped_column(Text)
     key_ref: Mapped[str | None] = mapped_column(Text)
-    """放金鑰的**環境變數名稱**（例如 `AGENT_API_KEYS`）；金鑰本身不進 DB（05 §2）。"""
+    """放金鑰的**環境變數名稱**（例如 `DEEPSEEK_API_KEYS`）；金鑰本身不進 DB（05 §2）。"""
     key_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
     """只限 Owner 的選用做法（加密存 DB），P1 不寫入。"""
     rpm: Mapped[int | None] = mapped_column(Integer)
