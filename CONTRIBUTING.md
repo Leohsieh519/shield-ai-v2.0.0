@@ -2,7 +2,7 @@
 
 輝盾 AI 2.0.0 由**兩位開發者共同管理**，各自使用自己的 AI Coding Agent 平行開發，透過 GitHub 的 branch 與 Pull Request 整合。
 
-- 人類：需求決策、功能規劃、架構方向、重要變更的核准。
+- 人類：需求決策、功能規劃、架構方向；重要變更合併前說「好」，也可以隨時否決。
 - AI Coding Agent：實作、測試、commit、push、開 PR、一般修改的合併。**AI 的詳細規則在 [`AGENTS.md`](AGENTS.md)**。
 - GitHub 上需要手動完成的設定在 [`docs/04-github-setup.md`](docs/04-github-setup.md)。
 
@@ -16,7 +16,7 @@
 4. 認領 Issue：把自己設為 Assignee，避免兩邊做同一件事。工作是依 Issue 動態分配，不固定誰負責哪個模組。
 5. 架構層級的變更先更新 `docs/DECISIONS.md` 或寫 ADR（`docs/adr/`）。
 6. 兩邊的協調（交接、請對方確認、卡住的地方）一律寫在 **Issue / PR 留言**。兩邊的 AI 開工前都會讀 Issue，留在個人對話裡的內容另一邊看不到。
-7. 每次開工，AI 會先看一次開著的 PR，回報：等你審查 / 核准的、你的 PR 已核准但還沒合併或落後 `main` 的、CI 失敗的。AI 只回報，不會自行核准或合併（`AGENTS.md` §1）。
+7. 每次開工，AI 會先看一次開著的 PR，回報：等你審查 / 核准的、你的 PR 已核准但還沒合併或落後 `main` 的、CI 失敗的。AI 可以依 `AGENTS.md` §5 的條件審查、核准另一位的 PR；重要修改合併前會等你說「好」。
 
 ## 2. 開發環境（macOS 與 Windows 都適用）
 
@@ -72,11 +72,11 @@ scope 使用模組名稱：`agent`、`tools`、`providers`、`safety`、`memory`
 |---|---|---|
 | 判斷方式 | 沒有碰到 CODEOWNERS 列出的路徑 | 碰到 CODEOWNERS 列出的路徑 |
 | 例子 | 一般文件、範圍明確的小功能或 bug 修復 | Agent 核心、工具權限、認證 / 鑰匙圈、安全設定、DB 結構、相依、CI、協作規則、技術決策 |
-| 需要的核准 | 不需要 | **另一位開發者**核准（作者不能核准自己的 PR） |
-| 合併 | AI 設定自動合併（`gh pr merge --auto --squash`），CI 通過就合併 | 核准後由 AI 或人類合併 |
+| 需要的核准 | 不需要 | **另一位開發者這一邊**核准（人類或他的 AI，AI 核准的條件見 `AGENTS.md` §5；作者這一邊不能核准） |
+| 合併 | AI 設定自動合併（`gh pr merge --auto --squash`），CI 通過就合併 | 核准後，**作者這一邊的人類說「好」**，再由 AI 或人類合併 |
 | AI Code Review | 只有 Copilot 自動留的評論（當參考） | Copilot 評論當參考；更深入的 AI 審查由人類決定要不要做 |
 
-4. 只用 **Squash merge**，合併後自動刪除分支。重要修改核准後**不會自動合併**：由 PR 作者請自己的 AI 讓分支跟上 `main`、等 CI 通過後合併。
+4. 只用 **Squash merge**，合併後自動刪除分支。重要修改核准後**不會自動合併**：作者這一邊的 AI 讓分支跟上 `main`、等 CI 通過，作者說「好」之後合併。任何一位人類留 Request changes 或說「先不要合併」，AI 就停止合併。
 5. CI 失敗由原本負責的 AI 修正；同一個失敗修兩次還不過就交給人類（`AGENTS.md` §6）。
 6. GitHub Copilot 會自動在 PR 留下審查評論。這些評論只當參考：AI 只修真的錯誤，不逐條照做，也不反覆要求重審（`AGENTS.md` §6）。
 

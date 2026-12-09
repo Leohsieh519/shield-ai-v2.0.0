@@ -9,11 +9,12 @@ YAML 只放不敏感的預設值。
 
 import base64
 import binascii
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
+    NoDecode,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     YamlConfigSettingsSource,
@@ -65,6 +66,8 @@ class Settings(BaseSettings):
 
     # ── Discord ──
     discord_token: SecretStr
+    # Owner（02 §1）：逗號分隔的 Discord 使用者 ID；沒填 = Discord App 的擁有者或 Team 成員
+    owner_ids: Annotated[list[int], NoDecode] = []
     # 開發時只把指令同步到這個測試伺服器；None = 全域同步
     dev_guild_id: int | None = None
 
@@ -94,6 +97,14 @@ class Settings(BaseSettings):
     backup_r2_access_key_id: SecretStr | None = None
     backup_r2_secret_access_key: SecretStr | None = None
     backup_r2_bucket: str | None = None
+
+    @field_validator("owner_ids", mode="before")
+    @classmethod
+    def _split_ids(cls, value: Any) -> Any:
+        """`.env` 裡是 `123,456` 這種逗號分隔的字串。"""
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
 
     @field_validator("master_key", "backup_key")
     @classmethod
