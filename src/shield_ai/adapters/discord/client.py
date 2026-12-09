@@ -3,6 +3,7 @@
 也把前綴指令與私訊轉成 `InboundMessage`。
 """
 
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ class ShieldBot(commands.Bot):
         *,
         dev_guild_id: int | None,
         sync_state_path: Path,
+        owner_ids: Collection[int] = (),
         on_inbound: InboundHandler | None = None,
         on_new_chat: NewChatHandler | None = None,
         on_stop: StopHandler | None = None,
@@ -42,6 +44,9 @@ class ShieldBot(commands.Bot):
         model: app_commands.Command[Any, ..., None] | None = None,
     ) -> None:
         """`admin` 只註冊在 `dev_guild_id`（D19）；沒有設定測試伺服器時不註冊。
+
+        `owner_ids` 是 `OWNER_IDS`（02 §1），`is_owner()` 依它判斷；
+        空的時候 discord.py 改看 Discord App 的擁有者或 Team 成員。
 
         `model` 是 `/模型`（全域指令，和 `/問` 一樣只在啟用 Agent 時註冊）。
         """
@@ -54,6 +59,7 @@ class ShieldBot(commands.Bot):
             command_prefix=commands.when_mentioned,
             intents=intents,
             help_command=None,
+            owner_ids=set(owner_ids),
             max_messages=200,
             member_cache_flags=discord.MemberCacheFlags.none(),
             chunk_guilds_at_startup=False,

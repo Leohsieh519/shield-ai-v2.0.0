@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -33,6 +34,14 @@ async def test_bot_memory_settings(tmp_path: Path) -> None:
     assert mentions is not None
     assert not (mentions.everyone or mentions.users or mentions.roles or mentions.replied_user)
     assert bot._connection.max_messages == 200
+    await bot.close()
+
+
+async def test_owner_ids(tmp_path: Path) -> None:
+    # OWNER_IDS 有填時 /admin 的 is_owner() 依它判斷，不去問 Discord（#104）
+    bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", owner_ids=[7])
+    assert await bot.is_owner(SimpleNamespace(id=7))  # type: ignore[arg-type]
+    assert not await bot.is_owner(SimpleNamespace(id=8))  # type: ignore[arg-type]
     await bot.close()
 
 

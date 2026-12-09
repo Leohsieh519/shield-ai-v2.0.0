@@ -13,7 +13,7 @@
   2. 他的 PR 已經核准但還沒合併、或落後 `main`（重要修改核准後不會自動合併，要有人合併）；
   3. 他的 PR CI 失敗。
 
-  **只回報，不自行核准、合併或修改別人的 PR**；要不要處理由人類決定。
+  不修改別人的 PR。審查、核准另一位開發者的 PR 照 §5「AI 核准」的條件；合併照 §5（重要修改要等作者這一邊的人類說「好」）。
 - **沒有 Issue 就不開始寫程式**。目前沒有被指派的 Issue 時，不要自行開始實作 v2 功能。人類要求時，可以開路線圖範圍內的 Issue 並認領（共用介面的規則見 §2）。
 
 ## 2. 工作單位：一個 Issue → 一個 branch → 一個 worktree → 一個 PR
@@ -71,6 +71,12 @@ gh pr diff <PR 編號> --name-only
   | **有**（重要修改） | 在 PR 勾選「碰到高風險路徑」，回報人類「需要另一位開發者核准」，**不要設定自動合併** |
 
   CODEOWNERS 是 GitHub 強制執行的，AI 宣稱「修改很安全」不會改變結果。
+- **AI 核准**（#100）：AI 可以核准**另一位開發者**的 PR，包含重要修改，條件是：
+  1. 在本機跑過 §4 的檢查；
+  2. 核准的內文寫出看了什麼、驗證了什麼，不能只寫「LGTM」；
+  3. 自己提出的問題都已經修好，而且確認過修正。
+- **重要修改的合併**：核准、CI 通過、跟上 `main` 之後，**等作者這一邊的人類說「好」**，才用 `gh pr merge <PR 編號> --squash --match-head-commit <核准的 commit>` 合併。
+- **人類的否決權**：任何一位人類留了 Request changes，或說「先不要合併」，AI 就停止合併，等人類再決定。
 - PR 落後 `main` 時（`main` 規定必須是最新的才能合併）：
   - 沒有衝突：`gh pr update-branch <PR 編號>`。
   - 有衝突：在本機 `git fetch origin && git merge origin/main`，解完衝突後一般 `git push`。
@@ -90,7 +96,7 @@ gh pr diff <PR 編號> --name-only
 
 - 直接推送到 `main` 或 `deploy`；對任何共用 branch 做 force push。
 - 用 `gh pr merge --admin` 或任何方式繞過保護規則；修改 GitHub 的 ruleset、分支保護、repo 設定。
-- 核准自己的 PR，或替人類按核准。
+- 核准自己這一邊的 PR（作者這邊的 AI 不能核准），或在不符合 §5「AI 核准」條件時核准。
 - 在沒有人類決定的情況下修改 `docs/DECISIONS.md`、`.github/CODEOWNERS`、本檔案。
 - 提交 `.env`、金鑰、token、使用者資料。
 - **部署**：除非人類明確要求，不要更新 `deploy` 分支或操作主機（流程見 `docs/09-deployment.md` §6）。
