@@ -20,6 +20,7 @@ ENV_NAMES = [
     "BACKUP_R2_SECRET_ACCESS_KEY",
     "BACKUP_R2_BUCKET",
     "EXA_API_KEY",
+    "OWNER_IDS",
 ]
 
 
@@ -136,3 +137,19 @@ def test_repo_default_yaml_is_valid() -> None:
     data = yaml.safe_load(repo_yaml.read_text(encoding="utf-8"))
     assert set(data) <= set(Settings.model_fields)
     Settings(_env_file=None, discord_token="t", master_key=KEY, **data)
+
+
+def test_owner_ids_comma_separated(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 02 §1：Owner 由 OWNER_IDS 指定（#104）
+    _required(monkeypatch)
+    assert load_settings().owner_ids == []
+    monkeypatch.setenv("OWNER_IDS", "111, 222,")
+    assert load_settings().owner_ids == [111, 222]
+
+
+def test_bad_owner_ids_names_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    _required(monkeypatch)
+    monkeypatch.setenv("OWNER_IDS", "111,abc")
+    with pytest.raises(SettingsError) as exc:
+        load_settings()
+    assert "OWNER_IDS" in str(exc.value) and "abc" not in str(exc.value)
