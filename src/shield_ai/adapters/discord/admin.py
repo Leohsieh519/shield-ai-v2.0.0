@@ -74,8 +74,10 @@ def page_text(catalog: Catalog) -> str:
     for p in catalog.providers():
         state = "🟢" if p.enabled else "⚫ 停用"
         keys = len(catalog.key_pool(p.id))
+        stored = catalog.stored_keys(p.id)
+        pasted = f"，其中 /admin 貼上 {len(stored)} 把" if stored else ""
         lines.append(f"### {state} {p.name}")
-        lines.append(f"`{p.base_url}` · 金鑰 `{p.key_ref}`（{keys} 把）")
+        lines.append(f"`{p.base_url}` · 金鑰 `{p.key_ref}`（{keys} 把{pasted}）")
         for m in catalog.models(p.id):
             mark = "🟢" if m.enabled else "⚫"
             price = (
@@ -103,6 +105,16 @@ def toggle_options(catalog: Catalog) -> list[discord.SelectOption]:
                 discord.SelectOption(label=f"{verb} {m.display_name}"[:100], value=f"m:{m.id}")
             )
     return options[:MAX_OPTIONS]
+
+
+def masked(keys: Sequence[str]) -> str:
+    """金鑰只顯示末四碼（05 §2）。"""
+    return "、".join(f"`…{k[-4:]}`" for k in keys)
+
+
+def split_keys(text: str) -> list[str]:
+    """逗號或換行分隔的金鑰。"""
+    return [k.strip() for k in text.replace("\n", ",").split(",") if k.strip()]
 
 
 def vendor_options(catalog: Catalog) -> list[discord.SelectOption]:
@@ -222,9 +234,13 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
             label="🧪 測試", style=discord.ButtonStyle.secondary, custom_id="admin:test"
         )
         test.callback = self._test  # type: ignore[method-assign]
+        keys = ui.Button[ModelsPanel](
+            label="🔑 金鑰", style=discord.ButtonStyle.secondary, custom_id="admin:keys"
+        )
+        keys.callback = self._keys  # type: ignore[method-assign]
         items: list[ui.Item[ModelsPanel]] = [
             ui.TextDisplay(page_text(self.catalog)),
-            ui.ActionRow(explore, add, roles, test),
+            ui.ActionRow(explore, add, roles, test, keys),
         ]
         if options := toggle_options(self.catalog):
             toggle = ui.Select[ModelsPanel](
@@ -262,6 +278,14 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
             await interaction.response.send_message("還沒有供應商。", ephemeral=True)
             return
         view = ProviderPick(self, providers, purpose="test")
+        await interaction.response.send_message(view=view, ephemeral=True)
+
+    async def _keys(self, interaction: discord.Interaction) -> None:
+        providers = list(self.catalog.providers())
+        if not providers:
+            await interaction.response.send_message("還沒有供應商。", ephemeral=True)
+            return
+        view = ProviderPick(self, providers, purpose="keys")
         await interaction.response.send_message(view=view, ephemeral=True)
 
     async def _toggle(self, interaction: discord.Interaction) -> None:
@@ -380,7 +404,7 @@ class RolesView(_OwnerOnly, ui.LayoutView):
             # 存了會讓這個角色完全無法使用；moderation 會 fail-closed，bot 拒絕處理所有訊息
             await interaction.response.send_message(
                 "⚠️ 這些模型的供應商在主機上都沒有金鑰，存了這個角色會無法使用，所以沒有儲存。"
-                "請先把金鑰放進主機的 `.env` 並重啟。",
+                "請先用 🔑 金鑰貼上，或放進主機的 `.env` 並重啟。",
                 ephemeral=True,
             )
             return
@@ -446,17 +470,20 @@ class ProviderPick(_OwnerOnly, ui.LayoutView):
         panel: ModelsPanel,
         providers: list[ProviderRecord],
         *,
-        purpose: Literal["explore", "test"] = "explore",
+        purpose: Literal["explore", "test", "keys"] = "explore",
         note: str = "",
     ) -> None:
         super().__init__(timeout=PANEL_TIMEOUT_S)
         self._panel, self._purpose, self._list = panel, purpose, providers
         self._providers = {p.id: p for p in providers}
+        placeholder, custom_id = {
+            "explore": ("要在哪個供應商底下新增模型？", "admin:pick_provider"),
+            "test": ("要測試哪個供應商？", "admin:test_provider"),
+            "keys": ("要設定哪個供應商的金鑰？", "admin:keys_provider"),
+        }[purpose]
         select = ui.Select[ProviderPick](
-            placeholder="要在哪個供應商底下新增模型？"
-            if purpose == "explore"
-            else "要測試哪個供應商？",
-            custom_id="admin:pick_provider" if purpose == "explore" else "admin:test_provider",
+            placeholder=placeholder,
+            custom_id=custom_id,
             options=[
                 discord.SelectOption(label=p.name[:100], value=str(p.id))
                 for p in providers[:MAX_OPTIONS]
@@ -468,6 +495,9 @@ class ProviderPick(_OwnerOnly, ui.LayoutView):
 
     async def _picked(self, interaction: discord.Interaction) -> None:
         provider = self._providers[int(_selected(interaction))]
+        if self._purpose == "keys":
+            await interaction.response.send_modal(KeysModal(self._panel, provider))
+            return
         await interaction.response.defer()
         if self._purpose == "test":
             note = await probe(self._panel.catalog, provider)
@@ -536,8 +566,8 @@ class VendorPick(_OwnerOnly, ui.LayoutView):
             view = ui.LayoutView()
             view.add_item(
                 ui.TextDisplay(
-                    f"{done}主機的 `.env` 還沒有 `{vendor.key_env}`：放進去並重啟後，"
-                    "再用 ➕ 新增模型。"
+                    f"{done}還沒有金鑰：用 🔑 金鑰貼上，或把 `{vendor.key_env}` 放進主機的 "
+                    "`.env` 並重啟，再用 ➕ 新增模型。"
                 )
             )
             await interaction.edit_original_response(view=view)
@@ -614,6 +644,40 @@ class SearchModal(_OwnerOnly, ui.Modal, title="篩選模型"):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.edit_message(view=self._pick.filtered(self.keyword.value))
+
+
+class KeysModal(_OwnerOnly, ui.Modal, title="貼上金鑰"):
+    """🔑 Owner 貼上供應商的金鑰：用 `MASTER_KEY` 加密存 DB，和 `.env` 的一起輪替（05 §2）。
+
+    金鑰只出現在這個 Modal；之後介面只顯示末四碼，日誌和稽核不記金鑰。
+    """
+
+    def __init__(self, panel: ModelsPanel, provider: ProviderRecord) -> None:
+        super().__init__()
+        self._panel, self._provider = panel, provider
+        # 不預先填入舊的金鑰：Modal 的內容會送回 Discord
+        self.keys: ui.TextInput[KeysModal] = ui.TextInput(
+            label="金鑰（多把用逗號或換行分隔；留空 = 清掉）",
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=4000,
+        )
+        self.add_item(self.keys)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        keys = split_keys(self.keys.value)
+        await self._panel.catalog.set_keys(self._provider.id, keys)
+        _audit(interaction, "provider_keys_set", provider=self._provider.name, count=len(keys))
+        name = self._provider.name
+        text = (
+            f"✅ **{name}**：已存 {len(keys)} 把（{masked(keys)}），不用重啟就能用。"
+            if keys
+            else f"✅ **{name}**：已清掉 /admin 貼上的金鑰（`.env` 的不受影響）。"
+        )
+        done = ui.LayoutView()
+        done.add_item(ui.TextDisplay(text))
+        await interaction.response.edit_message(view=done)
+        await self._panel.refresh()
 
 
 class ModelModal(_OwnerOnly, ui.Modal, title="新增模型"):

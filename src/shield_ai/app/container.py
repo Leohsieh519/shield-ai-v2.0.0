@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
-from shield_ai.app.settings import Settings
+from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder
@@ -183,7 +183,12 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             env = key_env()
             if await catalog_repo.seed_if_empty(*catalog_seed(env)):
                 log.info("已依主機上的金鑰建立模型目錄")
-            catalog = Catalog(catalog_repo, default_adapters(http), environ=env)
+            catalog = Catalog(
+                catalog_repo,
+                default_adapters(http),
+                environ=env,
+                master_key=decode_key(settings.master_key),
+            )
             await catalog.reload()
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)

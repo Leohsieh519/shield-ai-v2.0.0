@@ -133,3 +133,11 @@ def test_utc_datetime_round_trip() -> None:
     assert column.process_result_value(stored, None) == datetime(2026, 12, 6, 12, tzinfo=UTC)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="時區"):
         column.process_bind_param(datetime(2026, 12, 6), None)  # type: ignore[arg-type]
+
+
+def test_seal_roundtrip() -> None:
+    from shield_ai.storage.types import seal, unseal
+
+    key = os.urandom(32)
+    sealed = seal(key, "sk-1,sk-2")
+    assert b"sk-1" not in sealed and unseal(key, sealed) == "sk-1,sk-2"
