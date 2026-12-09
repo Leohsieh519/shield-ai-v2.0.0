@@ -23,7 +23,7 @@ from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderEr
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
-from shield_ai.storage.catalog import NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.catalog import ModelRecord, NewModel, NewProvider, ProviderRecord
 
 log = structlog.get_logger(__name__)
 
@@ -246,12 +246,51 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
         kind, _, raw = _selected(interaction).partition(":")
         item_id = int(raw)
         if kind == "p" and (p := self.catalog.provider(item_id)) is not None:
+            if p.enabled and await self._stops_moderation(
+                interaction, lambda m: m.provider_id == item_id
+            ):
+                return
             await self.catalog.set_provider_enabled(item_id, not p.enabled)
             _audit(interaction, "provider_enabled", provider=p.name, enabled=not p.enabled)
         elif kind == "m" and (m := self.catalog.model(item_id)) is not None:
+            if m.enabled and await self._stops_moderation(interaction, lambda x: x.id == item_id):
+                return
             await self.catalog.set_model_enabled(item_id, not m.enabled)
             _audit(interaction, "model_enabled", model=m.model_id, enabled=not m.enabled)
         await interaction.response.edit_message(view=self.render())
+
+    async def _stops_moderation(
+        self, interaction: discord.Interaction, off: Callable[[ModelRecord], bool]
+    ) -> bool:
+        """停用後 `moderation` 會從能用變成沒有模型時，不停用並提示（#102）。
+
+        審查鏈是空的會 fail-closed，bot 會拒絕所有訊息。
+        """
+        chain = self.catalog.role_ids("moderation")
+        if not working(self.catalog, chain) or working(self.catalog, chain, off=off):
+            return False
+        await interaction.response.send_message(
+            "⚠️ 停用後 `moderation` 角色就沒有能用的審查模型了，bot 會拒絕所有訊息，所以沒有停用。"
+            "請先在 🎭 角色換成其他審查模型。",
+            ephemeral=True,
+        )
+        return True
+
+
+def working(
+    catalog: Catalog,
+    chain: Sequence[int],
+    *,
+    off: Callable[[ModelRecord], bool] = lambda m: False,
+) -> bool:
+    """`chain` 裡有沒有能用的模型：模型與供應商都啟用、主機上有金鑰，而且不是 `off` 要停用的。"""
+    return any(
+        (m := catalog.model(i)) is not None
+        and catalog.usable(m)
+        and len(catalog.key_pool(m.provider_id)) > 0
+        and not off(m)
+        for i in chain
+    )
 
 
 class RolesView(_OwnerOnly, ui.LayoutView):
@@ -315,10 +354,7 @@ class RolesView(_OwnerOnly, ui.LayoutView):
 
     async def _save(self, interaction: discord.Interaction, role: str, chain: list[int]) -> None:
         catalog = self._panel.catalog
-        if not any(
-            (m := catalog.model(i)) and catalog.usable(m) and len(catalog.key_pool(m.provider_id))
-            for i in chain
-        ):
+        if not working(catalog, chain):
             # 存了會讓這個角色完全無法使用；moderation 會 fail-closed，bot 拒絕處理所有訊息
             await interaction.response.send_message(
                 "⚠️ 這些模型的供應商在主機上都沒有金鑰，存了這個角色會無法使用，所以沒有儲存。"
