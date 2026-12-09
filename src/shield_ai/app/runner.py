@@ -49,6 +49,7 @@ async def _run_bot(settings: Settings, services: AgentServices | None) -> None:
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,
         sync_state_path=SYNC_STATE_PATH,
+        owner_ids=settings.owner_ids,
         on_inbound=handler,
         on_new_chat=new_chat,
         on_stop=stop,

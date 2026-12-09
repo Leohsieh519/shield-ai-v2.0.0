@@ -23,6 +23,7 @@ ENV_NAMES = [
     "EXA_API_KEY",
     "NVIDIA_NIM_API_KEY",
     "AGENT_BASE_URL",
+    "OWNER_IDS",
 ]
 
 
@@ -179,3 +180,19 @@ def test_agent_endpoint_is_configurable(monkeypatch: pytest.MonkeyPatch) -> None
     assert load_settings().agent_price_schedule == "flat"
     monkeypatch.setenv("AGENT_BASE_URL", "https://example.test/v1")
     assert load_settings().agent_base_url == "https://example.test/v1"
+
+
+def test_owner_ids_comma_separated(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 02 §1：Owner 由 OWNER_IDS 指定（#104）
+    _required(monkeypatch)
+    assert load_settings().owner_ids == []
+    monkeypatch.setenv("OWNER_IDS", "111, 222,")
+    assert load_settings().owner_ids == [111, 222]
+
+
+def test_bad_owner_ids_names_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    _required(monkeypatch)
+    monkeypatch.setenv("OWNER_IDS", "111,abc")
+    with pytest.raises(SettingsError) as exc:
+        load_settings()
+    assert "OWNER_IDS" in str(exc.value) and "abc" not in str(exc.value)
