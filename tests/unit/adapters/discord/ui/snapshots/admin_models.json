@@ -38,6 +38,13 @@
             "disabled": false,
             "label": "🧪 測試",
             "custom_id": "admin:test"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🔑 金鑰",
+            "custom_id": "admin:keys"
           }
         ]
       },

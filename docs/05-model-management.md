@@ -87,7 +87,7 @@ capabilities:
 
 - **預設做法：環境變數參照**。新增供應商時只填 `key_env`（例如 `DEEPSEEK_API_KEYS`），金鑰本身放在 `.env` 或部署平台的 secrets。金鑰不會經過 Discord，也不會進 DB。
 - **金鑰依廠商分開**（#104）：內建廠商清單（`providers/vendors.py`）固定每家的 base URL 和 `<廠商>_API_KEYS`，`.env.example` 依廠商列出；沒有共用的「主 key」。第一次啟動時（目錄是空的），有金鑰的廠商自動建成供應商，DeepSeek 與 NVIDIA NIM 另外帶入 `default`、`moderation` 角色的模型。
-- **選用做法：加密存 DB**。透過 Modal 輸入，用 `MASTER_KEY`（環境變數）做 Fernet 加密後存進 DB。任何介面都只顯示末四碼。這條路只限 Owner 使用。
+- **選用做法：加密存 DB**（#104）。`/admin` 的「🔑 金鑰」用 Modal 貼上，用 `MASTER_KEY`（環境變數）以 AES-256-GCM 加密後存進 `providers.key_encrypted`（`storage/types.py` 的 `seal`），改了不用重啟；和 `.env` 的金鑰一起輪替。任何介面都只顯示末四碼，日誌與稽核不記金鑰。`/admin` 只限 Owner 使用。
 - 多把金鑰會自動輪替；遇到 429 時該把金鑰進入冷卻，401 時自動停用並私訊 Owner。
 
 ## 3. 使用者選模型

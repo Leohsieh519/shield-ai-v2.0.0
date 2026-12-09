@@ -24,6 +24,7 @@ from shield_ai.storage.catalog import (
     NewProvider,
     ProviderRecord,
 )
+from shield_ai.storage.types import seal, unseal
 
 log = structlog.get_logger(__name__)
 
@@ -49,10 +50,13 @@ class Catalog:
         adapters: Mapping[str, ProviderFactory],
         *,
         environ: Mapping[str, str] = os.environ,
+        master_key: bytes | None = None,
     ) -> None:
+        """`master_key`：解開 `/admin` 貼上的金鑰（`providers.key_encrypted`）。"""
         self._repo = repo
         self._adapters = adapters
         self._environ = environ
+        self._master_key = master_key
         self._providers: dict[int, ProviderRecord] = {}
         self._models: dict[int, ModelRecord] = {}
         self._roles: dict[str, tuple[int, ...]] = {}
@@ -68,10 +72,17 @@ class Catalog:
         chat: dict[int, ChatProvider] = {}
         for p in providers.values():
             old = self._providers.get(p.id)
-            if old is not None and old.key_ref == p.key_ref and p.id in self._pools:
+            same_keys = old is not None and (old.key_ref, old.key_encrypted) == (
+                p.key_ref,
+                p.key_encrypted,
+            )
+            if same_keys and p.id in self._pools:
                 pools[p.id] = self._pools[p.id]
             else:
-                pools[p.id] = KeyPool.from_env(p.key_ref, environ=self._environ, name=p.name)
+                # `.env` 的金鑰在前，`/admin` 貼上的接在後面，一起輪替
+                pools[p.id] = KeyPool.from_env(
+                    p.key_ref, environ=self._environ, name=p.name, extra=self._stored(p)
+                )
             if not pools[p.id]:
                 log.warning("供應商沒有金鑰", provider=p.name, env=p.key_ref)
             factory = self._adapters.get(p.adapter)
@@ -121,6 +132,15 @@ class Catalog:
             raise UnknownAdapter(f"模型 {model.model_id} 的供應商適配器還沒實作")
         return provider
 
+    def _stored(self, provider: ProviderRecord) -> list[str]:
+        if provider.key_encrypted is None or self._master_key is None:
+            return []
+        return unseal(self._master_key, provider.key_encrypted).split(",")
+
+    def stored_keys(self, provider_id: int) -> list[str]:
+        """Owner 在 `/admin` 貼上的金鑰（顯示末四碼用）。"""
+        return self._stored(self._providers[provider_id])
+
     def env_keys(self, key_env: str) -> int:
         """主機上 `key_env` 有幾把金鑰（還沒建成供應商的內建廠商用）。"""
         return len(KeyPool.from_env(key_env, environ=self._environ))
@@ -158,6 +178,13 @@ class Catalog:
 
     async def set_provider_enabled(self, provider_id: int, enabled: bool) -> None:
         await self._repo.set_provider_enabled(provider_id, enabled)
+        await self.reload()
+
+    async def set_keys(self, provider_id: int, keys: Sequence[str]) -> None:
+        """存 Owner 在 `/admin` 貼上的金鑰（`MASTER_KEY` 加密）；空的 = 清掉。改了不用重啟。"""
+        assert self._master_key is not None
+        sealed = seal(self._master_key, ",".join(keys)) if keys else None
+        await self._repo.set_provider_keys(provider_id, sealed)
         await self.reload()
 
     async def set_model_enabled(self, model_id: int, enabled: bool) -> None:

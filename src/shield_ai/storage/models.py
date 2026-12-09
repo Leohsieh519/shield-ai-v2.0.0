@@ -128,7 +128,7 @@ class Provider(Base):
     key_ref: Mapped[str | None] = mapped_column(Text)
     """放金鑰的**環境變數名稱**（例如 `DEEPSEEK_API_KEYS`）；金鑰本身不進 DB（05 §2）。"""
     key_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
-    """只限 Owner 的選用做法（加密存 DB），P1 不寫入。"""
+    """Owner 在 `/admin` 貼上的金鑰，用 `MASTER_KEY` 加密（`storage.types.seal`，#104）。"""
     rpm: Mapped[int | None] = mapped_column(Integer)
     tpm: Mapped[int | None] = mapped_column(Integer)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)

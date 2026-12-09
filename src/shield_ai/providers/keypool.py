@@ -50,10 +50,16 @@ class KeyPool:
 
     @classmethod
     def from_env(
-        cls, key_ref: str | None, *, environ: Mapping[str, str] = os.environ, name: str = ""
+        cls,
+        key_ref: str | None,
+        *,
+        environ: Mapping[str, str] = os.environ,
+        name: str = "",
+        extra: Sequence[str] = (),
     ) -> "KeyPool":
+        """環境變數裡逗號分隔的金鑰，再接上 `extra`（`/admin` 貼上的，#104）。"""
         raw = environ.get(key_ref, "") if key_ref else ""
-        return cls([k.strip() for k in raw.split(",") if k.strip()], name=name)
+        return cls([*(k.strip() for k in raw.split(",") if k.strip()), *extra], name=name)
 
     def __repr__(self) -> str:
         # 不印出金鑰
