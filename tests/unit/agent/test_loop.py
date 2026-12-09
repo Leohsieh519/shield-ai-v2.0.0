@@ -237,6 +237,18 @@ async def test_provider_error_becomes_turn_failed() -> None:
     assert events == [TurnFailed("模型暫時無法回應，請稍後再試", retryable=True)]
 
 
+async def test_no_model_says_so() -> None:
+    # #104：default 角色沒有能用的模型時，不要說「暫時無法回應」，要說沒有設定模型
+    async def source(user_id: int) -> tuple[Choice, ...]:
+        return ()
+
+    loop = AgentLoop(Router(source), tools=[], system_prompt="你是輝盾")
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s")]
+    assert events[-1] == TurnFailed(
+        "目前沒有可用的模型，請通知 bot 的管理員在 /admin 設定。", retryable=False
+    )
+
+
 async def test_cancel_stops_the_turn() -> None:
     provider = FakeProvider(text("一", "二", "三"))
     loop = AgentLoop(provider, model="m", model_name="Fake", tools=(), system_prompt="")

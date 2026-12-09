@@ -56,6 +56,7 @@ from shield_ai.providers.base import (
     ChatRequest,
     GenParams,
     Message,
+    NoModelAvailable,
     ProviderError,
     ToolCall,
     ToolCallDelta,
@@ -127,6 +128,17 @@ def _shown(event: QuestionAsked) -> str:
         lines.append(q.prompt)
         lines.extend(f"{o.label} {o.description or ''}".rstrip() for o in q.options)
     return "\n".join(lines)
+
+
+def _failed(exc: ProviderError) -> TurnFailed:
+    """模型呼叫失敗時給使用者的訊息。沒有設定模型和供應商暫時出錯要分開說（#104）。"""
+    if isinstance(exc, NoModelAvailable):
+        log.warning("no_model_available")
+        return TurnFailed(
+            "目前沒有可用的模型，請通知 bot 的管理員在 /admin 設定。", retryable=False
+        )
+    log.warning("provider_failed", status=exc.status, retryable=exc.retryable)
+    return TurnFailed("模型暫時無法回應，請稍後再試", retryable=exc.retryable)
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -234,8 +246,7 @@ class AgentLoop:
             async for event in self._steps(turn, session_id):
                 yield event
         except ProviderError as exc:
-            log.warning("provider_failed", status=exc.status, retryable=exc.retryable)
-            yield TurnFailed("模型暫時無法回應，請稍後再試", retryable=exc.retryable)
+            yield _failed(exc)
         finally:
             self._finish(session_id)
 
@@ -454,8 +465,7 @@ class AgentLoop:
             async for event in self._steps(turn, session_id):
                 yield event
         except ProviderError as exc:
-            log.warning("provider_failed", status=exc.status, retryable=exc.retryable)
-            yield TurnFailed("模型暫時無法回應，請稍後再試", retryable=exc.retryable)
+            yield _failed(exc)
         finally:
             self._finish(session_id)
 

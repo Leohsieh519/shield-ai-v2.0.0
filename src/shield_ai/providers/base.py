@@ -100,6 +100,13 @@ class ProviderError(Exception):
         """429 / 5xx / 逾時 / 連線失敗可以換金鑰或備援模型重試；400 / 401 等不行（05 §5）。"""
 
 
+class NoModelAvailable(ProviderError):
+    """目錄裡沒有能用的模型（`default` 角色是空的或都停用了），不是供應商暫時出錯（#104）。"""
+
+    def __init__(self) -> None:
+        super().__init__("目前沒有可用的模型", retryable=False)
+
+
 class ChatProvider(Protocol):
     def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
         """送出請求並串流回應。失敗時丟 `ProviderError`。

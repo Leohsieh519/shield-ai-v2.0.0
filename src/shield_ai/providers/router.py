@@ -15,7 +15,13 @@ from datetime import datetime
 import structlog
 
 from shield_ai.observability.cost import Price, always_peak, is_deepseek_peak
-from shield_ai.providers.base import ChatChunk, ChatProvider, ChatRequest, ProviderError
+from shield_ai.providers.base import (
+    ChatChunk,
+    ChatProvider,
+    ChatRequest,
+    NoModelAvailable,
+    ProviderError,
+)
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
 
 log = structlog.get_logger(__name__)
@@ -94,7 +100,7 @@ class Router:
     ) -> AsyncIterator[tuple[Choice, ChatChunk]]:
         """依序嘗試，吐出 `(實際使用的模型, chunk)`。`request.model` 會換成各模型的 ID。"""
         if not choices:
-            raise ProviderError("目前沒有可用的模型", retryable=False)
+            raise NoModelAvailable
         # 熔斷中的先跳過；全部都在熔斷中時照樣全部嘗試（總比直接失敗好）
         healthy = [c for c in choices if not self._breaker.is_open(c.key)] or list(choices)
         error: ProviderError | None = None
