@@ -121,6 +121,10 @@ class Catalog:
             raise UnknownAdapter(f"模型 {model.model_id} 的供應商適配器還沒實作")
         return provider
 
+    def env_keys(self, key_env: str) -> int:
+        """主機上 `key_env` 有幾把金鑰（還沒建成供應商的內建廠商用）。"""
+        return len(KeyPool.from_env(key_env, environ=self._environ))
+
     def key_pool(self, provider_id: int) -> KeyPool:
         """審查模型（`ChatGuard`）等不走 `ChatProvider` 的呼叫用。"""
         return self._pools[provider_id]
