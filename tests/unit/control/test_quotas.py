@@ -54,3 +54,10 @@ async def test_monthly_budget(usage_repo: UsageRepo) -> None:
     assert refusal is not None and "這個月" in refusal
     # 上個月的不算
     assert await quota(usage_repo, now=NOW + timedelta(days=26)).check(1) is None
+
+
+async def test_turns_today(usage_repo: UsageRepo) -> None:
+    await usage_repo.add(event(1, "old", 0.01, at=datetime(2026, 12, 5, 15, 30, tzinfo=UTC)))
+    for session in ["a", "a", "b"]:
+        await usage_repo.add(event(1, session, 0.01))
+    assert await quota(usage_repo).turns_today(1) == (2, 2)
