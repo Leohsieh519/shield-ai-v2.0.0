@@ -19,12 +19,14 @@ from shield_ai.adapters.discord.admin import (
     ProviderModal,
     ProviderPick,
     RolesView,
+    VendorPick,
     make_admin_command,
     page_text,
     parse_prices,
     pick_options,
     probe,
     role_options,
+    vendor_options,
 )
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
@@ -188,7 +190,7 @@ async def test_add_provider(catalog: Catalog) -> None:
     with capture_logs() as logs:
         await modal.on_submit(interaction)  # type: ignore[arg-type]
     assert [p.name for p in catalog.providers()] == ["deepseek", "qwen"]
-    assert interaction.response.edited == [panel]
+    assert "已新增 **qwen**" in _text(interaction.response.edited[0])
     assert logs[-1]["key_env"] == "QWEN_API_KEYS"
     # 名稱重複
     again = FakeInteraction()
@@ -263,13 +265,78 @@ async def test_explore_failure_allows_manual(catalog: Catalog) -> None:
     assert "取得模型清單失敗" in text and "手動輸入" in text
 
 
-async def test_add_model_rejects_bad_kind(catalog: Catalog) -> None:
+async def test_add_model_kind_is_selected(catalog: Catalog) -> None:
+    # 種類改成用選的，不用打字（#104）
     modal = ModelModal(ModelsPanel(catalog, no_discover), catalog.providers()[0], None)
-    fill(modal, model_id="x", display_name="X", kind="image", prices="1/2")
-    interaction = FakeInteraction()
-    await modal.on_submit(interaction)  # type: ignore[arg-type]
-    assert "chat 或 moderation" in (interaction.response.sent[0][0] or "")
-    assert len(catalog.models()) == 1
+    assert [o.value for o in modal.kind.options if o.default] == ["chat"]
+    fill(modal, model_id="g", display_name="G", prices="0/0")
+    modal.kind._values = ["moderation"]
+    await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+    assert catalog.models()[-1].kind == "moderation"
+
+
+def test_guard_model_defaults_to_moderation(catalog: Catalog) -> None:
+    found = Discovered("nvidia/llama-3.1-nemotron-safety-guard-8b-v3")
+    modal = ModelModal(ModelsPanel(catalog, no_discover), catalog.providers()[0], found)
+    assert [o.value for o in modal.kind.options if o.default] == ["moderation"]
+
+
+def _text(view: Any) -> str:
+    """view 裡所有 TextDisplay 的文字。"""
+    return "\n".join(
+        i.content for i in view.walk_children() if isinstance(i, discord.ui.TextDisplay)
+    )
+
+
+def test_vendor_options(catalog: Catalog) -> None:
+    # 已經加入的（deepseek）和還沒有適配器的不列；標出主機上有沒有金鑰；最後是「其他」
+    options = vendor_options(catalog)
+    values = [o.value for o in options]
+    assert "deepseek" not in values and "anthropic" not in values
+    assert values[0] == "qwen" and values[-1] == "custom"
+    assert options[0].description == "主機的 .env 還沒有 QWEN_API_KEYS"
+
+
+async def test_vendor_without_keys(catalog: Catalog) -> None:
+    pick = VendorPick(ModelsPanel(catalog, no_discover))
+    interaction = FakeInteraction(values=["qwen"])
+    with capture_logs() as logs:
+        await pick._picked(interaction)  # type: ignore[arg-type]
+    qwen = catalog.providers()[-1]
+    assert (qwen.name, qwen.base_url, qwen.key_ref, qwen.extra) == (
+        "qwen",
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        "QWEN_API_KEYS",
+        {"price_schedule": "flat"},
+    )
+    assert logs[-1]["action"] == "provider_added"
+    assert "還沒有 `QWEN_API_KEYS`" in _text(interaction.original[0])
+
+
+async def test_vendor_with_keys_lists_models(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 有金鑰就直接列出 /models 的模型，可以接著新增
+    monkeypatch.setitem(ENV, "QWEN_API_KEYS", "q1")
+
+    async def discover(provider: ProviderRecord) -> list[Discovered]:
+        assert provider.name == "qwen"
+        return [Discovered("qwen-max")]
+
+    pick = VendorPick(ModelsPanel(catalog, discover))
+    interaction = FakeInteraction(values=["qwen"])
+    await pick._picked(interaction)  # type: ignore[arg-type]
+    view = interaction.original[0]
+    assert isinstance(view, ModelPick)
+    assert "已新增 **Qwen（阿里雲國際版）**" in _text(view) and "找到 1 個模型" in _text(view)
+
+
+async def test_vendor_custom_opens_modal(catalog: Catalog) -> None:
+    pick = VendorPick(ModelsPanel(catalog, no_discover))
+    interaction = FakeInteraction(values=["custom"])
+    await pick._picked(interaction)  # type: ignore[arg-type]
+    assert isinstance(interaction.response.modals[0], ProviderModal)
+    assert len(catalog.providers()) == 1
 
 
 async def test_admin_registered_only_in_dev_guild(catalog: Catalog, tmp_path: Path) -> None:

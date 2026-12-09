@@ -23,6 +23,7 @@ from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderEr
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
+from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.catalog import ModelRecord, NewModel, NewProvider, ProviderRecord
 
 log = structlog.get_logger(__name__)
@@ -31,11 +32,12 @@ Discover = Callable[[ProviderRecord], Awaitable[list[Discovered]]]
 """供應商 → `/models` 的結果（金鑰由呼叫端從 `KeyPool` 取）。"""
 
 ADAPTER = "openai_chat"
-"""P1 只有這個適配器。"""
+"""「其他 OpenAI 相容」的供應商用這個適配器。"""
+CUSTOM = "custom"
+"""➕ 新增供應商選單裡「其他 OpenAI 相容」的值。"""
 ROLES = ("default", "moderation")
 ROLE_KIND = {"default": "chat", "moderation": "moderation"}
 """角色只能選這種模型。"""
-KINDS = ("chat", "moderation")
 PANEL_TIMEOUT_S = 14 * 60
 """ephemeral 面板靠 interaction 編輯，15 分鐘後就改不了。"""
 PAGE_CHARS = 3500
@@ -103,6 +105,26 @@ def toggle_options(catalog: Catalog) -> list[discord.SelectOption]:
     return options[:MAX_OPTIONS]
 
 
+def vendor_options(catalog: Catalog) -> list[discord.SelectOption]:
+    """還沒加入的內建廠商（標出主機上有沒有金鑰），最後是「其他 OpenAI 相容」（#104）。"""
+    existing = {p.name for p in catalog.providers()}
+    options = []
+    for v in VENDORS:
+        if v.adapter is None or v.name in existing:
+            continue
+        keys = catalog.env_keys(v.key_env)
+        note = f"主機上有 {keys} 把金鑰" if keys else f"主機的 .env 還沒有 {v.key_env}"
+        options.append(discord.SelectOption(label=v.label, value=v.name, description=note))
+    options.append(
+        discord.SelectOption(
+            label="其他 OpenAI 相容…",
+            value=CUSTOM,
+            description="自己填名稱、base URL 和放金鑰的環境變數名稱",
+        )
+    )
+    return options[:MAX_OPTIONS]
+
+
 def role_options(
     catalog: Catalog, role: str, chosen: Sequence[int], *, exclude: int | None = None
 ) -> list[discord.SelectOption]:
@@ -124,7 +146,7 @@ async def probe(catalog: Catalog, provider: ProviderRecord) -> str:
     models = catalog.models(provider.id)
     model = next((m for m in models if m.enabled), models[0] if models else None)
     if model is None:
-        return f"**{provider.name}** 還沒有模型，請先用 🔍 新增模型。"
+        return f"**{provider.name}** 還沒有模型，請先用 ➕ 新增模型。"
     request = ChatRequest(
         model=model.model_id,
         messages=(Message("user", "ping"),),
@@ -189,7 +211,7 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
         )
         add.callback = self._add_provider  # type: ignore[method-assign]
         explore = ui.Button[ModelsPanel](
-            label="🔍 新增模型", style=discord.ButtonStyle.primary, custom_id="admin:explore"
+            label="➕ 新增模型", style=discord.ButtonStyle.primary, custom_id="admin:explore"
         )
         explore.callback = self._explore  # type: ignore[method-assign]
         roles = ui.Button[ModelsPanel](
@@ -222,7 +244,7 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
             log.warning("更新 /admin 面板失敗", status=exc.status)
 
     async def _add_provider(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(ProviderModal(self))
+        await interaction.response.send_message(view=VendorPick(self), ephemeral=True)
 
     async def _explore(self, interaction: discord.Interaction) -> None:
         providers = [p for p in self.catalog.providers() if p.enabled]
@@ -409,7 +431,11 @@ class ProviderModal(_OwnerOnly, ui.Modal, title="新增供應商"):
             await interaction.response.send_message(f"已經有叫「{name}」的供應商。", ephemeral=True)
             return
         _audit(interaction, "provider_added", provider=name, base_url=base_url, key_env=key_env)
-        await interaction.response.edit_message(view=self._panel.render())
+        # 從 ➕ 新增供應商的選單開的：選單換成完成訊息，主面板另外更新
+        done = ui.LayoutView()
+        done.add_item(ui.TextDisplay(f"✅ 已新增 **{name}**，接著用 ➕ 新增模型。"))
+        await interaction.response.edit_message(view=done)
+        await self._panel.refresh()
 
 
 class ProviderPick(_OwnerOnly, ui.LayoutView):
@@ -448,16 +474,82 @@ class ProviderPick(_OwnerOnly, ui.LayoutView):
             view = ProviderPick(self._panel, self._list, purpose="test", note=note)
             await interaction.edit_original_response(view=view)
             return
-        try:
-            found = await self._panel.discover(provider)
-            note = f"從 `/models` 找到 {len(found)} 個模型。"
-        except ProviderError as exc:
-            found, note = [], f"⚠️ 取得模型清單失敗（{exc}），可以手動輸入模型 ID。"
-        await interaction.edit_original_response(view=ModelPick(self._panel, provider, found, note))
+        await interaction.edit_original_response(view=await explore_view(self._panel, provider))
+
+
+async def explore_view(panel: ModelsPanel, provider: ProviderRecord, done: str = "") -> "ModelPick":
+    """列出供應商 `/models` 的模型讓人選；取不到時只能手動輸入。`done` 放在說明最前面。"""
+    try:
+        found = await panel.discover(provider)
+        note = f"從 `/models` 找到 {len(found)} 個模型。"
+    except ProviderError as exc:
+        found, note = [], f"⚠️ 取得模型清單失敗（{exc}），可以手動輸入模型 ID。"
+    return ModelPick(panel, provider, found, done + note)
+
+
+class VendorPick(_OwnerOnly, ui.LayoutView):
+    """➕ 新增供應商：選內建廠商（base URL 與金鑰名稱自動帶入），或「其他」自己填（#104）。"""
+
+    def __init__(self, panel: ModelsPanel) -> None:
+        super().__init__(timeout=PANEL_TIMEOUT_S)
+        self._panel = panel
+        later = "、".join(v.label for v in VENDORS if v.adapter is None)
+        select = ui.Select[VendorPick](
+            placeholder="要新增哪一家？",
+            options=vendor_options(panel.catalog),
+            custom_id="admin:vendor",
+        )
+        select.callback = self._picked  # type: ignore[method-assign]
+        self.add_item(
+            ui.Container(
+                ui.TextDisplay(f"### ➕ 新增供應商\n-# 之後支援：{later}。"),
+                ui.ActionRow(select),
+                accent_color=theme.SLATE_BLUE,
+            )
+        )
+
+    async def _picked(self, interaction: discord.Interaction) -> None:
+        name = _selected(interaction)
+        if name == CUSTOM:
+            await interaction.response.send_modal(ProviderModal(self._panel))
+            return
+        vendor = next(v for v in VENDORS if v.name == name)
+        assert vendor.adapter is not None
+        await interaction.response.defer()
+        catalog = self._panel.catalog
+        provider_id = await catalog.add_provider(
+            NewProvider(
+                vendor.name,
+                vendor.adapter,
+                vendor.base_url,
+                vendor.key_env,
+                (),
+                extra={"price_schedule": vendor.price_schedule},
+            )
+        )
+        _audit(interaction, "provider_added", provider=vendor.name, key_env=vendor.key_env)
+        await self._panel.refresh()
+        provider = catalog.provider(provider_id)
+        assert provider is not None
+        done = f"✅ 已新增 **{vendor.label}**。"
+        if not len(catalog.key_pool(provider_id)):
+            view = ui.LayoutView()
+            view.add_item(
+                ui.TextDisplay(
+                    f"{done}主機的 `.env` 還沒有 `{vendor.key_env}`：放進去並重啟後，"
+                    "再用 ➕ 新增模型。"
+                )
+            )
+            await interaction.edit_original_response(view=view)
+            return
+        # 有金鑰就直接列出模型：順便確認金鑰能用（/models 失敗會顯示原因）
+        await interaction.edit_original_response(
+            view=await explore_view(self._panel, provider, done)
+        )
 
 
 class ModelPick(_OwnerOnly, ui.LayoutView):
-    """🔍 第二步：從 `/models` 的清單選，或手動輸入。"""
+    """➕ 新增模型的第二步：從 `/models` 的清單選，或手動輸入。"""
 
     def __init__(
         self,
@@ -541,22 +633,28 @@ class ModelModal(_OwnerOnly, ui.Modal, title="新增模型"):
             default=(found.name or found.model_id)[:100] if found else None,
             max_length=100,
         )
-        self.kind: ui.TextInput[ModelModal] = ui.TextInput(
-            label="種類（chat 或 moderation）", default="chat", max_length=20
+        guard = found is not None and "guard" in found.model_id.lower()
+        self.kind: ui.Select[ModelModal] = ui.Select(
+            custom_id="admin:model_kind",
+            options=[
+                discord.SelectOption(label="chat（回答問題）", value="chat", default=not guard),
+                discord.SelectOption(
+                    label="moderation（內容審查）", value="moderation", default=guard
+                ),
+            ],
         )
         self.prices: ui.TextInput[ModelModal] = ui.TextInput(
             label="每百萬 token 價格 USD（輸入 / 輸出 / 快取）",
             placeholder="0.3 / 1.2 / 0.006",
             default=price or None,
         )
-        for item in (self.model_id, self.display_name, self.kind, self.prices):
-            self.add_item(item)
+        self.add_item(self.model_id)
+        self.add_item(self.display_name)
+        self.add_item(ui.Label(text="種類", component=self.kind))
+        self.add_item(self.prices)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        kind = self.kind.value.strip().lower()
-        if kind not in KINDS:
-            await interaction.response.send_message("種類要填 chat 或 moderation。", ephemeral=True)
-            return
+        kind = (self.kind.values or ["chat"])[0]
         try:
             price_in, price_out, cache_hit = parse_prices(self.prices.value)
         except ValueError as exc:
