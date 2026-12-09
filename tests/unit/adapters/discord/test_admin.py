@@ -13,6 +13,7 @@ from structlog.testing import capture_logs
 
 from shield_ai.adapters.discord.admin import (
     DENIED,
+    KeysModal,
     ModelModal,
     ModelPick,
     ModelsPanel,
@@ -61,7 +62,7 @@ async def catalog(catalog_repo: CatalogRepo) -> Catalog:
         ],
         {"default": [("deepseek", "deepseek-chat")]},
     )
-    c = Catalog(catalog_repo, {"openai_chat": Echo}, environ=ENV)
+    c = Catalog(catalog_repo, {"openai_chat": Echo}, environ=ENV, master_key=os.urandom(32))
     await c.reload()
     return c
 
@@ -310,7 +311,7 @@ async def test_vendor_without_keys(catalog: Catalog) -> None:
         {"price_schedule": "flat"},
     )
     assert logs[-1]["action"] == "provider_added"
-    assert "還沒有 `QWEN_API_KEYS`" in _text(interaction.original[0])
+    assert "把 `QWEN_API_KEYS` 放進主機" in _text(interaction.original[0])
 
 
 async def test_vendor_with_keys_lists_models(
@@ -537,3 +538,46 @@ async def test_toggle_moderation_model_with_backup(catalog: Catalog) -> None:
         await panel._toggle(interaction)  # type: ignore[arg-type]
         assert catalog.model(first).enabled is enabled  # type: ignore[union-attr]
         assert interaction.response.sent == []
+
+
+async def test_paste_keys(catalog: Catalog, catalog_repo: CatalogRepo) -> None:
+    # 🔑 Owner 貼上金鑰：加密存 DB，和 .env 的一起輪替，不用重啟（05 §2、#104）
+    panel = ModelsPanel(catalog, no_discover)
+    provider = catalog.providers()[0]
+    pick = ProviderPick(panel, [provider], purpose="keys")
+    opened = FakeInteraction(values=[str(provider.id)])
+    await pick._picked(opened)  # type: ignore[arg-type]
+    modal = opened.response.modals[0]
+    assert isinstance(modal, KeysModal) and modal.keys.default is None
+
+    fill(modal, keys="fake-aaaa1111,\nfake-bbbb2222")
+    interaction = FakeInteraction()
+    with capture_logs() as logs:
+        await modal.on_submit(interaction)  # type: ignore[arg-type]
+    assert len(catalog.key_pool(provider.id)) == 4  # .env 2 把 + 貼上 2 把
+    assert catalog.stored_keys(provider.id) == ["fake-aaaa1111", "fake-bbbb2222"]
+    text = _text(interaction.response.edited[0])
+    assert "`…1111`、`…2222`" in text and "fake-" not in text
+    assert logs[-1]["action"] == "provider_keys_set" and logs[-1]["count"] == 2
+    assert "fake-" not in str(logs)
+    assert "其中 /admin 貼上 2 把" in page_text(catalog) and "fake-" not in page_text(catalog)
+    # DB 裡是密文
+    (stored,) = [p.key_encrypted for p in await catalog_repo.providers()]
+    assert stored is not None and b"fake-" not in stored
+
+    # 留空 = 清掉
+    fill(modal, keys="")
+    await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+    assert catalog.stored_keys(provider.id) == [] and len(catalog.key_pool(provider.id)) == 2
+
+
+async def test_pasted_keys_survive_restart(catalog: Catalog, catalog_repo: CatalogRepo) -> None:
+    # 重啟後用同一把 MASTER_KEY 解開
+    key = os.urandom(32)
+    first = Catalog(catalog_repo, {"openai_chat": Echo}, environ={}, master_key=key)
+    await first.reload()
+    provider = first.providers()[0]
+    await first.set_keys(provider.id, ["sk-a"])
+    again = Catalog(catalog_repo, {"openai_chat": Echo}, environ={}, master_key=key)
+    await again.reload()
+    assert again.key_pool(provider.id).acquire() == "sk-a"

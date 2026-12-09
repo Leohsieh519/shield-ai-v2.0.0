@@ -48,6 +48,8 @@ class ProviderRecord:
     key_ref: str | None
     enabled: bool
     extra: dict[str, Any]
+    key_encrypted: bytes | None = None
+    """Owner 在 `/admin` 貼上的金鑰（用 `MASTER_KEY` 加密，05 §2 的選用做法，#104）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +149,13 @@ class CatalogRepo:
                 update(Provider).where(Provider.id == provider_id).values(enabled=enabled)
             )
 
+    async def set_provider_keys(self, provider_id: int, sealed: bytes | None) -> None:
+        """存 `/admin` 貼上的金鑰（已加密）；None = 清掉。"""
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Provider).where(Provider.id == provider_id).values(key_encrypted=sealed)
+            )
+
     async def set_model_enabled(self, model_id: int, enabled: bool) -> None:
         """`model_id` 是 `models.id`。"""
         async with self._sessions.begin() as session:
@@ -191,7 +200,14 @@ class CatalogRepo:
             rows = await session.scalars(select(Provider).order_by(Provider.id))
             return [
                 ProviderRecord(
-                    r.id, r.name, r.adapter, r.base_url, r.key_ref, r.enabled, dict(r.extra_json)
+                    r.id,
+                    r.name,
+                    r.adapter,
+                    r.base_url,
+                    r.key_ref,
+                    r.enabled,
+                    dict(r.extra_json),
+                    r.key_encrypted,
                 )
                 for r in rows
             ]

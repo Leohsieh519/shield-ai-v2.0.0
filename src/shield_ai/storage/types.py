@@ -52,6 +52,20 @@ def decompress_text(value: bytes) -> str:
     raise ValueError(f"未知的壓縮格式標記：{marker}")
 
 
+def seal(key: bytes, value: str) -> bytes:
+    """壓縮再用 AES-256-GCM 加密（格式見模組說明）。"""
+    nonce = os.urandom(_NONCE_BYTES)
+    return bytes([KEY_VERSION]) + nonce + AESGCM(key).encrypt(nonce, compress_text(value), None)
+
+
+def unseal(key: bytes, data: bytes) -> str:
+    if data[0] != KEY_VERSION:
+        raise ValueError(f"未知的金鑰版本：{data[0]}")
+    nonce, sealed = data[1 : 1 + _NONCE_BYTES], data[1 + _NONCE_BYTES :]
+    # 金鑰錯誤或資料被竄改時，AESGCM 會丟出 cryptography 的 InvalidTag
+    return decompress_text(AESGCM(key).decrypt(nonce, sealed, None))
+
+
 class CompressedText(TypeDecorator[str]):
     """大型文字欄位：超過 200 bytes 才用 zlib 壓縮。"""
 
@@ -80,21 +94,10 @@ class EncryptedCompressed(TypeDecorator[str]):
         self._key = key
 
     def process_bind_param(self, value: str | None, dialect: Dialect) -> bytes | None:
-        if value is None:
-            return None
-        nonce = os.urandom(_NONCE_BYTES)
-        sealed = AESGCM(self._key()).encrypt(nonce, compress_text(value), None)
-        return bytes([KEY_VERSION]) + nonce + sealed
+        return None if value is None else seal(self._key(), value)
 
     def process_result_value(self, value: Any, dialect: Dialect) -> str | None:
-        if value is None:
-            return None
-        data = bytes(value)
-        if data[0] != KEY_VERSION:
-            raise ValueError(f"未知的金鑰版本：{data[0]}")
-        nonce, sealed = data[1 : 1 + _NONCE_BYTES], data[1 + _NONCE_BYTES :]
-        # 金鑰錯誤或資料被竄改時，AESGCM 會丟出 cryptography 的 InvalidTag
-        return decompress_text(AESGCM(self._key()).decrypt(nonce, sealed, None))
+        return None if value is None else unseal(self._key(), bytes(value))
 
 
 class UTCDateTime(TypeDecorator[datetime]):
