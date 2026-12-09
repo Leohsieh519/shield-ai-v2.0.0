@@ -1,5 +1,6 @@
 """組裝 Agent 的依賴（01 §10 第 4 點：只有這裡組裝，模組本身不讀設定）。"""
 
+import asyncio
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -24,7 +25,7 @@ from shield_ai.providers.discovery import Discovered, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.router import Router, catalog_source
 from shield_ai.safety import netguard
-from shield_ai.safety.moderation.chat_guard import ChatGuard
+from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
@@ -101,28 +102,43 @@ def key_env(settings: Settings, env_file: str = ".env") -> dict[str, str]:
     return env
 
 
-def _guards(catalog: Catalog, http: aiohttp.ClientSession) -> list[ChatGuard]:
-    """`moderation` 角色目前的主要模型與備援；每次審查都重讀，金鑰也每次輪替（#90）。"""
+def _guards(
+    catalog: Catalog, http: aiohttp.ClientSession, limits: dict[int, asyncio.Semaphore]
+) -> list[ChatGuard]:
+    """`moderation` 角色目前的主要模型與備援；每次審查都重讀，金鑰也每次輪替（#90）。
+
+    同時送審的上限依模型共用（`limits`）：每次審查都建新的 `ChatGuard`，
+    上限也不會變成各算各的（#102）。
+    """
     guards = []
     for model in catalog.role("moderation"):
         provider = catalog.provider(model.provider_id)
         key = catalog.key_pool(model.provider_id).acquire()
         if provider is None or key is None:
             continue
+        if model.id not in limits:
+            limits[model.id] = asyncio.Semaphore(MAX_CONCURRENT)
         guards.append(
-            ChatGuard(http, api_key=key, model=model.model_id, base_url=provider.base_url)
+            ChatGuard(
+                http,
+                api_key=key,
+                model=model.model_id,
+                base_url=provider.base_url,
+                limit=limits[model.id],
+            )
         )
     return guards
 
 
 def _moderator(catalog: Catalog, http: aiohttp.ClientSession) -> Moderator | None:
     """依 `moderation` 角色建立審查器（#89）。之後在 `/admin` 改角色不用重啟（#90）。"""
-    if not _guards(catalog, http):
+    limits: dict[int, asyncio.Semaphore] = {}
+    if not _guards(catalog, http, limits):
         # APP_ENV=production 時設定驗證已經要求審查金鑰（#83），走到這裡只會是本機開發。
         # 啟動時就關閉的話，之後在 /admin 設定 moderation 角色要重啟才會開啟。
         log.warning("沒有可用的審查模型或金鑰，內容審查關閉（只限本機開發）")
         return None
-    return Moderator(lambda: _guards(catalog, http))
+    return Moderator(lambda: _guards(catalog, http, limits))
 
 
 def catalog_seed(

@@ -90,8 +90,14 @@ async def test_moderation_from_role(tmp_path: Path) -> None:
         moderation_models=["guard-a", "guard-b"],
     )
     async with agent_services(settings) as services:
-        assert services is not None and (moderator := services.agent._moderator) is not None
+        assert services is not None
+        moderator = services.agent._moderator
+        assert moderator is not None
         assert [p.name for p in moderator._providers()] == ["guard-a", "guard-b"]
+        # 每次審查都建新的 ChatGuard，同時送審的上限仍依模型共用（#102）
+        first, again = moderator._providers()[0], moderator._providers()[0]
+        assert first is not again and first._limit is again._limit  # type: ignore[attr-defined]
+        assert first._limit is not moderator._providers()[1]._limit  # type: ignore[attr-defined]
         # /admin 改了角色，不用重啟就換成新的鏈（#90）
         guard_b = services.catalog.role("moderation")[1]
         await services.catalog.set_role("moderation", [guard_b.id])

@@ -423,3 +423,50 @@ async def test_role_without_keys_not_saved(catalog: Catalog) -> None:
     await view._primary("moderation", interaction)  # type: ignore[arg-type]
     assert catalog.role("moderation") == ()
     assert "沒有金鑰" in (interaction.response.sent[0][0] or "")
+
+
+async def _guarded(catalog: Catalog, *names: str) -> list[int]:
+    # 有金鑰的審查模型，依序設成 moderation 角色
+    provider = await catalog.add_provider(
+        NewProvider(
+            "nim",
+            "openai_chat",
+            "https://nim.example",
+            "DS_KEYS",
+            tuple(NewModel(n, n, "moderation") for n in names),
+        )
+    )
+    ids = [m.id for m in catalog.models(provider)]
+    await catalog.set_role("moderation", ids)
+    return ids
+
+
+async def test_toggle_last_moderation_model_refused(catalog: Catalog) -> None:
+    # #102：停用最後一個審查模型，bot 會拒絕所有訊息（fail-closed），所以不停用
+    (guard,) = await _guarded(catalog, "guard")
+    panel = ModelsPanel(catalog, no_discover)
+    interaction = FakeInteraction(values=[f"m:{guard}"])
+    await panel._toggle(interaction)  # type: ignore[arg-type]
+    assert catalog.model(guard).enabled  # type: ignore[union-attr]
+    assert "沒有能用的審查模型" in (interaction.response.sent[0][0] or "")
+    assert interaction.response.edited == []
+
+
+async def test_toggle_moderation_provider_refused(catalog: Catalog) -> None:
+    await _guarded(catalog, "guard-a", "guard-b")
+    nim = catalog.providers()[-1]
+    interaction = FakeInteraction(values=[f"p:{nim.id}"])
+    await ModelsPanel(catalog, no_discover)._toggle(interaction)  # type: ignore[arg-type]
+    assert catalog.provider(nim.id).enabled  # type: ignore[union-attr]
+    assert interaction.response.sent
+
+
+async def test_toggle_moderation_model_with_backup(catalog: Catalog) -> None:
+    # 還有備援的話照常停用；重新啟用也不擋
+    first, _ = await _guarded(catalog, "guard-a", "guard-b")
+    panel = ModelsPanel(catalog, no_discover)
+    for enabled in (False, True):
+        interaction = FakeInteraction(values=[f"m:{first}"])
+        await panel._toggle(interaction)  # type: ignore[arg-type]
+        assert catalog.model(first).enabled is enabled  # type: ignore[union-attr]
+        assert interaction.response.sent == []

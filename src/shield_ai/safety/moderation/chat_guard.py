@@ -85,13 +85,15 @@ class ChatGuard:
         api_key: str,
         model: str,
         base_url: str = NIM_BASE_URL,
+        limit: asyncio.Semaphore | None = None,
     ) -> None:
+        """`limit`：同時送審的上限；每次審查都建新的 `ChatGuard` 時，由呼叫端傳入共用的（#102）。"""
         self.name = model
         self._http = http
         self._api_key = api_key
         self._model = model
         self._url = f"{base_url.rstrip('/')}/chat/completions"
-        self._limit = asyncio.Semaphore(MAX_CONCURRENT)
+        self._limit = limit or asyncio.Semaphore(MAX_CONCURRENT)
 
     async def classify(
         self, text: str, *, response: str | None = None
