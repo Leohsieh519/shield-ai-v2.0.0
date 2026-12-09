@@ -8,10 +8,7 @@ from pathlib import Path
 import structlog
 
 from shield_ai.adapters.discord.admin import make_admin_command
-from shield_ai.adapters.discord.ask import AskHandler
 from shield_ai.adapters.discord.client import ShieldBot
-from shield_ai.adapters.discord.commands import InboundHandler, NewChatHandler
-from shield_ai.adapters.discord.interactions import StopHandler
 from shield_ai.adapters.discord.model_command import make_model_command
 from shield_ai.app.backup import daily_backup
 from shield_ai.app.container import AgentServices, agent_services
@@ -30,33 +27,24 @@ async def run(settings: Settings) -> None:
     log.info("已關閉")
 
 
-async def _run_bot(settings: Settings, services: AgentServices | None) -> None:
+async def _run_bot(settings: Settings, services: AgentServices) -> None:
     # handler 透過 bot 找頻道，bot 又要在建立時拿到 handler：用 closure 延後取用 bot。
-    handler: InboundHandler | None = None
-    new_chat: NewChatHandler | None = None
-    stop: StopHandler | None = None
-    ask: AskHandler | None = None
-    if services is not None:
-        running = RunningAnswers(services.agent)
-        handler = make_inbound_handler(
-            services.agent,
-            services.memory.reset,
-            lambda channel_id: bot.get_partial_messageable(channel_id),
-            running,
-        )
-        new_chat, stop = services.memory.reset, running.stop
-        ask = PendingQuestions(services.agent, services.sessions, running)
+    running = RunningAnswers(services.agent)
+    handler = make_inbound_handler(
+        services.agent,
+        services.memory.reset,
+        lambda channel_id: bot.get_partial_messageable(channel_id),
+        running,
+    )
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,
         sync_state_path=SYNC_STATE_PATH,
         on_inbound=handler,
-        on_new_chat=new_chat,
-        on_stop=stop,
-        on_ask=ask,
-        admin=make_admin_command(services.catalog, services.discover) if services else None,
-        model=make_model_command(services.catalog, services.quota.turns_today)
-        if services
-        else None,
+        on_new_chat=services.memory.reset,
+        on_stop=running.stop,
+        on_ask=PendingQuestions(services.agent, services.sessions, running),
+        admin=make_admin_command(services.catalog, services.discover),
+        model=make_model_command(services.catalog, services.quota.turns_today),
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

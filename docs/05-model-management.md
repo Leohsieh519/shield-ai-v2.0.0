@@ -86,6 +86,7 @@ capabilities:
 ### 金鑰存放
 
 - **預設做法：環境變數參照**。新增供應商時只填 `key_env`（例如 `DEEPSEEK_API_KEYS`），金鑰本身放在 `.env` 或部署平台的 secrets。金鑰不會經過 Discord，也不會進 DB。
+- **金鑰依廠商分開**（#104）：內建廠商清單（`providers/vendors.py`）固定每家的 base URL 和 `<廠商>_API_KEYS`，`.env.example` 依廠商列出；沒有共用的「主 key」。第一次啟動時（目錄是空的），有金鑰的廠商自動建成供應商，DeepSeek 與 NVIDIA NIM 另外帶入 `default`、`moderation` 角色的模型。
 - **選用做法：加密存 DB**。透過 Modal 輸入，用 `MASTER_KEY`（環境變數）做 Fernet 加密後存進 DB。任何介面都只顯示末四碼。這條路只限 Owner 使用。
 - 多把金鑰會自動輪替；遇到 429 時該把金鑰進入冷卻，401 時自動停用並私訊 Owner。
 
@@ -210,12 +211,12 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 - **串流**：一定要帶 `stream_options: {"include_usage": true}`；用量放在最後一個 chunk（和 `finish_reason` 同一個），之後是 `data: [DONE]`。
 - **`finish_reason`** 除了 `stop` / `length` / `tool_calls` / `content_filter`，還有 `insufficient_system_resource` 與 `aborted`：適配器把這兩種轉成可重試的 `ProviderError`。
 - **前綴快取是自動的**（存在磁碟、盡力而為），只有前綴完全相同才會命中，命中數在 `usage.prompt_cache_hit_tokens`。所以 system prompt 和工具清單的**順序必須固定**，動態內容（時間、記憶）要放在後面。這也是架構文件中「工具用遮罩停用、不從清單刪除」的另一個理由。
-- **尖峰 / 離峰計價**（價格頁 2026-12-06 查證）：尖峰是 UTC 週一到週五 01:00–04:00、06:00–10:00，其他時間（含週末、中國國定假日全天）是離峰，價格是尖峰的一半。`deepseek-flash` 尖峰價（USD / 每百萬 token）：cache hit 0.006、cache miss 0.3、output 1.2；`deepseek-v4-pro`：0.044、1.32、3.96。成本記錄見 `observability/cost.py`（國定假日無法判斷，一律照尖峰計）。**離峰折扣只屬於官方端點**：透過第三方供應商使用 DeepSeek 開源模型時價格不分時段，所以 P1 設定預設 `agent_price_schedule: flat`，用官方端點時才改成 `deepseek`。
+- **尖峰 / 離峰計價**（價格頁 2026-12-06 查證）：尖峰是 UTC 週一到週五 01:00–04:00、06:00–10:00，其他時間（含週末、中國國定假日全天）是離峰，價格是尖峰的一半。`deepseek-flash` 尖峰價（USD / 每百萬 token）：cache hit 0.006、cache miss 0.3、output 1.2；`deepseek-v4-pro`：0.044、1.32、3.96。成本記錄見 `observability/cost.py`（國定假日無法判斷，一律照尖峰計）。**離峰折扣只屬於官方端點**：透過第三方供應商使用 DeepSeek 開源模型時價格不分時段（供應商的 `price_schedule: flat`）；內建的 DeepSeek 官方供應商是 `deepseek`。
 - 價格頁也列出伺服器端的 Search / Fetch API：2026-11-18 起不再另外計費，結果算成模型 token 用量。做 `web_search` 時可以評估。
 
 ### 7.1 OpenRouter 的差異
 
-對照官方文件（2026-12-06：reasoning-tokens、usage-accounting、streaming 三頁）。Phase 1 把 `agent_base_url` 設成 `https://openrouter.ai/api/v1` 就能用，`agent_price_schedule` 用 `flat`：
+對照官方文件（2026-12-06：reasoning-tokens、usage-accounting、streaming 三頁）。填 `OPENROUTER_API_KEYS` 後在 `/admin` 新增模型就能用（內建廠商，`price_schedule: flat`）：
 
 - **思考內容**：串流放在 `delta.reasoning_details` 陣列（`reasoning.text` 的 `text`、`reasoning.summary` 的 `summary`；`reasoning.encrypted` 是密文），適配器合併成 `reasoning_delta`。同時有 `reasoning_content` 時以它為準，不重複。送回歷史時接受 `reasoning_content`（文件寫明是 `reasoning` 的別名）。
 - **用量**：預設就附在 `[DONE]` 前的最後一個 chunk；`stream_options` 已失效但不會報錯。快取命中在 `prompt_tokens_details.cached_tokens`。這個 chunk 會再帶一次 `finish_reason`，agent loop 不靠它判斷流程，不受影響。

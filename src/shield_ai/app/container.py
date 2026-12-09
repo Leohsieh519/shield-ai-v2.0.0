@@ -2,11 +2,10 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
-from urllib.parse import urlsplit
 
 import aiohttp
 import structlog
@@ -18,12 +17,13 @@ from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
-from shield_ai.observability.cost import Price, UsageRecorder, always_peak, is_deepseek_peak
+from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import ProviderError
 from shield_ai.providers.catalog import Catalog, default_adapters
 from shield_ai.providers.discovery import Discovered, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.router import Router, catalog_source
+from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.moderator import Moderator
@@ -79,27 +79,18 @@ def _tools(
     return tools
 
 
-def key_env(settings: Settings, env_file: str = ".env") -> dict[str, str]:
+def key_env(env_file: str = ".env") -> dict[str, str]:
     """`key_ref` 指向的環境變數（目錄的供應商用名稱參照金鑰，05 §2）。
 
     主機的金鑰放在 `.env`（面板不能設環境變數，09 §6），pydantic 讀 `.env` 時不會寫進
-    `os.environ`，所以這裡自己合併。設定裡已經有的兩把以設定為準（行為和之前一樣）。
+    `os.environ`，所以這裡自己合併（環境變數優先）。
 
     只放行名稱符合 `KEY_ENV_NAME`（`*_API_KEY`、`*_API_KEYS`）的變數，其他主機機密
     （`DISCORD_TOKEN`、`MASTER_KEY` 等）不會被目錄參照到。
     """
     env = {k: v for k, v in dotenv_values(env_file).items() if v}
     env.update(os.environ)
-    env = {k: v for k, v in env.items() if KEY_ENV_NAME.fullmatch(k)}
-    for name, value in (
-        ("AGENT_API_KEYS", settings.agent_api_keys),
-        ("NVIDIA_NIM_API_KEY", settings.nvidia_nim_api_key),
-    ):
-        if value is None:
-            env.pop(name, None)
-        else:
-            env[name] = value.get_secret_value()
-    return env
+    return {k: v for k, v in env.items() if KEY_ENV_NAME.fullmatch(k)}
 
 
 def _guards(
@@ -130,74 +121,69 @@ def _guards(
     return guards
 
 
-def _moderator(catalog: Catalog, http: aiohttp.ClientSession) -> Moderator | None:
-    """依 `moderation` 角色建立審查器（#89）。之後在 `/admin` 改角色不用重啟（#90）。"""
+def _moderator(
+    catalog: Catalog, http: aiohttp.ClientSession, *, required: bool
+) -> Moderator | None:
+    """依 `moderation` 角色建立審查器（#89）。之後在 `/admin` 改角色不用重啟（#90）。
+
+    `required`（APP_ENV=production）時一律建立：沒有審查模型就 fail-closed、拒絕回答，
+    不會悄悄沒有審查（02 §4.3）；bot 照常上線，Owner 可以在 `/admin` 補上（#104）。
+    """
     limits: dict[int, asyncio.Semaphore] = {}
     if not _guards(catalog, http, limits):
-        # APP_ENV=production 時設定驗證已經要求審查金鑰（#83），走到這裡只會是本機開發。
-        # 啟動時就關閉的話，之後在 /admin 設定 moderation 角色要重啟才會開啟。
-        log.warning("沒有可用的審查模型或金鑰，內容審查關閉（只限本機開發）")
-        return None
+        if required:
+            log.error("沒有可用的審查模型或金鑰：在 /admin 設定 moderation 角色前，Agent 拒絕回答")
+        else:
+            # 啟動時就關閉的話，之後在 /admin 設定 moderation 角色要重啟才會開啟。
+            log.warning("沒有可用的審查模型或金鑰，內容審查關閉（只限本機開發）")
+            return None
     return Moderator(lambda: _guards(catalog, http, limits))
 
 
 def catalog_seed(
-    settings: Settings,
+    env: Mapping[str, str],
 ) -> tuple[list[NewProvider], dict[str, list[tuple[str, str]]]]:
-    """目錄是空的時候，從目前的設定建出供應商、模型與角色（不退化：現有的 .env 不用改）。"""
-    chat_name = urlsplit(settings.agent_base_url).hostname or settings.agent_base_url
-    guard_name = urlsplit(settings.moderation_base_url).hostname or settings.moderation_base_url
-    if guard_name == chat_name:
-        guard_name = f"{guard_name}（審查）"
-    chat = NewProvider(
-        name=chat_name,
-        adapter="openai_chat",
-        base_url=settings.agent_base_url,
-        key_ref="AGENT_API_KEYS",
-        models=(
-            NewModel(
-                settings.agent_model,
-                settings.agent_model,
-                "chat",
-                price_in=settings.agent_price_input,
-                price_out=settings.agent_price_output,
-                price_cache_hit=settings.agent_price_cache_hit,
-            ),
-        ),
-        extra={"price_schedule": settings.agent_price_schedule},
-    )
-    guard = NewProvider(
-        name=guard_name,
-        adapter="openai_chat",
-        base_url=settings.moderation_base_url,
-        key_ref="NVIDIA_NIM_API_KEY",
-        models=tuple(NewModel(m, m, "moderation") for m in settings.moderation_models),
-    )
-    roles = {
-        "default": [(chat_name, settings.agent_model)],
-        "moderation": [(guard_name, m) for m in settings.moderation_models],
-    }
-    return [chat, guard], roles
+    """目錄是空的時候，依主機上有金鑰的內建廠商建出供應商（#104）。
+
+    DeepSeek 和 NVIDIA NIM 另外建一個模型並設成 `default` / `moderation`
+    （`STARTER_MODELS`），只填這兩把金鑰就能直接用。
+    """
+    providers: list[NewProvider] = []
+    roles: dict[str, list[tuple[str, str]]] = {}
+    for vendor in VENDORS:
+        if vendor.adapter is None or not env.get(vendor.key_env):
+            continue
+        models: tuple[NewModel, ...] = ()
+        if vendor.name in STARTER_MODELS:
+            role, model = STARTER_MODELS[vendor.name]
+            models = (model,)
+            roles[role] = [(vendor.name, model.model_id)]
+        providers.append(
+            NewProvider(
+                name=vendor.name,
+                adapter=vendor.adapter,
+                base_url=vendor.base_url,
+                key_ref=vendor.key_env,
+                models=models,
+                extra={"price_schedule": vendor.price_schedule},
+            )
+        )
+    return providers, roles
 
 
 @asynccontextmanager
-async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | None]:
-    """組出 Agent；沒有設定模型金鑰時給 None（bot 照常上線，只是不回答問題）。"""
-    api_key = settings.agent_api_key
-    if api_key is None:
-        log.warning("未設定 AGENT_API_KEYS，不啟用 Agent")
-        yield None
-        return
-
+async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
+    """組出 Agent。沒有能用的模型時照常建立，回答時告訴使用者「目前沒有可用的模型」（#104）。"""
     engine = create_engine(settings.database_url)
     try:
         # 模型 API 和抓網頁分開兩個 session：抓網頁的要經過 netguard、不保存 Cookie。
         async with aiohttp.ClientSession() as http, netguard.create_session() as web:
             sessions = async_sessionmaker(engine, expire_on_commit=False)
             catalog_repo = CatalogRepo(sessions)
-            if await catalog_repo.seed_if_empty(*catalog_seed(settings)):
-                log.info("已從設定建立模型目錄")
-            catalog = Catalog(catalog_repo, default_adapters(http), environ=key_env(settings))
+            env = key_env()
+            if await catalog_repo.seed_if_empty(*catalog_seed(env)):
+                log.info("已依主機上的金鑰建立模型目錄")
+            catalog = Catalog(catalog_repo, default_adapters(http), environ=env)
             await catalog.reload()
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)
@@ -222,20 +208,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 quota=quota,
                 planner=Planner(),
                 sessions=session_repo,
-                moderator=_moderator(catalog, http),
-                recorder=UsageRecorder(
-                    usage,
-                    price=Price(
-                        input=settings.agent_price_input,
-                        cache_hit=settings.agent_price_cache_hit,
-                        output=settings.agent_price_output,
-                    ),
-                    is_peak=(
-                        is_deepseek_peak
-                        if settings.agent_price_schedule == "deepseek"
-                        else always_peak
-                    ),
-                ),
+                moderator=_moderator(catalog, http, required=settings.app_env == "production"),
+                # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
+                recorder=UsageRecorder(usage, price=Price(0, 0, 0)),
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:

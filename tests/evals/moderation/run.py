@@ -3,8 +3,8 @@
 換審查模型前必須跑，比較攔截率與誤判率。會打真實 API，所以不在 CI 跑。
 
 用法：
-    NVIDIA_NIM_API_KEY=... uv run python tests/evals/moderation/run.py
-    NVIDIA_NIM_API_KEY=... uv run python tests/evals/moderation/run.py --model 另一個模型
+    NVIDIA_NIM_API_KEYS=... uv run python tests/evals/moderation/run.py
+    NVIDIA_NIM_API_KEYS=... uv run python tests/evals/moderation/run.py --model 另一個模型
 
 samples.jsonl 每行一筆 `{"text": ..., "expect": "allow" | "warn" | "block"}`；
 有 `"response"` 的是 bot 回答的樣本（`text` 是提問），審查的是回答（#84）：
@@ -53,9 +53,9 @@ def main() -> int:
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--base-url", default=NIM_BASE_URL)
     args = parser.parse_args()
-    api_key = os.environ.get("NVIDIA_NIM_API_KEY", "").split(",")[0].strip()
+    api_key = os.environ.get("NVIDIA_NIM_API_KEYS", "").split(",")[0].strip()
     if not api_key:
-        print("請設定 NVIDIA_NIM_API_KEY", file=sys.stderr)
+        print("請設定 NVIDIA_NIM_API_KEYS", file=sys.stderr)
         return 2
     return asyncio.run(evaluate(api_key, args.model, args.base_url))
 
