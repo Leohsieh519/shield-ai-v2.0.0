@@ -1,16 +1,16 @@
-"""開發者面板 `/admin` 的「🤖 模型」頁（05 §2、#90 PR 4a）。
+"""開發者面板 `/admin` 的「🤖 模型」頁（05 §2、#90）。
 
 - 只註冊在 `DEV_GUILD_ID`（D19），只有 Discord 應用程式的擁有者能用（#65 決定 4），
   回覆都是 ephemeral。
 - 修改都經過 `Catalog`：寫進 DB 後重新載入，不用重啟就生效。
 - 每次變更寫結構化日誌（誰、什麼動作、哪個項目），不含金鑰；稽核表是 P2。
 - 面板是一般的（非持久）view：bot 重啟後舊面板的按鈕失效，重新 `/admin` 即可。
-
-角色設定與 🧪 測試在 PR 4b。
 """
 
-from collections.abc import Awaitable, Callable
-from typing import Any
+import functools
+import time
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any, Literal
 
 import discord
 import structlog
@@ -19,8 +19,8 @@ from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
 from shield_ai.adapters.discord.ui import theme
-from shield_ai.providers.base import ProviderError
-from shield_ai.providers.catalog import Catalog
+from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
+from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.storage.catalog import NewModel, NewProvider, ProviderRecord
@@ -33,6 +33,8 @@ Discover = Callable[[ProviderRecord], Awaitable[list[Discovered]]]
 ADAPTER = "openai_chat"
 """P1 只有這個適配器。"""
 ROLES = ("default", "moderation")
+ROLE_KIND = {"default": "chat", "moderation": "moderation"}
+"""角色只能選這種模型。"""
 KINDS = ("chat", "moderation")
 PANEL_TIMEOUT_S = 14 * 60
 """ephemeral 面板靠 interaction 編輯，15 分鐘後就改不了。"""
@@ -50,10 +52,15 @@ def _audit(interaction: discord.Interaction, action: str, **target: Any) -> None
     log.info("admin_change", user_id=interaction.user.id, action=action, **target)
 
 
+def _values(interaction: discord.Interaction) -> list[str]:
+    """下拉選單選到的值。"""
+    data: dict[str, Any] = dict(interaction.data or {})
+    return [str(v) for v in data.get("values") or []]
+
+
 def _selected(interaction: discord.Interaction) -> str:
     """下拉選單選到的第一個值。"""
-    data: dict[str, Any] = dict(interaction.data or {})
-    return str((data.get("values") or [""])[0])
+    return (_values(interaction) or [""])[0]
 
 
 def _clip(text: str, limit: int) -> str:
@@ -77,7 +84,6 @@ def page_text(catalog: Catalog) -> str:
     for role in ROLES:
         chain = " → ".join(m.display_name for m in catalog.role(role)) or "（沒有可用的模型）"
         lines.append(f"- `{role}`：{chain}")
-    lines.append("-# `moderation` 角色改了要重啟 bot 才會生效。")
     lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）。")
     return _clip("\n".join(lines), PAGE_CHARS)
 
@@ -95,6 +101,43 @@ def toggle_options(catalog: Catalog) -> list[discord.SelectOption]:
                 discord.SelectOption(label=f"{verb} {m.display_name}"[:100], value=f"m:{m.id}")
             )
     return options[:MAX_OPTIONS]
+
+
+def role_options(
+    catalog: Catalog, role: str, chosen: Sequence[int], *, exclude: int | None = None
+) -> list[discord.SelectOption]:
+    """角色可以選的模型（種類相符、可用），依目錄順序；`chosen` 的預先選好。"""
+    return [
+        discord.SelectOption(
+            label=m.display_name[:100],
+            value=str(m.id),
+            description=m.model_id[:100],
+            default=m.id in chosen,
+        )
+        for m in catalog.models()
+        if m.kind == ROLE_KIND[role] and catalog.usable(m) and m.id != exclude
+    ][:MAX_OPTIONS]
+
+
+async def probe(catalog: Catalog, provider: ProviderRecord) -> str:
+    """🧪 用供應商的第一個模型打一次最小請求（1 個 token），回傳結果訊息。"""
+    models = catalog.models(provider.id)
+    model = next((m for m in models if m.enabled), models[0] if models else None)
+    if model is None:
+        return f"**{provider.name}** 還沒有模型，請先用 🔍 新增模型。"
+    request = ChatRequest(
+        model=model.model_id,
+        messages=(Message("user", "ping"),),
+        params=GenParams(max_tokens=1),
+    )
+    started = time.monotonic()
+    try:
+        async for _ in catalog.chat_provider(model).stream(request):
+            pass
+    except (ProviderError, UnknownAdapter) as exc:
+        return f"❌ **{provider.name}**（`{model.model_id}`）：{exc}"
+    ms = round((time.monotonic() - started) * 1000)
+    return f"✅ **{provider.name}**（`{model.model_id}`）回應正常，{ms} ms。"
 
 
 def parse_prices(text: str) -> tuple[float, float, float]:
@@ -149,9 +192,17 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
             label="🔍 新增模型", style=discord.ButtonStyle.primary, custom_id="admin:explore"
         )
         explore.callback = self._explore  # type: ignore[method-assign]
+        roles = ui.Button[ModelsPanel](
+            label="🎭 角色", style=discord.ButtonStyle.secondary, custom_id="admin:roles"
+        )
+        roles.callback = self._roles  # type: ignore[method-assign]
+        test = ui.Button[ModelsPanel](
+            label="🧪 測試", style=discord.ButtonStyle.secondary, custom_id="admin:test"
+        )
+        test.callback = self._test  # type: ignore[method-assign]
         items: list[ui.Item[ModelsPanel]] = [
             ui.TextDisplay(page_text(self.catalog)),
-            ui.ActionRow(explore, add),
+            ui.ActionRow(explore, add, roles, test),
         ]
         if options := toggle_options(self.catalog):
             toggle = ui.Select[ModelsPanel](
@@ -180,6 +231,17 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
             return
         await interaction.response.send_message(view=ProviderPick(self, providers), ephemeral=True)
 
+    async def _roles(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(view=RolesView(self), ephemeral=True)
+
+    async def _test(self, interaction: discord.Interaction) -> None:
+        providers = list(self.catalog.providers())
+        if not providers:
+            await interaction.response.send_message("還沒有供應商。", ephemeral=True)
+            return
+        view = ProviderPick(self, providers, purpose="test")
+        await interaction.response.send_message(view=view, ephemeral=True)
+
     async def _toggle(self, interaction: discord.Interaction) -> None:
         kind, _, raw = _selected(interaction).partition(":")
         item_id = int(raw)
@@ -190,6 +252,85 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
             await self.catalog.set_model_enabled(item_id, not m.enabled)
             _audit(interaction, "model_enabled", model=m.model_id, enabled=not m.enabled)
         await interaction.response.edit_message(view=self.render())
+
+
+class RolesView(_OwnerOnly, ui.LayoutView):
+    """🎭 每個角色選主要模型與備援；改完立刻生效（Router 與審查器每次都讀目錄）。"""
+
+    def __init__(self, panel: ModelsPanel) -> None:
+        super().__init__(timeout=PANEL_TIMEOUT_S)
+        self._panel = panel
+        self.render()
+
+    def render(self) -> "RolesView":
+        self.clear_items()
+        catalog = self._panel.catalog
+        items: list[ui.Item[RolesView]] = [
+            ui.TextDisplay("### 🎭 角色\n備援依選單裡的順序（模型目錄的順序）。")
+        ]
+        for role in ROLES:
+            chain = catalog.role_ids(role)
+            primary = role_options(catalog, role, chain[:1])
+            if not primary:
+                items.append(ui.TextDisplay(f"`{role}`：沒有可用的 {ROLE_KIND[role]} 模型。"))
+                continue
+            pick = ui.Select[RolesView](
+                placeholder=f"{role}：主要模型",
+                options=primary,
+                custom_id=f"admin:role:{role}",
+            )
+            pick.callback = functools.partial(self._primary, role)  # type: ignore[method-assign]
+            items.append(ui.ActionRow(pick))
+            backups = role_options(catalog, role, chain[1:], exclude=chain[0] if chain else None)
+            if chain and backups:
+                more = ui.Select[RolesView](
+                    placeholder=f"{role}：備援（可以不選）",
+                    options=backups,
+                    min_values=0,
+                    max_values=len(backups),
+                    custom_id=f"admin:fallback:{role}",
+                )
+                more.callback = functools.partial(self._fallbacks, role)  # type: ignore[method-assign]
+                items.append(ui.ActionRow(more))
+        self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
+        return self
+
+    async def _primary(self, role: str, interaction: discord.Interaction) -> None:
+        first = int(_selected(interaction))
+        rest = [i for i in self._panel.catalog.role_ids(role)[1:] if i != first]
+        await self._save(interaction, role, [first, *rest])
+
+    async def _fallbacks(self, role: str, interaction: discord.Interaction) -> None:
+        catalog = self._panel.catalog
+        first = catalog.role_ids(role)[0]
+        picked = {int(v) for v in _values(interaction)}
+        # 備援選單只列可用的模型；停用中的備援不在選單裡，保留在最後面（重新啟用後仍是備援）
+        kept = [
+            i
+            for i in catalog.role_ids(role)[1:]
+            if (m := catalog.model(i)) and not catalog.usable(m)
+        ]
+        rest = [m.id for m in catalog.models() if m.id in picked and m.id != first]
+        await self._save(interaction, role, [first, *rest, *kept])
+
+    async def _save(self, interaction: discord.Interaction, role: str, chain: list[int]) -> None:
+        catalog = self._panel.catalog
+        if not any(
+            (m := catalog.model(i)) and catalog.usable(m) and len(catalog.key_pool(m.provider_id))
+            for i in chain
+        ):
+            # 存了會讓這個角色完全無法使用；moderation 會 fail-closed，bot 拒絕處理所有訊息
+            await interaction.response.send_message(
+                "⚠️ 這些模型的供應商在主機上都沒有金鑰，存了這個角色會無法使用，所以沒有儲存。"
+                "請先把金鑰放進主機的 `.env` 並重啟。",
+                ephemeral=True,
+            )
+            return
+        await catalog.set_role(role, chain)
+        models = [m.model_id for i in chain if (m := catalog.model(i)) is not None]
+        _audit(interaction, "role_set", role=role, models=models)
+        await interaction.response.edit_message(view=self.render())
+        await self._panel.refresh()
 
 
 class ProviderModal(_OwnerOnly, ui.Modal, title="新增供應商"):
@@ -236,26 +377,41 @@ class ProviderModal(_OwnerOnly, ui.Modal, title="新增供應商"):
 
 
 class ProviderPick(_OwnerOnly, ui.LayoutView):
-    """🔍 第一步：選供應商。"""
+    """選供應商：🔍 新增模型的第一步，或 🧪 測試（結果顯示在選單上方，可以接著測下一個）。"""
 
-    def __init__(self, panel: ModelsPanel, providers: list[ProviderRecord]) -> None:
+    def __init__(
+        self,
+        panel: ModelsPanel,
+        providers: list[ProviderRecord],
+        *,
+        purpose: Literal["explore", "test"] = "explore",
+        note: str = "",
+    ) -> None:
         super().__init__(timeout=PANEL_TIMEOUT_S)
-        self._panel = panel
+        self._panel, self._purpose, self._list = panel, purpose, providers
         self._providers = {p.id: p for p in providers}
         select = ui.Select[ProviderPick](
-            placeholder="要在哪個供應商底下新增模型？",
-            custom_id="admin:pick_provider",
+            placeholder="要在哪個供應商底下新增模型？"
+            if purpose == "explore"
+            else "要測試哪個供應商？",
+            custom_id="admin:pick_provider" if purpose == "explore" else "admin:test_provider",
             options=[
                 discord.SelectOption(label=p.name[:100], value=str(p.id))
                 for p in providers[:MAX_OPTIONS]
             ],
         )
         select.callback = self._picked  # type: ignore[method-assign]
-        self.add_item(ui.Container(ui.ActionRow(select), accent_color=theme.SLATE_BLUE))
+        items: list[ui.Item[ProviderPick]] = [ui.TextDisplay(note)] if note else []
+        self.add_item(ui.Container(*items, ui.ActionRow(select), accent_color=theme.SLATE_BLUE))
 
     async def _picked(self, interaction: discord.Interaction) -> None:
         provider = self._providers[int(_selected(interaction))]
         await interaction.response.defer()
+        if self._purpose == "test":
+            note = await probe(self._panel.catalog, provider)
+            view = ProviderPick(self._panel, self._list, purpose="test", note=note)
+            await interaction.edit_original_response(view=view)
+            return
         try:
             found = await self._panel.discover(provider)
             note = f"從 `/models` 找到 {len(found)} 個模型。"

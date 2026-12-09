@@ -90,8 +90,12 @@ async def test_moderation_from_role(tmp_path: Path) -> None:
         moderation_models=["guard-a", "guard-b"],
     )
     async with agent_services(settings) as services:
-        assert services is not None and services.agent._moderator is not None
-        assert [p.name for p in services.agent._moderator._providers] == ["guard-a", "guard-b"]
+        assert services is not None and (moderator := services.agent._moderator) is not None
+        assert [p.name for p in moderator._providers()] == ["guard-a", "guard-b"]
+        # /admin 改了角色，不用重啟就換成新的鏈（#90）
+        guard_b = services.catalog.role("moderation")[1]
+        await services.catalog.set_role("moderation", [guard_b.id])
+        assert [p.name for p in moderator._providers()] == ["guard-b"]
 
 
 def test_key_env_reads_dotenv_and_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

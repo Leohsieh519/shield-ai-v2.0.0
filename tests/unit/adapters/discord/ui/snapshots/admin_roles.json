@@ -1,0 +1,97 @@
+[
+  {
+    "type": 17,
+    "accent_color": 6583435,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "### 🎭 角色\n備援依選單裡的順序（模型目錄的順序）。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "admin:role:default",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "default：主要模型",
+            "options": [
+              {
+                "label": "DeepSeek",
+                "value": "1",
+                "default": true,
+                "description": "deepseek-chat"
+              },
+              {
+                "label": "R1",
+                "value": "2",
+                "default": false,
+                "description": "deepseek-reasoner"
+              },
+              {
+                "label": "V3",
+                "value": "3",
+                "default": false,
+                "description": "deepseek-v3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "admin:fallback:default",
+            "min_values": 0,
+            "max_values": 2,
+            "disabled": false,
+            "required": true,
+            "placeholder": "default：備援（可以不選）",
+            "options": [
+              {
+                "label": "R1",
+                "value": "2",
+                "default": false,
+                "description": "deepseek-reasoner"
+              },
+              {
+                "label": "V3",
+                "value": "3",
+                "default": false,
+                "description": "deepseek-v3"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "admin:role:moderation",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "moderation：主要模型",
+            "options": [
+              {
+                "label": "Guard",
+                "value": "4",
+                "default": false,
+                "description": "guard"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

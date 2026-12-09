@@ -74,3 +74,18 @@ async def test_response_is_passed_to_provider() -> None:
     await Moderator([provider]).check("提問", response="回答")
     await Moderator([provider]).check("輸入")
     assert provider.responses == ["回答", None]
+
+
+async def test_chain_read_on_every_check() -> None:
+    # /admin 改了 moderation 角色，下一次審查就用新的鏈（#90）
+    chain: list[FakeProvider] = [FakeProvider("a", ())]
+    moderator = Moderator(lambda: chain)
+    assert (await moderator.check("x")).provider == "a"
+    chain[:] = [FakeProvider("b", ())]
+    assert (await moderator.check("x")).provider == "b"
+
+
+async def test_empty_chain_fails_closed() -> None:
+    # 審查模型全部被停用時拒絕處理，不是放行（02 §4.3）
+    with pytest.raises(ModerationUnavailable):
+        await Moderator(lambda: []).check("x")
