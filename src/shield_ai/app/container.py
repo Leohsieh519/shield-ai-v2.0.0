@@ -61,6 +61,8 @@ class AgentServices:
     """模型目錄（`/admin`、`/模型` 用）。"""
     discover: Callable[[ProviderRecord], Awaitable[list[Discovered]]]
     """🔍 探索：列出供應商 `/models` 的模型。"""
+    quota: TrialQuota
+    """`/模型` 顯示今天的用量。"""
 
 
 def _tools(
@@ -183,18 +185,19 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                 max_chars=settings.memory_max_chars,
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
+            quota = TrialQuota(
+                usage,
+                daily_turns_per_user=settings.quota_daily_turns_per_user,
+                daily_budget_usd=settings.quota_daily_budget_usd,
+                monthly_budget_usd=settings.quota_monthly_budget_usd,
+            )
             agent = AgentLoop(
-                Router(catalog_source(catalog, preference=catalog_repo.user_pref)),
+                Router(catalog_source(catalog, preference=catalog.user_pref)),
                 tools=_tools(settings, http, web),
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
-                quota=TrialQuota(
-                    usage,
-                    daily_turns_per_user=settings.quota_daily_turns_per_user,
-                    daily_budget_usd=settings.quota_daily_budget_usd,
-                    monthly_budget_usd=settings.quota_monthly_budget_usd,
-                ),
+                quota=quota,
                 planner=Planner(),
                 sessions=session_repo,
                 moderator=_moderator(catalog, http),
@@ -219,6 +222,6 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices | No
                     raise ProviderError(f"沒有 {provider.key_ref} 的金鑰", retryable=False)
                 return await list_models(http, base_url=provider.base_url, api_key=key)
 
-            yield AgentServices(agent, memory, session_repo, catalog, discover)
+            yield AgentServices(agent, memory, session_repo, catalog, discover, quota)
     finally:
         await engine.dispose()

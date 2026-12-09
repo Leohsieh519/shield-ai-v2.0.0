@@ -34,10 +34,17 @@ class TrialQuota:
         self._monthly_budget = monthly_budget_usd
         self._clock = clock
 
+    def _today(self) -> datetime:
+        local = self._clock().astimezone(TAIPEI)
+        return local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    async def turns_today(self, user_id: int) -> tuple[int, int]:
+        """`(今天用了幾個回合, 每日上限)`，台灣時間午夜重新計算（`/模型` 顯示用）。"""
+        return await self._repo.turns_since(user_id, self._today()), self._daily_turns
+
     async def check(self, user_id: int) -> str | None:
         """可以開始新回合就回傳 None，否則回傳給使用者看的原因。"""
-        local = self._clock().astimezone(TAIPEI)
-        day = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        day = self._today()
         month = day.replace(day=1)
 
         turns = await self._repo.turns_since(user_id, day)
