@@ -24,7 +24,7 @@ from shield_ai.adapters.discord.commands import (
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
-from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
 
 
 class FakeResponse:
@@ -188,15 +188,47 @@ async def test_ask_without_content_opens_modal(content: str | None) -> None:
     assert submit.response.sent[0][1] is False
 
 
+def _attachment() -> discord.Attachment:
+    data = {"id": 9, "filename": "報告.txt", "size": 12, "url": "https://cdn.example/9",
+            "proxy_url": "https://media.example/9", "content_type": "text/plain"}  # fmt: skip
+    return discord.Attachment(data=data, state=MagicMock())  # type: ignore[arg-type]
+
+
+async def test_ask_passes_attachment() -> None:
+    handle = Recorder()
+    interaction = FakeInteraction(type("DM", (), {"id": 99})(), None)
+    await make_ask_command(handle).callback(interaction, "摘要", _attachment())  # type: ignore[arg-type]
+    ((inbound, _),) = handle.calls
+    assert inbound.text == "摘要"
+    assert inbound.attachments == (
+        AttachmentRef(9, "報告.txt", 12, "https://cdn.example/9", "text/plain"),
+    )
+
+
+async def test_ask_with_only_attachment_keeps_it_through_modal() -> None:
+    handle = Recorder()
+    interaction = FakeInteraction(type("DM", (), {"id": 99})(), None)
+    await make_ask_command(handle).callback(interaction, None, _attachment())  # type: ignore[arg-type]
+    (modal,) = interaction.response.modals
+    modal.content._value = "幫我看這份"
+    await modal.on_submit(FakeInteraction(type("DM", (), {"id": 99})(), None))  # type: ignore[arg-type]
+    ((inbound, _),) = handle.calls
+    assert inbound.text == "幫我看這份" and len(inbound.attachments) == 1
+
+
 async def test_ask_registered_as_english_with_zh_tw_names() -> None:
     payload = await _translated_payload(make_ask_command(Recorder()))
     assert payload["name"] == "ask"
     assert payload["name_localizations"] == {"zh-TW": "問"}
-    (option,) = payload["options"]
+    option, attachment = payload["options"]
     assert option["name"] == "content"
     assert option["name_localizations"] == {"zh-TW": "內容"}
     assert option["required"] is False
     assert option["max_length"] == 6000
+    assert attachment["name"] == "attachment"
+    assert attachment["name_localizations"] == {"zh-TW": "附件"}
+    assert attachment["type"] == discord.AppCommandOptionType.attachment.value
+    assert attachment["required"] is False
 
 
 def test_confirmation_does_not_repeat_the_question() -> None:
