@@ -141,3 +141,21 @@ async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> N
         assert len(bot._connection._view_store._dynamic_items) == dynamic_items
         await bot.close()
         (tmp_path / "s").unlink()
+
+
+async def test_memory_controls_registered(tmp_path: Path) -> None:
+    async def undo(user_id: int, memory_ids: Any) -> int:
+        return 0
+
+    async def open_panel(interaction: Any) -> None:
+        pass
+
+    bot = ShieldBot(
+        dev_guild_id=None, sync_state_path=tmp_path / "s", on_undo=undo, memory_panel=open_panel
+    )
+    bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+    await bot.setup_hook()
+    assert {c.name for c in bot.tree.get_commands()} == {"ping", "memory"}
+    # 復原、🔒 開啟
+    assert len(bot._connection._view_store._dynamic_items) == 2
+    await bot.close()

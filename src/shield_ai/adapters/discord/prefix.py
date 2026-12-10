@@ -16,6 +16,7 @@ from dataclasses import dataclass
 ASK = "問"
 NEW_CHAT = "新對話"
 INCOGNITO = "無痕"
+MEMORY = "記憶"
 
 _OPTIONS = {"-m": "model", "-a": "assistant"}
 
