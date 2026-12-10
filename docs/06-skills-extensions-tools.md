@@ -32,7 +32,7 @@
 | **資訊** | `web_search`（Exa，可換） | READ_EXTERNAL | P1 |
 | | `fetch_url` | READ_EXTERNAL | P1 |
 | | `read_attachment`（讀附件、連結、Google 雲端檔案，可分頁，見 12 文件） | READ_EXTERNAL | P2 |
-| **台灣在地** | `cwa_forecast`、`cwa_observation`、`ncdr_alerts`、`ncdr_suspensions` | READ_EXTERNAL | P2（從 v1 移植） |
+| **台灣在地** | `cwa_forecast`、`cwa_observation`、`ncdr_alerts` | READ_EXTERNAL | P2（從 v1 移植；`ncdr_suspensions` 無限期延後，見 03 Phase 2） |
 | **創作** | `image_generate`、`image_edit` | WRITE | P2 |
 | | `create_file`（產出檔案附件：md / csv / py / html…） | WRITE | P2 |
 | | `chart`（資料 → 圖表 PNG；在 Colab 執行環境中繪製，主機不裝 matplotlib） | WRITE | P4 |
@@ -63,7 +63,7 @@
 
 | 層級 | 工具 | 速度 | 成本 | 什麼時候用 |
 |---|---|---|---|---|
-| 1. 專用 API | `cwa_forecast`、`ncdr_alerts`… | < 1 秒 | 免費 / 極低 | 有專用 API 的資料（天氣、警特報、停班停課） |
+| 1. 專用 API | `cwa_forecast`、`ncdr_alerts`… | < 1 秒 | 免費 / 極低 | 有專用 API 的資料（天氣、警特報） |
 | 2. 搜尋 API | `web_search`（Exa） | 1–3 秒 | 每次搜尋計費 | 一般查資料、找來源 |
 | 3. 抓網頁 | `fetch_url`（aiohttp + netguard，在 bot 主機上） | 1–5 秒 | 幾乎免費 | 已經知道網址，且頁面是靜態 HTML |
 | 4. 瀏覽器 | `browser_*`（主機上的 Obscura） | 數秒到數分鐘（要排隊） | 大量 token | 需要登入、需要互動、頁面靠 JavaScript 才能顯示內容 |
@@ -150,7 +150,7 @@ Skill 只能**縮小**可用工具範圍，不能授予使用者原本沒有的�
 |---|---|
 | `deep-research` | 多來源搜尋 → 子 Agent 平行研究 → 附來源的報告檔 |
 | `summarize-channel` | 摘要頻道的近期討論 |
-| `taiwan-weather-brief` | 整合預報、觀測、警特報、停班停課的天氣簡報 |
+| `taiwan-weather-brief` | 整合預報、觀測、警特報的天氣簡報 |
 | `code-helper` | 寫程式、解釋程式、除錯，以檔案附件交付 |
 | `translate` | 翻譯並保留格式 |
 | `image-studio` | 生圖提示詞優化 + 生成 + 修圖流程 |
