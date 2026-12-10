@@ -37,6 +37,8 @@ from shield_ai.tools.builtin.calculate import make_calculate
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 from shield_ai.tools.builtin.web_search import make_web_search
+from shield_ai.tools.taiwan.cwa_forecast import make_cwa_forecast
+from shield_ai.tools.taiwan.cwa_observation import make_cwa_observation
 
 log = structlog.get_logger(__name__)
 
@@ -76,6 +78,11 @@ def _tools(
     else:
         # Exa 是固定的 API 網址，用一般 session；web 是給任意網址用的 netguard session
         tools.insert(0, make_web_search(http, settings.exa_api_key.get_secret_value()))
+    if settings.cwa_api_key is None:
+        log.warning("未設定 CWA_API_KEY，不提供天氣工具")
+    else:
+        cwa_key = settings.cwa_api_key.get_secret_value()
+        tools += [make_cwa_forecast(web, cwa_key), make_cwa_observation(web, cwa_key)]
     return tools
 
 
