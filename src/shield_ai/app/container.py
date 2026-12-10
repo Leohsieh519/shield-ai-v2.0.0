@@ -20,7 +20,7 @@ from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import ProviderError
 from shield_ai.providers.catalog import Catalog, default_adapters
-from shield_ai.providers.discovery import Discovered, list_models
+from shield_ai.providers.discovery import Discovered, list_gemini_models, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.router import Router, catalog_source
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
@@ -231,6 +231,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 key = catalog.key_pool(provider.id).acquire()
                 if key is None:
                     raise ProviderError(f"沒有 {provider.key_ref} 的金鑰", retryable=False)
+                if provider.adapter == "gemini":
+                    return await list_gemini_models(http, base_url=provider.base_url, api_key=key)
                 return await list_models(http, base_url=provider.base_url, api_key=key)
 
             yield AgentServices(agent, memory, session_repo, catalog, discover, quota)

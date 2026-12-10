@@ -7,7 +7,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 
-from shield_ai.storage.models import Base
+from shield_ai.storage.models import Base, include_name
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -50,13 +50,48 @@ def test_single_head() -> None:
 
 
 def test_models_match_migrations(tmp_path: Path) -> None:
-    """migration 跑完的 DB 和 models.py 一致：新增資料表時忘了寫 migration 會失敗。"""
+    """migration 跑完的 DB 和 models.py 一致：新增資料表時忘了寫 migration 會失敗。
+
+    FTS5 虛擬表不在 ORM 裡，用和 Alembic 相同的 `include_name` 排除。
+    """
     db_path = tmp_path / "m.db"
     command.upgrade(_config(db_path), "head")
     from sqlalchemy import create_engine
 
     engine = create_engine(f"sqlite:///{db_path}")
     with engine.connect() as conn:
-        diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
+        context = MigrationContext.configure(conn, opts={"include_name": include_name})
+        diff = compare_metadata(context, Base.metadata)
     engine.dispose()
     assert diff == []
+
+
+def test_memories_fts_trigram_finds_chinese(tmp_path: Path) -> None:
+    """主機的 SQLite 要支援 FTS5 trigram；中文三個字以上的查詢查得到，且跟著 memories 同步。"""
+    db_path = tmp_path / "m.db"
+    command.upgrade(_config(db_path), "head")
+
+    def search(conn: sqlite3.Connection, query: str) -> list[int]:
+        rows = conn.execute(
+            "SELECT rowid FROM memories_fts WHERE memories_fts MATCH ? ORDER BY rowid", (query,)
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    insert = (
+        "INSERT INTO memories (id, owner_type, owner_id, category, content, visibility, source, "
+        "confidence, importance, status, use_count, created_at) "
+        "VALUES (?, 'user', 1, 'fact', ?, 'anywhere', 'explicit', 1.0, 0.5, 'active', 0, "
+        "'2026-12-10 00:00:00')"
+    )
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(insert, (1, "住在台中市西屯區，養了兩隻貓"))
+        conn.execute(insert, (2, "下週要去日本東京出差"))
+        assert search(conn, "台中市") == [1]
+        assert search(conn, "日本東京") == [2]
+
+        conn.execute("UPDATE memories SET content = '搬到高雄市了' WHERE id = 1")
+        assert search(conn, "台中市") == []
+        assert search(conn, "高雄市") == [1]
+
+        conn.execute("DELETE FROM memories WHERE id = 2")
+        assert search(conn, "日本東京") == []

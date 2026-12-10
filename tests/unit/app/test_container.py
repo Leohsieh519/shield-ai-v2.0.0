@@ -165,7 +165,7 @@ async def test_catalog_seeded_from_vendor_keys(
         pass
     providers, models, roles = await _catalog(tmp_path)
 
-    # Anthropic 還沒有適配器，不建
+    # Anthropic 有適配器了（#119），有金鑰就建，但不帶入角色
     assert [(p.name, p.base_url, p.key_ref, p.extra) for p in providers] == [
         (
             "deepseek",
@@ -183,6 +183,12 @@ async def test_catalog_seeded_from_vendor_keys(
             "nvidia-nim",
             "https://integrate.api.nvidia.com/v1",
             "NVIDIA_NIM_API_KEYS",
+            {"price_schedule": "flat"},
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com",
+            "ANTHROPIC_API_KEYS",
             {"price_schedule": "flat"},
         ),
     ]
