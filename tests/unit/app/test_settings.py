@@ -21,6 +21,7 @@ ENV_NAMES = [
     "BACKUP_R2_BUCKET",
     "EXA_API_KEY",
     "CWA_API_KEY",
+    "GOOGLE_API_KEY",
     "OWNER_IDS",
 ]
 
@@ -102,10 +103,13 @@ def test_dotenv_is_read_and_empty_values_are_unset(tmp_path: Path) -> None:
 
 def test_secrets_hidden_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     _required(monkeypatch)
+    monkeypatch.setenv("GOOGLE_API_KEY", "google-key-value")
     settings = load_settings()
     text = repr(settings) + str(settings) + str(settings.model_dump())
     assert "discord-token-value" not in text
     assert KEY not in text
+    assert "google-key-value" not in text
+    assert settings.google_api_key is not None
 
 
 def test_partial_r2_config_fails(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -19,6 +19,7 @@ from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.inputs.drive import Drive
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
@@ -88,7 +89,7 @@ class AgentServices:
     incognito: Incognito
     """`/無痕` 的開關。"""
     inputs: Inputs
-    """收到訊息時下載附件（12 §2）；`read_attachment` 從這裡讀。"""
+    """收到訊息時下載附件與連結（12 §2）；`read_attachment` 從這裡讀。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -275,7 +276,12 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 daily_budget_usd=settings.quota_daily_budget_usd,
                 monthly_budget_usd=settings.quota_monthly_budget_usd,
             )
-            inputs = Inputs(web)
+            if settings.google_api_key is None:
+                log.warning("未設定 GOOGLE_API_KEY，Google 雲端連結當成一般連結抓")
+                drive = None
+            else:
+                drive = Drive(web, settings.google_api_key.get_secret_value())
+            inputs = Inputs(web, drive=drive)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref)),

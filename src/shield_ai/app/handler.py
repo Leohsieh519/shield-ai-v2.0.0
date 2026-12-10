@@ -153,7 +153,8 @@ def make_inbound_handler(
 
     `reset` 是 `ConversationMemory.reset`，和 Slash `/新對話` 共用；
     `running` 的 `stop` 接到 bot 的停止按鈕。
-    `inputs` 有值時，先下載附件、在內容後面接上附件清單再交給 Agent（12 §2）。
+    `inputs` 有值時，先下載附件與連結、在內容後面接上附件清單再交給 Agent（12 §2），
+    沒處理的附件列在回答卡頁尾。
     `fork` 是 `ConversationMemory.branch`，
     None 時（沒有對話記憶）不分支。
     """
@@ -196,7 +197,7 @@ def make_inbound_handler(
             if fork is not None and branch.owner_id != inbound.user.id and not hidden:
                 await fork(inbound.user.id, inbound.scope, branch.question, branch.answer)
         session_id = uuid.uuid4().hex
-        if inputs is not None and inbound.attachments:
+        if inputs is not None:
             inbound = await inputs.prepare(session_id, inbound)
         place = place_id(inbound.scope)
         reply_to = MessageRef(place, anchor) if anchor is not None else None
@@ -207,6 +208,8 @@ def make_inbound_handler(
             asker=(session_id, inbound.user.id),
         )
         renderer.state.incognito = incognito is not None and inbound.user.id in incognito
+        if inputs is not None:
+            renderer.state.unprocessed = inputs.unprocessed(session_id)
         with running.track(session_id):
             state = await run_card(
                 agent, session_id, renderer, agent.run_turn(inbound, session_id=session_id)
