@@ -1,4 +1,4 @@
-"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/模型`、`/admin`。
+"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/admin`。
 
 也把前綴指令與私訊轉成 `InboundMessage`。
 """
@@ -15,10 +15,12 @@ from shield_ai.adapters.discord.ask import AskHandler, make_ask_items
 from shield_ai.adapters.discord.branch import replied_card
 from shield_ai.adapters.discord.commands import (
     InboundHandler,
+    IncognitoToggle,
     NewChatHandler,
     ZhTwTranslator,
     make_ask_command,
     make_follow_button,
+    make_incognito_command,
     make_newchat_command,
 )
 from shield_ai.adapters.discord.inbound import to_inbound
@@ -44,6 +46,7 @@ class ShieldBot(commands.Bot):
         on_ask: AskHandler | None = None,
         admin: app_commands.Command[Any, ..., None] | None = None,
         model: app_commands.Command[Any, ..., None] | None = None,
+        on_incognito: IncognitoToggle | None = None,
     ) -> None:
         """`admin` 只註冊在 `dev_guild_id`（D19）；沒有設定測試伺服器時不註冊。
 
@@ -77,6 +80,7 @@ class ShieldBot(commands.Bot):
         self._on_ask = on_ask
         self._admin = admin
         self._model = model
+        self._on_incognito = on_incognito
 
     async def setup_hook(self) -> None:
         await self.tree.set_translator(ZhTwTranslator())
@@ -87,6 +91,8 @@ class ShieldBot(commands.Bot):
             self.add_dynamic_items(make_follow_button(self._on_inbound))
         if self._on_new_chat is not None:
             self.tree.add_command(make_newchat_command(self._on_new_chat))
+        if self._on_incognito is not None:
+            self.tree.add_command(make_incognito_command(self._on_incognito))
         if self._on_stop is not None:
             self.add_dynamic_items(make_stop_button(self._on_stop))
         if self._on_ask is not None:

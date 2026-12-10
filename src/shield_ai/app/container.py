@@ -19,7 +19,10 @@ from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
+from shield_ai.memory.store import MemoryStore
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import ImageProvider, ProviderError
 from shield_ai.providers.catalog import (
@@ -47,6 +50,7 @@ from shield_ai.tools.builtin.create_file import make_create_file
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 from shield_ai.tools.builtin.image import make_image_edit, make_image_gen
+from shield_ai.tools.builtin.memory import make_memory_tools
 from shield_ai.tools.builtin.read_attachment import make_read_attachment
 from shield_ai.tools.builtin.web_search import make_web_search
 from shield_ai.tools.taiwan.cwa_forecast import make_cwa_forecast
@@ -81,6 +85,8 @@ class AgentServices:
     """`/模型` 顯示今天的用量。"""
     access: AccessControl
     """存取控制（handler 入口）與名單、模式的寫入（`/admin`「存取」頁）。"""
+    incognito: Incognito
+    """`/無痕` 的開關。"""
     inputs: Inputs
     """收到訊息時下載附件（12 §2）；`read_attachment` 從這裡讀。"""
 
@@ -261,6 +267,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 max_chars=settings.memory_max_chars,
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
+            store = MemoryStore(sessions)
+            incognito = Incognito()
             quota = TrialQuota(
                 usage,
                 daily_turns_per_user=settings.quota_daily_turns_per_user,
@@ -271,10 +279,16 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref)),
-                tools=_tools(settings, http, web, inputs, moderator, catalog),
+                # 記憶工具排在最後：既有工具的順序不變（05 §7）
+                tools=[
+                    *_tools(settings, http, web, inputs, moderator, catalog),
+                    *make_memory_tools(store, incognito),
+                ],
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
+                long_term=MemoryRetriever(store),
+                incognito=incognito,
                 quota=quota,
                 planner=Planner(),
                 sessions=session_repo,
@@ -293,7 +307,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
 
             access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             yield AgentServices(
-                agent, memory, session_repo, catalog, discover, quota, access, inputs
+                agent, memory, session_repo, catalog, discover, quota, access, incognito, inputs
             )
     finally:
         await engine.dispose()

@@ -72,12 +72,17 @@ async def test_builds_agent_with_memory(tmp_path: Path, monkeypatch: pytest.Monk
     async with agent_services(_settings(tmp_path, memory_max_turns=3)) as services:
         assert services.agent._memory is services.memory
         assert services.memory._max_turns == 3
+        assert services.agent._long_term is not None
+        assert services.agent._incognito is services.incognito
         assert list(services.agent._tools) == [
             "fetch_url",
             "calculate",
             "current_time",
             "create_file",
             "read_attachment",
+            "remember",
+            "recall",
+            "forget",
             "plan",
             "ask_user",
         ]
@@ -92,6 +97,9 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
             "current_time",
             "create_file",
             "read_attachment",
+            "remember",
+            "recall",
+            "forget",
             "plan",
             "ask_user",
         ]
@@ -107,6 +115,9 @@ async def test_cwa_tools_only_with_cwa_key(tmp_path: Path) -> None:
             "read_attachment",
             "cwa_forecast",
             "cwa_observation",
+            "remember",
+            "recall",
+            "forget",
             "plan",
             "ask_user",
         ]
@@ -135,7 +146,9 @@ async def test_image_tools_only_with_image_role(
     await repo.seed_if_empty([agnes], {"image": [("agnes", "agnes-image-2.1-flash")]})
     await engine.dispose()
     async with agent_services(_settings(tmp_path)) as services:
-        assert list(services.agent._tools)[-4:-2] == ["image_gen", "image_edit"]
+        names = list(services.agent._tools)
+        # 記憶工具（#136）接在既有工具後面，所以只看兩個生圖工具相鄰
+        assert names[names.index("image_gen") + 1] == "image_edit"
 
 
 async def test_production_without_moderation_fails_closed(tmp_path: Path) -> None:

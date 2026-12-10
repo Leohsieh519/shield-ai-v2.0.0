@@ -4,6 +4,8 @@
 直到模型不再呼叫工具，或步數用完（最後一步強制不給工具，讓模型用已有結果總結）。
 
 跨回合歷史由 `ConversationMemory` 提供：開頭載入、回答完成時保存（失敗、取消不保存）。
+長期記憶由 `MemoryRetriever` 檢索，包在 `<user_memory>` 裡放在 system prompt 之後（10 §5.1）。
+`/無痕` 的使用者兩者都不讀也不寫（10 §6.2）。
 試用期上限在回合開始前檢查（`TrialQuota`）；每次呼叫模型後寫一筆用量（`UsageRecorder`）。
 
 `ask_user` 會讓回合暫停：狀態存進 `sessions` 資料表、送出 `QuestionAsked`；
@@ -51,6 +53,8 @@ from shield_ai.agent.planner import PLAN_TOOL, Planner
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.quotas import TrialQuota
+from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.retrieval import MemoryRetriever, context_block
 from shield_ai.memory.session import ConversationMemory, LoadedConversation, place_id
 from shield_ai.observability.cost import UsageRecorder
 from shield_ai.providers.base import (
@@ -166,6 +170,8 @@ class AgentLoop:
         max_input_chars: int = MAX_INPUT_CHARS,
         params: GenParams | None = None,
         memory: ConversationMemory | None = None,
+        long_term: MemoryRetriever | None = None,
+        incognito: Incognito | None = None,
         quota: TrialQuota | None = None,
         recorder: UsageRecorder | None = None,
         planner: Planner | None = None,
@@ -176,7 +182,8 @@ class AgentLoop:
         """`provider` 是 `Router` 時依它選模型與備援（#89）；是單一 `ChatProvider` 時固定用
         `model`（顯示成 `model_name`），測試與沒有模型目錄時用。
 
-        `memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）。
+        `memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）；
+        `long_term` 是 None 時不帶長期記憶。`incognito` 裡的使用者兩者都不讀不寫。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
@@ -199,6 +206,8 @@ class AgentLoop:
         self._max_input_chars = max_input_chars
         self._params = params or GenParams()
         self._memory = memory
+        self._long_term = long_term
+        self._incognito = incognito
         self._quota = quota
         self._recorder = recorder
         self._planner = planner
@@ -236,10 +245,15 @@ class AgentLoop:
             if (blocked := await self._moderate(inbound.user.id, inbound.text)) is not None:
                 yield blocked
                 return
-            loaded = await self._load(self._memory, inbound) if self._memory else None
+            incognito = self._incognito is not None and inbound.user.id in self._incognito
+            remembered = await self._recall(inbound) if not incognito else None
+            loaded = (
+                await self._load(self._memory, inbound) if self._memory and not incognito else None
+            )
             history = loaded.history if loaded else ()
             messages = [
                 Message("system", self._system),
+                *([remembered] if remembered else []),
                 *history,
                 Message("user", inbound.text),
             ]
@@ -530,6 +544,18 @@ class AgentLoop:
             # 不知道進行中的對話是哪一段，硬存會多開一段新對話，把原本的對話切斷。
             log.warning("memory_load_failed", error=type(exc).__name__)
             return None
+
+    async def _recall(self, inbound: InboundMessage) -> Message | None:
+        """這回合相關的長期記憶（只有下指令者本人、這個地方看得到的）。"""
+        if self._long_term is None:
+            return None
+        try:
+            found = await self._long_term.relevant(inbound.user.id, inbound.scope, inbound.text)
+        except Exception as exc:
+            # 讀不到記憶時照常回答，只是沒有個人化
+            log.warning("long_term_memory_failed", error=type(exc).__name__)
+            return None
+        return Message("system", context_block(found)) if found else None
 
     @staticmethod
     async def _save(

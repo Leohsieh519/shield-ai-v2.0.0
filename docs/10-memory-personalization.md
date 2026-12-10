@@ -55,7 +55,7 @@
 
 使用者說「記住我不吃辣」或「以後叫我阿明」時：
 
-- Agent 呼叫 `remember(content, category, visibility)`。
+- Agent 呼叫 `remember(content, category, sensitive, replaces)`：`category` 是 `basic`（基本資料）/ `preference`（偏好）/ `fact`（事實）；`sensitive` 為 true 時存成 `dm_only`（§6.1）；`replaces` 是被取代的舊記憶編號，舊的標成 `superseded`。另有 `recall(query)`（§5.3）與 `forget(id)`（只能刪本人在這個地方看得到的記憶）。
 - 回覆下方出現一行小字：`-# 🧠 已記住：不吃辣 ・ [復原] [管理記憶]`。
 
 ### 4.2 自動擷取：在背景處理，要通知使用者
@@ -120,6 +120,7 @@
 ```
 
 - 中文全文檢索要用 FTS5 的 **trigram tokenizer**。預設的分詞器不會切中文，搜「台中市」會找不到。trigram 的 `MATCH` 只能查**三個字以上**；兩個字的查詢（例如「台中」）要改用 `LIKE '%台中%'`（同一個 FTS5 表也支援，只是不走索引）。
+- 切詞（`memory/retrieval.py`）：英數字一段是一個詞；中文兩、三個字的一段直接當一個詞，更長的切成兩字一組（「明天台中天氣」→「明天」「天台」「台中」…），句子裡的「台中」才對得到記憶裡的「住台中」。三個字以上的詞走 `MATCH`，兩個字的走 `LIKE`（只掃本人的記憶，有每人上限）；一個字的不用。
 - 需要語意檢索時，可以改呼叫**託管的 embedding API**，向量存成 SQLite BLOB（或用輕量的 `sqlite-vec` 擴充），但這是選配，不是預設。
 
 ### 5.3 Agent 主動回想
@@ -160,7 +161,7 @@
 | 檢視 / 編輯 / 刪除 | 單條操作；刪除就是真的刪除，不只是隱藏 |
 | 確認待確認的記憶 | 逐條確認或拒絕 |
 | **為什麼這樣回答？** | 每則用到記憶的回覆，頁尾都有 `🧠 用了 2 條記憶` 按鈕，點了會顯示用到哪幾條，可以直接刪除 |
-| `/incognito` | 開啟臨時模式：這段期間不讀取、也不寫入記憶，不寫入 Session 歷史（審查紀錄仍會保留） |
+| `/incognito` | 開啟臨時模式：這段期間不讀取、也不寫入記憶，不讀取也不寫入 Session 歷史（審查紀錄仍會保留）。開關狀態只存在記憶體，bot 重新啟動後會關閉（卡片頁尾的「🕶 無痕模式」會消失） |
 | 匯出 | 下載 JSON 檔 |
 | 全部刪除 | 二次確認後刪除所有記憶與 Session 歷史（`/設定` →「隱私」→「刪除我的所有資料」會連同其他資料一起刪除） |
 
@@ -228,6 +229,7 @@ episodes_fts
 
 memory_events(id, memory_id, action[create|update|delete|use|reject],
               actor[user|system], at)          -- 只有統計用，不含內容；memory_id 不設外鍵
+                                               -- 帶入 context 不寫 use 事件（量太大），只累計 memories.use_count
 ```
 
 **容量估計**：一條記憶約 0.3 KB（含索引），每位使用者上限約 250 條，也就是約 75 KB / 人。在 512 MB 儲存上，扣掉其他資料後大約可以容納數千位重度使用者。超過時依 09 文件 §7 改用託管 Postgres。
