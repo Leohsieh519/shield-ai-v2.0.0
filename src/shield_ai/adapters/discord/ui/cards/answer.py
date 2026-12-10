@@ -20,6 +20,12 @@ MAX_PLAN_ITEM_CHARS = 24
 MAX_FILES = 10
 """一則訊息最多 10 個附件、MediaGallery 最多 10 張（07 §5.2），超過的不附上。"""
 
+ANSWER_TEXT_ID = 100
+"""答案本文 `TextDisplay` 的元件 id：接續別人的卡片時靠它從卡片讀回答案（11 §2.2）。
+
+比一則訊息的元件上限（40）大，不會和 Discord 自動編的 id 重複。
+"""
+
 _PLAN_ICONS = {"done": "✅", "in_progress": "⏳", "pending": "⬜"}
 
 
@@ -45,6 +51,8 @@ class AnswerState:
     elapsed_s: float | None = None
     stop_id: str | None = None
     """停止按鈕的 `custom_id`；有值時，進行中的卡片顯示「⏹ 停止」。"""
+    follow_id: str | None = None
+    """「💬 接著問」的 `custom_id`；有值時，完成的卡片顯示這顆按鈕（11 §2.2）。"""
     asking: Asking | None = None
     answered: str | None = None
     """回答完提問後的一行紀錄，例如「✔ 期間：今年」。"""
@@ -113,7 +121,7 @@ def render_answer(
     streaming = last and not state.done and state.error is None and state.asking is None
     body = part + (theme.CURSOR if streaming and part else "")
     if body:
-        items.append(ui.TextDisplay(body))
+        items.append(ui.TextDisplay(body, id=ANSWER_TEXT_ID))
     if last:
         items.extend(_file_items(attached(state)))
         if len(state.files) > MAX_FILES and state.done:
@@ -133,6 +141,14 @@ def render_answer(
                 custom_id=state.stop_id,
             )
             items.append(ui.ActionRow(stop))
+        elif state.done and state.error is None and state.follow_id is not None:
+            follow = ui.Button[ui.LayoutView](
+                style=discord.ButtonStyle.secondary,
+                label=theme.FOLLOW_LABEL,
+                emoji=theme.FOLLOW_EMOJI,
+                custom_id=state.follow_id,
+            )
+            items.append(ui.ActionRow(follow))
 
     accent = theme.RED if state.error is not None else theme.ANSWER_COLOR
     view = ui.LayoutView(timeout=None)

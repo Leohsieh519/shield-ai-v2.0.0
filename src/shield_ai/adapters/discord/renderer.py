@@ -61,6 +61,7 @@ class AnswerRenderer:
         sink: MessageSink,
         *,
         stop_id: str | None = None,
+        follow_id: str | None = None,
         asker: tuple[str, int] | None = None,
         handles: Sequence[Any] = (),
         answered: str | None = None,
@@ -71,7 +72,7 @@ class AnswerRenderer:
 
         `handles` 是已經發出的卡片訊息（回答提問後繼續時，原地編輯同一張卡片）。
         """
-        self.state = AnswerState(stop_id=stop_id, answered=answered)
+        self.state = AnswerState(stop_id=stop_id, follow_id=follow_id, answered=answered)
         self._asker = asker
         self.sink = sink
         self._interval_s = interval_s

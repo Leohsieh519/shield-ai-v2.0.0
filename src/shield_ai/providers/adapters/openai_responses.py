@@ -4,7 +4,6 @@
 和其他 `ChatProvider` 一樣。
 """
 
-import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -19,6 +18,7 @@ from shield_ai.providers.base import (
     ProviderError,
     ToolCallDelta,
     Usage,
+    sse_json,
 )
 
 MIN_OUTPUT_TOKENS = 16
@@ -190,7 +190,7 @@ class OpenAIResponsesProvider:
                     line = raw.decode().strip()
                     if not line.startswith("data:"):
                         continue  # 空行、`event:` 行、`:` 開頭的 keep-alive 註解
-                    for chunk in parse_event(json.loads(line.removeprefix("data:"))):
+                    for chunk in parse_event(sse_json(line)):
                         yield chunk
         except TimeoutError as exc:
             raise ProviderError("供應商回應逾時", retryable=True) from exc

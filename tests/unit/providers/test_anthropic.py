@@ -327,3 +327,11 @@ async def test_vendor_adapter_is_registered() -> None:
     vendor = next(v for v in VENDORS if v.name == "anthropic")
     assert vendor.adapter == "anthropic"
     assert vendor.adapter in adapters
+
+
+async def test_invalid_json_is_retryable(serve: Any) -> None:
+    # #151：串流中途某行不是合法 JSON（例如被截斷）→ 可重試的 ProviderError，不是 ValueError
+    provider, _ = await serve(sse(_start(), 'data: {"truncated\n\n'))
+    with pytest.raises(ProviderError) as info:
+        await collect(provider)
+    assert info.value.retryable
