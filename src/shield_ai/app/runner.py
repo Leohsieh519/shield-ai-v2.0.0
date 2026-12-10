@@ -12,7 +12,12 @@ from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.model_command import make_model_command
 from shield_ai.app.backup import daily_backup
 from shield_ai.app.container import AgentServices, agent_services
-from shield_ai.app.handler import PendingQuestions, RunningAnswers, make_inbound_handler
+from shield_ai.app.handler import (
+    PendingQuestions,
+    RunningAnswers,
+    guard_inbound,
+    make_inbound_handler,
+)
 from shield_ai.app.settings import Settings
 
 log = structlog.get_logger(__name__)
@@ -38,6 +43,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.inputs,
         incognito=services.incognito,
         fork=services.memory.branch,
+    )
+    handler = guard_inbound(
+        services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
     )
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,

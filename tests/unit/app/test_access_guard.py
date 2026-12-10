@@ -1,0 +1,97 @@
+import json
+from typing import Any
+
+import discord
+
+from shield_ai.adapters.discord.branch import CardBranch
+from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.app.handler import guard_inbound
+from shield_ai.control.access import MAINTENANCE_REPLY, Decision
+
+
+class FakeGate:
+    def __init__(self, decision: Decision) -> None:
+        self.decision = decision
+        self.checked: list[tuple[int, int | None, int]] = []
+
+    async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> Decision:
+        self.checked.append((user_id, guild_id, channel_id))
+        return self.decision
+
+
+class FakeChannel:
+    def __init__(self) -> None:
+        self.views: list[Any] = []
+        self.references: list[discord.MessageReference | None] = []
+
+    async def send(
+        self, *, view: Any, reference: discord.MessageReference | None = None, **_: Any
+    ) -> None:
+        self.views.append(view)
+        self.references.append(reference)
+
+
+class FakeSink:
+    def __init__(self) -> None:
+        self.views: list[Any] = []
+
+    async def send(self, view: Any) -> None:
+        self.views.append(view)
+
+    async def edit(self, handle: Any, view: Any) -> None:
+        raise AssertionError
+
+
+def text_of(view: Any) -> str:
+    return json.dumps(view.to_components(), ensure_ascii=False)
+
+
+THREAD = Scope(channel_id=10, guild_id=1, thread_id=30)
+MESSAGE = InboundMessage("discord", UserRef(7, "Leo"), THREAD, "台中天氣？")
+
+
+async def test_allowed_goes_to_handler() -> None:
+    calls: list[tuple[InboundMessage, int | None, Any, Any]] = []
+
+    async def handle(
+        inbound: InboundMessage, *, anchor: int | None = None, sink: Any = None, branch: Any = None
+    ) -> None:
+        calls.append((inbound, anchor, sink, branch))
+
+    gate = FakeGate(Decision(True))
+    # 回覆回答卡時的分支資訊（#129）要原樣交給 handler
+    card = CardBranch(2, running=False, question="q", answer="a")
+    await guard_inbound(gate, handle, lambda _: FakeChannel())(MESSAGE, anchor=5, branch=card)  # type: ignore[arg-type,return-value]
+    # 討論串用上層頻道判斷黑名單：封鎖頻道時，底下的討論串也一起擋
+    assert gate.checked == [(7, 1, 10)]
+    assert calls == [(MESSAGE, 5, None, card)]
+
+
+async def test_blocked_replies_without_calling_handler() -> None:
+    async def handle(
+        inbound: InboundMessage, *, anchor: int | None = None, sink: Any = None
+    ) -> None:
+        raise AssertionError("被擋下時不能送進 Agent")
+
+    channels = {30: FakeChannel()}
+    gate = FakeGate(Decision(False, MAINTENANCE_REPLY))
+    await guard_inbound(gate, handle, channels.__getitem__)(MESSAGE, anchor=5)  # type: ignore[arg-type]
+    ((view,), (reference,)) = (channels[30].views, channels[30].references)
+    assert MAINTENANCE_REPLY in text_of(view)
+    assert reference is not None and reference.message_id == 5  # 回覆使用者的訊息
+
+
+async def test_blocked_reply_goes_to_interaction_sink() -> None:
+    async def handle(
+        inbound: InboundMessage, *, anchor: int | None = None, sink: Any = None
+    ) -> None:
+        raise AssertionError("被擋下時不能送進 Agent")
+
+    def no_channel(_: int) -> Any:
+        raise AssertionError("bot 不能發訊息的地方要寫在 interaction 回覆上")
+
+    sink = FakeSink()
+    gate = FakeGate(Decision(False, MAINTENANCE_REPLY))
+    await guard_inbound(gate, handle, no_channel)(MESSAGE, sink=sink)  # type: ignore[arg-type]
+    (view,) = sink.views
+    assert MAINTENANCE_REPLY in text_of(view)
