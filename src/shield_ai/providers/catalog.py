@@ -15,7 +15,7 @@ import aiohttp
 import structlog
 
 from shield_ai.providers.adapters.anthropic import AnthropicProvider
-from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
+from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider, XAIChatProvider
 from shield_ai.providers.adapters.openai_responses import OpenAIResponsesProvider
 from shield_ai.providers.base import ChatProvider
 from shield_ai.providers.keypool import KeyPool, PooledProvider
@@ -50,6 +50,9 @@ def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
     def openai_chat(record: ProviderRecord, key: str) -> ChatProvider:
         return OpenAIChatProvider(http, base_url=record.base_url, api_key=key)
 
+    def xai(record: ProviderRecord, key: str) -> ChatProvider:
+        return XAIChatProvider(http, base_url=record.base_url, api_key=key)
+
     def openai_responses(record: ProviderRecord, key: str) -> ChatProvider:
         return OpenAIResponsesProvider(http, base_url=record.base_url, api_key=key)
 
@@ -60,6 +63,7 @@ def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
         "openai_chat": openai_chat,
         "openai_responses": openai_responses,
         "anthropic": anthropic,
+        "xai": xai,
     }
 
 

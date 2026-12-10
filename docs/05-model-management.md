@@ -25,7 +25,7 @@
 | `anthropic` | Claude | 原生 `tool_use` / `tool_result` 區塊、prompt caching 斷點、extended thinking |
 | `gemini` | Google Gemini | `functionDeclarations` 格式、安全設定、多模態 parts |
 | `openai_responses` | OpenAI（Responses API） | 不用伺服器端狀態，每次送完整歷史；tool call / 結果轉成 `function_call` / `function_call_output`（§7.2） |
-| `xai` | Grok | 以 OpenAI 相容為基礎，另外處理 xAI 特有參數（例如即時搜尋） |
+| `xai` | Grok | `openai_chat` 的薄子類 `XAIChatProvider`，只處理差異（§7.4） |
 | `typesafe` | **Jev**（預留，見 §6） | 不是聊天模型，是「判斷模型」，走另一個介面 |
 
 ### 1.2 統一內部格式
@@ -246,6 +246,21 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 - **快取**：請求帶頂層 `cache_control: {type: "ephemeral"}`（自動快取到最後一個區塊），工具迴圈的下一步可以命中 system、工具清單和前面的歷史。
 - **`stop_reason`**：`end_turn` / `stop_sequence` → `stop`、`max_tokens` / `model_context_window_exceeded` → `length`、`tool_use` → `tool_calls`、`refusal` → `content_filter`。
 - **錯誤**：HTTP 429、5xx（含 529 overloaded）可以重試，其他 4xx 不行，錯誤代碼取 `error.type`。串流中途的 `error` 事件：`overloaded_error`、`api_error`、`rate_limit_error`、`timeout_error` 可以重試。
+
+### 7.4 xAI 的差異
+
+對照官方文件（2026-12-10，docs.x.ai 已搬到 docs.grok.com：chat-completions、reasoning、streaming、function-calling、debugging 五頁）。xAI 的 Chat Completions 和 OpenAI 相容，所以 `xai` 適配器是 `openai_chat` 的薄子類 `XAIChatProvider`（`providers/adapters/openai_chat.py`），內建廠商 `xai` 用它：
+
+- **思考內容**：串流的 `delta.reasoning_content`，和 DeepSeek 相同，不用改。Chat Completions 沒有加密的思考內容（只有 Responses API 有），請求格式也沒有 `reasoning_content`，所以**送出時拿掉歷史裡的 `reasoning_content`**。
+- **用量**：`completion_tokens` 不含思考 token（文件範例 32 + 9 + 94 = `total_tokens` 135），適配器把 `completion_tokens_details.reasoning_tokens` 加回 `output_tokens`。快取命中在 `prompt_tokens_details.cached_tokens`（通用邏輯已處理）。
+- **串流用量**：文件說帶 `stream_options.include_usage` 時用量只在最後一個 chunk，但範例每個 chunk 都帶（累計值）。agent loop 會把每個 usage 加總，所以適配器只送出最後一個。
+- **`finish_reason`** 多了 `end_turn`，當成 `stop`（寫在通用的 `parse_chunk`）。
+- **`max_tokens` 已 deprecated**，改送 `max_completion_tokens`（只限制看得到的輸出，不含思考）。
+- **`reasoning_effort`**：可用的值依模型而定（例如 grok-4.3 是 `none` / `low` / `medium`，grok-4.5 之後是 `low` / `medium` / `high`）。目前沒有呼叫端設定它，照原樣送出。
+- **思考模型不支援 `presence_penalty`、`frequency_penalty`、`stop`**（送了回 400）。統一格式本來就沒有這些參數。
+- **還沒做**：即時搜尋 `search_parameters`。文件把整個 Chat Completions 標為 deprecated，搜尋改用 Responses API 的工具；需要時另開 Issue。
+- **已知限制**：除錯頁列出「金鑰錯誤」可能回 400，但沒寫錯誤內容的格式。KeyPool 只在 401 停用金鑰，所以錯誤的 xAI 金鑰不會自動停用，要在 `/admin` 移除。
+- 已經建好、`adapter` 是 `openai_chat` 的 xAI 供應商仍然可以用，只是沒有上面這些處理；新建的內建 `xai` 供應商會用 `xai`。
 
 ## 8. 資料表
 
