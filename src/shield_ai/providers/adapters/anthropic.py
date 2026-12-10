@@ -1,6 +1,6 @@
 """Anthropic Messages API 的串流適配器（Claude）。
 
-和 OpenAI 相容格式的差異見 docs/05-model-management.md §7.2。直接用 aiohttp，不載入官方 SDK
+和 OpenAI 相容格式的差異見 docs/05-model-management.md §7.3。直接用 aiohttp，不載入官方 SDK
 （docs/09 §3.2）。
 """
 

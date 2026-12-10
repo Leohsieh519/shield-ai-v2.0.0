@@ -24,7 +24,7 @@
 | `openai_chat` | **DeepSeek**、Qwen、Kimi、GLM、OpenRouter、Agnes、NVIDIA NIM、Ollama、vLLM… | 思考模式的 `reasoning_content` 要拆出來，不能混進回覆；各家 `tool_choice`、平行工具呼叫的支援程度不一 |
 | `anthropic` | Claude | 原生 `tool_use` / `tool_result` 區塊、prompt caching 斷點、extended thinking |
 | `gemini` | Google Gemini | `functionDeclarations` 格式、安全設定、多模態 parts |
-| `openai_responses` | OpenAI（Responses API） | 內建工具、reasoning items 要在回合之間保留 |
+| `openai_responses` | OpenAI（Responses API） | 不用伺服器端狀態，每次送完整歷史；tool call / 結果轉成 `function_call` / `function_call_output`（§7.2） |
 | `xai` | Grok | 以 OpenAI 相容為基礎，另外處理 xAI 特有參數（例如即時搜尋） |
 | `typesafe` | **Jev**（預留，見 §6） | 不是聊天模型，是「判斷模型」，走另一個介面 |
 
@@ -224,7 +224,17 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 - **錯誤**：串流中途出錯時 HTTP 仍是 200，chunk 帶 `finish_reason: "error"`，適配器轉成可重試的 `ProviderError`。
 - **之後可以用**：`usage.cost` 是實際收費（單位是 credits，文件沒寫和美元的換算），catalog 做好後可以直接記錄，不必自己用價格換算。
 
-### 7.2 Anthropic 的差異
+### 7.2 OpenAI Responses 的差異
+
+對照官方文件與 openai-python 的型別（2026-12-10）。填 `OPENAI_API_KEYS` 後在 `/admin` 新增模型就能用（`openai_responses` 適配器，`POST /v1/responses`）：
+
+- **不用伺服器端狀態**：`store: false`、不送 `previous_response_id`，每次送完整歷史，和其他 `ChatProvider` 一樣。歷史裡的 tool call 轉成 `function_call` item（不帶 `fc_` 開頭的 item id），工具結果轉成 `function_call_output`。
+- **思考內容**：只有指定 `reasoning_effort` 時才送 `reasoning: {effort, summary: "auto"}`（不是思考模型時帶了會 400）。`response.reasoning_summary_text.delta` 拆到 `reasoning_delta`；思考 token 在 `usage.output_tokens_details.reasoning_tokens`。摘要**不送回**下一輪：Responses 只接受原本的 reasoning item（含密文），之後要保留再用 `include: ["reasoning.encrypted_content"]`。
+- **tool call**：`response.output_item.added`（`function_call`）帶 `call_id` 與名稱，之後是 `response.function_call_arguments.delta`；`index` 用 `output_index`。
+- **結束**：`response.completed` 帶用量，輸出裡有 `function_call` 時 `finish_reason` 是 `tool_calls`，否則是 `stop`。`response.incomplete` 的 `max_output_tokens` / `content_filter` 對應 `length` / `content_filter`，其他原因是不可重試的 `ProviderError`。`response.failed` 與 `error` 事件轉成 `ProviderError`，`server_error`、`rate_limit_exceeded` 可以重試。
+- **`max_output_tokens` 最小是 16**：`/admin` 的 🧪 測試送 1，適配器補到 16。
+
+### 7.3 Anthropic 的差異
 
 `anthropic` 適配器（`providers/adapters/anthropic.py`，#119）直接用 aiohttp 打 `POST /v1/messages`（`anthropic-version: 2023-06-01`），不載入官方 SDK。填 `ANTHROPIC_API_KEYS` 後在 `/admin` 新增模型就能用（內建廠商，`price_schedule: flat`）：
 
