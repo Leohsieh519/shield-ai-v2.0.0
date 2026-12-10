@@ -217,3 +217,50 @@ async def test_long_answer_chunked_with_prompt_tail(nim: Any) -> None:
     assert len(bodies) == len(chunks(answer)) > 1
     # 每段都附上提問的最後 PROMPT_TAIL_CHARS 字
     assert all(b["messages"][0]["content"] == "後" * PROMPT_TAIL_CHARS for b in bodies)
+
+
+class Keys:
+    """`KeySource` 的 fake：記錄每次拿金鑰與回報的狀態碼（#116）。"""
+
+    def __init__(self, keys: list[str | None]) -> None:
+        self.keys = keys
+        self.taken = 0
+        self.reports: list[tuple[str, int | None]] = []
+
+    async def take(self) -> str | None:
+        key = self.keys[min(self.taken, len(self.keys) - 1)]
+        self.taken += 1
+        return key
+
+    def report(self, key: str, status: int | None) -> None:
+        self.reports.append((key, status))
+
+
+async def test_each_chunk_takes_its_own_key(nim: Any) -> None:
+    # 長內容切成好幾段時每段都向金鑰池拿一次，每分鐘上限才算得準
+    base_url, app = await nim(reply())
+    keys = Keys(["k1", "k2"])
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=keys, model="guard", base_url=base_url)
+        await guard.classify("字" * (CHUNK_CHARS * 2))
+    assert keys.taken == 2
+    assert sorted(h["Authorization"] for h, _ in app[SEEN]) == ["Bearer k1", "Bearer k2"]
+
+
+async def test_429_is_reported_to_the_key_source(nim: Any) -> None:
+    base_url, _ = await nim(reply(status=429))
+    keys = Keys(["k1"])
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=keys, model="guard", base_url=base_url)
+        with pytest.raises(ModerationUnavailable):
+            await guard.classify("你好")
+    assert keys.reports == [("k1", 429)]
+
+
+async def test_no_key_is_unavailable(nim: Any) -> None:
+    base_url, app = await nim(reply())
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=Keys([None]), model="guard", base_url=base_url)
+        with pytest.raises(ModerationUnavailable):
+            await guard.classify("你好")
+    assert app[SEEN] == []  # 沒有金鑰就不送出
