@@ -13,10 +13,10 @@ from structlog.testing import capture_logs
 
 from shield_ai.adapters.discord.admin import (
     DENIED,
+    AdminPanel,
     KeysModal,
     ModelModal,
     ModelPick,
-    ModelsPanel,
     ProviderModal,
     ProviderPick,
     RolesView,
@@ -33,6 +33,7 @@ from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
+from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 
 SNAPSHOTS = Path(__file__).parent / "ui" / "snapshots"
@@ -118,7 +119,7 @@ def test_page_text(catalog: Catalog) -> None:
 
 
 def test_panel_snapshot(catalog: Catalog) -> None:
-    view = ModelsPanel(catalog, no_discover)
+    view = AdminPanel(catalog, no_discover, "owner")
     actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
     path = SNAPSHOTS / "admin_models.json"
     if os.environ.get("UPDATE_SNAPSHOTS"):
@@ -157,7 +158,7 @@ async def test_non_owner_is_denied(catalog: Catalog) -> None:
     await command.callback(stranger)  # type: ignore[arg-type, call-arg]
     assert stranger.response.sent == [(DENIED, None)]
     # 面板上的按鈕也要檢查（面板被轉貼或別人點到）
-    assert not await ModelsPanel(catalog, no_discover).interaction_check(
+    assert not await AdminPanel(catalog, no_discover, "owner").interaction_check(
         FakeInteraction(user_id=99)
     )  # type: ignore[arg-type]
 
@@ -168,11 +169,11 @@ async def test_owner_gets_ephemeral_panel(catalog: Catalog) -> None:
     owner.response.send_message = AsyncMock()  # type: ignore[method-assign]
     await command.callback(owner)  # type: ignore[arg-type, call-arg]
     kwargs = owner.response.send_message.call_args.kwargs
-    assert kwargs["ephemeral"] is True and isinstance(kwargs["view"], ModelsPanel)
+    assert kwargs["ephemeral"] is True and isinstance(kwargs["view"], AdminPanel)
 
 
 async def test_toggle_model_and_audit(catalog: Catalog) -> None:
-    panel = ModelsPanel(catalog, no_discover)
+    panel = AdminPanel(catalog, no_discover, "owner")
     model = catalog.models()[0]
     interaction = FakeInteraction(values=[f"m:{model.id}"])
     with capture_logs() as logs:
@@ -184,7 +185,7 @@ async def test_toggle_model_and_audit(catalog: Catalog) -> None:
 
 
 async def test_add_provider(catalog: Catalog) -> None:
-    panel = ModelsPanel(catalog, no_discover)
+    panel = AdminPanel(catalog, no_discover, "owner")
     modal = ProviderModal(panel)
     fill(modal, name="qwen", base_url="https://dashscope.example/v1", key_env="QWEN_API_KEYS")
     interaction = FakeInteraction()
@@ -212,7 +213,7 @@ async def test_add_provider(catalog: Catalog) -> None:
 async def test_add_provider_rejects(
     catalog: Catalog, base_url: str, key_env: str, message: str
 ) -> None:
-    modal = ProviderModal(ModelsPanel(catalog, no_discover))
+    modal = ProviderModal(AdminPanel(catalog, no_discover, "owner"))
     fill(modal, name="x", base_url=base_url, key_env=key_env)
     interaction = FakeInteraction()
     await modal.on_submit(interaction)  # type: ignore[arg-type]
@@ -226,7 +227,7 @@ async def test_explore_then_add_model(catalog: Catalog) -> None:
     async def discover(provider: ProviderRecord) -> list[Discovered]:
         return found
 
-    panel = ModelsPanel(catalog, discover)
+    panel = AdminPanel(catalog, discover, "owner")
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     provider = catalog.providers()[0]
 
@@ -258,7 +259,7 @@ async def test_explore_failure_allows_manual(catalog: Catalog) -> None:
     async def broken(provider: ProviderRecord) -> list[Discovered]:
         raise ProviderError("供應商回應 HTTP 401", status=401, retryable=False)
 
-    panel = ModelsPanel(catalog, broken)
+    panel = AdminPanel(catalog, broken, "owner")
     provider = catalog.providers()[0]
     picked = FakeInteraction(values=[str(provider.id)])
     await ProviderPick(panel, [provider])._picked(picked)  # type: ignore[arg-type]
@@ -268,7 +269,7 @@ async def test_explore_failure_allows_manual(catalog: Catalog) -> None:
 
 async def test_add_model_kind_is_selected(catalog: Catalog) -> None:
     # 種類改成用選的，不用打字（#104）
-    modal = ModelModal(ModelsPanel(catalog, no_discover), catalog.providers()[0], None)
+    modal = ModelModal(AdminPanel(catalog, no_discover, "owner"), catalog.providers()[0], None)
     assert [o.value for o in modal.kind.options if o.default] == ["chat"]
     fill(modal, model_id="g", display_name="G", prices="0/0")
     modal.kind._values = ["moderation"]
@@ -278,7 +279,7 @@ async def test_add_model_kind_is_selected(catalog: Catalog) -> None:
 
 def test_guard_model_defaults_to_moderation(catalog: Catalog) -> None:
     found = Discovered("nvidia/llama-3.1-nemotron-safety-guard-8b-v3")
-    modal = ModelModal(ModelsPanel(catalog, no_discover), catalog.providers()[0], found)
+    modal = ModelModal(AdminPanel(catalog, no_discover, "owner"), catalog.providers()[0], found)
     assert [o.value for o in modal.kind.options if o.default] == ["moderation"]
 
 
@@ -293,13 +294,14 @@ def test_vendor_options(catalog: Catalog) -> None:
     # 已經加入的（deepseek）和還沒有適配器的不列；標出主機上有沒有金鑰；最後是「其他」
     options = vendor_options(catalog)
     values = [o.value for o in options]
-    assert "deepseek" not in values and "anthropic" not in values
+    assert "deepseek" not in values
+    assert not {v.name for v in VENDORS if v.adapter is None} & set(values)
     assert values[0] == "qwen" and values[-1] == "custom"
     assert options[0].description == "主機的 .env 還沒有 QWEN_API_KEYS"
 
 
 async def test_vendor_without_keys(catalog: Catalog) -> None:
-    pick = VendorPick(ModelsPanel(catalog, no_discover))
+    pick = VendorPick(AdminPanel(catalog, no_discover, "owner"))
     interaction = FakeInteraction(values=["qwen"])
     with capture_logs() as logs:
         await pick._picked(interaction)  # type: ignore[arg-type]
@@ -324,7 +326,7 @@ async def test_vendor_with_keys_lists_models(
         assert provider.name == "qwen"
         return [Discovered("qwen-max")]
 
-    pick = VendorPick(ModelsPanel(catalog, discover))
+    pick = VendorPick(AdminPanel(catalog, discover, "owner"))
     interaction = FakeInteraction(values=["qwen"])
     await pick._picked(interaction)  # type: ignore[arg-type]
     view = interaction.original[0]
@@ -333,7 +335,7 @@ async def test_vendor_with_keys_lists_models(
 
 
 async def test_vendor_custom_opens_modal(catalog: Catalog) -> None:
-    pick = VendorPick(ModelsPanel(catalog, no_discover))
+    pick = VendorPick(AdminPanel(catalog, no_discover, "owner"))
     interaction = FakeInteraction(values=["custom"])
     await pick._picked(interaction)  # type: ignore[arg-type]
     assert isinstance(interaction.response.modals[0], ProviderModal)
@@ -381,7 +383,7 @@ async def test_role_options_match_kind(catalog: Catalog) -> None:
 
 async def test_roles_snapshot(catalog: Catalog) -> None:
     await add_models(catalog)
-    view = RolesView(ModelsPanel(catalog, no_discover))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
     actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
     path = SNAPSHOTS / "admin_roles.json"
     if os.environ.get("UPDATE_SNAPSHOTS"):
@@ -391,7 +393,7 @@ async def test_roles_snapshot(catalog: Catalog) -> None:
 
 async def test_set_primary_keeps_fallbacks(catalog: Catalog) -> None:
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(ModelsPanel(catalog, no_discover))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
     interaction = FakeInteraction(values=[str(v3)])
     with capture_logs() as logs:
         await view._fallbacks("default", interaction)  # type: ignore[arg-type]
@@ -412,7 +414,7 @@ async def test_set_primary_keeps_fallbacks(catalog: Catalog) -> None:
 
 async def test_fallbacks_follow_catalog_order(catalog: Catalog) -> None:
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(ModelsPanel(catalog, no_discover))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
     await view._fallbacks("default", FakeInteraction(values=[str(v3), str(r1)]))  # type: ignore[arg-type]
     assert ids(catalog, "default") == ["deepseek-chat", "deepseek-reasoner", "deepseek-v3"]
 
@@ -420,7 +422,7 @@ async def test_fallbacks_follow_catalog_order(catalog: Catalog) -> None:
 async def test_disabled_fallback_survives_edit(catalog: Catalog) -> None:
     # 暫時停用的備援不在選單裡，改角色時不能被洗掉
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(ModelsPanel(catalog, no_discover))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
     await view._fallbacks("default", FakeInteraction(values=[str(r1), str(v3)]))  # type: ignore[arg-type]
     await catalog.set_model_enabled(r1, False)
     await view._fallbacks("default", FakeInteraction(values=[str(v3)]))  # type: ignore[arg-type]
@@ -429,7 +431,7 @@ async def test_disabled_fallback_survives_edit(catalog: Catalog) -> None:
 
 
 async def test_moderation_role_shows_missing_models(catalog: Catalog) -> None:
-    view = RolesView(ModelsPanel(catalog, no_discover))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
     assert "`moderation`：沒有可用的 moderation 模型" in json.dumps(
         view.to_components(),  # type: ignore[no-untyped-call]
         ensure_ascii=False,
@@ -465,7 +467,7 @@ async def test_probe_without_models(catalog: Catalog) -> None:
 
 
 async def test_test_flow_shows_result_above_picker(catalog: Catalog) -> None:
-    panel = ModelsPanel(catalog, no_discover)
+    panel = AdminPanel(catalog, no_discover, "owner")
     pick = ProviderPick(panel, list(catalog.providers()), purpose="test")
     interaction = FakeInteraction(values=[str(catalog.providers()[0].id)])
     await pick._picked(interaction)  # type: ignore[arg-type]
@@ -486,7 +488,7 @@ async def test_role_without_keys_not_saved(catalog: Catalog) -> None:
         )
     )
     guard = catalog.models(provider)[0].id
-    view = RolesView(ModelsPanel(catalog, no_discover))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
     interaction = FakeInteraction(values=[str(guard)])
     await view._primary("moderation", interaction)  # type: ignore[arg-type]
     assert catalog.role("moderation") == ()
@@ -512,7 +514,7 @@ async def _guarded(catalog: Catalog, *names: str) -> list[int]:
 async def test_toggle_last_moderation_model_refused(catalog: Catalog) -> None:
     # #102：停用最後一個審查模型，bot 會拒絕所有訊息（fail-closed），所以不停用
     (guard,) = await _guarded(catalog, "guard")
-    panel = ModelsPanel(catalog, no_discover)
+    panel = AdminPanel(catalog, no_discover, "owner")
     interaction = FakeInteraction(values=[f"m:{guard}"])
     await panel._toggle(interaction)  # type: ignore[arg-type]
     assert catalog.model(guard).enabled  # type: ignore[union-attr]
@@ -524,7 +526,7 @@ async def test_toggle_moderation_provider_refused(catalog: Catalog) -> None:
     await _guarded(catalog, "guard-a", "guard-b")
     nim = catalog.providers()[-1]
     interaction = FakeInteraction(values=[f"p:{nim.id}"])
-    await ModelsPanel(catalog, no_discover)._toggle(interaction)  # type: ignore[arg-type]
+    await AdminPanel(catalog, no_discover, "owner")._toggle(interaction)  # type: ignore[arg-type]
     assert catalog.provider(nim.id).enabled  # type: ignore[union-attr]
     assert interaction.response.sent
 
@@ -532,7 +534,7 @@ async def test_toggle_moderation_provider_refused(catalog: Catalog) -> None:
 async def test_toggle_moderation_model_with_backup(catalog: Catalog) -> None:
     # 還有備援的話照常停用；重新啟用也不擋
     first, _ = await _guarded(catalog, "guard-a", "guard-b")
-    panel = ModelsPanel(catalog, no_discover)
+    panel = AdminPanel(catalog, no_discover, "owner")
     for enabled in (False, True):
         interaction = FakeInteraction(values=[f"m:{first}"])
         await panel._toggle(interaction)  # type: ignore[arg-type]
@@ -542,7 +544,7 @@ async def test_toggle_moderation_model_with_backup(catalog: Catalog) -> None:
 
 async def test_paste_keys(catalog: Catalog, catalog_repo: CatalogRepo) -> None:
     # 🔑 Owner 貼上金鑰：加密存 DB，和 .env 的一起輪替，不用重啟（05 §2、#104）
-    panel = ModelsPanel(catalog, no_discover)
+    panel = AdminPanel(catalog, no_discover, "owner")
     provider = catalog.providers()[0]
     pick = ProviderPick(panel, [provider], purpose="keys")
     opened = FakeInteraction(values=[str(provider.id)])

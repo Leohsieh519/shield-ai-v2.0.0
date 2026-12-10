@@ -24,7 +24,7 @@
 | `openai_chat` | **DeepSeek**、Qwen、Kimi、GLM、OpenRouter、Agnes、NVIDIA NIM、Ollama、vLLM… | 思考模式的 `reasoning_content` 要拆出來，不能混進回覆；各家 `tool_choice`、平行工具呼叫的支援程度不一 |
 | `anthropic` | Claude | 原生 `tool_use` / `tool_result` 區塊、prompt caching 斷點、extended thinking |
 | `gemini` | Google Gemini | `functionDeclarations` 格式（schema 用 `parametersJsonSchema` 原樣送）、`thought` parts 拆成思考內容、Gemini 3 起送回 `functionCall` 要帶 thought signature（統一格式還沒有欄位保存，先用官方的略過驗證值）、安全設定、多模態 parts |
-| `openai_responses` | OpenAI（Responses API） | 內建工具、reasoning items 要在回合之間保留 |
+| `openai_responses` | OpenAI（Responses API） | 不用伺服器端狀態，每次送完整歷史；tool call / 結果轉成 `function_call` / `function_call_output`（§7.2） |
 | `xai` | Grok | 以 OpenAI 相容為基礎，另外處理 xAI 特有參數（例如即時搜尋） |
 | `typesafe` | **Jev**（預留，見 §6） | 不是聊天模型，是「判斷模型」，走另一個介面 |
 
@@ -223,6 +223,29 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 - **用量**：預設就附在 `[DONE]` 前的最後一個 chunk；`stream_options` 已失效但不會報錯。快取命中在 `prompt_tokens_details.cached_tokens`。這個 chunk 會再帶一次 `finish_reason`，agent loop 不靠它判斷流程，不受影響。
 - **錯誤**：串流中途出錯時 HTTP 仍是 200，chunk 帶 `finish_reason: "error"`，適配器轉成可重試的 `ProviderError`。
 - **之後可以用**：`usage.cost` 是實際收費（單位是 credits，文件沒寫和美元的換算），catalog 做好後可以直接記錄，不必自己用價格換算。
+
+### 7.2 OpenAI Responses 的差異
+
+對照官方文件與 openai-python 的型別（2026-12-10）。填 `OPENAI_API_KEYS` 後在 `/admin` 新增模型就能用（`openai_responses` 適配器，`POST /v1/responses`）：
+
+- **不用伺服器端狀態**：`store: false`、不送 `previous_response_id`，每次送完整歷史，和其他 `ChatProvider` 一樣。歷史裡的 tool call 轉成 `function_call` item（不帶 `fc_` 開頭的 item id），工具結果轉成 `function_call_output`。
+- **思考內容**：只有指定 `reasoning_effort` 時才送 `reasoning: {effort, summary: "auto"}`（不是思考模型時帶了會 400）。`response.reasoning_summary_text.delta` 拆到 `reasoning_delta`；思考 token 在 `usage.output_tokens_details.reasoning_tokens`。摘要**不送回**下一輪：Responses 只接受原本的 reasoning item（含密文），之後要保留再用 `include: ["reasoning.encrypted_content"]`。
+- **tool call**：`response.output_item.added`（`function_call`）帶 `call_id` 與名稱，之後是 `response.function_call_arguments.delta`；`index` 用 `output_index`。
+- **結束**：`response.completed` 帶用量，輸出裡有 `function_call` 時 `finish_reason` 是 `tool_calls`，否則是 `stop`。`response.incomplete` 的 `max_output_tokens` / `content_filter` 對應 `length` / `content_filter`，其他原因是不可重試的 `ProviderError`。`response.failed` 與 `error` 事件轉成 `ProviderError`，`server_error`、`rate_limit_exceeded` 可以重試。
+- **`max_output_tokens` 最小是 16**：`/admin` 的 🧪 測試送 1，適配器補到 16。
+
+### 7.3 Anthropic 的差異
+
+`anthropic` 適配器（`providers/adapters/anthropic.py`，#119）直接用 aiohttp 打 `POST /v1/messages`（`anthropic-version: 2023-06-01`），不載入官方 SDK。填 `ANTHROPIC_API_KEYS` 後在 `/admin` 新增模型就能用（內建廠商，`price_schedule: flat`）：
+
+- **請求**：金鑰放 `x-api-key`。開頭的 `system` 訊息合併成頂層 `system`；對話中途的 `system`（計畫提示）不是每個模型都支援，改成 user 的文字區塊。`tool` 訊息轉成 `tool_result` 區塊，同一輪的連續訊息合併成一則（同一輪的 tool_result 必須在同一則 user 訊息裡）。`max_tokens` 必填（含思考），沒給時用 32000。`tool_choice`：`required` → `any`、指定工具 → `tool`（Opus 5.5、Sonnet 5.5 起強制呼叫工具會回 400，agent loop 只用 `auto` / `none`）。
+- **思考**：`reasoning_effort` 有值時送 `thinking: {type: "adaptive", display: "summarized"}` 與 `output_config.effort`；新模型預設不回思考文字，要 `summarized` 才拿得到。`thinking_delta` 拆到 `reasoning_delta`，`signature_delta` 略過。思考 token 數在 `usage.output_tokens_details.thinking_tokens`（有回才記），已包含在 `output_tokens`。Haiku 4.5 等舊模型只接受 `budget_tokens`，不要在這些模型開 `reasoning` 能力。
+- **思考內容不送回**：Anthropic 的 thinking 區塊要連同簽章原樣送回，統一格式的 `Message` 只有 `reasoning` 文字、沒有簽章，所以歷史裡不帶 thinking 區塊。官方文件說全部拿掉不會讓之後的區塊失效，但也提醒自己刪區塊可能遇到順序或簽章的 400；工具迴圈遇到這種 400 時就是這個原因。之後要保留跨步驟的思考，需要在 `Message` / `ChatChunk` 加簽章欄位（共用介面，另開 Issue）。
+- **工具呼叫**：`content_block_start`（`tool_use`）帶 id 與名稱，`input_json_delta` 的 `partial_json` 依序串起來是參數；`ToolCallDelta.index` 是第幾個工具呼叫（從 0 起算），不是內容區塊的 index。沒有參數的工具可能一個 `input_json_delta` 都沒有，區塊結束時補 `{}`。
+- **用量**：輸入在 `message_start`，輸出（累計值）在 `message_delta`，適配器在 `message_delta` 合併後只回一次。Anthropic 的 `input_tokens` 不含快取，統一格式的 `input_tokens` = `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`，`cached_tokens` = `cache_read_input_tokens`。快取寫入實際是輸入價的 1.25 倍，這裡照一般輸入價計，成本會略為低估。
+- **快取**：請求帶頂層 `cache_control: {type: "ephemeral"}`（自動快取到最後一個區塊），工具迴圈的下一步可以命中 system、工具清單和前面的歷史。
+- **`stop_reason`**：`end_turn` / `stop_sequence` → `stop`、`max_tokens` / `model_context_window_exceeded` → `length`、`tool_use` → `tool_calls`、`refusal` → `content_filter`。
+- **錯誤**：HTTP 429、5xx（含 529 overloaded）可以重試，其他 4xx 不行，錯誤代碼取 `error.type`。串流中途的 `error` 事件：`overloaded_error`、`api_error`、`rate_limit_error`、`timeout_error` 可以重試。
 
 ## 8. 資料表
 
