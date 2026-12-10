@@ -8,10 +8,10 @@ import pytest
 from discord import app_commands
 
 from shield_ai.adapters.discord.commands import (
+    ASK_CONFIRMATION,
     NEW_CHAT_REPLY,
     AskModal,
     ZhTwTranslator,
-    ask_confirmation,
     make_ask_command,
     make_newchat_command,
 )
@@ -127,7 +127,7 @@ async def test_ask_confirms_publicly_then_hands_off_with_anchor() -> None:
     channel = MagicMock(spec=discord.Thread, id=30, parent_id=10)
     interaction = FakeInteraction(channel, 1)
     await make_ask_command(handle).callback(interaction, "明天台中\n會下雨嗎？")  # type: ignore[arg-type]
-    assert interaction.response.sent == [(ask_confirmation("小明", "明天台中\n會下雨嗎？"), False)]
+    assert interaction.response.sent == [(ASK_CONFIRMATION, False)]
     ((inbound, anchor),) = handle.calls
     assert anchor == 555
     assert inbound.text == "明天台中\n會下雨嗎？"  # 內容原樣交給 Agent
@@ -165,14 +165,10 @@ async def test_ask_registered_as_english_with_zh_tw_names() -> None:
     assert option["max_length"] == 6000
 
 
-def test_confirmation_is_one_line_clipped_and_escaped() -> None:
-    text = "# 標題\n" + "字" * 200
-    confirmation = ask_confirmation("**小明**", text)
-    first_line, subtext = confirmation.split("\n")
-    assert first_line.startswith("💬 \\*\\*小明\\*\\* 問：\\# 標題 字")
-    assert first_line.endswith("…")
-    assert subtext == "-# 回答在下方 ↓"
-    assert ask_confirmation("小明", "短問題") == "💬 小明 問：短問題\n-# 回答在下方 ↓"
+def test_confirmation_does_not_repeat_the_question() -> None:
+    # #111：Discord 已經顯示「某某 已使用 /問」，確認訊息不再寫出問題與名稱
+    assert "問：" not in ASK_CONFIRMATION and "小明" not in ASK_CONFIRMATION
+    assert ASK_CONFIRMATION.startswith("-# ")
 
 
 @pytest.mark.parametrize(
