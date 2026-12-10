@@ -233,6 +233,23 @@ class MemoryStore:
             )
             return [_stored(m) for m in rows]
 
+    async def page(
+        self, user_id: int, *, visibilities: Sequence[str], offset: int, limit: int
+    ) -> tuple[list[StoredMemory], int]:
+        """`/記憶` 面板的一頁（新的在前）與總條數。"""
+        async with self._sessions() as session:
+            total = await session.scalar(
+                select(func.count()).select_from(Memory).where(_visible(user_id, visibilities))
+            )
+            rows = await session.scalars(
+                select(Memory)
+                .where(_visible(user_id, visibilities))
+                .order_by(Memory.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+            return [_stored(m) for m in rows], total or 0
+
     async def mark_used(self, ids: Sequence[int]) -> None:
         """帶入 context 時更新使用次數（10 §8.1 的指標）。
 
