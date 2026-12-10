@@ -43,7 +43,7 @@ class AccessGate(Protocol):
         1. **黑名單**（使用者 / 伺服器 / 頻道）：永遠優先，關閉內測模式後仍然有效；
            `until` 還沒到是冷卻，NULL 是永久封鎖（02 §3.5）。
         2. **內測模式**：開啟時只有內測名單（`beta_access`）中的使用者，或在名單中的伺服器裡，
-           才能使用（F10）。
+           才能使用（F10）；Owner / Developer 不用在名單中。
         3. **緊急停止 / 維護模式**（`runtime_settings`）：緊急停止時所有人都不能用，只回「維護中」；
            維護模式時只有 Owner / Developer 能用（02 §3.1）。
 
@@ -116,7 +116,12 @@ class AccessControl:
             return Decision(False, blocked_reply(block))
 
         modes = await self._repo.runtime([KILL_SWITCH, MAINTENANCE, BETA_MODE])
-        if modes.get(BETA_MODE) and not await self._repo.in_beta(user_id, guild_id):
+        if (
+            modes.get(BETA_MODE)
+            and not await self._repo.in_beta(user_id, guild_id)
+            # Owner / Developer 不用在名單中（Leo 2026-12-11 決定）
+            and await self.role(user_id) == Role.USER
+        ):
             return Decision(False, BETA_REPLY)
         if modes.get(KILL_SWITCH):
             return Decision(False, MAINTENANCE_REPLY)

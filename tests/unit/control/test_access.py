@@ -86,6 +86,10 @@ CASES = [
     ),
     Case("內測：私訊、使用者在名單", None, guild=None, modes=(BETA_MODE,), beta=(("user", USER),)),
     Case("內測關閉時名單不影響", None, beta=(("guild", OTHER_GUILD),)),
+    # Owner / Developer 不用在內測名單中
+    Case("內測：Owner 不在名單", None, user=OWNER, modes=(BETA_MODE,)),
+    Case("內測：Developer 不在名單", None, user=DEV, modes=(BETA_MODE,)),
+    Case("內測：Developer 私訊、不在名單", None, user=DEV, guild=None, modes=(BETA_MODE,)),
     # 緊急停止：所有人都只看到「維護中」
     Case("緊急停止：一般使用者", MAINTENANCE_REPLY, modes=(KILL_SWITCH,)),
     Case("緊急停止：Owner", MAINTENANCE_REPLY, user=OWNER, modes=(KILL_SWITCH,)),
@@ -100,7 +104,13 @@ CASES = [
     Case("維護：一般使用者", MAINTENANCE_REPLY, modes=(MAINTENANCE,)),
     Case("維護：Owner", None, user=OWNER, modes=(MAINTENANCE,)),
     Case("維護：Developer", None, user=DEV, modes=(MAINTENANCE,)),
-    Case("維護 + 內測：Developer 不在名單", BETA_REPLY, user=DEV, modes=(MAINTENANCE, BETA_MODE)),
+    Case("維護 + 內測：Developer 不在名單", None, user=DEV, modes=(MAINTENANCE, BETA_MODE)),
+    Case(
+        "維護 + 內測：一般使用者在名單",
+        MAINTENANCE_REPLY,
+        modes=(MAINTENANCE, BETA_MODE),
+        beta=(("user", USER),),
+    ),
 ]
 
 
