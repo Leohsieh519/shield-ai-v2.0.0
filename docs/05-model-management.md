@@ -23,7 +23,7 @@
 |---|---|---|
 | `openai_chat` | **DeepSeek**、Qwen、Kimi、GLM、OpenRouter、Agnes、NVIDIA NIM、Ollama、vLLM… | 思考模式的 `reasoning_content` 要拆出來，不能混進回覆；各家 `tool_choice`、平行工具呼叫的支援程度不一 |
 | `anthropic` | Claude | 原生 `tool_use` / `tool_result` 區塊、prompt caching 斷點、extended thinking |
-| `gemini` | Google Gemini | `functionDeclarations` 格式（schema 用 `parametersJsonSchema` 原樣送）、`thought` parts 拆成思考內容、Gemini 3 起送回 `functionCall` 要帶 thought signature（統一格式還沒有欄位保存，先用官方的略過驗證值）、安全設定、多模態 parts |
+| `gemini` | Google Gemini | `functionDeclarations` 格式（schema 用 `parametersJsonSchema` 原樣送）、`thought` parts 拆成思考內容、Gemini 3 起送回 `functionCall` 要帶 thought signature（存在 `ToolCall.provider_meta` 原樣送回；沒有自己的簽章時才用官方的略過驗證值）、安全設定、多模態 parts |
 | `openai_responses` | OpenAI（Responses API） | 不用伺服器端狀態，每次送完整歷史；tool call / 結果轉成 `function_call` / `function_call_output`（§7.2） |
 | `xai` | Grok | `openai_chat` 的薄子類 `XAIChatProvider`，只處理差異（§7.4） |
 | `typesafe` | **Jev**（預留，見 §6） | 不是聊天模型，是「判斷模型」，走另一個介面 |
@@ -46,13 +46,25 @@ class ChatRequest:
 class ChatChunk:                     # 串流單位，沒有的欄位是 None
     text_delta: str | None
     reasoning_delta: str | None      # 思考內容：預設不顯示給使用者，只計 token
-    tool_call_delta: ToolCallDelta | None   # index / id / name / arguments_delta
+    tool_call_delta: ToolCallDelta | None   # index / id / name / arguments_delta / provider_meta
     usage: Usage | None              # input / output / cached / reasoning tokens
     finish_reason: Literal["stop", "length", "tool_calls", "content_filter"] | None
+    provider_meta: ProviderMeta | None      # 這則 assistant 訊息要原樣送回的資料（見下方）
+
+@dataclass(frozen=True, slots=True)
+class ProviderMeta:                  # Message、ToolCall 也有 provider_meta 欄位（預設 None）
+    adapter: str                     # 產生它的適配器名稱
+    data: Mapping[str, Any]          # 不透明資料；repr 不印出（可能含加密的推理內容）
 
 class ChatProvider(Protocol):
     def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]: ...
 ```
+
+**`provider_meta`（#149）**：新一代思考模型要求把上一步的思考內容原樣送回（Anthropic 的 thinking 區塊與簽章、OpenAI 的加密 reasoning item、Gemini 的 `thoughtSignature`）。適配器在串流中用 `ChatChunk.provider_meta`（訊息層級）或 `ToolCallDelta.provider_meta`（工具呼叫層級）帶出，agent loop 原樣放進 `Message` / `ToolCall`，其他層不解讀。規則：
+
+- **只認自己的**：適配器只使用 `adapter` 等於自己名稱的 meta；Router 中途換到別家備援時，別家的 meta 忽略，退回沒有 meta 的做法。`openai_chat` / `xai` 不讀 meta。
+- **只在同一回合的工具迴圈內**：不存進對話記憶（`conversation_messages` 不存），跨回合不送回。`ask_user` 暫停時連同回合狀態存進 `sessions`，恢復後照樣送回。
+- **不寫進日誌**：`ProviderMeta` 的 repr 不印 `data`。
 
 這些型別用 `dataclass` 而不是 Pydantic：它們只在程式內部傳遞、不需要驗證，串流時每個 token 都會建立一個 `ChatChunk`，越輕越好。
 
@@ -229,7 +241,7 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 對照官方文件與 openai-python 的型別（2026-12-10）。填 `OPENAI_API_KEYS` 後在 `/admin` 新增模型就能用（`openai_responses` 適配器，`POST /v1/responses`）：
 
 - **不用伺服器端狀態**：`store: false`、不送 `previous_response_id`，每次送完整歷史，和其他 `ChatProvider` 一樣。歷史裡的 tool call 轉成 `function_call` item（不帶 `fc_` 開頭的 item id），工具結果轉成 `function_call_output`。
-- **思考內容**：只有指定 `reasoning_effort` 時才送 `reasoning: {effort, summary: "auto"}`（不是思考模型時帶了會 400）。`response.reasoning_summary_text.delta` 拆到 `reasoning_delta`；思考 token 在 `usage.output_tokens_details.reasoning_tokens`。摘要**不送回**下一輪：Responses 只接受原本的 reasoning item（含密文），之後要保留再用 `include: ["reasoning.encrypted_content"]`。
+- **思考內容**：只有指定 `reasoning_effort` 時才送 `reasoning: {effort, summary: "auto"}`（不是思考模型時帶了會 400）。`response.reasoning_summary_text.delta` 拆到 `reasoning_delta`；思考 token 在 `usage.output_tokens_details.reasoning_tokens`。摘要文字不送回；同時送 `include: ["reasoning.encrypted_content"]`，`response.completed` 裡有密文的 reasoning item 放進 `Message.provider_meta`，同一回合的下一步原樣放回 input（排在這則 assistant 的 message / function_call 前面）。沒有密文的 reasoning item 不送回（`store: false` 時伺服器找不到，會 400）。**已知限制**：`include` 跟著 `reasoning` 只在指定 `reasoning_effort` 時才送（不是思考模型時帶了可能 400），目前沒有呼叫端設定 `reasoning_effort`，所以實際上還不會送回，每一步仍重新推理。
 - **tool call**：`response.output_item.added`（`function_call`）帶 `call_id` 與名稱，之後是 `response.function_call_arguments.delta`；`index` 用 `output_index`。
 - **結束**：`response.completed` 帶用量，輸出裡有 `function_call` 時 `finish_reason` 是 `tool_calls`，否則是 `stop`。`response.incomplete` 的 `max_output_tokens` / `content_filter` 對應 `length` / `content_filter`，其他原因是不可重試的 `ProviderError`。`response.failed` 與 `error` 事件轉成 `ProviderError`，`server_error`、`rate_limit_exceeded` 可以重試。
 - **`max_output_tokens` 最小是 16**：`/admin` 的 🧪 測試送 1，適配器補到 16。
@@ -239,8 +251,8 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 `anthropic` 適配器（`providers/adapters/anthropic.py`，#119）直接用 aiohttp 打 `POST /v1/messages`（`anthropic-version: 2023-06-01`），不載入官方 SDK。填 `ANTHROPIC_API_KEYS` 後在 `/admin` 新增模型就能用（內建廠商，`price_schedule: flat`）：
 
 - **請求**：金鑰放 `x-api-key`。開頭的 `system` 訊息合併成頂層 `system`；對話中途的 `system`（計畫提示）不是每個模型都支援，改成 user 的文字區塊。`tool` 訊息轉成 `tool_result` 區塊，同一輪的連續訊息合併成一則（同一輪的 tool_result 必須在同一則 user 訊息裡）。`max_tokens` 必填（含思考），沒給時用 32000。`tool_choice`：`required` → `any`、指定工具 → `tool`（Opus 5.5、Sonnet 5.5 起強制呼叫工具會回 400，agent loop 只用 `auto` / `none`）。
-- **思考**：`reasoning_effort` 有值時送 `thinking: {type: "adaptive", display: "summarized"}` 與 `output_config.effort`；新模型預設不回思考文字，要 `summarized` 才拿得到。`thinking_delta` 拆到 `reasoning_delta`，`signature_delta` 略過。思考 token 數在 `usage.output_tokens_details.thinking_tokens`（有回才記），已包含在 `output_tokens`。Haiku 4.5 等舊模型只接受 `budget_tokens`，不要在這些模型開 `reasoning` 能力。
-- **思考內容不送回**：Anthropic 的 thinking 區塊要連同簽章原樣送回，統一格式的 `Message` 只有 `reasoning` 文字、沒有簽章，所以歷史裡不帶 thinking 區塊。官方文件說全部拿掉不會讓之後的區塊失效，但也提醒自己刪區塊可能遇到順序或簽章的 400；工具迴圈遇到這種 400 時就是這個原因。之後要保留跨步驟的思考，需要在 `Message` / `ChatChunk` 加簽章欄位（共用介面，另開 Issue）。
+- **思考**：`reasoning_effort` 有值時送 `thinking: {type: "adaptive", display: "summarized"}` 與 `output_config.effort`；新模型預設不回思考文字，要 `summarized` 才拿得到。`thinking_delta` 拆到 `reasoning_delta`。思考 token 數在 `usage.output_tokens_details.thinking_tokens`（有回才記），已包含在 `output_tokens`。Haiku 4.5 等舊模型只接受 `budget_tokens`，不要在這些模型開 `reasoning` 能力。
+- **思考內容送回（#149）**：回應裡有 `thinking` / `redacted_thinking` 區塊時，適配器把整則回應的內容區塊（thinking 含 `signature`、text、tool_use）依原順序組回，連同請求前綴（system、工具、前面的訊息）的雜湊放進 `Message.provider_meta`；同一回合的下一步原樣放回 assistant content，工具迴圈內不刪。新模型的簽章綁定產生它時的前綴，前綴改過再送回可能 400，所以送回前比對雜湊，不同就不送這則的 thinking（從尾端拿掉是允許的，退回沒有 thinking 的做法）。**已知限制**：計畫提示只附在當次請求尾端（01 §5.5），下一步前綴就變了，所以有計畫之後的步驟不會送回 thinking。跨回合不送回（對話記憶不存 thinking 區塊，從前面整段拿掉是允許的）。
 - **工具呼叫**：`content_block_start`（`tool_use`）帶 id 與名稱，`input_json_delta` 的 `partial_json` 依序串起來是參數；`ToolCallDelta.index` 是第幾個工具呼叫（從 0 起算），不是內容區塊的 index。沒有參數的工具可能一個 `input_json_delta` 都沒有，區塊結束時補 `{}`。
 - **用量**：輸入在 `message_start`，輸出（累計值）在 `message_delta`，適配器在 `message_delta` 合併後只回一次。Anthropic 的 `input_tokens` 不含快取，統一格式的 `input_tokens` = `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`，`cached_tokens` = `cache_read_input_tokens`。快取寫入實際是輸入價的 1.25 倍，這裡照一般輸入價計，成本會略為低估。
 - **快取**：請求帶頂層 `cache_control: {type: "ephemeral"}`（自動快取到最後一個區塊），工具迴圈的下一步可以命中 system、工具清單和前面的歷史。
@@ -251,7 +263,7 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 
 對照官方文件（2026-12-10，docs.x.ai 已搬到 docs.grok.com：chat-completions、reasoning、streaming、function-calling、debugging 五頁）。xAI 的 Chat Completions 和 OpenAI 相容，所以 `xai` 適配器是 `openai_chat` 的薄子類 `XAIChatProvider`（`providers/adapters/openai_chat.py`），內建廠商 `xai` 用它：
 
-- **思考內容**：串流的 `delta.reasoning_content`，和 DeepSeek 相同，不用改。Chat Completions 沒有加密的思考內容（只有 Responses API 有），請求格式也沒有 `reasoning_content`，所以**送出時拿掉歷史裡的 `reasoning_content`**。
+- **思考內容**：串流的 `delta.reasoning_content`，和 DeepSeek 相同，不用改。`Message` / `ToolCall` 的 `provider_meta`（別家適配器的資料）不讀也不送。Chat Completions 沒有加密的思考內容（只有 Responses API 有），請求格式也沒有 `reasoning_content`，所以**送出時拿掉歷史裡的 `reasoning_content`**。
 - **用量**：`completion_tokens` 不含思考 token（文件範例 32 + 9 + 94 = `total_tokens` 135），適配器把 `completion_tokens_details.reasoning_tokens` 加回 `output_tokens`。快取命中在 `prompt_tokens_details.cached_tokens`（通用邏輯已處理）。
 - **串流用量**：文件說帶 `stream_options.include_usage` 時用量只在最後一個 chunk，但範例每個 chunk 都帶（累計值）。agent loop 會把每個 usage 加總，所以適配器只送出最後一個。
 - **`finish_reason`** 多了 `end_turn`，當成 `stop`（寫在通用的 `parse_chunk`）。

@@ -4,6 +4,7 @@
 （docs/09 §3.2）。
 """
 
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -16,11 +17,13 @@ from shield_ai.providers.base import (
     FinishReason,
     Message,
     ProviderError,
+    ProviderMeta,
     ToolCallDelta,
     Usage,
     sse_json,
 )
 
+ADAPTER = "anthropic"
 API_VERSION = "2023-06-01"
 DEFAULT_MAX_TOKENS = 32000
 """Messages API 一定要帶 `max_tokens`（含思考內容）；`GenParams` 沒給時用這個。"""
@@ -49,6 +52,16 @@ def _tool_input(arguments: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _prefix(system: str | None, tools: Any, messages: list[dict[str, Any]]) -> str:
+    """請求裡 thinking 區塊之前的內容（system、工具、前面的訊息）的雜湊。
+
+    新模型的 thinking 簽章綁定產生它時的前綴，前綴改過再送回可能 400（例如計畫提示只附在
+    當次請求的尾端，下一步就不見了）。送回前比對，不同就不送這則的 thinking（從尾端拿掉是允許的）。
+    """
+    raw = json.dumps([system, tools, messages], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
 def _blocks(message: Message) -> list[dict[str, Any]]:
     if message.role == "tool":
         return [
@@ -64,20 +77,39 @@ def _blocks(message: Message) -> list[dict[str, Any]]:
         {"type": "tool_use", "id": c.id, "name": c.name, "input": _tool_input(c.arguments)}
         for c in message.tool_calls
     )
-    # `reasoning` 不送回：Anthropic 的 thinking 區塊要帶簽章原樣送回，統一格式沒有簽章
+    # `reasoning` 只是摘要文字，不送回；thinking 區塊（含簽章）在 provider_meta，見 build_payload
     return blocks
+
+
+def _tools(request: ChatRequest) -> list[dict[str, Any]] | None:
+    return [
+        {"name": t.name, "description": t.description, "input_schema": dict(t.parameters)}
+        for t in request.tools
+    ] or None
 
 
 def build_payload(request: ChatRequest) -> dict[str, Any]:
     system: list[str] = []
     messages: list[dict[str, Any]] = []
+    tools = _tools(request)
     for m in request.messages:
         if m.role == "system" and not messages:
             system.append(m.content)
             continue
         # 對話中途的 system（例如計畫提示）不是每個模型都支援，當成 user 的文字區塊
         role = "assistant" if m.role == "assistant" else "user"
-        blocks = [{"type": "text", "text": m.content}] if m.role == "system" else _blocks(m)
+        meta = m.provider_meta
+        if (
+            meta is not None
+            and meta.adapter == ADAPTER
+            and meta.data["prefix"] == _prefix("\n\n".join(system) or None, tools, messages)
+        ):
+            # 同一回合上一步的回應原樣送回（含 thinking 區塊與簽章，工具迴圈內不刪）
+            blocks = list(meta.data["content"])
+        elif m.role == "system":
+            blocks = [{"type": "text", "text": m.content}]
+        else:
+            blocks = _blocks(m)
         if not blocks:
             continue
         # 連續同角色合併：同一輪的多個 tool_result 必須在同一則 user 訊息裡
@@ -97,11 +129,8 @@ def build_payload(request: ChatRequest) -> dict[str, Any]:
     }
     if system:
         payload["system"] = "\n\n".join(system)
-    if request.tools:
-        payload["tools"] = [
-            {"name": t.name, "description": t.description, "input_schema": dict(t.parameters)}
-            for t in request.tools
-        ]
+    if tools:
+        payload["tools"] = tools
         choice = request.tool_choice
         if choice in ("auto", "none"):
             payload["tool_choice"] = {"type": choice}
@@ -131,16 +160,27 @@ def _usage(data: dict[str, Any]) -> Usage:
     )
 
 
+_THINKING = frozenset({"thinking", "redacted_thinking"})
+
+
 class StreamParser:
-    """把 SSE 事件轉成 `ChatChunk`。一次串流一個實例：要記住哪個內容區塊是第幾個工具呼叫。"""
+    """把 SSE 事件轉成 `ChatChunk`。一次串流一個實例：要記住哪個內容區塊是第幾個工具呼叫。
 
-    __slots__ = ("_no_args", "_tools", "_usage")
+    同時依序組回完整的回應內容：有 thinking 區塊時，在 `message_delta` 用 `provider_meta`
+    帶出去（連同請求前綴的雜湊 `prefix`），下一步原樣送回。
+    """
 
-    def __init__(self) -> None:
+    __slots__ = ("_args", "_content", "_no_args", "_prefix", "_tools", "_usage")
+
+    def __init__(self, prefix: str = "") -> None:
+        self._prefix = prefix
         self._usage: dict[str, Any] = {}
         self._tools: dict[int, int] = {}
         """內容區塊 index → 工具呼叫的序號（從 0 起算，和 openai_chat 一樣）。"""
         self._no_args: set[int] = set()
+        self._content: dict[int, dict[str, Any]] = {}
+        """內容區塊 index → 組到目前為止的區塊（text、thinking、redacted_thinking、tool_use）。"""
+        self._args: dict[int, str] = {}
 
     def feed(self, event: dict[str, Any]) -> list[ChatChunk]:
         match event.get("type"):
@@ -148,6 +188,7 @@ class StreamParser:
                 self._usage = dict(event["message"].get("usage") or {})
             case "content_block_start":
                 block = event["content_block"]
+                self._start(event["index"], block)
                 if block["type"] == "tool_use":
                     index = len(self._tools)
                     self._tools[event["index"]] = index
@@ -166,6 +207,8 @@ class StreamParser:
                 # message_delta 的用量是累計值，以它為準；輸入的部分只在 message_start
                 self._usage.update(event.get("usage") or {})
                 chunks = []
+                if any(b["type"] in _THINKING for b in self._content.values()):
+                    chunks.append(ChatChunk(provider_meta=self._meta()))
                 reason = _STOP_REASONS.get((event.get("delta") or {}).get("stop_reason") or "")
                 if reason is not None:
                     chunks.append(ChatChunk(finish_reason=reason))
@@ -178,7 +221,44 @@ class StreamParser:
                 )
         return []  # ping、message_stop、text / thinking 區塊的開始
 
+    def _start(self, index: int, block: dict[str, Any]) -> None:
+        match block["type"]:
+            case "text":
+                self._content[index] = {"type": "text", "text": ""}
+            case "thinking":
+                self._content[index] = {"type": "thinking", "thinking": "", "signature": ""}
+            case "redacted_thinking":
+                self._content[index] = dict(block)  # 密文在 `data`，一次給完
+            case "tool_use":
+                self._content[index] = {
+                    "type": "tool_use",
+                    "id": block["id"],
+                    "name": block["name"],
+                }
+                self._args[index] = ""
+
+    def _meta(self) -> ProviderMeta:
+        content = []
+        for index, block in self._content.items():
+            if block["type"] == "tool_use":
+                block = block | {"input": _tool_input(self._args[index])}
+            elif block["type"] == "text" and not block["text"]:
+                continue  # 空的 text 區塊送回會被拒絕
+            content.append(block)
+        return ProviderMeta(ADAPTER, {"content": content, "prefix": self._prefix})
+
     def _delta(self, block_index: int, delta: dict[str, Any]) -> list[ChatChunk]:
+        block = self._content.get(block_index)
+        if block is not None:
+            match delta.get("type"):
+                case "text_delta":
+                    block["text"] += delta.get("text") or ""
+                case "thinking_delta":
+                    block["thinking"] += delta.get("thinking") or ""
+                case "signature_delta":
+                    block["signature"] += delta.get("signature") or ""
+                case "input_json_delta":
+                    self._args[block_index] += delta.get("partial_json") or ""
         match delta.get("type"):
             case "text_delta" if delta.get("text"):
                 return [ChatChunk(text_delta=delta["text"])]
@@ -192,7 +272,7 @@ class StreamParser:
                         tool_call_delta=ToolCallDelta(index, arguments_delta=delta["partial_json"])
                     )
                 ]
-        return []  # signature_delta 等
+        return []  # signature_delta 等（已記在 `_content`）
 
 
 async def _error_code(resp: aiohttp.ClientResponse) -> str:
@@ -232,10 +312,13 @@ class AnthropicProvider:
         }
         # 思考可能很久才吐第一個字，所以只限制「兩次收到資料的間隔」，不限總時間。
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=self._read_timeout_s)
-        parser = StreamParser()
+        payload = build_payload(request)
+        parser = StreamParser(
+            _prefix(payload.get("system"), payload.get("tools"), payload["messages"])
+        )
         try:
             async with self._session.post(
-                self._url, json=build_payload(request), headers=headers, timeout=timeout
+                self._url, json=payload, headers=headers, timeout=timeout
             ) as resp:
                 if resp.status != 200:
                     code = await _error_code(resp)

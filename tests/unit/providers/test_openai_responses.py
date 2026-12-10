@@ -19,6 +19,7 @@ from shield_ai.providers.base import (
     GenParams,
     Message,
     ProviderError,
+    ProviderMeta,
     ToolCall,
     ToolCallDelta,
     ToolSchema,
@@ -117,7 +118,7 @@ async def test_text_reasoning_and_usage(serve: Any) -> None:
     assert "previous_response_id" not in body
     assert body["input"] == [{"role": "user", "content": "hi"}]
     assert "tools" not in body
-    assert "reasoning" not in body
+    assert "reasoning" not in body and "include" not in body
 
 
 async def test_parallel_function_calls(serve: Any) -> None:
@@ -263,6 +264,57 @@ async def test_payload_for_tool_conversation(serve: Any) -> None:
     assert body["temperature"] == 0.5
     assert body["max_output_tokens"] == 16  # 低於 16 會 400
     assert body["reasoning"] == {"effort": "low", "summary": "auto"}
+    assert body["include"] == ["reasoning.encrypted_content"]
+
+
+REASONING = {
+    "type": "reasoning",
+    "id": "rs_1",
+    "summary": [{"type": "summary_text", "text": "先查"}],
+    "encrypted_content": "密文",
+}
+
+
+async def test_encrypted_reasoning_is_sent_back_next_step(serve: Any) -> None:
+    """上一步的加密 reasoning item 原樣放回下一步的 input，排在 function_call 前面（#149）。"""
+    call = {"type": "function_call", "call_id": "call_a", "name": "now", "arguments": "{}"}
+    provider, seen = await serve(
+        sse(
+            _event("response.output_item.added", output_index=1, item=call),
+            # 沒有密文的 reasoning item（沒要 include 時）送回會 400，不帶
+            _done({"type": "reasoning", "id": "rs_0", "summary": []}, REASONING, call),
+        )
+    )
+    params = GenParams(reasoning_effort="low")
+    chunks = await collect(provider, ChatRequest("gpt-5-mini", REQUEST.messages, params=params))
+    metas = [c.provider_meta for c in chunks if c.provider_meta]
+    assert metas == [ProviderMeta("openai_responses", {"reasoning": [REASONING]})]
+    assert "密文" not in repr(metas[0])
+    assistant = Message(
+        "assistant", "", tool_calls=(ToolCall("call_a", "now", "{}"),), provider_meta=metas[0]
+    )
+    tool = Message("tool", "三點", tool_call_id="call_a")
+    await collect(
+        provider, ChatRequest("gpt-5-mini", (*REQUEST.messages, assistant, tool), params=params)
+    )
+    assert seen[1][1]["input"] == [
+        {"role": "user", "content": "hi"},
+        REASONING,
+        {"type": "function_call", "call_id": "call_a", "name": "now", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "call_a", "output": "三點"},
+    ]
+
+
+async def test_other_adapters_meta_is_ignored(serve: Any) -> None:
+    """備援換到 OpenAI 時，別家的 meta 不送出（#149）。"""
+    provider, seen = await serve(sse(_done({"type": "message"})))
+    foreign = ProviderMeta("anthropic", {"reasoning": [REASONING]})
+    assistant = Message("assistant", "好", provider_meta=foreign)
+    await collect(provider, ChatRequest("gpt-5-mini", (*REQUEST.messages, assistant)))
+    assert seen[0][1]["input"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "好"},
+    ]
 
 
 async def test_invalid_json_is_retryable(serve: Any) -> None:

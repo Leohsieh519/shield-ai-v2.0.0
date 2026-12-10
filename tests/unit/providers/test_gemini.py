@@ -20,6 +20,7 @@ from shield_ai.providers.base import (
     GenParams,
     Message,
     ProviderError,
+    ProviderMeta,
     ToolCall,
     ToolCallDelta,
     ToolSchema,
@@ -146,12 +147,75 @@ async def test_parallel_function_calls(serve: Any) -> None:
     )
     chunks = await collect(provider)
     deltas = [c.tool_call_delta for c in chunks if c.tool_call_delta]
+    signature = ProviderMeta("gemini", {"thought_signature": "c2ln"})
     assert deltas == [
-        ToolCallDelta(0, id="a1", name="web_search", arguments_delta='{"query": "台中"}'),
+        ToolCallDelta(
+            0,
+            id="a1",
+            name="web_search",
+            arguments_delta='{"query": "台中"}',
+            provider_meta=signature,
+        ),
         ToolCallDelta(1, id="a2", name="calculate", arguments_delta='{"expression": "1+1"}'),
     ]
     # Gemini 呼叫工具時 finishReason 仍是 STOP
     assert [c.finish_reason for c in chunks if c.finish_reason] == ["tool_calls"]
+
+
+async def test_thought_signature_is_sent_back_next_step(serve: Any) -> None:
+    """上一步回的 thoughtSignature 原樣放回對應的 functionCall，不再送略過值（#149）。"""
+    provider, seen = await serve(
+        sse(
+            _event(
+                {
+                    "functionCall": {"id": "a1", "name": "now", "args": {}},
+                    "thoughtSignature": "c2ln",
+                },
+                {"functionCall": {"id": "a2", "name": "now", "args": {}}},
+                finish="STOP",
+            )
+        )
+    )
+    deltas = [c.tool_call_delta for c in await collect(provider) if c.tool_call_delta]
+    calls = tuple(
+        ToolCall(d.id or "", d.name or "", d.arguments_delta, d.provider_meta) for d in deltas
+    )
+    request = ChatRequest(
+        model=MODEL,
+        messages=(
+            Message("user", "幾點？"),
+            Message("assistant", "", tool_calls=calls),
+            Message("tool", "三點", tool_call_id="a1"),
+            Message("tool", "三點", tool_call_id="a2"),
+        ),
+    )
+    await collect(provider, request)
+    parts = seen[1][2]["contents"][1]["parts"]
+    assert parts == [
+        {"functionCall": {"id": "a1", "name": "now", "args": {}}, "thoughtSignature": "c2ln"},
+        {"functionCall": {"id": "a2", "name": "now", "args": {}}},
+    ]
+
+
+async def test_other_adapters_meta_falls_back_to_skip_value(serve: Any) -> None:
+    """備援前由別家產生的 call：別家的 meta 不送出，改用略過值（#149）。"""
+    provider, seen = await serve(sse(_event({"text": "ok"}, finish="STOP")))
+    foreign = ProviderMeta("anthropic", {"thought_signature": "不是 Gemini 的"})
+    request = ChatRequest(
+        model=MODEL,
+        messages=(
+            Message("user", "幾點？"),
+            Message("assistant", "", tool_calls=(ToolCall("a1", "now", "{}", foreign),)),
+            Message("tool", "三點", tool_call_id="a1"),
+        ),
+    )
+    await collect(provider, request)
+    assert seen[0][2]["contents"][1]["parts"] == [
+        {
+            "functionCall": {"id": "a1", "name": "now", "args": {}},
+            "thoughtSignature": "skip_thought_signature_validator",
+        }
+    ]
 
 
 def test_function_call_without_id_gets_unique_id() -> None:

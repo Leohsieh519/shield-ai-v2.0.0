@@ -10,11 +10,25 @@ from typing import Any, Literal, Protocol
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderMeta:
+    """供應商要求原樣送回的不透明資料（思考簽章、加密推理…，#149）。
+
+    只有 `adapter` 名稱相同的適配器會讀寫 `data`，其他層原樣傳遞、不解讀。只在同一回合的
+    工具迴圈內使用，不存進對話記憶。`data` 可能含加密的推理內容，所以 repr 不印出來（不進日誌）。
+    """
+
+    adapter: str
+    data: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCall:
     id: str
     name: str
     arguments: str
     """模型產生的原始 JSON 字串；解析與驗證由工具執行器負責。"""
+    provider_meta: ProviderMeta | None = None
+    """工具呼叫層級的不透明資料（例如 Gemini 的 `thoughtSignature`）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +41,8 @@ class Message:
     """只有 `tool` 會有：回應的是哪個 tool call。"""
     reasoning: str | None = None
     """`assistant` 的思考內容。DeepSeek 在帶工具的請求中要求原樣送回（05 §7），其他供應商可忽略。"""
+    provider_meta: ProviderMeta | None = None
+    """`assistant` 訊息層級的不透明資料（例如 Anthropic 的 thinking 區塊）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +80,8 @@ class ToolCallDelta:
     id: str | None = None
     name: str | None = None
     arguments_delta: str = ""
+    provider_meta: ProviderMeta | None = None
+    """這個 call 的 `ToolCall.provider_meta`；同一個 `index` 有多個時以最後一個為準。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +107,8 @@ class ChatChunk:
     tool_call_delta: ToolCallDelta | None = None
     usage: Usage | None = None
     finish_reason: FinishReason | None = None
+    provider_meta: ProviderMeta | None = None
+    """這則 assistant 訊息的 `Message.provider_meta`；有多個時以最後一個為準。"""
 
 
 class ProviderError(Exception):

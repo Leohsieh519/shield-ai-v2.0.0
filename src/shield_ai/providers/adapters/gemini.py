@@ -8,6 +8,7 @@
 - 工具 schema 用 `parametersJsonSchema` 直接送 Pydantic 產生的 JSON Schema
   （支援 `$defs` / `$ref`），不轉成 `parameters` 的 OpenAPI 子集。
 - 思考內容是 `thought: true` 的 text part。
+- `functionCall` part 的 `thoughtSignature` 放在 `ToolCall.provider_meta`，送回時原樣放回（#149）。
 - `usageMetadata` 可能每個事件都帶（累計值），只在串流結束時回報最後一份，避免重複計算。
 
 文件依據：Gemini API generateContent 參考、function calling、thinking、thought signatures、
@@ -27,6 +28,7 @@ from shield_ai.providers.base import (
     FinishReason,
     Message,
     ProviderError,
+    ProviderMeta,
     ToolCallDelta,
     Usage,
     sse_json,
@@ -45,8 +47,10 @@ _CONTENT_FILTER = frozenset(
     }
 )
 _TOOL_MODES = {"auto": "AUTO", "none": "NONE", "required": "ANY"}
+ADAPTER = "gemini"
 # Gemini 3 之後，送回 functionCall 時必須帶原本的 thoughtSignature，否則 400。
-# 統一格式還沒有欄位保存簽章，先用官方文件列出的略過驗證值（模型的推理品質可能略差）。
+# 沒有自己的簽章時（例如備援前由別家模型產生的 call）用官方文件列出的略過驗證值，
+# 模型的推理品質可能略差。
 _SKIP_SIGNATURE = "skip_thought_signature_validator"
 
 
@@ -88,7 +92,10 @@ def _contents(messages: tuple[Message, ...]) -> tuple[list[dict[str, Any]], list
             names[call.id] = call.name
             function_call = {"id": call.id, "name": call.name, "args": _args(call.arguments)}
             part: dict[str, Any] = {"functionCall": function_call}
-            if i == 0:  # 平行呼叫時簽章只在第一個 functionCall
+            meta = call.provider_meta
+            if meta is not None and meta.adapter == ADAPTER:
+                part["thoughtSignature"] = meta.data["thought_signature"]
+            elif i == 0:  # 平行呼叫時簽章只在第一個 functionCall
                 part["thoughtSignature"] = _SKIP_SIGNATURE
             parts.append(part)
         contents.append({"role": "model" if m.role == "assistant" else "user", "parts": parts})
@@ -195,7 +202,16 @@ class StreamParser:
             # Gemini 3 起每個 call 都有 id；舊模型沒有時自己產生（functionResponse 要對得回名稱）
             call_id = call.get("id") or f"call_{secrets.token_hex(6)}"
             arguments = json.dumps(call.get("args") or {}, ensure_ascii=False)
-            delta = ToolCallDelta(index, id=call_id, name=call["name"], arguments_delta=arguments)
+            signature = part.get("thoughtSignature")
+            delta = ToolCallDelta(
+                index,
+                id=call_id,
+                name=call["name"],
+                arguments_delta=arguments,
+                provider_meta=ProviderMeta(ADAPTER, {"thought_signature": signature})
+                if signature
+                else None,
+            )
             return [ChatChunk(tool_call_delta=delta)]
         return []  # 只帶 thoughtSignature 的空 part
 

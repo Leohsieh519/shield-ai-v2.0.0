@@ -6,7 +6,7 @@ from shield_ai.agent.events import Option, PlanItem, Question
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope, UserRef
 from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.memory.session import LoadedConversation
-from shield_ai.providers.base import Message, ToolCall, Usage
+from shield_ai.providers.base import Message, ProviderMeta, ToolCall, Usage
 
 
 def test_round_trip_keeps_every_field() -> None:
@@ -23,7 +23,13 @@ def test_round_trip_keeps_every_field() -> None:
         messages=[
             Message("system", "s"),
             Message(
-                "assistant", "", tool_calls=(ToolCall("c1", "ask_user", "{}"),), reasoning="想"
+                "assistant",
+                "",
+                tool_calls=(
+                    ToolCall("c1", "ask_user", "{}", ProviderMeta("gemini", {"sig": "s"})),
+                ),
+                reasoning="想",
+                provider_meta=ProviderMeta("anthropic", {"content": [{"type": "thinking"}]}),
             ),
             Message("tool", "結果", tool_call_id="c0"),
         ],
@@ -36,6 +42,19 @@ def test_round_trip_keeps_every_field() -> None:
         plan=(PlanItem("步驟", "in_progress"),),
     )
     assert load(dump(turn)) == turn
+
+
+def test_state_saved_before_provider_meta_still_loads() -> None:
+    """#149 之前存的等待狀態沒有 provider_meta 欄位，讀回時當成 None。"""
+    turn = Turn(
+        InboundMessage("discord", UserRef(1, "u"), Scope(2), "q"),
+        [Message("assistant", "", tool_calls=(ToolCall("c1", "ask_user", "{}"),))],
+        None,
+    )
+    raw = json.loads(dump(turn))
+    del raw["messages"][0]["provider_meta"]
+    del raw["messages"][0]["tool_calls"][0]["provider_meta"]
+    assert load(json.dumps(raw)) == turn
 
 
 def test_unknown_version_is_rejected() -> None:
