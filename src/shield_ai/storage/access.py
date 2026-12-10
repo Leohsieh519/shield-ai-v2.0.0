@@ -1,6 +1,7 @@
 """存取控制的 repository：`runtime_settings`、`beta_access`、`blacklist`、`users`（02 §3.1、§3.5）。
 
-只負責讀寫；判斷規則與稽核在 `control/access.py`。
+只負責讀寫；判斷規則在 `control/access.py`。每一個寫入都在同一個交易裡寫稽核（`add_audit`），
+一起成功、一起失敗（02 §2）；沒有實際變更時不寫。
 """
 
 from dataclasses import dataclass
@@ -10,6 +11,7 @@ from typing import Any
 from sqlalchemy import or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.storage.audit import Change, add_audit
 from shield_ai.storage.models import BetaAccess, Blacklist, RuntimeSetting, User
 
 
@@ -21,6 +23,13 @@ class Block:
     reason: str | None
     until: datetime | None
     """NULL 是永久封鎖。"""
+
+    def as_json(self) -> dict[str, Any]:
+        """稽核日誌的舊值 / 新值。"""
+        return {
+            "reason": self.reason,
+            "until": None if self.until is None else self.until.isoformat(),
+        }
 
 
 class AccessRepo:
@@ -35,15 +44,14 @@ class AccessRepo:
             rows = await session.scalars(select(RuntimeSetting).where(RuntimeSetting.key.in_(keys)))
             return {row.key: row.value for row in rows}
 
-    async def set_runtime(self, key: str, value: Any, *, actor_id: int, now: datetime) -> Any:
-        """回傳舊值（沒設定過是 None）。"""
+    async def set_runtime(self, key: str, value: Any, *, change: Change, now: datetime) -> None:
         async with self._sessions.begin() as session:
             row = await session.get(RuntimeSetting, key)
             old = None if row is None else row.value
             await session.merge(
-                RuntimeSetting(key=key, value=value, updated_by=actor_id, updated_at=now)
+                RuntimeSetting(key=key, value=value, updated_by=change.actor_id, updated_at=now)
             )
-            return old
+            add_audit(session, change, old, value, now)
 
     # ── blacklist ──
 
@@ -65,33 +73,36 @@ class AccessRepo:
         *,
         reason: str | None,
         until: datetime | None,
-        actor_id: int,
+        change: Change,
         now: datetime,
-    ) -> Block | None:
-        """新增或覆蓋；回傳原本的紀錄。"""
+    ) -> None:
+        """新增或覆蓋。"""
         async with self._sessions.begin() as session:
-            old = await session.get(Blacklist, (kind, target_id))
-            previous = None if old is None else Block(kind, target_id, old.reason, old.until)
+            row = await session.get(Blacklist, (kind, target_id))
+            old = None if row is None else Block(kind, target_id, row.reason, row.until).as_json()
             await session.merge(
                 Blacklist(
                     kind=kind,
                     target_id=target_id,
                     reason=reason,
                     until=until,
-                    added_by=actor_id,
+                    added_by=change.actor_id,
                     added_at=now,
                 )
             )
-            return previous
+            new = Block(kind, target_id, reason, until).as_json()
+            add_audit(session, change, old, new, now)
 
-    async def remove_block(self, kind: str, target_id: int) -> Block | None:
-        """回傳被刪掉的紀錄；本來就沒有時是 None。"""
+    async def remove_block(
+        self, kind: str, target_id: int, *, change: Change, now: datetime
+    ) -> None:
         async with self._sessions.begin() as session:
             row = await session.get(Blacklist, (kind, target_id))
             if row is None:
-                return None
+                return
             await session.delete(row)
-            return Block(kind, target_id, row.reason, row.until)
+            old = Block(kind, target_id, row.reason, row.until).as_json()
+            add_audit(session, change, old, None, now)
 
     # ── beta_access ──
 
@@ -107,28 +118,31 @@ class AccessRepo:
             )
             return found is not None
 
-    async def add_beta(
-        self, kind: str, target_id: int, *, note: str | None, actor_id: int, now: datetime
-    ) -> bool:
-        """已經在名單上時不變，回傳 False。"""
+    async def add_beta(self, kind: str, target_id: int, *, change: Change, now: datetime) -> None:
+        """已經在名單上時不變。`change.reason` 同時存成名單的 `note`。"""
         async with self._sessions.begin() as session:
             if await session.get(BetaAccess, (kind, target_id)) is not None:
-                return False
+                return
             session.add(
                 BetaAccess(
-                    kind=kind, target_id=target_id, added_by=actor_id, note=note, added_at=now
+                    kind=kind,
+                    target_id=target_id,
+                    added_by=change.actor_id,
+                    note=change.reason,
+                    added_at=now,
                 )
             )
-            return True
+            add_audit(session, change, None, True, now)
 
-    async def remove_beta(self, kind: str, target_id: int) -> bool:
-        """本來就不在名單上時回傳 False。"""
+    async def remove_beta(
+        self, kind: str, target_id: int, *, change: Change, now: datetime
+    ) -> None:
         async with self._sessions.begin() as session:
             row = await session.get(BetaAccess, (kind, target_id))
             if row is None:
-                return False
+                return
             await session.delete(row)
-            return True
+            add_audit(session, change, True, None, now)
 
     # ── users ──
 
@@ -136,12 +150,12 @@ class AccessRepo:
         async with self._sessions() as session:
             return await session.scalar(select(User.role).where(User.user_id == user_id))
 
-    async def set_role(self, user_id: int, role: str, *, now: datetime) -> str | None:
-        """回傳舊的角色（沒有資料列是 None）。"""
+    async def set_role(self, user_id: int, role: str, *, change: Change, now: datetime) -> None:
         async with self._sessions.begin() as session:
             row = await session.get(User, user_id)
+            old = None if row is None else row.role
             if row is None:
                 session.add(User(user_id=user_id, role=role, created_at=now))
-                return None
-            old, row.role = row.role, role
-            return old
+            else:
+                row.role = role
+            add_audit(session, change, old, role, now)

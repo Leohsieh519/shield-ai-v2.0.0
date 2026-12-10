@@ -1,4 +1,8 @@
-"""稽核日誌的介面（02 §2，#118）。DB 實作是 `storage.audit.AuditRepo`（#130）。"""
+"""稽核日誌的介面（02 §2，#118）。DB 實作是 `storage.audit.AuditRepo`（#130）。
+
+存取控制的寫入（`AccessRepo`）改在同一個交易裡用 `storage.audit.add_audit` 寫稽核，
+不另外呼叫這裡，避免寫入成功、稽核失敗時少一筆紀錄。
+"""
 
 from typing import Any, Protocol
 

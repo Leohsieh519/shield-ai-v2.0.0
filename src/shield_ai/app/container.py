@@ -29,7 +29,6 @@ from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.storage.access import AccessRepo
-from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
@@ -246,9 +245,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     return await list_gemini_models(http, base_url=provider.base_url, api_key=key)
                 return await list_models(http, base_url=provider.base_url, api_key=key)
 
-            access = AccessControl(
-                AccessRepo(sessions), AuditRepo(sessions), owner_ids=settings.owner_ids
-            )
+            access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             yield AgentServices(agent, memory, session_repo, catalog, discover, quota, access)
     finally:
         await engine.dispose()

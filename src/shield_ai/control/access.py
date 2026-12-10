@@ -13,8 +13,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Literal, Protocol
 
-from shield_ai.control.audit import Audit
 from shield_ai.storage.access import AccessRepo, Block
+from shield_ai.storage.audit import Change
 
 
 class Role(StrEnum):
@@ -75,30 +75,22 @@ def blocked_reply(block: Block) -> str:
     return f"⏳ {who}暫時不能使用輝盾 AI，{until}（台灣時間）後恢復。"
 
 
-def _block_json(block: Block | None) -> dict[str, Any] | None:
-    if block is None:
-        return None
-    until = None if block.until is None else block.until.isoformat()
-    return {"reason": block.reason, "until": until}
-
-
 class AccessControl:
     """`AccessGate` 的 DB 實作，加上 `/admin`「存取」頁要用的寫入 API（#132）。
 
-    所有寫入都經過 `Audit.record`。誰可以做哪個操作（例如緊急停止、指派 Developer 只限
+    所有寫入都和稽核日誌在同一個交易裡（`storage.audit.add_audit`），一起成功、一起失敗，
+    不會有沒留下稽核的變更（02 §2）。誰可以做哪個操作（例如緊急停止、指派 Developer 只限
     Owner）由呼叫端檢查。
     """
 
     def __init__(
         self,
         repo: AccessRepo,
-        audit: Audit,
         *,
         owner_ids: Collection[int],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._repo = repo
-        self._audit = audit
         self._owner_ids = frozenset(owner_ids)
         self._clock = clock
 
@@ -132,27 +124,24 @@ class AccessControl:
             return Decision(False, MAINTENANCE_REPLY)
         return Decision(True)
 
-    # ── 寫入：每一項都寫稽核日誌 ──
+    # ── 寫入：每一項都在同一個交易裡寫稽核日誌（02 §2） ──
 
     async def set_runtime(self, key: str, value: Any, *, actor_id: int, reason: str | None) -> None:
-        old = await self._repo.set_runtime(key, value, actor_id=actor_id, now=self._clock())
-        await self._audit.record(actor_id, "runtime.set", f"runtime:{key}", old, value, reason)
+        change = Change(actor_id, "runtime.set", f"runtime:{key}", reason)
+        await self._repo.set_runtime(key, value, change=change, now=self._clock())
 
     async def add_beta(
         self, kind: BetaKind, target_id: int, *, actor_id: int, note: str | None
     ) -> None:
-        """已經在名單上時不變，也不寫稽核。"""
-        if await self._repo.add_beta(
-            kind, target_id, note=note, actor_id=actor_id, now=self._clock()
-        ):
-            await self._audit.record(actor_id, "beta.add", f"{kind}:{target_id}", None, True, note)
+        """已經在名單上時不變，也不寫稽核。`note` 同時是稽核的原因。"""
+        change = Change(actor_id, "beta.add", f"{kind}:{target_id}", note)
+        await self._repo.add_beta(kind, target_id, change=change, now=self._clock())
 
     async def remove_beta(
         self, kind: BetaKind, target_id: int, *, actor_id: int, reason: str | None
     ) -> None:
-        if await self._repo.remove_beta(kind, target_id):
-            target = f"{kind}:{target_id}"
-            await self._audit.record(actor_id, "beta.remove", target, True, None, reason)
+        change = Change(actor_id, "beta.remove", f"{kind}:{target_id}", reason)
+        await self._repo.remove_beta(kind, target_id, change=change, now=self._clock())
 
     async def add_blacklist(
         self,
@@ -164,28 +153,16 @@ class AccessControl:
         until: datetime | None,
     ) -> None:
         """`until` 是冷卻結束的時間，None 是永久封鎖；已經在黑名單上時覆蓋。"""
-        old = await self._repo.add_block(
-            kind, target_id, reason=reason, until=until, actor_id=actor_id, now=self._clock()
-        )
-        new = Block(kind, target_id, reason, until)
-        await self._audit.record(
-            actor_id,
-            "blacklist.add",
-            f"{kind}:{target_id}",
-            _block_json(old),
-            _block_json(new),
-            reason,
+        change = Change(actor_id, "blacklist.add", f"{kind}:{target_id}", reason)
+        await self._repo.add_block(
+            kind, target_id, reason=reason, until=until, change=change, now=self._clock()
         )
 
     async def remove_blacklist(
         self, kind: BlockKind, target_id: int, *, actor_id: int, reason: str | None
     ) -> None:
-        old = await self._repo.remove_block(kind, target_id)
-        if old is not None:
-            target = f"{kind}:{target_id}"
-            await self._audit.record(
-                actor_id, "blacklist.remove", target, _block_json(old), None, reason
-            )
+        change = Change(actor_id, "blacklist.remove", f"{kind}:{target_id}", reason)
+        await self._repo.remove_block(kind, target_id, change=change, now=self._clock())
 
     async def set_role(
         self,
@@ -196,5 +173,5 @@ class AccessControl:
         reason: str | None,
     ) -> None:
         """指派或取消 Developer（只限 Owner，02 §1）。"""
-        old = await self._repo.set_role(user_id, role, now=self._clock())
-        await self._audit.record(actor_id, "role.set", f"user:{user_id}", old, str(role), reason)
+        change = Change(actor_id, "role.set", f"user:{user_id}", reason)
+        await self._repo.set_role(user_id, str(role), change=change, now=self._clock())

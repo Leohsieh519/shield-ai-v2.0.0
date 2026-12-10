@@ -1,7 +1,9 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.control.access import (
@@ -13,8 +15,10 @@ from shield_ai.control.access import (
     AccessControl,
     Role,
 )
+from shield_ai.storage import access as access_storage
 from shield_ai.storage.access import AccessRepo
-from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.audit import AuditRepo, Change
+from shield_ai.storage.models import AuditLog
 
 NOW = datetime(2026, 12, 10, 4, tzinfo=UTC)  # 台灣時間 12:00
 OWNER, DEV, USER, OTHER = 1, 2, 3, 4
@@ -27,12 +31,7 @@ EXPIRED = NOW - timedelta(minutes=1)
 
 @pytest.fixture
 def control(db_sessions: async_sessionmaker[AsyncSession]) -> AccessControl:
-    return AccessControl(
-        AccessRepo(db_sessions),
-        AuditRepo(db_sessions, clock=lambda: NOW),
-        owner_ids=[OWNER],
-        clock=lambda: NOW,
-    )
+    return AccessControl(AccessRepo(db_sessions), owner_ids=[OWNER], clock=lambda: NOW)
 
 
 @dataclass
@@ -166,3 +165,34 @@ async def test_every_change_is_audited(
         (OWNER, "blacklist.remove", f"user:{USER}", permanent, None, "申訴", NOW),
         (OWNER, "role.set", f"user:{DEV}", None, "developer", None, NOW),
     ]
+
+
+async def test_change_rolls_back_when_audit_fails(
+    control: AccessControl,
+    db_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 02 §2：每個變更都要有稽核紀錄。稽核寫不進去時，變更也不能生效。
+    await control.add_blacklist("user", USER, actor_id=DEV, reason="洗版", until=None)
+
+    def broken_audit(session: AsyncSession, change: Change, old: Any, new: Any, at: Any) -> None:
+        session.add(AuditLog(actor_id=None, action=change.action, target=change.target, at=at))
+
+    monkeypatch.setattr(access_storage, "add_audit", broken_audit)
+    writes = [
+        control.set_runtime(KILL_SWITCH, True, actor_id=OWNER, reason=None),
+        control.add_beta("user", USER, actor_id=OWNER, note=None),
+        control.remove_blacklist("user", USER, actor_id=OWNER, reason=None),
+        control.set_role(DEV, Role.DEVELOPER, actor_id=OWNER, reason=None),
+    ]
+    for write in writes:
+        with pytest.raises(IntegrityError):
+            await write
+    monkeypatch.undo()
+
+    repo = AccessRepo(db_sessions)
+    assert await repo.runtime([KILL_SWITCH]) == {}
+    assert not await repo.in_beta(USER, None)
+    assert await repo.active_blocks([("user", USER)], NOW) != []  # 黑名單還在
+    assert await repo.role(DEV) is None
+    assert len(await AuditRepo(db_sessions).recent(20)) == 1  # 只有一開始的 blacklist.add
