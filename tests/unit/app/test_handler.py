@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,7 @@ from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
-from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump
 from shield_ai.app.handler import PendingQuestions, RunningAnswers, make_inbound_handler
@@ -154,6 +155,42 @@ async def test_card_carries_stop_button_for_asker() -> None:
     await handle(inbound(Scope(channel_id=10)))
     first = json.dumps(views[0].to_components(), ensure_ascii=False)
     assert stop_custom_id(agent.sessions[0], 1) in first  # 第一次送出時還在思考中
+
+
+class FakeInputs:
+    def __init__(self) -> None:
+        self.prepared: list[str] = []
+        self.dropped: list[str] = []
+
+    async def prepare(self, session_id: str, inbound: InboundMessage) -> InboundMessage:
+        self.prepared.append(session_id)
+        return dataclasses.replace(inbound, text=f"{inbound.text}\n[附件 1] a.txt")
+
+    def drop(self, session_id: str) -> None:
+        self.dropped.append(session_id)
+
+
+async def test_attachments_are_listed_then_dropped_after_turn() -> None:
+    seen: list[str] = []
+
+    class RecordingAgent(FakeAgent):
+        def run_turn(
+            self, inbound: InboundMessage, *, session_id: str
+        ) -> AsyncIterator[AgentEvent]:
+            seen.append(inbound.text)
+            return super().run_turn(inbound, session_id=session_id)
+
+    agent = RecordingAgent([TurnCompleted(text="好", model="m")])
+    inputs: Any = FakeInputs()
+    channel = FakeChannel()
+    handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent), inputs)  # type: ignore[arg-type,return-value]
+    ref = AttachmentRef(id=1, filename="a.txt", size=3, url="https://cdn.example/a.txt")
+    await handle(dataclasses.replace(inbound(Scope(channel_id=10)), attachments=(ref,)))
+    assert seen == ["台中天氣？\n[附件 1] a.txt"]
+    assert inputs.prepared == inputs.dropped == agent.sessions
+
+    await handle(inbound(Scope(channel_id=10)))  # 沒有附件：不經過 inputs
+    assert len(inputs.prepared) == 1
 
 
 async def test_ignores_unimplemented_commands() -> None:

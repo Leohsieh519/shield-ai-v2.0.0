@@ -33,6 +33,7 @@ from shield_ai.agent.inbound import InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
 from shield_ai.control.access import AccessGate
+from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.session import place_id
 from shield_ai.storage.sessions import SessionRepo
 
@@ -131,13 +132,16 @@ def make_inbound_handler(
     reset: NewChatHandler,
     channel: ChannelLookup,
     running: RunningAnswers,
+    inputs: Inputs | None = None,
     *,
     fork: ForkHandler | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
     `reset` 是 `ConversationMemory.reset`，和 Slash `/新對話` 共用；
-    `running` 的 `stop` 接到 bot 的停止按鈕；`fork` 是 `ConversationMemory.branch`，
+    `running` 的 `stop` 接到 bot 的停止按鈕。
+    `inputs` 有值時，先下載附件、在內容後面接上附件清單再交給 Agent（12 §2）。
+    `fork` 是 `ConversationMemory.branch`，
     None 時（沒有對話記憶）不分支。
     """
 
@@ -174,6 +178,8 @@ def make_inbound_handler(
             if fork is not None and branch.owner_id != inbound.user.id:
                 await fork(inbound.user.id, inbound.scope, branch.question, branch.answer)
         session_id = uuid.uuid4().hex
+        if inputs is not None and inbound.attachments:
+            inbound = await inputs.prepare(session_id, inbound)
         place = place_id(inbound.scope)
         reply_to = MessageRef(place, anchor) if anchor is not None else None
         renderer = AnswerRenderer(
@@ -189,6 +195,8 @@ def make_inbound_handler(
         if state.deleted:
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
+        if inputs is not None and state.asking is None:
+            inputs.drop(session_id)
 
     return handle
 
@@ -202,12 +210,16 @@ def guard_inbound(
     """
 
     async def guarded(
-        inbound: InboundMessage, *, anchor: int | None = None, sink: MessageSink | None = None
+        inbound: InboundMessage,
+        *,
+        anchor: int | None = None,
+        sink: MessageSink | None = None,
+        branch: CardBranch | None = None,
     ) -> None:
         scope = inbound.scope
         decision = await access.check(inbound.user.id, scope.guild_id, scope.channel_id)
         if decision.allowed:
-            await handle(inbound, anchor=anchor, sink=sink)
+            await handle(inbound, anchor=anchor, sink=sink, branch=branch)
             return
         assert decision.reason is not None  # 不允許時一定有原因（Decision）
         place = place_id(scope)

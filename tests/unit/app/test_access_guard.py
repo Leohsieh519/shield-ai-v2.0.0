@@ -3,6 +3,7 @@ from typing import Any
 
 import discord
 
+from shield_ai.adapters.discord.branch import CardBranch
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.app.handler import guard_inbound
 from shield_ai.control.access import MAINTENANCE_REPLY, Decision
@@ -50,18 +51,20 @@ MESSAGE = InboundMessage("discord", UserRef(7, "Leo"), THREAD, "台中天氣？"
 
 
 async def test_allowed_goes_to_handler() -> None:
-    calls: list[tuple[InboundMessage, int | None, Any]] = []
+    calls: list[tuple[InboundMessage, int | None, Any, Any]] = []
 
     async def handle(
-        inbound: InboundMessage, *, anchor: int | None = None, sink: Any = None
+        inbound: InboundMessage, *, anchor: int | None = None, sink: Any = None, branch: Any = None
     ) -> None:
-        calls.append((inbound, anchor, sink))
+        calls.append((inbound, anchor, sink, branch))
 
     gate = FakeGate(Decision(True))
-    await guard_inbound(gate, handle, lambda _: FakeChannel())(MESSAGE, anchor=5)  # type: ignore[arg-type,return-value]
+    # 回覆回答卡時的分支資訊（#129）要原樣交給 handler
+    card = CardBranch(2, running=False, question="q", answer="a")
+    await guard_inbound(gate, handle, lambda _: FakeChannel())(MESSAGE, anchor=5, branch=card)  # type: ignore[arg-type,return-value]
     # 討論串用上層頻道判斷黑名單：封鎖頻道時，底下的討論串也一起擋
     assert gate.checked == [(7, 1, 10)]
-    assert calls == [(MESSAGE, 5, None)]
+    assert calls == [(MESSAGE, 5, None, card)]
 
 
 async def test_blocked_replies_without_calling_handler() -> None:

@@ -17,6 +17,7 @@ from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.quotas import TrialQuota
+from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import ProviderError
@@ -38,6 +39,7 @@ from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin.calculate import make_calculate
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
+from shield_ai.tools.builtin.read_attachment import make_read_attachment
 from shield_ai.tools.builtin.web_search import make_web_search
 from shield_ai.tools.taiwan.cwa_forecast import make_cwa_forecast
 from shield_ai.tools.taiwan.cwa_observation import make_cwa_observation
@@ -71,13 +73,24 @@ class AgentServices:
     """`/模型` 顯示今天的用量。"""
     access: AccessControl
     """存取控制（handler 入口）與名單、模式的寫入（`/admin`「存取」頁）。"""
+    inputs: Inputs
+    """收到訊息時下載附件（12 §2）；`read_attachment` 從這裡讀。"""
 
 
 def _tools(
-    settings: Settings, http: aiohttp.ClientSession, web: aiohttp.ClientSession
+    settings: Settings,
+    http: aiohttp.ClientSession,
+    web: aiohttp.ClientSession,
+    inputs: Inputs,
+    moderator: Moderator | None,
 ) -> list[ToolSpec]:
     # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
-    tools = [make_fetch_url(web), make_calculate(), make_current_time()]
+    tools = [
+        make_fetch_url(web),
+        make_calculate(),
+        make_current_time(),
+        make_read_attachment(inputs, moderator),
+    ]
     if settings.ncdr_proxy_url is None:
         log.warning("未設定 NCDR_PROXY_URL，不提供 ncdr_alerts")
     else:
@@ -223,16 +236,18 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 daily_budget_usd=settings.quota_daily_budget_usd,
                 monthly_budget_usd=settings.quota_monthly_budget_usd,
             )
+            inputs = Inputs(web)
+            moderator = _moderator(catalog, http, required=settings.app_env == "production")
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref)),
-                tools=_tools(settings, http, web),
+                tools=_tools(settings, http, web, inputs, moderator),
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
                 quota=quota,
                 planner=Planner(),
                 sessions=session_repo,
-                moderator=_moderator(catalog, http, required=settings.app_env == "production"),
+                moderator=moderator,
                 # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
                 recorder=UsageRecorder(usage, price=Price(0, 0, 0)),
             )
@@ -246,6 +261,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 return await list_models(http, base_url=provider.base_url, api_key=key)
 
             access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
-            yield AgentServices(agent, memory, session_repo, catalog, discover, quota, access)
+            yield AgentServices(
+                agent, memory, session_repo, catalog, discover, quota, access, inputs
+            )
     finally:
         await engine.dispose()
