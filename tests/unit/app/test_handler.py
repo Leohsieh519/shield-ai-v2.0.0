@@ -15,7 +15,7 @@ from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow
 from shield_ai.adapters.discord.commands import INCOGNITO_OFF, INCOGNITO_ON, NEW_CHAT_REPLY
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
-from shield_ai.adapters.discord.memory import undo_custom_id
+from shield_ai.adapters.discord.memory import open_custom_id, undo_custom_id
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
@@ -306,6 +306,29 @@ async def test_card_shows_memories_remembered_this_turn() -> None:
     assert undo_custom_id(1, [12]) in last and "🧠 已記住" in last
     # 回合結束後清掉：同一個 session 之後再寫入會被當成讀過外部內容
     assert writes.take(agent.sessions[0]) == [] and writes.external(agent.sessions[0])
+
+
+async def test_prefix_memory_replies_with_private_open_button() -> None:
+    views: list[Any] = []
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            views.append(kwargs.pop("view", None))
+            return await super().send(content, **kwargs)
+
+    agent = FakeAgent([])
+    channel = RecordingChannel()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+    )
+    message = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "", command="記憶")
+    await handle(message, anchor=5)
+    assert agent.sessions == []  # 不送進模型
+    assert open_custom_id() in json.dumps(views[0].to_components(), ensure_ascii=False)
+    assert channel.references[0] is not None
 
 
 class Forks:

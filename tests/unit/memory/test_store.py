@@ -140,3 +140,14 @@ async def test_undo_restores_replaced_memory(memory_store: MemoryStore, tmp_path
     assert await found(memory_store, "台北") == []
     assert await found(memory_store, "台中") == ["住台中"]
     assert rows(tmp_path, "SELECT memory_id FROM memory_events WHERE action = 'reject'") == [(new,)]
+
+
+async def test_page_newest_first_with_total(memory_store: MemoryStore) -> None:
+    ids = [await add(memory_store, f"第{i}條") for i in range(5)]
+    await add(memory_store, "私訊才用", dm_only=True)
+    await add(memory_store, "別人的", user=2)
+
+    first, total = await memory_store.page(1, visibilities=(ANYWHERE,), offset=0, limit=2)
+    assert total == 5 and [m.id for m in first] == ids[::-1][:2]
+    last, _ = await memory_store.page(1, visibilities=(ANYWHERE,), offset=4, limit=2)
+    assert [m.id for m in last] == [ids[0]]
