@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 import aiohttp
 import structlog
 
+from shield_ai.providers.adapters.anthropic import AnthropicProvider
 from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
 from shield_ai.providers.adapters.openai_responses import OpenAIResponsesProvider
 from shield_ai.providers.base import ChatProvider
@@ -52,7 +53,14 @@ def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
     def openai_responses(record: ProviderRecord, key: str) -> ChatProvider:
         return OpenAIResponsesProvider(http, base_url=record.base_url, api_key=key)
 
-    return {"openai_chat": openai_chat, "openai_responses": openai_responses}
+    def anthropic(record: ProviderRecord, key: str) -> ChatProvider:
+        return AnthropicProvider(http, base_url=record.base_url, api_key=key)
+
+    return {
+        "openai_chat": openai_chat,
+        "openai_responses": openai_responses,
+        "anthropic": anthropic,
+    }
 
 
 class Catalog:

@@ -33,6 +33,7 @@ from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
+from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 
 SNAPSHOTS = Path(__file__).parent / "ui" / "snapshots"
@@ -293,7 +294,8 @@ def test_vendor_options(catalog: Catalog) -> None:
     # 已經加入的（deepseek）和還沒有適配器的不列；標出主機上有沒有金鑰；最後是「其他」
     options = vendor_options(catalog)
     values = [o.value for o in options]
-    assert "deepseek" not in values and "anthropic" not in values
+    assert "deepseek" not in values
+    assert not {v.name for v in VENDORS if v.adapter is None} & set(values)
     assert values[0] == "qwen" and values[-1] == "custom"
     assert options[0].description == "主機的 .env 還沒有 QWEN_API_KEYS"
 

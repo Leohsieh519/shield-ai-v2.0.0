@@ -405,7 +405,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 | 語言 | Python 3.12 | 團隊既有經驗；生態系完整 |
 | Discord | discord.py **>= 2.7**（2026-12-04 驗證：最新 2.7.1） | 沿用；2.6 起有 Components V2，2.7 起 Modal 有 File Upload / Checkbox / Radio Group |
 | 套件管理 | **uv** | 快、有 lockfile，協作者環境一致 |
-| LLM SDK | 自建適配器：`openai_chat` 直接用 aiohttp 實作；其他適配器延遲載入官方 SDK（`anthropic`、`google-genai`、`typesafe-sdk`），以節省記憶體 | 不用 LiteLLM：要精細控制思考內容、快取斷點、成本計算；LiteLLM 可以當作「OpenRouter 類」的一種供應商接入 |
+| LLM SDK | 自建適配器：`openai_chat`、`anthropic` 直接用 aiohttp 實作；其他適配器延遲載入官方 SDK（`google-genai`、`typesafe-sdk`），以節省記憶體 | 不用 LiteLLM：要精細控制思考內容、快取斷點、成本計算；LiteLLM 可以當作「OpenRouter 類」的一種供應商接入 |
 | 設定驗證 | pydantic v2 + pydantic-settings | 型別安全、錯誤訊息清楚 |
 | DB | SQLAlchemy 2 async + Alembic | 預設 SQLite，可切換到 Postgres |
 | 瀏覽器 | agent-browser + Obscura（主機） | Obscura 每個 session 約 30–40 MB，放得進 512 MB 主機 |

@@ -58,7 +58,7 @@ VENDORS: tuple[Vendor, ...] = (
         "Anthropic（Claude）",
         "https://api.anthropic.com",
         "ANTHROPIC_API_KEYS",
-        adapter=None,
+        adapter="anthropic",
     ),
     Vendor(
         "gemini",
