@@ -5,15 +5,17 @@
 - 用 `storage/db.py` 的 engine，所以新建的 DB 會在建表前設好 auto_vacuum。
 - `render_as_batch=True`：SQLite 不支援大部分 ALTER，Alembic 改用「重建資料表」。
 - migration 必須向後相容一個版本（09 文件 §6）：不做破壞性變更。
+- FTS5 虛擬表不在 ORM 裡，autogenerate 時略過（`models.include_name`）。
 """
 
 import asyncio
+from typing import Any
 
 from alembic import context
 from sqlalchemy.engine import Connection
 
 from shield_ai.storage.db import create_engine
-from shield_ai.storage.models import Base
+from shield_ai.storage.models import Base, include_name
 
 config = context.config
 target_metadata = Base.metadata
@@ -28,8 +30,13 @@ def _database_url() -> str:
     return load_settings().database_url
 
 
-def _configure(**kwargs: object) -> None:
-    context.configure(target_metadata=target_metadata, render_as_batch=True, **kwargs)  # type: ignore[arg-type]
+def _configure(**kwargs: Any) -> None:
+    context.configure(
+        target_metadata=target_metadata,
+        render_as_batch=True,
+        include_name=include_name,
+        **kwargs,
+    )
 
 
 def run_migrations_offline() -> None:

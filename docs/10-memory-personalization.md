@@ -119,7 +119,7 @@
 4. 取前 5 條帶入 context
 ```
 
-- 中文全文檢索要用 FTS5 的 **trigram tokenizer**。預設的分詞器不會切中文，搜「台中」會找不到。
+- 中文全文檢索要用 FTS5 的 **trigram tokenizer**。預設的分詞器不會切中文，搜「台中市」會找不到。trigram 的 `MATCH` 只能查**三個字以上**；兩個字的查詢（例如「台中」）要改用 `LIKE '%台中%'`（同一個 FTS5 表也支援，只是不走索引）。
 - 需要語意檢索時，可以改呼叫**託管的 embedding API**，向量存成 SQLite BLOB（或用輕量的 `sqlite-vec` 擴充），但這是選配，不是預設。
 
 ### 5.3 Agent 主動回想
@@ -213,19 +213,21 @@ conversation_messages(id, conversation_id, role[user|assistant],
 
 user_profiles(user_id PK, display_name, language, timezone, city,
               tone, length, emoji, cite_sources, custom_about, custom_style,
-              memory_enabled, auto_learn, use_in_public, updated_at)
+              memory_enabled, auto_learn, use_in_public, updated_at)   -- NULL = 沒設定，用預設值
 
 memories(id, owner_type[user|guild|channel|assistant], owner_id,
          category, content, visibility[anywhere|dm_only],
          source[explicit|extracted|settings], confidence, importance,
          status[active|pending|superseded|archived], supersedes_id,
          expires_at, use_count, last_used_at, created_at)
-memories_fts  -- FTS5 虛擬表（trigram tokenizer），對應 memories.content
+memories_fts  -- FTS5 虛擬表（trigram tokenizer），external content 指向 memories.content，
+              -- 由 memories 上的 trigger 同步（migration 0006）
 
 episodes(id, user_id, session_id, title, summary, artifacts_json, created_at)
 episodes_fts
 
-memory_events(id, memory_id, action[create|update|delete|use|reject], actor, at)
+memory_events(id, memory_id, action[create|update|delete|use|reject],
+              actor[user|system], at)          -- 只有統計用，不含內容；memory_id 不設外鍵
 ```
 
 **容量估計**：一條記憶約 0.3 KB（含索引），每位使用者上限約 250 條，也就是約 75 KB / 人。在 512 MB 儲存上，扣掉其他資料後大約可以容納數千位重度使用者。超過時依 09 文件 §7 改用託管 Postgres。
