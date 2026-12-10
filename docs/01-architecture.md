@@ -115,7 +115,7 @@ shield-ai/
 │   │   │   └── compactor.py    # 超過預算時摘要舊回合（保留參照）
 │   │   └── subagents/          # 子 Agent 執行器
 │   ├── providers/              # 詳見 05-model-management.md
-│   │   ├── base.py             # ChatProvider / JudgmentProvider Protocol、統一訊息格式
+│   │   ├── base.py             # ChatProvider / JudgmentProvider / ImageProvider Protocol、統一訊息格式
 │   │   ├── adapters/           # openai_chat（DeepSeek 等）、anthropic、gemini、
 │   │   │                       # openai_responses、xai、typesafe（Jev）
 │   │   ├── catalog.py          # 執行期模型目錄（DB）：供應商、模型、能力、價格、倍率

@@ -457,6 +457,34 @@ async def test_probe_error(catalog_repo: CatalogRepo, catalog: Catalog) -> None:
     assert "sk-secret" not in result
 
 
+async def test_probe_image_model(catalog_repo: CatalogRepo) -> None:
+    # 第一個模型是生圖模型時，🧪 生一張測試圖（#125）
+    class Painter:
+        def __init__(self, record: ProviderRecord, key: str, model: str) -> None:
+            self.model = model
+
+        async def generate(self, prompt: str, *, image: str | None = None) -> str:
+            if self.model == "broken":
+                raise ProviderError("供應商回應 HTTP 400", status=400, retryable=False)
+            return "https://cdn.example/t.png"
+
+    images = (NewModel("agnes-image", "Agnes Image", "image"),)
+    await catalog_repo.seed_if_empty(
+        [NewProvider("agnes", "openai_chat", "https://a.example", "DS_KEYS", images)], {}
+    )
+    catalog = Catalog(catalog_repo, {"openai_chat": Echo}, environ=ENV)
+    await catalog.reload()
+    agnes = catalog.providers()[0]
+    assert "不支援生圖" in await probe(catalog, agnes)
+    catalog = Catalog(
+        catalog_repo, {"openai_chat": Echo}, environ=ENV, image_adapters={"openai_chat": Painter}
+    )
+    await catalog.reload()
+    result = await probe(catalog, agnes)
+    assert result.startswith("✅ **agnes**（`agnes-image`）生圖正常")
+    assert result.endswith("[測試圖](https://cdn.example/t.png)")
+
+
 async def test_probe_without_models(catalog: Catalog) -> None:
     provider = await catalog.add_provider(
         NewProvider("qwen", "openai_chat", "https://q.example", "QWEN_API_KEYS", ())
