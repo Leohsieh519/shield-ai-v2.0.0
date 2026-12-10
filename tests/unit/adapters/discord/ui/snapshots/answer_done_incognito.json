@@ -1,0 +1,18 @@
+[
+  {
+    "type": 17,
+    "accent_color": null,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "明天晴。",
+        "id": 100
+      },
+      {
+        "type": 10,
+        "content": "-# deepseek-chat ・ 3.2 秒 ・ 🕶 無痕模式"
+      }
+    ]
+  }
+]

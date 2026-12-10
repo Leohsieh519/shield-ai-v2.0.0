@@ -1,0 +1,129 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryFull, MemoryStore
+from shield_ai.storage.db import create_engine
+
+BOTH = (ANYWHERE, DM_ONLY)
+
+
+async def add(store: MemoryStore, content: str, *, user: int = 1, dm_only: bool = False) -> int:
+    visibility = DM_ONLY if dm_only else ANYWHERE
+    return await store.add(user, content, category="fact", visibility=visibility)
+
+
+async def found(
+    store: MemoryStore, *terms: str, user: int = 1, vis: tuple[str, ...] = BOTH
+) -> list[str]:
+    return [m.content for m in await store.search(user, terms, visibilities=vis, limit=30)]
+
+
+def rows(tmp_path: Path, sql: str) -> list[tuple[object, ...]]:
+    with sqlite3.connect(tmp_path / "migrated.db") as conn:
+        return conn.execute(sql).fetchall()
+
+
+async def test_three_chars_use_fts_and_two_chars_use_like(memory_store: MemoryStore) -> None:
+    await add(memory_store, "住在台中市西屯區")
+    await add(memory_store, "在學 Rust")
+
+    assert await found(memory_store, "台中市") == ["住在台中市西屯區"]
+    # trigram 的 MATCH 查不到兩個字，要靠 LIKE（10 §5.2）
+    assert await found(memory_store, "台中") == ["住在台中市西屯區"]
+    assert await found(memory_store, "rust") == ["在學 Rust"]
+    assert await found(memory_store, "高雄", "rust") == ["在學 Rust"]
+    assert await found(memory_store, "高雄市") == []
+
+
+async def test_like_wildcards_are_escaped(memory_store: MemoryStore) -> None:
+    await add(memory_store, "不吃辣")
+    assert await found(memory_store, "%") == []
+    assert await found(memory_store, "_辣") == []
+
+
+async def test_fts_query_quotes_are_escaped(memory_store: MemoryStore) -> None:
+    await add(memory_store, '暱稱是 "阿明"')
+    assert await found(memory_store, '"阿明"') == ['暱稱是 "阿明"']
+    assert await found(memory_store, "OR NOT") == []
+
+
+async def test_only_owner_and_allowed_visibility(memory_store: MemoryStore) -> None:
+    await add(memory_store, "養了兩隻貓", user=1)
+    await add(memory_store, "有憂鬱症", user=1, dm_only=True)
+    await add(memory_store, "養了一隻狗", user=2)
+
+    assert await found(memory_store, "養了", user=2) == ["養了一隻狗"]
+    assert await found(memory_store, "憂鬱", vis=(ANYWHERE,)) == []
+    assert await found(memory_store, "憂鬱") == ["有憂鬱症"]
+    recent = await memory_store.recent(1, visibilities=(ANYWHERE,), limit=30)
+    assert [m.content for m in recent] == ["養了兩隻貓"]
+
+
+async def test_supersede_marks_old_and_records_events(
+    memory_store: MemoryStore, tmp_path: Path
+) -> None:
+    old = await add(memory_store, "住台中")
+    new = await memory_store.add(
+        1, "搬到台北了", category="basic", visibility=ANYWHERE, supersedes=old
+    )
+
+    assert await found(memory_store, "台中") == []
+    assert await found(memory_store, "台北") == ["搬到台北了"]
+    assert rows(tmp_path, f"SELECT status, supersedes_id FROM memories WHERE id = {new}") == [
+        ("active", old)
+    ]
+    assert rows(tmp_path, f"SELECT status FROM memories WHERE id = {old}") == [("superseded",)]
+    assert rows(tmp_path, "SELECT memory_id, action, actor FROM memory_events ORDER BY id") == [
+        (old, "create", "user"),
+        (new, "create", "user"),
+        (old, "update", "user"),
+    ]
+
+
+async def test_cannot_supersede_someone_elses_memory(
+    memory_store: MemoryStore, tmp_path: Path
+) -> None:
+    other = await add(memory_store, "住高雄", user=2)
+    await memory_store.add(1, "住台北", category="basic", visibility=ANYWHERE, supersedes=other)
+    assert rows(tmp_path, f"SELECT status FROM memories WHERE id = {other}") == [("active",)]
+
+
+async def test_limit_per_user(migrated_db: str) -> None:
+    engine = create_engine(migrated_db)
+    store = MemoryStore(async_sessionmaker(engine), max_facts=2)
+    first = await add(store, "一")
+    await add(store, "二")
+    with pytest.raises(MemoryFull):
+        await add(store, "三")
+    await add(store, "別人的", user=2)
+    # 取代舊記憶不會增加條數
+    await store.add(1, "新的一", category="fact", visibility=ANYWHERE, supersedes=first)
+    await engine.dispose()
+
+
+async def test_delete_is_real_and_scoped(memory_store: MemoryStore, tmp_path: Path) -> None:
+    mine = await add(memory_store, "不吃辣")
+    secret = await add(memory_store, "有憂鬱症", dm_only=True)
+
+    assert not await memory_store.delete(2, mine, visibilities=BOTH)
+    assert not await memory_store.delete(1, secret, visibilities=(ANYWHERE,))
+    assert await memory_store.delete(1, mine, visibilities=BOTH)
+    assert not await memory_store.delete(1, mine, visibilities=BOTH)
+
+    assert await found(memory_store, "不吃辣") == []
+    assert rows(
+        tmp_path, "SELECT COUNT(*) FROM memories_fts WHERE memories_fts MATCH '不吃辣'"
+    ) == [(0,)]
+    assert rows(
+        tmp_path, "SELECT memory_id, action FROM memory_events WHERE action = 'delete'"
+    ) == [(mine, "delete")]
+
+
+async def test_mark_used(memory_store: MemoryStore) -> None:
+    memory_id = await add(memory_store, "不吃辣")
+    await memory_store.mark_used([memory_id])
+    [m] = await memory_store.recent(1, visibilities=BOTH, limit=1)
+    assert m.use_count == 1 and m.last_used_at is not None

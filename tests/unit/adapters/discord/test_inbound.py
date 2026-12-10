@@ -83,6 +83,7 @@ async def test_content_is_preserved_verbatim() -> None:
         ("＆ask 你好", "問", "你好", None),
         ("&newchat", "新對話", "", None),
         ("&新對話", "新對話", "", None),
+        ("&無痕", "無痕", "", None),
         ("&今天天氣如何", "問", "今天天氣如何", None),  # D14
         ("&q -m deepseek 全形　空白", "問", "全形　空白", "deepseek"),
     ],

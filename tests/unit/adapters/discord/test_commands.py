@@ -1,4 +1,4 @@
-"""Slash 指令：`/問`、`/新對話`（11 §1、§1.6、§3.4）。"""
+"""Slash 指令：`/問`、`/新對話`、`/無痕`（11 §1、§1.6、§3.4）。"""
 
 from typing import Any
 from unittest.mock import MagicMock
@@ -10,12 +10,16 @@ from discord import app_commands
 from shield_ai.adapters.discord.branch import CardBranch, follow_custom_id
 from shield_ai.adapters.discord.commands import (
     ASK_CONFIRMATION,
+    INCOGNITO_OFF,
+    INCOGNITO_ON,
     NEW_CHAT_REPLY,
     AskModal,
     FollowModal,
     ZhTwTranslator,
+    _scope,
     make_ask_command,
     make_follow_button,
+    make_incognito_command,
     make_newchat_command,
 )
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
@@ -89,7 +93,7 @@ async def _translated_payload(command: Any) -> dict[str, Any]:
         (type("C", (), {"id": 10})(), 1, Scope(channel_id=10, guild_id=1)),
         (MagicMock(spec=discord.Thread, id=30, parent_id=10), 1,
          Scope(channel_id=10, guild_id=1, thread_id=30)),
-        (type("DM", (), {"id": 99})(), None, Scope(channel_id=99)),
+        (type("DM", (), {"id": 99})(), None, Scope(channel_id=99, bot_dm=True)),
     ],
 )  # fmt: skip
 async def test_newchat_resets_this_place_and_replies_ephemeral(
@@ -113,6 +117,25 @@ async def test_newchat_registered_as_english_with_zh_tw_name() -> None:
     payload = await _translated_payload(make_newchat_command(reset))
     assert payload["name"] == "newchat"
     assert payload["name_localizations"] == {"zh-TW": "新對話"}
+
+
+async def test_incognito_toggles_for_user_and_replies_ephemeral() -> None:
+    state = {7: False}
+
+    def toggle(user_id: int) -> bool:
+        state[user_id] = not state[user_id]
+        return state[user_id]
+
+    command = make_incognito_command(toggle)
+    first, second = FakeInteraction(None, 1), FakeInteraction(None, 1)
+    await command.callback(first)  # type: ignore[arg-type]
+    await command.callback(second)  # type: ignore[arg-type]
+    assert first.response.sent == [(INCOGNITO_ON, True)]
+    assert second.response.sent == [(INCOGNITO_OFF, True)]
+
+    payload = await _translated_payload(command)
+    assert payload["name"] == "incognito"
+    assert payload["name_localizations"] == {"zh-TW": "無痕"}
 
 
 class Recorder:
@@ -162,7 +185,7 @@ async def test_ask_without_content_opens_modal(content: str | None) -> None:
     await modal.on_submit(submit)  # type: ignore[arg-type]
     ((inbound, anchor),) = handle.calls
     assert inbound.text == code and anchor == 555  # 換行原樣保留
-    assert inbound.scope == Scope(channel_id=99)
+    assert inbound.scope == Scope(channel_id=99, bot_dm=True)
     assert submit.response.sent[0][1] is False
 
 
@@ -297,3 +320,17 @@ async def test_expired_follow_button() -> None:
     await button.callback(press)  # type: ignore[arg-type]
     assert press.response.sent == [(theme.EXPIRED_BUTTON, True)]
     assert press.response.modals == []
+
+
+@pytest.mark.parametrize(
+    ("guild_id", "bot_dm", "expected"),
+    [
+        (1, True, False),  # 伺服器
+        (None, True, True),  # 和 bot 的私訊
+        (None, False, False),  # 群組私訊、使用者之間的私訊（user-install）
+    ],
+)
+def test_scope_marks_only_bot_dm(guild_id: int | None, bot_dm: bool, expected: bool) -> None:
+    # dm_only 記憶只在 bot 私訊使用（10 §6.1）：群組私訊的 guild_id 也是 None，不能只看它
+    interaction = FakeInteraction(type("C", (), {"id": 99})(), guild_id, bot_dm=bot_dm)
+    assert _scope(interaction).bot_dm is expected  # type: ignore[arg-type]
