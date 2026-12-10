@@ -3,6 +3,7 @@
 每個協定適配器（openai_chat、anthropic…）都把各家 API 轉成這裡的型別；Agent 主迴圈只認得這套格式。
 """
 
+import json
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
@@ -98,6 +99,16 @@ class ProviderError(Exception):
         self.status = status
         self.retryable = retryable
         """429 / 5xx / 逾時 / 連線失敗可以換金鑰或備援模型重試；400 / 401 等不行（05 §5）。"""
+
+
+def sse_json(data: str) -> Any:
+    """SSE `data:` 後面的 JSON。不是合法 JSON（例如連線中途被截斷）時丟可重試的 `ProviderError`，
+    讓 Router 換金鑰或備援模型，不讓 `ValueError` 直接往外丟（#151）。所有適配器共用。
+    """
+    try:
+        return json.loads(data.removeprefix("data:"))
+    except ValueError:
+        raise ProviderError("供應商回應格式錯誤（不是合法的 JSON）", retryable=True) from None
 
 
 class NoModelAvailable(ProviderError):

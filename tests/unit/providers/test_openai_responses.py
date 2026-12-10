@@ -263,3 +263,12 @@ async def test_payload_for_tool_conversation(serve: Any) -> None:
     assert body["temperature"] == 0.5
     assert body["max_output_tokens"] == 16  # 低於 16 會 400
     assert body["reasoning"] == {"effort": "low", "summary": "auto"}
+
+
+async def test_invalid_json_is_retryable(serve: Any) -> None:
+    # #151：串流中途某行不是合法 JSON（例如被截斷）→ 可重試的 ProviderError，不是 ValueError
+    delta = _event("response.output_text.delta", output_index=0, content_index=0, delta="x")
+    provider, _ = await serve(sse(delta, 'data: {"truncated\n\n'))
+    with pytest.raises(ProviderError) as info:
+        await collect(provider)
+    assert info.value.retryable
