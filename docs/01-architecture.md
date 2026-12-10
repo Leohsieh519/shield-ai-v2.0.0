@@ -134,7 +134,7 @@ shield-ai/
 │   │   ├── registry.py         # 自動發現、依 scope 過濾
 │   │   ├── builtin/            # web_search, fetch_url, calculate, image_gen, image_edit,
 │   │   │                       # discord_lookup, files, memory, plan …
-│   │   ├── taiwan/             # cwa_forecast, cwa_observation, ncdr_alerts, ncdr_suspensions
+│   │   ├── taiwan/             # cwa_forecast, cwa_observation, ncdr_alerts
 │   │   └── exec/               # code_exec → InstaBox exec 容器（Phase 4）
 │   ├── safety/
 │   │   ├── moderation/         # ModerationProvider + openai_moderation.py / chat_guard.py（NIM、Llama Guard 類）/ keyword.py
