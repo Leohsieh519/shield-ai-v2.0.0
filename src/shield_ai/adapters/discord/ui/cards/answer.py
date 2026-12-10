@@ -67,6 +67,9 @@ class AnswerState:
     remembered: int = 0
     """這回合記住了幾件事；有 `undo_id` 時，結束的卡片顯示「🧠 已記住 ・ [復原]」（10 §4.1）。"""
     undo_id: str | None = None
+    learned: int = 0
+    """上一輪在這裡自動記住幾件事；有 `forget_id` 時顯示「🧠 我記住了 ・ [不要記]」（10 §4.2）。"""
+    forget_id: str | None = None
     deleted: bool = False
     """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
 
@@ -119,16 +122,16 @@ def _footer(state: AnswerState) -> str:
     return "\n".join(lines)
 
 
-def _remembered(state: AnswerState) -> ui.Section[ui.LayoutView]:
+def _memory_note(text: str, count: int, label: str, custom_id: str) -> ui.Section[ui.LayoutView]:
     """不顯示記住的內容：內容是模型寫的、沒有經過輸出審查，也可能是只在私訊使用的記憶。"""
-    count = "" if state.remembered == 1 else f" {state.remembered} 件事"
     undo = ui.Button[ui.LayoutView](
         style=discord.ButtonStyle.secondary,
-        label=theme.UNDO_LABEL,
+        label=label,
         emoji=theme.UNDO_EMOJI,
-        custom_id=state.undo_id,
+        custom_id=custom_id,
     )
-    return ui.Section(ui.TextDisplay(f"-# 🧠 已記住{count}"), accessory=undo)
+    count_text = "" if count == 1 else f" {count} 件事"
+    return ui.Section(ui.TextDisplay(f"-# 🧠 {text}{count_text}"), accessory=undo)
 
 
 def render_answer(
@@ -155,7 +158,11 @@ def render_answer(
             items.append(ui.TextDisplay(f"-# {state.status}"))
         ended = state.done or state.error is not None
         if ended and state.remembered and state.undo_id is not None:
-            items.append(_remembered(state))
+            items.append(_memory_note("已記住", state.remembered, theme.UNDO_LABEL, state.undo_id))
+        if ended and state.learned and state.forget_id is not None:
+            items.append(
+                _memory_note("我記住了", state.learned, theme.FORGET_LABEL, state.forget_id)
+            )
         footer = _footer(state) if ended else ""
         if footer:
             items.append(ui.TextDisplay(footer))

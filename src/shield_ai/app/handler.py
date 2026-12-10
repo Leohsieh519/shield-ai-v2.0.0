@@ -11,6 +11,8 @@
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
 - 前綴指令、私訊、`/問` 都先經過 `guard_inbound` 的存取控制（#130）。
 - 回合結束時，這回合記住的記憶顯示成「🧠 已記住 ・ [復原]」（`TurnWrites`，10 §4.1）。
+- 回答完成後在背景自動擷取記憶（`AutoLearner`），下一次在同一個地方回答時
+  顯示「🧠 我記住了 ・ [不要記]」（10 §4.2）。
 """
 
 import asyncio
@@ -44,6 +46,7 @@ from shield_ai.agent.turn import load
 from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.links import find_links
+from shield_ai.memory.extract import AutoLearner
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
 from shield_ai.memory.writes import TurnWrites
@@ -172,6 +175,7 @@ def make_inbound_handler(
     incognito: Incognito | None = None,
     fork: ForkHandler | None = None,
     writes: TurnWrites | None = None,
+    learner: AutoLearner | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -182,6 +186,7 @@ def make_inbound_handler(
     `fork` 是 `ConversationMemory.branch`，
     None 時（沒有對話記憶）不分支。
     `writes` 記錄每個回合記住的記憶與讀過的外部內容（`remember` 共用同一個）。
+    `learner` 有值時，回答完成後在背景自動擷取記憶。
     """
 
     async def notify(
@@ -251,6 +256,9 @@ def make_inbound_handler(
         renderer.state.incognito = incognito is not None and inbound.user.id in incognito
         if inputs is not None:
             renderer.state.unprocessed = inputs.unprocessed(session_id)
+        if learner is not None and (learned := learner.take(inbound.user.id, inbound.scope)):
+            renderer.state.learned = len(learned)
+            renderer.state.forget_id = undo_custom_id(inbound.user.id, learned)
         events = agent.run_turn(inbound, session_id=session_id)
         with running.track(session_id):
             state = await run_card(
@@ -263,6 +271,11 @@ def make_inbound_handler(
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
         if state.asking is None:
+            # 這回合已經明確記住了就不再擷取，避免同一件事記兩次
+            if learner is not None and state.done and not state.remembered:
+                learner.schedule(
+                    session_id, inbound.user.id, inbound.scope, inbound.text, state.text
+                )
             if inputs is not None:
                 inputs.drop(session_id)
             if writes is not None:
