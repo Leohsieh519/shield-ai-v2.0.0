@@ -4,6 +4,7 @@
   `/問` 是它的確認訊息；
   bot 不能自己發訊息的地方，卡片寫在 interaction 回覆上（`sink`），約 13 分鐘後轉私訊（D6）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
+- `&無痕` → 開關無痕模式（`/無痕` 共用同一個 `Incognito`）。
 - 回覆別人的回答卡、或按卡片上的「💬 接著問」→ 先從那張卡片分支（`fork`），再照常回答（11 §2.2）。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
@@ -11,7 +12,7 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -20,10 +21,15 @@ from discord import ui
 
 from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow_custom_id
-from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY, InboundHandler, NewChatHandler
-from shield_ai.adapters.discord.interaction_sink import InteractionSink
+from shield_ai.adapters.discord.commands import (
+    NEW_CHAT_REPLY,
+    InboundHandler,
+    NewChatHandler,
+    incognito_reply,
+)
+from shield_ai.adapters.discord.interaction_sink import InteractionSink, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
-from shield_ai.adapters.discord.prefix import ASK, NEW_CHAT
+from shield_ai.adapters.discord.prefix import ASK, INCOGNITO, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
@@ -32,6 +38,7 @@ from shield_ai.agent.inbound import InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
 from shield_ai.storage.sessions import SessionRepo
 
@@ -62,17 +69,22 @@ class ChannelSink:
         self._channel = channel
         self._reply_to = reply_to
 
-    async def send(self, view: ui.LayoutView) -> Any:
+    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> Any:
         # 長答案拆成多則時，只有第一則回覆確認訊息
         reply_to, self._reply_to = self._reply_to, None
         if reply_to is None:
-            return await self._channel.send(view=view)
+            return await self._channel.send(view=view, **with_files(files))
         return await self._channel.send(
-            view=view, reference=_reference(reply_to), allowed_mentions=REPLY_PING
+            view=view,
+            reference=_reference(reply_to),
+            allowed_mentions=REPLY_PING,
+            **with_files(files),
         )
 
-    async def edit(self, handle: Any, view: ui.LayoutView) -> None:
-        await handle.edit(view=view)
+    async def edit(
+        self, handle: Any, view: ui.LayoutView, *, files: Sequence[discord.File] = ()
+    ) -> None:
+        await handle.edit(view=view, **with_files(files, editing=True))
 
 
 async def run_card(
@@ -132,6 +144,7 @@ def make_inbound_handler(
     running: RunningAnswers,
     inputs: Inputs | None = None,
     *,
+    incognito: Incognito | None = None,
     fork: ForkHandler | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
@@ -165,6 +178,9 @@ def make_inbound_handler(
             await reset(inbound.user.id, inbound.scope)
             await notify(inbound, anchor, NEW_CHAT_REPLY)
             return
+        if inbound.command == INCOGNITO and incognito is not None:
+            await notify(inbound, anchor, incognito_reply(incognito.toggle(inbound.user.id)))
+            return
         if inbound.command != ASK:
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。
             return
@@ -172,8 +188,10 @@ def make_inbound_handler(
             if branch.running:
                 await notify(inbound, anchor, BRANCH_RUNNING)
                 return
-            # 自己的卡片：接著自己目前的對話；別人的：只帶卡片上公開的問答（10 §6.1）
-            if fork is not None and branch.owner_id != inbound.user.id:
+            # 自己的卡片：接著自己目前的對話；別人的：只帶卡片上公開的問答（10 §6.1）。
+            # 無痕期間不寫對話紀錄，所以不分支。
+            hidden = incognito is not None and inbound.user.id in incognito
+            if fork is not None and branch.owner_id != inbound.user.id and not hidden:
                 await fork(inbound.user.id, inbound.scope, branch.question, branch.answer)
         session_id = uuid.uuid4().hex
         if inputs is not None and inbound.attachments:
@@ -186,6 +204,7 @@ def make_inbound_handler(
             follow_id=follow_custom_id(session_id, inbound.user.id),
             asker=(session_id, inbound.user.id),
         )
+        renderer.state.incognito = incognito is not None and inbound.user.id in incognito
         with running.track(session_id):
             state = await run_card(
                 agent, session_id, renderer, agent.run_turn(inbound, session_id=session_id)

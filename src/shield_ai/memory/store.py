@@ -1,0 +1,218 @@
+"""長期記憶的存取：新增、刪除、FTS5 檢索（10 §5.2、§9）。
+
+目前只有使用者本人的記憶（`owner_type='user'`）；群組、助理記憶是 P4。
+每個查詢都帶 `owner_id` 與可見範圍：A 的記憶不會出現在 B 的結果裡。
+
+`memories_fts` 用 trigram tokenizer，`MATCH` 只查得到**三個字以上**的詞；
+兩個字的詞（例如「台中」）改用 `LIKE`（10 §5.2）。`LIKE` 直接查 `memories`、
+先用 owner 的索引篩過，只會掃這位使用者自己的記憶（上限 200 條）。
+"""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from sqlalchemy import ColumnElement, Integer, and_, delete, func, or_, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.storage.models import Memory, MemoryEvent
+
+MAX_FACTS = 200
+"""每位使用者的事實記憶上限（10 §8；另外 50 筆回顧是 P3）。約 75 KB / 人（10 §9）。"""
+
+ANYWHERE = "anywhere"
+DM_ONLY = "dm_only"
+USER = "user"
+ACTIVE = "active"
+SUPERSEDED = "superseded"
+
+
+class MemoryFull(Exception):
+    """已達 `MAX_FACTS`。"""
+
+
+@dataclass(frozen=True, slots=True)
+class StoredMemory:
+    id: int
+    content: str
+    category: str
+    visibility: str
+    importance: float
+    use_count: int
+    last_used_at: datetime | None
+    created_at: datetime
+
+
+def _stored(m: Memory) -> StoredMemory:
+    return StoredMemory(
+        m.id,
+        m.content,
+        m.category,
+        m.visibility,
+        m.importance,
+        m.use_count,
+        m.last_used_at,
+        m.created_at,
+    )
+
+
+def _like(term: str) -> str:
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _visible(user_id: int, visibilities: Sequence[str]) -> ColumnElement[bool]:
+    """本人的、使用中的、這個地方看得到的記憶。"""
+    return and_(
+        Memory.owner_type == USER,
+        Memory.owner_id == user_id,
+        Memory.status == ACTIVE,
+        Memory.visibility.in_(visibilities),
+    )
+
+
+def _match(terms: Sequence[str]) -> str:
+    """FTS5 查詢字串：每個詞當成片語（雙引號跳脫），用 OR 連接。"""
+    return " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+
+
+class MemoryStore:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        max_facts: int = MAX_FACTS,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._sessions = sessions
+        self._max_facts = max_facts
+        self._clock = clock
+
+    async def add(
+        self,
+        user_id: int,
+        content: str,
+        *,
+        category: str,
+        visibility: str,
+        importance: float = 0.5,
+        supersedes: int | None = None,
+    ) -> int:
+        """使用者明確要求記住的事（`source='explicit'`）。
+
+        `supersedes` 是被取代的舊記憶（例如「住台中」→「搬到台北」）：只能是本人的、
+        還在使用中的記憶，標成 `superseded`（10 §4.2；保留供復原，清理之後再做）。
+        """
+        now = self._clock()
+        async with self._sessions.begin() as session:
+            count = await session.scalar(
+                select(func.count())
+                .select_from(Memory)
+                .where(
+                    Memory.owner_type == USER,
+                    Memory.owner_id == user_id,
+                    Memory.status.in_((ACTIVE, "pending")),
+                )
+            )
+            replaced = None
+            if supersedes is not None:
+                replaced = await session.scalar(
+                    update(Memory)
+                    .where(
+                        Memory.id == supersedes,
+                        Memory.owner_type == USER,
+                        Memory.owner_id == user_id,
+                        Memory.status == ACTIVE,
+                    )
+                    .values(status=SUPERSEDED)
+                    .returning(Memory.id)
+                )
+            if replaced is None and (count or 0) >= self._max_facts:
+                raise MemoryFull
+            memory = Memory(
+                owner_type=USER,
+                owner_id=user_id,
+                category=category,
+                content=content,
+                visibility=visibility,
+                source="explicit",
+                confidence=1.0,
+                importance=importance,
+                status=ACTIVE,
+                supersedes_id=replaced,
+                use_count=0,
+                created_at=now,
+            )
+            session.add(memory)
+            await session.flush()
+            session.add(MemoryEvent(memory_id=memory.id, action="create", actor=USER, at=now))
+            if replaced is not None:
+                session.add(MemoryEvent(memory_id=replaced, action="update", actor=USER, at=now))
+            return memory.id
+
+    async def delete(self, user_id: int, memory_id: int, *, visibilities: Sequence[str]) -> bool:
+        """真的刪除（10 §6.2），不只是隱藏。看不到的記憶（例如公開頻道裡的 `dm_only`）不能刪。"""
+        async with self._sessions.begin() as session:
+            deleted = await session.scalar(
+                delete(Memory)
+                .where(Memory.id == memory_id, _visible(user_id, visibilities))
+                .returning(Memory.id)
+            )
+            if deleted is None:
+                return False
+            session.add(
+                MemoryEvent(memory_id=memory_id, action="delete", actor=USER, at=self._clock())
+            )
+            return True
+
+    async def search(
+        self, user_id: int, terms: Sequence[str], *, visibilities: Sequence[str], limit: int
+    ) -> list[StoredMemory]:
+        """含有任一個詞的記憶。三個字以上用 FTS5 `MATCH`，更短的用 `LIKE`。"""
+        long = [t for t in terms if len(t) >= 3]
+        short = [t for t in terms if len(t) < 3]
+        conditions = [Memory.content.like(_like(t), escape="\\") for t in short]
+        if long:
+            fts = (
+                text("SELECT rowid FROM memories_fts WHERE memories_fts MATCH :q")
+                .bindparams(q=_match(long))
+                .columns(rowid=Integer)
+            )
+            conditions.append(Memory.id.in_(fts))
+        if not conditions:
+            return []
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(Memory)
+                .where(_visible(user_id, visibilities), or_(*conditions))
+                .order_by(Memory.id.desc())
+                .limit(limit)
+            )
+            return [_stored(m) for m in rows]
+
+    async def recent(
+        self, user_id: int, *, visibilities: Sequence[str], limit: int
+    ) -> list[StoredMemory]:
+        """最近用過或新增的記憶（10 §5.2 的「最近使用過的」候選）。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(Memory)
+                .where(_visible(user_id, visibilities))
+                .order_by(func.coalesce(Memory.last_used_at, Memory.created_at).desc())
+                .limit(limit)
+            )
+            return [_stored(m) for m in rows]
+
+    async def mark_used(self, ids: Sequence[int]) -> None:
+        """帶入 context 時更新使用次數（10 §8.1 的指標）。
+
+        不另外寫 `use` 事件：每回合最多 5 筆，量太大；平均使用次數看 `use_count` 就夠了。
+        """
+        if not ids:
+            return
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Memory)
+                .where(Memory.id.in_(ids))
+                .values(use_count=Memory.use_count + 1, last_used_at=self._clock())
+            )

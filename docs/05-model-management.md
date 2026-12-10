@@ -68,6 +68,18 @@ class ChatProvider(Protocol):
 
 這些型別用 `dataclass` 而不是 Pydantic：它們只在程式內部傳遞、不需要驗證，串流時每個 token 都會建立一個 `ChatChunk`，越輕越好。
 
+**生圖模型**（`kind=image`、角色 `image`，#125）走另一個介面，`image_gen` / `image_edit` 工具用它：
+
+```python
+class ImageProvider(Protocol):      # providers/base.py；一個實例對應一個模型
+    async def generate(self, prompt: str, *, image: str | None = None) -> str: ...
+    # 回傳供應商的圖片網址，直接交給 Discord 顯示，不在本機落地（09 §2）
+    # image 是修圖的原圖（data: URI）
+```
+
+- 第一個適配器 `OpenAIImagesProvider`（`providers/adapters/openai_images.py`）：`POST /images/generations`，格式照 v1 的 Agnes（`agnes-image-2.1-flash`）：`response_format=url` 與修圖的原圖放在最上層的 `extra_body` 欄位；生圖送 `size=1920x1080`（v1 的預設），修圖不送尺寸。
+- `adapter` 是 `openai_chat` 的供應商（例如內建的 `agnes`）底下的 `image` 模型用它；其他適配器的供應商目前不能生圖。金鑰沿用供應商的 `KeyPool`，不另外設定。
+
 **能力協商**：每個 Model 記錄自己的能力，主迴圈會依能力調整請求：
 
 ```yaml
@@ -93,7 +105,7 @@ capabilities:
 |---|---|
 | 供應商 | 列表（狀態、延遲、錯誤率）；「➕ 新增」→ 選內建廠商（base URL 與 `<廠商>_API_KEYS` 自動帶入；主機上有金鑰就直接列出 `/models` 的模型，可以接著新增，#104），或「其他 OpenAI 相容」→ Modal：名稱、base_url、`key_env`；「🧪 測試」打一次最小請求；啟用 / 停用 |
 | 模型 | 列表（狀態、延遲、今日用量、錯誤率，分頁）；「➕ 新增」→ 選供應商 → 列出供應商 `/models` 的模型（或手動輸入）→ Modal：模型 ID、顯示名稱、種類（選單）、價格（每百萬 token）；別名、能力、倍率、等級之後加；編輯、啟用 / 停用；「🧪 試跑」顯示 token 與費用 |
-| 角色 | `default` / `fast` / `vision` / `moderation` / `moderation_image` 各一列，用選單選主要模型與備援順序（審查模型細節見 02 文件 §4.5） |
+| 角色 | `default` / `fast` / `vision` / `moderation` / `moderation_image` / `image`（生圖）各一列，用選單選主要模型與備援順序（審查模型細節見 02 文件 §4.5） |
 
 ### 金鑰存放
 
@@ -278,9 +290,9 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 
 ```
 providers(id, name, adapter, base_url, key_ref, key_encrypted, rpm, tpm, enabled, extra_json)
-models(id, provider_id, model_id, alias, display_name, kind[chat|moderation|judgment], capabilities_json,
+models(id, provider_id, model_id, alias, display_name, kind[chat|moderation|judgment|image], capabilities_json,
        price_in, price_out, price_cache_hit, multiplier, min_tier, enabled, sort_order)
-model_roles(role, scope_type, scope_id, model_id, fallback_ids[])   -- role：default / fast / vision / moderation / moderation_image
+model_roles(role, scope_type, scope_id, model_id, fallback_ids[])   -- role：default / fast / vision / moderation / moderation_image / image
 user_model_prefs(user_id, scope_type, scope_id, model_id)
 model_allowlists(scope_type, scope_id, model_ids[])
 ```

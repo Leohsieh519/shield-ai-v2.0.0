@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Sequence
 from unittest.mock import MagicMock
 
 import discord
@@ -13,6 +13,7 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT
 from shield_ai.agent.events import (
     AgentEvent,
+    FileProduced,
     Option,
     Question,
     QuestionAsked,
@@ -30,15 +31,25 @@ class FakeSink:
         """每則訊息目前的元件 JSON。"""
         self.sends = 0
         self.edits = 0
+        self.uploads: dict[int, list[str]] = {}
+        """每則訊息上傳過的附件檔名。"""
 
-    async def send(self, view: ui.LayoutView) -> int:
+    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> int:
         self.sends += 1
         self.messages.append(_dump(view))
+        self._upload(len(self.messages) - 1, files)
         return len(self.messages) - 1
 
-    async def edit(self, handle: int, view: ui.LayoutView) -> None:
+    async def edit(
+        self, handle: int, view: ui.LayoutView, *, files: Sequence[discord.File] = ()
+    ) -> None:
         self.edits += 1
         self.messages[handle] = _dump(view)
+        self._upload(handle, files)
+
+    def _upload(self, handle: int, files: Sequence[discord.File]) -> None:
+        if files:
+            self.uploads.setdefault(handle, []).extend(f.filename for f in files)
 
 
 def _dump(view: ui.LayoutView) -> str:
@@ -170,11 +181,13 @@ class FailingSink(FakeSink):
         self.error = error
         self.failures_left = times
 
-    async def edit(self, handle: int, view: ui.LayoutView) -> None:
+    async def edit(
+        self, handle: int, view: ui.LayoutView, *, files: Sequence[discord.File] = ()
+    ) -> None:
         if self.failures_left:
             self.failures_left -= 1
             raise self.error
-        await super().edit(handle, view)
+        await super().edit(handle, view, files=files)
 
 
 async def test_deleted_card_stops_reading_events() -> None:
@@ -251,3 +264,62 @@ async def test_resume_edits_existing_card_with_answered_line() -> None:
     assert (sink.sends, len(sink.messages)) == (1, 1)
     assert len(json.loads(sink.messages[0])) == 1  # 提問區塊收掉
     assert _texts(sink.messages[0])[:2] == ["-# ✔ 要哪段期間？：全年", "全年"]
+
+
+def _components(message: str) -> list[dict[str, object]]:
+    (container,) = json.loads(message)
+    return container["components"]  # type: ignore[no-any-return]
+
+
+async def test_files_are_attached_when_the_answer_completes() -> None:
+    sink = FakeSink()
+    events = [
+        FileProduced("old.md", data=b"v1"),
+        FileProduced("report.md", data=b"# hi"),
+        FileProduced("old.md", data=b"v2"),  # 同名：後面的取代前面的
+        FileProduced("cat.png", url="https://cdn.example.com/cat.png"),
+        TextDelta("檔案在下面。"),
+        TurnCompleted(text="檔案在下面。", model="m"),
+    ]
+    state = await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
+    assert [f.name for f in state.files] == ["report.md", "old.md", "cat.png"]
+    types = [c["type"] for c in _components(sink.messages[0])]
+    # 答案 → 圖片（MediaGallery 12）→ 檔案（File 13）→ 頁尾
+    assert types == [10, 12, 13, 13, 10]
+    files = [c for c in _components(sink.messages[0]) if c["type"] == 13]
+    assert [f["file"] for f in files] == [  # type: ignore[index]
+        {"url": "attachment://report.md"},
+        {"url": "attachment://old.md"},
+    ]
+    gallery = next(c for c in _components(sink.messages[0]) if c["type"] == 12)
+    assert gallery["items"][0]["media"]["url"] == "https://cdn.example.com/cat.png"  # type: ignore[index]
+    # 圖片用網址，不上傳；文字檔上傳一次
+    assert sink.uploads == {0: ["report.md", "old.md"]}
+
+
+async def test_files_go_on_the_last_part_of_a_long_answer() -> None:
+    sink = FakeSink()
+    long = "字" * (CHUNK_LIMIT + 10)
+    events = [FileProduced("a.txt", data=b"x"), TurnCompleted(text=long, model="m")]
+    await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
+    assert len(sink.messages) == 2
+    assert sink.uploads == {1: ["a.txt"]}
+    assert '"attachment://a.txt"' in sink.messages[1]
+    assert "attachment://" not in sink.messages[0]
+
+
+async def test_files_are_not_attached_when_the_turn_fails() -> None:
+    sink = FakeSink()
+    events = [FileProduced("a.txt", data=b"x"), TurnFailed("已停止")]
+    await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
+    assert sink.uploads == {}
+    assert "attachment://" not in sink.messages[0]
+
+
+async def test_at_most_ten_files_are_attached() -> None:
+    sink = FakeSink()
+    events: list[AgentEvent] = [FileProduced(f"f{i}.txt", data=b"x") for i in range(12)]
+    events.append(TurnCompleted(text="好了", model="m"))
+    await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
+    assert len(sink.uploads[0]) == 10
+    assert "-# 還有 2 個檔案沒有附上" in _texts(sink.messages[0])

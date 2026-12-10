@@ -22,6 +22,13 @@ GUARD = NewProvider(
     key_ref="NIM_KEY",
     models=(NewModel("guard", "Guard", "moderation"),),
 )
+IMAGES = NewProvider(
+    name="agnes",
+    adapter="openai_chat",
+    base_url="https://apihub.agnes-ai.com/v1",
+    key_ref="AGNES_KEYS",
+    models=(NewModel("agnes-image", "Agnes Image", "image"),),
+)
 
 
 class EchoProvider:
@@ -129,3 +136,32 @@ async def test_reload_keeps_key_state(catalog_repo: CatalogRepo) -> None:
     catalog.key_pool(deepseek).report("sk-ds-1", 401)
     await catalog.set_model_enabled(ids(catalog)["pro"], False)
     assert {catalog.key_pool(deepseek).acquire() for _ in range(3)} == {"sk-ds-2"}
+
+
+class FakeImages:
+    def __init__(self, record: ProviderRecord, key: str, model: str) -> None:
+        self.name, self.key, self.model = record.name, key, model
+
+    async def generate(self, prompt: str, *, image: str | None = None) -> str:
+        return f"https://img/{self.name}/{self.key}/{self.model}"
+
+
+async def test_image_provider(catalog_repo: CatalogRepo) -> None:
+    # #125：kind=image 的模型走生圖適配器，金鑰一樣輪替；沒有生圖適配器的供應商丟 UnknownAdapter
+    await catalog_repo.seed_if_empty([CHAT, IMAGES], {"image": [("agnes", "agnes-image")]})
+    catalog = Catalog(
+        catalog_repo,
+        {"openai_chat": EchoProvider, "gemini": EchoProvider},
+        environ={**ENV, "AGNES_KEYS": "ag-1,ag-2"},
+        image_adapters={"openai_chat": FakeImages},
+    )
+    await catalog.reload()
+    provider = catalog.image_provider(catalog.role("image")[0])
+    urls = [await provider.generate("貓") for _ in range(2)]
+    assert urls == ["https://img/agnes/ag-1/agnes-image", "https://img/agnes/ag-2/agnes-image"]
+    assert [m.model_id for m in catalog.chat_models()] == ["flash", "pro"]
+    gemini = await catalog.add_provider(
+        NewProvider("g", "gemini", "https://g", "G_KEY", models=(NewModel("i", "i", "image"),))
+    )
+    with pytest.raises(UnknownAdapter):
+        catalog.image_provider(catalog.models(gemini)[0])

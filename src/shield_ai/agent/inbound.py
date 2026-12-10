@@ -22,6 +22,13 @@ class Scope:
     """私訊時是 `None`。"""
     thread_id: int | None = None
     """使用者在既有討論串下指令時才有；bot 不開討論串（D4）。"""
+    bot_dm: bool = False
+    """使用者和 bot 的一對一私訊才是 True。
+
+    群組私訊、使用者和朋友的私訊（user-install 的 Slash 指令）`guild_id` 也是 `None`，
+    但頻道裡還有其他人，所以是 False。`dm_only` 記憶只在 True 時使用（10 §6.1）；
+    預設 False，沒填的地方一律當成不是私訊。
+    """
 
 
 @dataclass(frozen=True, slots=True)

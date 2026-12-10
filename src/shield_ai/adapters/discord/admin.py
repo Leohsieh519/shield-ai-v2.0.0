@@ -38,9 +38,11 @@ ADAPTER = "openai_chat"
 """「其他 OpenAI 相容」的供應商用這個適配器。"""
 CUSTOM = "custom"
 """➕ 新增供應商選單裡「其他 OpenAI 相容」的值。"""
-ROLES = ("default", "moderation")
-ROLE_KIND = {"default": "chat", "moderation": "moderation"}
+ROLES = ("default", "moderation", "image")
+ROLE_KIND = {"default": "chat", "moderation": "moderation", "image": "image"}
 """角色只能選這種模型。"""
+PROBE_PROMPT = "一顆紅色的蘋果放在白色桌面上"
+"""🧪 測試生圖模型用的提示詞。"""
 PAGE_CHARS = 3500
 MAX_OPTIONS = 25
 DENIED = "⛔ 只有 bot 的擁有者可以使用 /admin。"
@@ -155,11 +157,16 @@ def role_options(
 
 
 async def probe(catalog: Catalog, provider: ProviderRecord) -> str:
-    """🧪 用供應商的第一個模型打一次最小請求（1 個 token），回傳結果訊息。"""
+    """🧪 用供應商的第一個模型打一次最小請求（1 個 token），回傳結果訊息。
+
+    第一個模型是生圖模型時，生一張測試圖（會花一張圖的費用），附上網址。
+    """
     models = catalog.models(provider.id)
     model = next((m for m in models if m.enabled), models[0] if models else None)
     if model is None:
         return f"**{provider.name}** 還沒有模型，請先用 ➕ 新增模型。"
+    if model.kind == "image":
+        return await _probe_image(catalog, provider, model)
     request = ChatRequest(
         model=model.model_id,
         messages=(Message("user", "ping"),),
@@ -173,6 +180,16 @@ async def probe(catalog: Catalog, provider: ProviderRecord) -> str:
         return f"❌ **{provider.name}**（`{model.model_id}`）：{exc}"
     ms = round((time.monotonic() - started) * 1000)
     return f"✅ **{provider.name}**（`{model.model_id}`）回應正常，{ms} ms。"
+
+
+async def _probe_image(catalog: Catalog, provider: ProviderRecord, model: ModelRecord) -> str:
+    started = time.monotonic()
+    try:
+        url = await catalog.image_provider(model).generate(PROBE_PROMPT)
+    except (ProviderError, UnknownAdapter) as exc:
+        return f"❌ **{provider.name}**（`{model.model_id}`）：{exc}"
+    ms = round((time.monotonic() - started) * 1000)
+    return f"✅ **{provider.name}**（`{model.model_id}`）生圖正常，{ms} ms：[測試圖]({url})"
 
 
 def parse_prices(text: str) -> tuple[float, float, float]:
@@ -706,6 +723,7 @@ class ModelModal(_OwnerOnly, ui.Modal, title="新增模型"):
                 discord.SelectOption(
                     label="moderation（內容審查）", value="moderation", default=guard
                 ),
+                discord.SelectOption(label="image（生圖）", value="image"),
             ],
         )
         self.prices: ui.TextInput[ModelModal] = ui.TextInput(
