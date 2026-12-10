@@ -7,7 +7,8 @@
   不做 IP 檢查（見 `netguard.fetch`）。CAP 網址來自 feed（外部資料），只允許和 feed 同一個主機。
 - proxy 網址可能含帳號密碼：不寫進日誌、錯誤訊息或工具結果（日誌只記錯誤類型）。
 - NCDR 限制 3 秒內只能查一次（超過時回 `{"Warning": "限制存取間隔時間為3秒"}`），
-  所以 feed 快取一小段時間。
+  所以 feed 快取一小段時間。v1 讀完 feed 後馬上逐一讀 CAP，可見這個限制應該只套用在 feed
+  （`.ashx`），不是每個 CAP 檔；但沒有實測，所以 CAP 仍限制同時下載數，讀不到的在結果裡註明。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。
 """
 
@@ -16,7 +17,7 @@ import json
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -36,6 +37,8 @@ TAIWAN = timezone(timedelta(hours=8), "Asia/Taipei")
 """台灣沒有夏令時間，用固定位移，不需要 `zoneinfo`（同 `current_time`）。"""
 
 CAP_TIMEOUT_S = 10
+CAP_CONCURRENCY = 3
+"""同時下載的 CAP 數量上限（同一個 `NcdrFeed` 的所有查詢共用）。"""
 _CAP = "{urn:oasis:names:tc:emergency:cap:1.2}"
 _DEFAULT_WEB = "https://www.cwa.gov.tw/V8/C/P/Warning/FIFOWS.html"
 WEATHER_CATEGORIES = {
@@ -80,6 +83,7 @@ class NcdrFeed:
         self._clock = clock
         self._lock = asyncio.Lock()
         self._cached: tuple[float, list[dict[str, Any]]] | None = None
+        self.cap_slots = asyncio.Semaphore(CAP_CONCURRENCY)
 
     async def get(self, url: str, timeout_s: float = netguard.TIMEOUT_S) -> bytes:
         if URL(url).host != self._host:
@@ -249,10 +253,11 @@ def format_alerts(alerts: list[Alert], region: str | None, now: str) -> str | No
 
 
 async def _load_cap(feed: NcdrFeed, entry: dict[str, Any]) -> Alert | None:
-    """讀不到或解析失敗的 CAP 略過，不影響其他警報（同 v1）。"""
+    """讀不到或解析失敗（例如 NCDR 回 `{"Warning": ...}`）時回傳 None，不影響其他警報。"""
     category = nested(entry, "category", "@term")
     try:
-        xml = await feed.get(nested(entry, "link", "@href"), timeout_s=CAP_TIMEOUT_S)
+        async with feed.cap_slots:
+            xml = await feed.get(nested(entry, "link", "@href"), timeout_s=CAP_TIMEOUT_S)
         return parse_cap(xml, category, nested(entry, "updated"))
     except (NcdrError, ValueError, ET.ParseError) as exc:
         log.warning("ncdr_cap_failed", category=category, error=type(exc).__name__)
@@ -275,14 +280,18 @@ async def _ncdr_alerts(feed: NcdrFeed, args: NcdrAlertsArgs) -> ToolResult:
     if weather and not alerts:
         # feed 說有警報但一則都讀不到：不能回答「沒有警報」
         return ToolResult("目前無法取得天氣警特報的詳細內容，請稍後再試。", is_error=True)
+    failed = len(weather) - len(alerts)
+    # 讀不到的不能默默略過：使用者會以為只有這幾則（#151）。註明放在不可信區塊外面。
+    note = f"\n（另有 {failed} 則警報讀取失敗，結果可能不完整。）" if failed else ""
     text = format_alerts(alerts, args.region, datetime.now(TAIWAN).strftime("%m/%d %H:%M"))
     if text is None:
         if args.region and alerts:
-            return ToolResult(f"目前沒有影響「{args.region}」的天氣警特報。")
+            return ToolResult(f"目前沒有影響「{args.region}」的天氣警特報。{note}")
         return ToolResult("目前沒有生效中的天氣警特報。")
-    return ToolResult.untrusted(
+    result = ToolResult.untrusted(
         text, source="NCDR 天氣警特報", sources=tuple(dict.fromkeys(a.web_url for a in alerts))
     )
+    return replace(result, content=result.content + note)
 
 
 def make_ncdr_alerts(feed: NcdrFeed) -> ToolSpec:
