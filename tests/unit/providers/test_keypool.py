@@ -128,3 +128,64 @@ async def test_reuses_provider_per_key() -> None:
     await texts(provider)
     await texts(provider)
     assert made == [KEYS[0]]
+
+
+# ── 每把金鑰每分鐘限速（#116）──
+
+
+def test_rpm_limits_each_key_per_minute() -> None:
+    clock = Clock()
+    pool = KeyPool(KEYS[:2], rpm=2, clock=clock)
+    # 兩把輪流，各用滿 2 次後這一分鐘都拿不到
+    assert [pool.acquire() for _ in range(4)] == [KEYS[0], KEYS[1], KEYS[0], KEYS[1]]
+    assert pool.acquire() is None
+    assert pool.wait_s() == 60.0
+    clock.now += 30
+    assert pool.acquire() is None and pool.wait_s() == 30.0
+    clock.now += 30  # 第一次請求滑出時間窗
+    assert pool.acquire() == KEYS[0]
+
+
+def test_no_wait_when_keys_are_cooling_not_full() -> None:
+    # 429 冷卻或停用不是「滿額」，等也沒用，交給 Router 換備援
+    pool = KeyPool(KEYS[:1], rpm=40)
+    pool.report(KEYS[0], 429)
+    assert pool.acquire() is None and pool.wait_s() is None
+    assert KeyPool(KEYS[:1]).wait_s() is None  # 沒設定 rpm 不等
+
+
+async def test_waits_for_a_slot_instead_of_sending() -> None:
+    clock = Clock()
+    pool = KeyPool(KEYS[:1], rpm=1, clock=clock)
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock.now += seconds
+
+    provider = PooledProvider(pool, lambda key: KeyedProvider(key, {}), sleep=sleep)
+    assert await texts(provider) == [KEYS[0], KEYS[0]]
+    clock.now += 50
+    assert await texts(provider) == [KEYS[0], KEYS[0]]  # 等 10 秒名額空出來
+    assert slept == [10.0]
+
+
+async def test_gives_up_after_max_wait() -> None:
+    clock = Clock()
+    pool = KeyPool(KEYS[:1], rpm=1, clock=clock)
+
+    async def sleep(seconds: float) -> None:  # pragma: no cover - 不該等
+        raise AssertionError(seconds)
+
+    provider = PooledProvider(pool, lambda key: KeyedProvider(key, {}), sleep=sleep)
+    await texts(provider)
+    with pytest.raises(ProviderError) as exc:  # 還要等 60 秒，超過上限
+        await texts(provider)
+    assert exc.value.retryable
+
+
+def test_nim_vendor_is_limited_to_40_rpm() -> None:
+    from shield_ai.providers.catalog import _key_rpm
+
+    assert _key_rpm("nvidia-nim") == 40
+    assert _key_rpm("deepseek") is None and _key_rpm("my-own") is None

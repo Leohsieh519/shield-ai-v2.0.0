@@ -8,11 +8,13 @@ API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只
 - 模型的 context 有限：長內容切段審查（同時最多 `MAX_CONCURRENT` 段），任何一段不安全就算不安全。
   審查回答時對回答切段，每段都附上提問的最後 `PROMPT_TAIL_CHARS` 字。
 - 金鑰只放在 header，不寫進日誌或錯誤訊息；日誌不記原文。
+- 每個 HTTP 請求都向 `KeySource` 拿一把金鑰：長內容切成好幾段時每段都算一次，
+  供應商的每分鐘上限（NIM 每把 40 RPM）才算得準；429 / 401 回報給它（#116）。
 """
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, Protocol
 
 import aiohttp
 import structlog
@@ -32,6 +34,32 @@ USER_SAFETY = "User Safety"
 RESPONSE_SAFETY = "Response Safety"
 MAX_CONCURRENT = 3
 """長內容同時送審的段數上限：一次送太多容易碰到 429，全部失敗就變成 fail-closed。"""
+
+
+class KeySource(Protocol):
+    """審查請求用的金鑰來源；目錄的 `KeyPool` 符合這個介面（不讓 `safety` 依賴 `providers`）。"""
+
+    async def take(self) -> str | None:
+        """下一把可用的金鑰；這一分鐘滿額時等一下，真的沒有時回傳 None。"""
+        ...
+
+    def report(self, key: str, status: int | None) -> None:
+        """請求失敗的狀態碼：429 讓這把金鑰冷卻、401 停用。"""
+        ...
+
+
+class _FixedKey:
+    """只有一把金鑰、不限速（評測腳本與測試用）。"""
+
+    def __init__(self, key: str) -> None:
+        self._key = key
+
+    async def take(self) -> str | None:
+        return self._key
+
+    def report(self, key: str, status: int | None) -> None:
+        pass
+
 
 # 依 NemoGuard / Nemotron Safety Guard 的分類名稱（小寫）對應到統一分類表
 CATEGORY_MAP: dict[str, Category] = {
@@ -82,7 +110,7 @@ class ChatGuard:
         self,
         http: aiohttp.ClientSession,
         *,
-        api_key: str,
+        api_key: str | KeySource,
         model: str,
         base_url: str = NIM_BASE_URL,
         limit: asyncio.Semaphore | None = None,
@@ -90,7 +118,7 @@ class ChatGuard:
         """`limit`：同時送審的上限；每次審查都建新的 `ChatGuard` 時，由呼叫端傳入共用的（#102）。"""
         self.name = model
         self._http = http
-        self._api_key = api_key
+        self._keys: KeySource = _FixedKey(api_key) if isinstance(api_key, str) else api_key
         self._model = model
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._limit = limit or asyncio.Semaphore(MAX_CONCURRENT)
@@ -133,7 +161,11 @@ class ChatGuard:
             "temperature": 0,
             "stream": False,
         }
-        headers = {"Authorization": f"Bearer {self._api_key}"}
+        api_key = await self._keys.take()
+        if api_key is None:
+            log.warning("moderation_no_key", model=self._model)
+            raise ModerationUnavailable("審查模型沒有可用的金鑰")
+        headers = {"Authorization": f"Bearer {api_key}"}
         try:
             async with self._http.post(
                 self._url,
@@ -142,6 +174,7 @@ class ChatGuard:
                 timeout=aiohttp.ClientTimeout(total=TIMEOUT_S),
             ) as resp:
                 if resp.status != 200:
+                    self._keys.report(api_key, resp.status)
                     log.warning("moderation_http_failed", model=self._model, status=resp.status)
                     raise ModerationUnavailable(f"審查模型回應 HTTP {resp.status}")
                 data: Any = await resp.json()

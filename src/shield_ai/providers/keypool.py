@@ -1,13 +1,15 @@
-"""一個供應商的多把金鑰：輪流使用，429 冷卻、401 停用（05 §2、#65）。
+"""一個供應商的多把金鑰：輪流使用，每分鐘限速、429 冷卻、401 停用（05 §2、#65、#116）。
 
 金鑰從 `key_ref` 指向的環境變數讀（逗號分隔多把），不進 DB。日誌只記末四碼。
 401 時私訊 Owner 是 P2（#65 決定 4），P1 先記 error 日誌。
 """
 
+import asyncio
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections import deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
 import structlog
 
@@ -25,6 +27,12 @@ KEY_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*_API_KEYS?")
 COOLDOWN_S = 60.0
 """429 之後這把金鑰暫停使用的秒數。"""
 
+WINDOW_S = 60.0
+"""`rpm` 計算的時間窗。"""
+
+MAX_WAIT_S = 15.0
+"""所有金鑰都滿額時最多等多久；再久就當成沒有金鑰，讓 Router 換備援（#116）。"""
+
 
 def last4(key: str) -> str:
     """日誌與介面只顯示末四碼。"""
@@ -37,16 +45,20 @@ class KeyPool:
         keys: Sequence[str],
         *,
         name: str = "",
+        rpm: int | None = None,
         cooldown_s: float = COOLDOWN_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._keys = list(dict.fromkeys(keys))
         self._name = name
+        self._rpm = rpm
+        """每把金鑰每分鐘的請求上限；None 是不限（#116）。"""
         self._cooldown_s = cooldown_s
         self._clock = clock
         self._next = 0
         self._cooling_until: dict[str, float] = {}
         self._disabled: set[str] = set()
+        self._sent: dict[str, deque[float]] = {}
 
     @classmethod
     def from_env(
@@ -56,10 +68,12 @@ class KeyPool:
         environ: Mapping[str, str] = os.environ,
         name: str = "",
         extra: Sequence[str] = (),
+        rpm: int | None = None,
     ) -> "KeyPool":
         """環境變數裡逗號分隔的金鑰，再接上 `extra`（`/admin` 貼上的，#104）。"""
         raw = environ.get(key_ref, "") if key_ref else ""
-        return cls([*(k.strip() for k in raw.split(",") if k.strip()), *extra], name=name)
+        keys = [*(k.strip() for k in raw.split(",") if k.strip()), *extra]
+        return cls(keys, name=name, rpm=rpm)
 
     def __repr__(self) -> str:
         # 不印出金鑰
@@ -68,17 +82,59 @@ class KeyPool:
     def __len__(self) -> int:
         return len(self._keys)
 
+    def _recent(self, key: str, now: float) -> deque[float]:
+        sent = self._sent.setdefault(key, deque())
+        while sent and sent[0] <= now - WINDOW_S:
+            sent.popleft()
+        return sent
+
     def acquire(self) -> str | None:
-        """輪到的下一把可用金鑰；全部冷卻中或已停用時是 None。"""
+        """輪到的下一把可用金鑰；全部冷卻中、已停用或這一分鐘滿額時是 None。"""
         now = self._clock()
         count = len(self._keys)
         for i in range(count):
             key = self._keys[(self._next + i) % count]
             if key in self._disabled or self._cooling_until.get(key, 0.0) > now:
                 continue
+            if self._rpm is not None:
+                sent = self._recent(key, now)
+                if len(sent) >= self._rpm:
+                    continue
+                sent.append(now)
             self._next = (self._next + i + 1) % count
             return key
         return None
+
+    def wait_s(self) -> float | None:
+        """`acquire` 拿不到時，最快幾秒後有金鑰的名額空出來。
+
+        只有「滿額」才需要等；金鑰都在 429 冷卻或已停用時回傳 None，不等。
+        """
+        if self._rpm is None:
+            return None
+        now = self._clock()
+        waits = [
+            self._recent(key, now)[0] + WINDOW_S - now
+            for key in self._keys
+            if key not in self._disabled and self._cooling_until.get(key, 0.0) <= now
+        ]
+        return max(0.0, min(waits)) if waits else None
+
+    async def take(
+        self, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    ) -> str | None:
+        """`acquire`，但這一分鐘滿額時等名額空出來，最多等 `MAX_WAIT_S` 秒（#116）。
+
+        比直接送出去吃 429、讓金鑰冷卻整整 60 秒好。冷卻中或已停用不等，回傳 None。
+        """
+        waited = 0.0
+        while (key := self.acquire()) is None:
+            wait = self.wait_s()
+            if wait is None or waited + wait > MAX_WAIT_S:
+                return None
+            await sleep(wait)
+            waited += wait
+        return key
 
     def report(self, key: str, status: int | None) -> None:
         """請求失敗時回報：429 冷卻、401 停用，其他狀態不影響這把金鑰。"""
@@ -97,16 +153,23 @@ class PooledProvider:
     金鑰都用完時丟可重試的 `ProviderError`，讓 Router 換備援模型（#89）。
     """
 
-    def __init__(self, pool: KeyPool, make: Callable[[str], ChatProvider]) -> None:
+    def __init__(
+        self,
+        pool: KeyPool,
+        make: Callable[[str], ChatProvider],
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
         self._pool = pool
         self._make = make
+        self._sleep = sleep
         self._by_key: dict[str, ChatProvider] = {}
 
     def __repr__(self) -> str:
         return f"PooledProvider({self._pool!r})"
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
-        while (key := self._pool.acquire()) is not None:
+        while (key := await self._pool.take(sleep=self._sleep)) is not None:
             if key not in self._by_key:
                 self._by_key[key] = self._make(key)
             started = False

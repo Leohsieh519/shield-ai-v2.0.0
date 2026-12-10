@@ -17,6 +17,7 @@ import structlog
 from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
 from shield_ai.providers.base import ChatProvider
 from shield_ai.providers.keypool import KeyPool, PooledProvider
+from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.catalog import (
     CatalogRepo,
     ModelRecord,
@@ -27,6 +28,13 @@ from shield_ai.storage.catalog import (
 from shield_ai.storage.types import seal, unseal
 
 log = structlog.get_logger(__name__)
+
+
+def _key_rpm(provider_name: str) -> int | None:
+    """內建廠商的每把金鑰限速；自訂供應商不限（#116）。"""
+    vendor = next((v for v in VENDORS if v.name == provider_name), None)
+    return vendor.key_rpm if vendor is not None else None
+
 
 ProviderFactory = Callable[[ProviderRecord, str], ChatProvider]
 """`(供應商, 金鑰)` → 這把金鑰的 `ChatProvider`。"""
@@ -81,7 +89,11 @@ class Catalog:
             else:
                 # `.env` 的金鑰在前，`/admin` 貼上的接在後面，一起輪替
                 pools[p.id] = KeyPool.from_env(
-                    p.key_ref, environ=self._environ, name=p.name, extra=self._stored(p)
+                    p.key_ref,
+                    environ=self._environ,
+                    name=p.name,
+                    extra=self._stored(p),
+                    rpm=_key_rpm(p.name),
                 )
             if not pools[p.id]:
                 log.warning("供應商沒有金鑰", provider=p.name, env=p.key_ref)

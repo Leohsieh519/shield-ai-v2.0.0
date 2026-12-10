@@ -22,6 +22,8 @@ class Vendor:
     adapter: str | None = "openai_chat"
     price_schedule: Literal["flat", "deepseek"] = "flat"
     """只有 DeepSeek 官方端點有離峰價（05 §7）。"""
+    key_rpm: int | None = None
+    """每把金鑰每分鐘的請求上限；None 是不限（#116）。"""
 
 
 VENDORS: tuple[Vendor, ...] = (
@@ -43,7 +45,11 @@ VENDORS: tuple[Vendor, ...] = (
     Vendor("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEYS"),
     Vendor("agnes", "Agnes", "https://apihub.agnes-ai.com/v1", "AGNES_API_KEYS"),
     Vendor(
-        "nvidia-nim", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "NVIDIA_NIM_API_KEYS"
+        "nvidia-nim",
+        "NVIDIA NIM",
+        "https://integrate.api.nvidia.com/v1",
+        "NVIDIA_NIM_API_KEYS",
+        key_rpm=40,  # 免費金鑰每把 40 RPM（#116）
     ),
     Vendor("xai", "xAI（Grok）", "https://api.x.ai/v1", "XAI_API_KEYS"),
     # 之後：適配器還沒做

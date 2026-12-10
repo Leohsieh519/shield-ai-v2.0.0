@@ -96,7 +96,9 @@ def key_env(env_file: str = ".env") -> dict[str, str]:
 def _guards(
     catalog: Catalog, http: aiohttp.ClientSession, limits: dict[int, asyncio.Semaphore]
 ) -> list[ChatGuard]:
-    """`moderation` 角色目前的主要模型與備援；每次審查都重讀，金鑰也每次輪替（#90）。
+    """`moderation` 角色目前的主要模型與備援；每次審查都重讀（#90）。
+
+    金鑰由 `ChatGuard` 每個請求向 `KeyPool` 拿：輪替、每分鐘限速、429 冷卻都算在一起（#116）。
 
     同時送審的上限依模型共用（`limits`）：每次審查都建新的 `ChatGuard`，
     上限也不會變成各算各的（#102）。
@@ -104,15 +106,15 @@ def _guards(
     guards = []
     for model in catalog.role("moderation"):
         provider = catalog.provider(model.provider_id)
-        key = catalog.key_pool(model.provider_id).acquire()
-        if provider is None or key is None:
+        pool = catalog.key_pool(model.provider_id)
+        if provider is None or not pool:
             continue
         if model.id not in limits:
             limits[model.id] = asyncio.Semaphore(MAX_CONCURRENT)
         guards.append(
             ChatGuard(
                 http,
-                api_key=key,
+                api_key=pool,
                 model=model.model_id,
                 base_url=provider.base_url,
                 limit=limits[model.id],
