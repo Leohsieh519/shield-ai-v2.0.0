@@ -12,6 +12,7 @@ from shield_ai.storage.catalog import (
     CatalogRepo,
     ModelRecord,
     NewModel,
+    NewProvider,
     ProviderRecord,
     RoleRecord,
 )
@@ -126,6 +127,28 @@ async def test_ncdr_alerts_only_with_proxy(tmp_path: Path) -> None:
     settings = _settings(tmp_path, ncdr_proxy_url="http://u:p@10.0.0.5:8888")
     async with agent_services(settings) as services:
         assert "ncdr_alerts" in services.agent._tools
+
+
+async def test_image_tools_only_with_image_role(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #125：image 角色有模型才提供 image_gen、image_edit（不在上面的測試裡出現）
+    monkeypatch.setenv("AGNES_API_KEYS", "fake-agnes")
+    engine = create_engine(f"sqlite+aiosqlite:///{tmp_path / 'c.db'}")
+    repo = CatalogRepo(async_sessionmaker(engine, expire_on_commit=False))
+    agnes = NewProvider(
+        "agnes",
+        "openai_chat",
+        "https://apihub.agnes-ai.com/v1",
+        "AGNES_API_KEYS",
+        models=(NewModel("agnes-image-2.1-flash", "Agnes Image", "image"),),
+    )
+    await repo.seed_if_empty([agnes], {"image": [("agnes", "agnes-image-2.1-flash")]})
+    await engine.dispose()
+    async with agent_services(_settings(tmp_path)) as services:
+        names = list(services.agent._tools)
+        # 記憶工具（#136）接在既有工具後面，所以只看兩個生圖工具相鄰
+        assert names[names.index("image_gen") + 1] == "image_edit"
 
 
 async def test_production_without_moderation_fails_closed(tmp_path: Path) -> None:

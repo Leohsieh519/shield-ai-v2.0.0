@@ -122,7 +122,7 @@
 使用者：&問 幫我把這份報告做成 30 秒的介紹短片
   → video-maker Skill
   1. Agent 寫分鏡（storyboard JSON）：每一幕的文字、時長、轉場、背景、配圖
-  2. 準備素材：使用者上傳的圖片、image_generate 生的圖、chart 產生的圖表
+  2. 準備素材：使用者上傳的圖片、image_gen 生的圖、chart 產生的圖表
   3. render_video(storyboard) → Colab 執行環境用 ffmpeg + MoviePy 算繪
   4. 壓縮到符合 Discord 上傳上限 → bot 上傳到任務卡
 ```

@@ -1,0 +1,141 @@
+"""image_gen / image_edit（#125）：提示詞審查（fail-closed）、備援、網址交給 Discord、修圖。"""
+
+from typing import Any
+
+import pytest
+
+from shield_ai.agent.inbound import Scope, UserRef
+from shield_ai.inputs.attachments import Inputs
+from shield_ai.inputs.files import InputFile
+from shield_ai.providers.base import ProviderError
+from shield_ai.safety import netguard
+from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.tools.base import Risk, ToolContext, ToolResult
+from shield_ai.tools.builtin.image import (
+    ImageEditArgs,
+    ImageGenArgs,
+    make_image_edit,
+    make_image_gen,
+)
+
+CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
+PNG = b"\x89PNG\r\n\x1a\nfake"
+
+
+class Guard:
+    name = "stub"
+
+    def __init__(self, needle: str = "", *, broken: bool = False) -> None:
+        self.needle, self.broken = needle, broken
+        self.seen: list[str] = []
+
+    async def classify(self, text: str, *, response: str | None = None) -> tuple[Any, ...]:
+        self.seen.append(text)
+        if self.broken:
+            raise ModerationUnavailable("x")
+        return (CategoryScore(Category.MINORS, 1.0),) if self.needle in text else ()
+
+
+class Painter:
+    def __init__(self, url: str = "https://cdn/a.png", error: ProviderError | None = None) -> None:
+        self.url, self.error = url, error
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def generate(self, prompt: str, *, image: str | None = None) -> str:
+        self.calls.append((prompt, image))
+        if self.error is not None:
+            raise self.error
+        return self.url
+
+
+def _moderator(guard: Guard | None) -> Moderator | None:
+    return Moderator([guard]) if guard else None
+
+
+async def _gen(chain: list[Painter], guard: Guard | None = None, prompt: str = "貓") -> ToolResult:
+    tool = make_image_gen(lambda: chain, _moderator(guard))
+    assert tool.name == "image_gen" and tool.risk is Risk.WRITE
+    return await tool.func(ImageGenArgs(prompt=prompt), CTX)
+
+
+async def test_gen_attaches_provider_url() -> None:
+    painter = Painter()
+    result = await _gen([painter], Guard("禁"))
+    assert not result.is_error and "https://cdn/a.png" not in result.content
+    (file,) = result.files
+    assert file.url == "https://cdn/a.png" and file.data is None
+    assert painter.calls == [("貓", None)]
+
+
+async def test_prompt_is_moderated_and_fails_closed() -> None:
+    painter = Painter()
+    blocked = await _gen([painter], Guard("禁"), prompt="禁止的東西")
+    assert blocked.is_error and not blocked.files
+    down = await _gen([painter], Guard(broken=True))
+    assert down.is_error and "審查" in down.content
+    assert painter.calls == []  # 沒通過審查就不送出
+
+
+async def test_falls_back_on_retryable_error() -> None:
+    first = Painter(error=ProviderError("HTTP 503", status=503, retryable=True))
+    second = Painter("https://cdn/b.png")
+    result = await _gen([first, second])
+    assert [f.url for f in result.files] == ["https://cdn/b.png"]
+    bad = Painter(error=ProviderError("HTTP 400", status=400, retryable=False))
+    stopped = await _gen([bad, second])
+    assert stopped.is_error and "HTTP 400" in stopped.content
+    assert len(second.calls) == 1  # 不可重試的錯誤不換備援
+    assert (await _gen([])).is_error
+
+
+def _inputs(*files: InputFile) -> Inputs:
+    inputs = Inputs(None)  # type: ignore[arg-type]  # 不下載
+    inputs._files["s1"] = files
+    return inputs
+
+
+IMAGE = InputFile(1, "a.png", "image", 12, media_type="image/png", url="https://cdn.discord/a.png")
+
+
+async def _edit(
+    inputs: Inputs, painter: Painter, guard: Guard | None = None, **args: Any
+) -> ToolResult:
+    tool = make_image_edit(lambda: [painter], inputs, None, _moderator(guard))  # type: ignore[arg-type]
+    return await tool.func(ImageEditArgs(**args), CTX)
+
+
+async def test_edit_sends_source_as_data_uri(monkeypatch: pytest.MonkeyPatch) -> None:
+    fetched: list[str] = []
+
+    async def fetch(session: Any, url: str, **kwargs: Any) -> netguard.FetchResult:
+        fetched.append(url)
+        return netguard.FetchResult(url, 200, "image/png", PNG)
+
+    monkeypatch.setattr(netguard, "fetch", fetch)
+    painter = Painter()
+    result = await _edit(_inputs(IMAGE), painter, Guard("禁"), id=1, prompt="換成夜景")
+    assert [f.url for f in result.files] == ["https://cdn/a.png"]
+    assert fetched == ["https://cdn.discord/a.png"]
+    (prompt, image) = painter.calls[0]
+    assert prompt == "換成夜景" and image == "data:image/png;base64,iVBORw0KGgpmYWtl"
+
+
+async def test_edit_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fail(session: Any, url: str, **kwargs: Any) -> netguard.FetchResult:
+        raise netguard.NetguardError("x")
+
+    monkeypatch.setattr(netguard, "fetch", fail)
+    painter = Painter()
+    text = InputFile(2, "a.txt", "text", 3, text="abc")
+    inputs = _inputs(IMAGE, text)
+    missing = await _edit(_inputs(), painter, id=1, prompt="x")
+    assert missing.is_error and "上傳" in missing.content
+    not_image = await _edit(inputs, painter, id=2, prompt="x")
+    assert not_image.is_error and "不是" in not_image.content
+    blocked = await _edit(inputs, painter, Guard("禁"), id=1, prompt="禁")
+    assert blocked.is_error
+    download = await _edit(inputs, painter, id=1, prompt="x")
+    assert download.is_error and "下載失敗" in download.content
+    assert painter.calls == []

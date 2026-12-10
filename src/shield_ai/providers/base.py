@@ -1,5 +1,7 @@
 """統一的聊天請求 / 串流格式與 `ChatProvider`（docs/05-model-management.md §1.2）。
 
+生圖模型用另一個介面 `ImageProvider`（#125）。
+
 每個協定適配器（openai_chat、anthropic…）都把各家 API 轉成這裡的型別；Agent 主迴圈只認得這套格式。
 """
 
@@ -123,5 +125,16 @@ class ChatProvider(Protocol):
         """送出請求並串流回應。失敗時丟 `ProviderError`。
 
         實作用 `async def` + `yield` 即可符合這個簽名。
+        """
+        ...
+
+
+class ImageProvider(Protocol):
+    """生圖模型（`kind=image`、角色 `image`，#125）：一個實例對應一個模型。"""
+
+    async def generate(self, prompt: str, *, image: str | None = None) -> str:
+        """依提示詞生圖，回傳供應商的圖片網址（直接交給 Discord 顯示，不在本機落地，09 §2）。
+
+        `image` 是要修改的原圖（`data:` URI）；有值時是修圖。失敗時丟 `ProviderError`。
         """
         ...

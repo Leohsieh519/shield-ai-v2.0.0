@@ -17,9 +17,10 @@ import structlog
 from shield_ai.providers.adapters.anthropic import AnthropicProvider
 from shield_ai.providers.adapters.gemini import GeminiProvider
 from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider, XAIChatProvider
+from shield_ai.providers.adapters.openai_images import OpenAIImagesProvider
 from shield_ai.providers.adapters.openai_responses import OpenAIResponsesProvider
-from shield_ai.providers.base import ChatProvider
-from shield_ai.providers.keypool import KeyPool, PooledProvider
+from shield_ai.providers.base import ChatProvider, ImageProvider
+from shield_ai.providers.keypool import KeyPool, PooledImageProvider, PooledProvider
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.catalog import (
     CatalogRepo,
@@ -41,6 +42,9 @@ def _key_rpm(provider_name: str) -> int | None:
 
 ProviderFactory = Callable[[ProviderRecord, str], ChatProvider]
 """`(供應商, 金鑰)` → 這把金鑰的 `ChatProvider`。"""
+
+ImageFactory = Callable[[ProviderRecord, str, str], ImageProvider]
+"""`(供應商, 金鑰, 模型 ID)` → 這把金鑰、這個生圖模型的 `ImageProvider`（#125）。"""
 
 
 class UnknownAdapter(ValueError):
@@ -72,6 +76,15 @@ def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
     }
 
 
+def default_image_adapters(http: aiohttp.ClientSession) -> dict[str, ImageFactory]:
+    """有生圖端點的適配器（依供應商的 `adapter`）；目前只有 OpenAI 相容（Agnes）。"""
+
+    def openai_images(record: ProviderRecord, key: str, model: str) -> ImageProvider:
+        return OpenAIImagesProvider(http, base_url=record.base_url, api_key=key, model=model)
+
+    return {"openai_chat": openai_images}
+
+
 class Catalog:
     def __init__(
         self,
@@ -80,10 +93,15 @@ class Catalog:
         *,
         environ: Mapping[str, str] = os.environ,
         master_key: bytes | None = None,
+        image_adapters: Mapping[str, ImageFactory] | None = None,
     ) -> None:
-        """`master_key`：解開 `/admin` 貼上的金鑰（`providers.key_encrypted`）。"""
+        """`master_key`：解開 `/admin` 貼上的金鑰（`providers.key_encrypted`）。
+
+        `image_adapters`：`kind=image` 的模型用的生圖適配器（`default_image_adapters`）。
+        """
         self._repo = repo
         self._adapters = adapters
+        self._image_adapters = image_adapters or {}
         self._environ = environ
         self._master_key = master_key
         self._providers: dict[int, ProviderRecord] = {}
@@ -164,6 +182,19 @@ class Catalog:
         if provider is None:
             raise UnknownAdapter(f"模型 {model.model_id} 的供應商適配器還沒實作")
         return provider
+
+    def image_provider(self, model: ModelRecord) -> ImageProvider:
+        """呼叫這個生圖模型用的 `ImageProvider`（金鑰輪替）。
+
+        供應商的適配器沒有生圖端點時丟 `UnknownAdapter`。
+        """
+        provider = self._providers[model.provider_id]
+        factory = self._image_adapters.get(provider.adapter)
+        if factory is None:
+            raise UnknownAdapter(f"模型 {model.model_id} 的供應商不支援生圖")
+        return PooledImageProvider(
+            self._pools[provider.id], lambda key: factory(provider, key, model.model_id)
+        )
 
     def _stored(self, provider: ProviderRecord) -> list[str]:
         if provider.key_encrypted is None or self._master_key is None:

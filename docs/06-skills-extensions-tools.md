@@ -33,7 +33,7 @@
 | | `fetch_url` | READ_EXTERNAL | P1 |
 | | `read_attachment`（讀附件、連結、Google 雲端檔案，可分頁，見 12 文件） | READ_EXTERNAL | P2 |
 | **台灣在地** | `cwa_forecast`、`cwa_observation`、`ncdr_alerts` | READ_EXTERNAL | P2（從 v1 移植；`ncdr_suspensions` 無限期延後，見 03 Phase 2） |
-| **創作** | `image_generate`、`image_edit` | WRITE | P2 |
+| **創作** | `image_gen`、`image_edit`（`image` 角色的模型；提示詞先審查，圖片網址直接交給 Discord） | WRITE | P2 |
 | | `create_file`（產出檔案附件：md / csv / py / html…） | WRITE | P2 |
 | | `chart`（資料 → 圖表 PNG；在 Colab 執行環境中繪製，主機不裝 matplotlib） | WRITE | P4 |
 | **Discord** | `discord_lookup`（使用者 / 伺服器 / 頻道資訊） | READ_EXTERNAL | P2 |
