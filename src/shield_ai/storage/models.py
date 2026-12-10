@@ -35,6 +35,18 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
+FTS_TABLE_PREFIX = "memories_fts"
+"""FTS5 虛擬表 `memories_fts` 和 SQLite 自動建立的影子表（`memories_fts_data`…）。
+
+它們用 raw SQL 建立（migration 0006），不在 ORM 裡；比對 ORM 與 DB 時要排除。
+"""
+
+
+def include_name(name: str | None, type_: str, _parent_names: object) -> bool:
+    """Alembic 的 `include_name`：比對 ORM 與 DB 時略過 FTS5 的資料表。"""
+    return not (type_ == "table" and name is not None and name.startswith(FTS_TABLE_PREFIX))
+
+
 class Conversation(Base):
     """一位使用者在一個地方的一段對話（11 §2.1、D11）。"""
 
@@ -188,3 +200,189 @@ class UserModelPref(Base):
     scope_type: Mapped[str] = mapped_column(Text, primary_key=True)
     scope_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     model_id: Mapped[int] = mapped_column(ForeignKey("models.id"))
+
+
+# ── Phase 2：存取與控制（02 §2–§3、#118） ──
+
+
+class User(Base):
+    """有指派角色的使用者。Owner 由 `OWNER_IDS` 決定，不存在這裡（02 §1）。"""
+
+    __tablename__ = "users"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    role: Mapped[str] = mapped_column(Text)
+    """`user` 或 `developer`。"""
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class RuntimeSetting(Base):
+    """全域執行期設定：緊急停止、維護模式、內測模式、計費模式……（02 §2、§3.1）。"""
+
+    __tablename__ = "runtime_settings"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON)
+    updated_by: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class Flag(Base):
+    """分層功能旗標與工具開關（02 §2、§3.3）。
+
+    `scope` 是 `global`、`guild`、`channel` 或 `user`；`global` 時 `scope_id` 固定為 0。
+    沒有資料列就用 `config/default.yaml` 的預設值。
+    """
+
+    __tablename__ = "flags"
+
+    scope: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    updated_by: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class Quota(Base):
+    """配額覆寫；預設值在 `config/default.yaml`（02 §3.4）。`scope` 同 `Flag`。"""
+
+    __tablename__ = "quotas"
+
+    scope: Mapped[str] = mapped_column(Text, primary_key=True)
+    scope_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    value: Mapped[float] = mapped_column(Float)
+
+
+class BetaAccess(Base):
+    """內測名單（F10）。`kind` 是 `user` 或 `guild`。"""
+
+    __tablename__ = "beta_access"
+
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    target_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    added_by: Mapped[int] = mapped_column(BigInteger)
+    note: Mapped[str | None] = mapped_column(Text)
+    added_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class Blacklist(Base):
+    """黑名單（02 §3.5）。`kind` 是 `user`、`guild` 或 `channel`。"""
+
+    __tablename__ = "blacklist"
+
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    target_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    reason: Mapped[str | None] = mapped_column(Text)
+    until: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """冷卻到什麼時候；NULL 是永久封鎖。"""
+    added_by: Mapped[int] = mapped_column(BigInteger)
+    added_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class AuditLog(Base):
+    """執行期設定的每一次變更：誰、何時、舊值、新值、原因（02 §2）。"""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_log_at", "at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_id: Mapped[int] = mapped_column(BigInteger)
+    action: Mapped[str] = mapped_column(Text)
+    target: Mapped[str] = mapped_column(Text)
+    old: Mapped[Any] = mapped_column(JSON, nullable=True)
+    new: Mapped[Any] = mapped_column(JSON, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text)
+    at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+# ── Phase 2：設定（10 §3、§9、11 §1） ──
+
+
+class GuildSettings(Base):
+    """`/伺服器設定`：自訂前綴與 @回覆頻道（D3、D10、D17）。"""
+
+    __tablename__ = "guild_settings"
+
+    guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    prefixes: Mapped[list[str]] = mapped_column(JSON, default=list)
+    """自訂前綴；空的就用預設的 `&`（D9）。"""
+    reply_channels: Mapped[list[int]] = mapped_column(JSON, default=list)
+    """可以 @bot 回應的頻道 ID（D3）。"""
+    updated_by: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class UserProfile(Base):
+    """`/設定` 的個人化設定（10 §3、§9）。欄位是 NULL 表示沒設定，用預設值。"""
+
+    __tablename__ = "user_profiles"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str | None] = mapped_column(Text)
+    timezone: Mapped[str | None] = mapped_column(Text)
+    city: Mapped[str | None] = mapped_column(Text)
+    tone: Mapped[str | None] = mapped_column(Text)
+    length: Mapped[str | None] = mapped_column(Text)
+    emoji: Mapped[bool | None] = mapped_column(Boolean)
+    cite_sources: Mapped[bool | None] = mapped_column(Boolean)
+    custom_about: Mapped[str | None] = mapped_column(Text)
+    custom_style: Mapped[str | None] = mapped_column(Text)
+    memory_enabled: Mapped[bool | None] = mapped_column(Boolean)
+    auto_learn: Mapped[bool | None] = mapped_column(Boolean)
+    use_in_public: Mapped[bool | None] = mapped_column(Boolean)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+# ── Phase 2：記憶（10 §9、F6） ──
+
+
+class Memory(Base):
+    """一條記憶。`content` 由 trigger 同步到 FTS5 的 `memories_fts`（migration 0006）。
+
+    `content` 不能用 `CompressedText`：FTS5 要索引原文。
+    """
+
+    __tablename__ = "memories"
+    __table_args__ = (Index("ix_memories_owner", "owner_type", "owner_id", "status"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_type: Mapped[str] = mapped_column(Text)
+    """`user`、`guild`、`channel` 或 `assistant`。"""
+    owner_id: Mapped[int] = mapped_column(BigInteger)
+    category: Mapped[str] = mapped_column(Text)
+    content: Mapped[str] = mapped_column(Text)
+    visibility: Mapped[str] = mapped_column(Text)
+    """`anywhere` 或 `dm_only`（10 §6.1）。"""
+    source: Mapped[str] = mapped_column(Text)
+    """`explicit`、`extracted` 或 `settings`。"""
+    confidence: Mapped[float] = mapped_column(Float)
+    importance: Mapped[float] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(Text)
+    """`active`、`pending`、`superseded` 或 `archived`。"""
+    supersedes_id: Mapped[int | None] = mapped_column(
+        ForeignKey("memories.id", ondelete="SET NULL")
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    use_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class MemoryEvent(Base):
+    """記憶的變動紀錄，給 `/admin` 的記憶指標用（10 §8.1），不含內容。
+
+    `memory_id` 不設外鍵：記憶刪除後，`delete` 事件仍要留著。
+    """
+
+    __tablename__ = "memory_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    memory_id: Mapped[int] = mapped_column(Integer)
+    action: Mapped[str] = mapped_column(Text)
+    """`create`、`update`、`delete`、`use` 或 `reject`。"""
+    actor: Mapped[str] = mapped_column(Text)
+    """`user`（本人操作）或 `system`（自動擷取、到期等）。"""
+    at: Mapped[datetime] = mapped_column(UTCDateTime)

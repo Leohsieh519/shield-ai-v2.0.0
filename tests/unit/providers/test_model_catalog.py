@@ -118,7 +118,7 @@ async def test_add_provider(catalog_repo: CatalogRepo) -> None:
 async def test_unknown_adapter_is_rejected(catalog_repo: CatalogRepo) -> None:
     catalog = await make(catalog_repo)
     with pytest.raises(UnknownAdapter):
-        await catalog.add_provider(NewProvider("claude", "anthropic", "https://x", "K", ()))
+        await catalog.add_provider(NewProvider("claude", "nope", "https://x", "K", ()))
     assert [p.name for p in catalog.providers()] == ["deepseek", "nim"]
 
 

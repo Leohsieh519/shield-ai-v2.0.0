@@ -134,7 +134,7 @@ shield-ai/
 │   │   ├── registry.py         # 自動發現、依 scope 過濾
 │   │   ├── builtin/            # web_search, fetch_url, calculate, image_gen, image_edit,
 │   │   │                       # discord_lookup, files, memory, plan …
-│   │   ├── taiwan/             # cwa_forecast, cwa_observation, ncdr_alerts, ncdr_suspensions
+│   │   ├── taiwan/             # cwa_forecast, cwa_observation, ncdr_alerts
 │   │   └── exec/               # code_exec → InstaBox exec 容器（Phase 4）
 │   ├── safety/
 │   │   ├── moderation/         # ModerationProvider + openai_moderation.py / chat_guard.py（NIM、Llama Guard 類）/ keyword.py
@@ -386,7 +386,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 ## 7. 資料與儲存
 
 - **SQLAlchemy 2.0 async + Alembic**：預設 SQLite（aiosqlite，WAL），需要時切換到託管 PostgreSQL，只改 `DATABASE_URL`（判斷方式見 [`09-deployment.md`](09-deployment.md) §4）。
-- 主要資料表：`users`、`user_profiles`、`guild_settings`、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`browser_profiles`、`credentials`（鑰匙圈，加密）。
+- 主要資料表：`users`、`user_profiles`、`guild_settings`、`runtime_settings`（全域執行期設定：緊急停止、維護模式、內測模式、計費模式）、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`browser_profiles`、`credentials`（鑰匙圈，加密）。
 - 各領域的資料表另見：模型與費用（05 文件 §8）、Skills / 擴充 / 連接器（06 文件 §7）、記憶（10 文件 §9）。
 - 不使用 Redis：單一行程部署，速率限制與設定快取都放在記憶體中（介面保留，之後多行程時再換）。
 - 資料保留政策可設定（例如對話內容 30 天後刪除，統計數字保留）。
@@ -405,7 +405,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 | 語言 | Python 3.12 | 團隊既有經驗；生態系完整 |
 | Discord | discord.py **>= 2.7**（2026-12-04 驗證：最新 2.7.1） | 沿用；2.6 起有 Components V2，2.7 起 Modal 有 File Upload / Checkbox / Radio Group |
 | 套件管理 | **uv** | 快、有 lockfile，協作者環境一致 |
-| LLM SDK | 自建適配器：`openai_chat` 直接用 aiohttp 實作；其他適配器延遲載入官方 SDK（`anthropic`、`google-genai`、`typesafe-sdk`），以節省記憶體 | 不用 LiteLLM：要精細控制思考內容、快取斷點、成本計算；LiteLLM 可以當作「OpenRouter 類」的一種供應商接入 |
+| LLM SDK | 自建適配器：`openai_chat`、`anthropic`、`gemini` 直接用 aiohttp 實作；其他適配器延遲載入官方 SDK（`typesafe-sdk`），以節省記憶體 | 不用 LiteLLM：要精細控制思考內容、快取斷點、成本計算；LiteLLM 可以當作「OpenRouter 類」的一種供應商接入 |
 | 設定驗證 | pydantic v2 + pydantic-settings | 型別安全、錯誤訊息清楚 |
 | DB | SQLAlchemy 2 async + Alembic | 預設 SQLite，可切換到 Postgres |
 | 瀏覽器 | agent-browser + Obscura（主機） | Obscura 每個 session 約 30–40 MB，放得進 512 MB 主機 |

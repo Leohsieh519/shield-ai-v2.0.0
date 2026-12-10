@@ -47,8 +47,9 @@ async def _catalog(
 
 
 def _settings(tmp_path: Path, **kwargs: object) -> Settings:
-    # 明確給值，不受開發者 shell 裡 export 的 EXA_API_KEY 影響
+    # 明確給值，不受開發者 shell 裡 export 的 EXA_API_KEY、CWA_API_KEY 影響
     kwargs.setdefault("exa_api_key", None)
+    kwargs.setdefault("cwa_api_key", None)
     kwargs.setdefault("ncdr_proxy_url", None)
     return Settings(
         discord_token="t",  # type: ignore[arg-type]
@@ -86,6 +87,19 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
             "fetch_url",
             "calculate",
             "current_time",
+            "plan",
+            "ask_user",
+        ]
+
+
+async def test_cwa_tools_only_with_cwa_key(tmp_path: Path) -> None:
+    async with agent_services(_settings(tmp_path, cwa_api_key="fake-cwa")) as services:
+        assert list(services.agent._tools) == [
+            "fetch_url",
+            "calculate",
+            "current_time",
+            "cwa_forecast",
+            "cwa_observation",
             "plan",
             "ask_user",
         ]
@@ -158,7 +172,7 @@ async def test_catalog_seeded_from_vendor_keys(
         pass
     providers, models, roles = await _catalog(tmp_path)
 
-    # Anthropic 還沒有適配器，不建
+    # Anthropic 有適配器了（#119），有金鑰就建，但不帶入角色
     assert [(p.name, p.base_url, p.key_ref, p.extra) for p in providers] == [
         (
             "deepseek",
@@ -176,6 +190,12 @@ async def test_catalog_seeded_from_vendor_keys(
             "nvidia-nim",
             "https://integrate.api.nvidia.com/v1",
             "NVIDIA_NIM_API_KEYS",
+            {"price_schedule": "flat"},
+        ),
+        (
+            "anthropic",
+            "https://api.anthropic.com",
+            "ANTHROPIC_API_KEYS",
             {"price_schedule": "flat"},
         ),
     ]

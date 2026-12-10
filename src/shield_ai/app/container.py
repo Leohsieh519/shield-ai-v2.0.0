@@ -20,7 +20,7 @@ from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import ProviderError
 from shield_ai.providers.catalog import Catalog, default_adapters
-from shield_ai.providers.discovery import Discovered, list_models
+from shield_ai.providers.discovery import Discovered, list_gemini_models, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.router import Router, catalog_source
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
@@ -37,6 +37,8 @@ from shield_ai.tools.builtin.calculate import make_calculate
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 from shield_ai.tools.builtin.web_search import make_web_search
+from shield_ai.tools.taiwan.cwa_forecast import make_cwa_forecast
+from shield_ai.tools.taiwan.cwa_observation import make_cwa_observation
 from shield_ai.tools.taiwan.ncdr_alerts import NcdrFeed, make_ncdr_alerts
 
 log = structlog.get_logger(__name__)
@@ -82,6 +84,11 @@ def _tools(
     else:
         # Exa 是固定的 API 網址，用一般 session；web 是給任意網址用的 netguard session
         tools.insert(0, make_web_search(http, settings.exa_api_key.get_secret_value()))
+    if settings.cwa_api_key is None:
+        log.warning("未設定 CWA_API_KEY，不提供天氣工具")
+    else:
+        cwa_key = settings.cwa_api_key.get_secret_value()
+        tools += [make_cwa_forecast(web, cwa_key), make_cwa_observation(web, cwa_key)]
     return tools
 
 
@@ -230,6 +237,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 key = catalog.key_pool(provider.id).acquire()
                 if key is None:
                     raise ProviderError(f"沒有 {provider.key_ref} 的金鑰", retryable=False)
+                if provider.adapter == "gemini":
+                    return await list_gemini_models(http, base_url=provider.base_url, api_key=key)
                 return await list_models(http, base_url=provider.base_url, api_key=key)
 
             yield AgentServices(agent, memory, session_repo, catalog, discover, quota)

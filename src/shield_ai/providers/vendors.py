@@ -51,23 +51,29 @@ VENDORS: tuple[Vendor, ...] = (
         "NVIDIA_NIM_API_KEYS",
         key_rpm=40,  # 免費金鑰每把 40 RPM（#116）
     ),
-    Vendor("xai", "xAI（Grok）", "https://api.x.ai/v1", "XAI_API_KEYS"),
+    Vendor("xai", "xAI（Grok）", "https://api.x.ai/v1", "XAI_API_KEYS", adapter="xai"),
     # 之後：適配器還沒做
     Vendor(
         "anthropic",
         "Anthropic（Claude）",
         "https://api.anthropic.com",
         "ANTHROPIC_API_KEYS",
-        adapter=None,
+        adapter="anthropic",
     ),
     Vendor(
         "gemini",
         "Google Gemini",
-        "https://generativelanguage.googleapis.com",
+        "https://generativelanguage.googleapis.com/v1beta",
         "GEMINI_API_KEYS",
-        adapter=None,
+        adapter="gemini",
     ),
-    Vendor("openai", "OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEYS", adapter=None),
+    Vendor(
+        "openai",
+        "OpenAI",
+        "https://api.openai.com/v1",
+        "OPENAI_API_KEYS",
+        adapter="openai_responses",
+    ),
 )
 
 STARTER_MODELS: dict[str, tuple[str, NewModel]] = {

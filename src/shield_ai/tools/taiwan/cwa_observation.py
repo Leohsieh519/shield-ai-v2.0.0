@@ -1,0 +1,168 @@
+"""`cwa_observation`：中央氣象署的即時觀測（docs/06-skills-extensions-tools.md §2.1，從 v1 移植）。
+
+- 資料集 O-A0001-001（自動氣象站）。
+
+- 一次抓全台約 700 個測站，快取 15 分鐘（沿用 v1）。
+- 查詢方式沿用 v1：`station`（測站名稱或站號）優先；否則 `region` 先比對縣市、再比對鄉鎮市區；
+  都沒填 = 六都。台 / 臺與常見簡體字都可以。
+- 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
+"""
+
+from typing import Any
+
+import aiohttp
+from pydantic import BaseModel, Field
+
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.taiwan.cwa import CWA_BASE_URL, CwaClient, CwaError, parse_time
+from shield_ai.tools.taiwan.cwa_forecast import MAJOR_CITIES
+
+PATH = "/api/v1/rest/datastore/O-A0001-001"
+CACHE_S = 900
+MAX_BYTES = 8 * 1024 * 1024
+"""全台測站的資料約 1 MB，比 netguard 預設的 2 MB 上限留多一點空間。"""
+FETCH_TIMEOUT_S = 30
+MAX_STATIONS = 40
+"""一次最多列出幾個測站，避免六都全部列出時塞滿模型的 context。"""
+
+_SIMPLIFIED = str.maketrans({
+    "台": "臺", "园": "園", "县": "縣", "龙": "龍", "湾": "灣",
+    "当": "當", "发": "發", "务": "務", "报": "報", "门": "門",
+    "关": "關", "体": "體", "点": "點", "时": "時", "气": "氣",
+    "温": "溫", "湿": "濕", "风": "風", "云": "雲",
+})  # fmt: skip
+_COMPASS = (
+    "北", "北北東", "東北", "東北東", "東", "東南東", "東南", "南南東",
+    "南", "南南西", "西南", "西南西", "西", "西北西", "西北", "北北西",
+)  # fmt: skip
+
+
+class CwaObservationArgs(BaseModel):
+    region: str | None = Field(
+        default=None,
+        max_length=20,
+        description="縣市全名（如「臺北市」）或鄉鎮市區全名（如「秀林鄉」「淡水區」）。不填 = 六都",
+    )
+    station: str | None = Field(
+        default=None,
+        max_length=20,
+        description="測站名稱（如「淡水」「鞍部」）或站號（如「C0TB40」）；有填時優先於 region",
+    )
+
+
+def _norm(text: str) -> str:
+    return text.strip().translate(_SIMPLIFIED)
+
+
+def _geo(station: dict[str, Any], key: str) -> str:
+    return _norm(str(station.get("GeoInfo", {}).get(key, "")))
+
+
+def match_stations(
+    stations: list[dict[str, Any]], region: str | None, station: str | None
+) -> list[dict[str, Any]]:
+    if station:
+        wanted = _norm(station)
+        for s in stations:
+            if _norm(str(s.get("StationName", ""))) == wanted or s.get("StationId") == wanted:
+                return [s]
+        return []
+    if not region:
+        return [s for s in stations if _geo(s, "CountyName") in MAJOR_CITIES]
+    wanted = _norm(region)
+    return [s for s in stations if _geo(s, "CountyName") == wanted] or [
+        s for s in stations if _geo(s, "TownName") == wanted
+    ]
+
+
+def _number(value: Any) -> float | None:
+    """CWA 用 -99（或更小）表示沒有資料。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if number <= -99 else number
+
+
+def _format_station(s: dict[str, Any]) -> str:
+    geo = s.get("GeoInfo", {})
+    we = s.get("WeatherElement", {})
+    temp = _number(we.get("AirTemperature"))
+    humidity = _number(we.get("RelativeHumidity"))
+    rain = _number(we.get("Now", {}).get("Precipitation"))
+    speed = _number(we.get("WindSpeed"))
+    direction = _number(we.get("WindDirection"))
+    weather = str(we.get("Weather") or "")
+
+    wind = "--"
+    if speed is not None:
+        compass = _COMPASS[round(direction / 22.5) % 16] if direction is not None else ""
+        wind = f"{compass}風 {speed:g} m/s" if compass else f"{speed:g} m/s"
+    parts = [
+        "--" if weather in ("", "-99") else weather,
+        "--" if temp is None else f"{temp:g}°C",
+        "降雨 --" if rain is None else f"降雨 {rain:g} mm",
+        "濕度 --" if humidity is None else f"濕度 {humidity:g}%",
+        wind,
+    ]
+    place = f"{geo.get('CountyName', '')}{geo.get('TownName', '')}"
+    obs_time = s.get("ObsTime", {}).get("DateTime")
+    when = f" {parse_time(obs_time):%m/%d %H:%M}" if obs_time else ""
+    return f"{s.get('StationName', '?')}（{place}）{when}：{'，'.join(parts)}"
+
+
+def format_observation(results: list[dict[str, Any]], label: str) -> str:
+    lines = [f"{label} 即時觀測"]
+    lines += [_format_station(s) for s in results[:MAX_STATIONS]]
+    if len(results) > MAX_STATIONS:
+        lines.append(
+            f"（還有 {len(results) - MAX_STATIONS} 個測站沒有列出；"
+            "要看特定地點請指定鄉鎮市區或測站名稱。）"
+        )
+    return "\n".join(lines)
+
+
+async def _observation(client: CwaClient, args: CwaObservationArgs) -> ToolResult:
+    try:
+        data = await client.get(
+            PATH, {"limit": "1000"}, ttl_s=CACHE_S, max_bytes=MAX_BYTES, timeout_s=FETCH_TIMEOUT_S
+        )
+        stations = [s for s in data["records"]["Station"] if isinstance(s, dict)]
+        results = match_stations(stations, args.region, args.station)
+        text = format_observation(results, args.station or args.region or "六都")
+    except CwaError as exc:
+        return ToolResult(str(exc), is_error=True)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return ToolResult("中央氣象署回傳的資料格式無法解析，請稍後再試。", is_error=True)
+    if not results:
+        return ToolResult(
+            "找不到符合條件的測站。region 請用縣市全名（如「臺北市」）或鄉鎮市區全名"
+            "（如「淡水區」）；station 用測站名稱（如「淡水」）或站號。",
+            is_error=True,
+        )
+    return ToolResult.untrusted(text, source="中央氣象署 O-A0001-001")
+
+
+def make_cwa_observation(
+    web: aiohttp.ClientSession, api_key: str, *, base_url: str = CWA_BASE_URL
+) -> ToolSpec:
+    """`web` 必須來自 `netguard.create_session()`，由呼叫端建立並負責關閉。"""
+    client = CwaClient(web, api_key, base_url=base_url)
+
+    async def run(args: CwaObservationArgs, ctx: ToolContext) -> ToolResult:
+        return await _observation(client, args)
+
+    return ToolSpec(
+        name="cwa_observation",
+        description=(
+            "查詢中央氣象署測站的即時觀測（溫度、天氣、雨量、濕度、風）。問「現在幾度」"
+            "「現在有沒有下雨」時使用；預報請用 cwa_forecast。使用者只說「中山區」「信義區」"
+            "這類很多縣市都有的地名時，先問是哪個縣市。"
+        ),
+        args_model=CwaObservationArgs,
+        func=run,
+        risk=Risk.READ_EXTERNAL,
+        flag="tools.cwa_observation",
+        timeout_s=40,
+        parallel_safe=True,
+    )
