@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from shield_ai.agent.events import FileProduced
 from shield_ai.agent.inbound import Scope, UserRef
 
 
@@ -39,6 +40,8 @@ class ToolResult:
     """交給模型的文字。"""
     sources: tuple[str, ...] = ()
     is_error: bool = False
+    files: tuple[FileProduced, ...] = ()
+    """要附在回答上的檔案或圖片；Agent 主迴圈審查後轉成 `FileProduced` 事件。"""
 
     @classmethod
     def untrusted(cls, content: str, *, source: str, sources: tuple[str, ...] = ()) -> "ToolResult":

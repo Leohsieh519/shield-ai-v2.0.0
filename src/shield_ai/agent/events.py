@@ -1,7 +1,7 @@
-"""Agent 往外吐的事件（docs/01-architecture.md §5.1；Phase 1 的部分）。
+"""Agent 往外吐的事件（docs/01-architecture.md §5.1）。
 
 Renderer 依這些事件更新卡片（docs/07-interaction-ui.md）。`ApprovalRequested`（P3）、
-`FileProduced`（P2）、`StateChanged` 到那個 Phase 再加。
+`StateChanged` 到那個 Phase 再加。
 """
 
 from collections.abc import Mapping
@@ -31,6 +31,20 @@ class ToolCallFinished:
     ok: bool
     error: str | None = None
     """失敗時給使用者看的簡短原因（不含金鑰、內部路徑）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class FileProduced:
+    """工具產生的檔案或圖片，回答完成時附在回答卡上（07 §5.2）。
+
+    檔案直接附在 Discord 訊息上，不在主機長期保存；圖片用供應商回傳的網址直接交給 Discord，
+    不在本機落地（09 §2）。`data` 和 `url` 剛好有一個有值。
+    """
+
+    name: str
+    """附件的檔名，同一個回答裡不重複（重複時後面的取代前面的）。"""
+    data: bytes | None = None
+    url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +112,7 @@ AgentEvent = (
     TextDelta
     | ToolCallStarted
     | ToolCallFinished
+    | FileProduced
     | PlanUpdated
     | QuestionAsked
     | TurnCompleted

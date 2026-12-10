@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -6,6 +7,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+from discord import ui
 
 from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY
@@ -15,7 +17,12 @@ from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, Turn
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump
-from shield_ai.app.handler import PendingQuestions, RunningAnswers, make_inbound_handler
+from shield_ai.app.handler import (
+    ChannelSink,
+    PendingQuestions,
+    RunningAnswers,
+    make_inbound_handler,
+)
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.sessions import SessionRepo
@@ -389,3 +396,22 @@ async def test_short_answer_never_moves() -> None:
     handle = make_inbound_handler(agent, no_reset, lambda _: FakeChannel(), RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     await handle(inbound(Scope(channel_id=10, guild_id=1)), sink=InteractionSink(interaction))  # type: ignore[arg-type]
     assert interaction.dm.messages == [] and interaction.original_edits >= 1
+
+
+async def test_channel_sink_uploads_files_only_when_given() -> None:
+    channel = MagicMock()
+    channel.send = AsyncMock(return_value="handle")
+    handle = MagicMock()
+    handle.edit = AsyncMock()
+    sink = ChannelSink(channel)
+    view = ui.LayoutView()
+    f = discord.File(io.BytesIO(b"x"), filename="a.txt")
+    await sink.send(view)
+    channel.send.assert_awaited_with(view=view)
+    await sink.send(view, files=[f])
+    channel.send.assert_awaited_with(view=view, files=[f])
+    # 沒有新檔案時不傳 attachments，不然會刪掉已經附上的檔案
+    await sink.edit(handle, view)
+    handle.edit.assert_awaited_with(view=view)
+    await sink.edit(handle, view, files=[f])
+    handle.edit.assert_awaited_with(view=view, attachments=[f])

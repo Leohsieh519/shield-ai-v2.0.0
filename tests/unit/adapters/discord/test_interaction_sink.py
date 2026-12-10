@@ -1,7 +1,9 @@
 """bot 不能自己發訊息的地方：卡片寫在 interaction 回覆上，約 13 分鐘後轉私訊（D6、11 §3.4）。"""
 
+import io
 import json
 from datetime import timedelta
+from typing import Any
 from unittest.mock import MagicMock
 
 import discord
@@ -13,6 +15,7 @@ from shield_ai.adapters.discord.interaction_sink import (
     HANDOFF_AFTER,
     HANDOFF_NOTICE,
     InteractionSink,
+    with_files,
 )
 
 
@@ -53,8 +56,9 @@ class FakeFollowup:
         self.messages: list[FakeMessage] = []
         self.limit = limit
 
-    async def send(self, *, view: ui.LayoutView, wait: bool) -> FakeMessage:
+    async def send(self, *, view: ui.LayoutView, wait: bool, **files: Any) -> FakeMessage:
         assert wait
+        self.files = files
         if self.limit is not None and len(self.messages) >= self.limit:
             # Discord：bot 不在的伺服器，使用者安裝的 App 最多 5 則 followup
             raise discord.HTTPException(MagicMock(status=400, reason="x"), "Max followups")
@@ -79,8 +83,9 @@ class FakeInteraction:
     def is_guild_integration(self) -> bool:
         return self.guild_install
 
-    async def edit_original_response(self, *, view: ui.LayoutView) -> None:
+    async def edit_original_response(self, *, view: ui.LayoutView, **files: Any) -> None:
         self.original = texts(view)
+        self.original_files = files
 
 
 async def test_first_message_is_the_interaction_reply_then_followups() -> None:
@@ -176,3 +181,23 @@ async def test_out_of_followups_with_closed_dm_stops() -> None:
     assert await sink.send(view("第7段")) is None
     assert sink.stopped and stopped == [True]
     assert "私訊" in interaction.original
+
+
+def test_with_files_passes_nothing_without_files() -> None:
+    # 編輯時傳空的 attachments 會刪掉訊息上已有的附件
+    assert with_files([]) == {} and with_files([], editing=True) == {}
+    f = discord.File(io.BytesIO(b"x"), filename="a.txt")
+    assert with_files([f]) == {"files": [f]}
+    assert with_files([f], editing=True) == {"attachments": [f]}
+
+
+async def test_files_are_uploaded_with_the_card() -> None:
+    interaction = FakeInteraction()
+    sink = InteractionSink(interaction)  # type: ignore[arg-type]
+    first = await sink.send(view("第一段"))
+    assert interaction.original_files == {}
+    f = discord.File(io.BytesIO(b"x"), filename="a.txt")
+    await sink.edit(first, view("完成"), files=[f])
+    assert interaction.original_files == {"attachments": [f]}
+    await sink.send(view("第二段"), files=[f])
+    assert interaction.followup.files == {"files": [f]}

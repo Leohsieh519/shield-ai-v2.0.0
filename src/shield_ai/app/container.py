@@ -34,6 +34,7 @@ from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin.calculate import make_calculate
+from shield_ai.tools.builtin.create_file import make_create_file
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 from shield_ai.tools.builtin.web_search import make_web_search
@@ -73,7 +74,7 @@ def _tools(
     settings: Settings, http: aiohttp.ClientSession, web: aiohttp.ClientSession
 ) -> list[ToolSpec]:
     # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
-    tools = [make_fetch_url(web), make_calculate(), make_current_time()]
+    tools = [make_fetch_url(web), make_calculate(), make_current_time(), make_create_file()]
     if settings.ncdr_proxy_url is None:
         log.warning("未設定 NCDR_PROXY_URL，不提供 ncdr_alerts")
     else:

@@ -12,6 +12,7 @@
 使用者輸入（含提問的文字回答）送進模型前先經過內容審查（`Moderator`，02 §4）。
 有審查時，最終回答也要審查通過才送出（#84）：不逐字吐 `TextDelta`，整段產生完、審查通過後
 才放在 `TurnCompleted` 一次送出；被擋的回答不顯示、不存進對話記憶。
+工具產生的檔案（`ToolResult.files`）也要審查通過才送出 `FileProduced`。
 
 尚未包含（之後的 Issue）：歷史壓縮、ToolRegistry。
 """
@@ -36,6 +37,7 @@ from shield_ai.agent.ask_user import (
 )
 from shield_ai.agent.events import (
     AgentEvent,
+    FileProduced,
     PlanUpdated,
     QuestionAsked,
     TextDelta,
@@ -362,6 +364,13 @@ class AgentLoop:
                 Message("tool", results[p.call.id].content, tool_call_id=p.call.id)
                 for p in runnable
             )
+            files = [f for p in runnable for f in results[p.call.id].files]
+            if files:
+                if blocked := await self._moderate_files(inbound.user.id, inbound.text, files):
+                    yield blocked
+                    return
+                for file in files:
+                    yield file
             if self._planner is not None and any(
                 p.call.name == PLAN_TOOL and not results[p.call.id].is_error for p in runnable
             ):
@@ -500,6 +509,15 @@ class AgentLoop:
                 return TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
             return TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
         return None
+
+    async def _moderate_files(
+        self, user_id: int, text: str, files: list[FileProduced]
+    ) -> TurnFailed | None:
+        """檔案內容是模型寫的、會附在回答上：和回答一樣要審查（#84）。"""
+        content = "\n".join(f.data.decode("utf-8", "replace") for f in files if f.data is not None)
+        if not content.strip():
+            return None
+        return await self._moderate(user_id, text, response=content)
 
     @staticmethod
     async def _load(
