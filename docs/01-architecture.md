@@ -386,7 +386,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 ## 7. 資料與儲存
 
 - **SQLAlchemy 2.0 async + Alembic**：預設 SQLite（aiosqlite，WAL），需要時切換到託管 PostgreSQL，只改 `DATABASE_URL`（判斷方式見 [`09-deployment.md`](09-deployment.md) §4）。
-- 主要資料表：`users`、`user_profiles`、`guild_settings`、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`browser_profiles`、`credentials`（鑰匙圈，加密）。
+- 主要資料表：`users`、`user_profiles`、`guild_settings`、`runtime_settings`（全域執行期設定：緊急停止、維護模式、內測模式、計費模式）、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`browser_profiles`、`credentials`（鑰匙圈，加密）。
 - 各領域的資料表另見：模型與費用（05 文件 §8）、Skills / 擴充 / 連接器（06 文件 §7）、記憶（10 文件 §9）。
 - 不使用 Redis：單一行程部署，速率限制與設定快取都放在記憶體中（介面保留，之後多行程時再換）。
 - 資料保留政策可設定（例如對話內容 30 天後刪除，統計數字保留）。
