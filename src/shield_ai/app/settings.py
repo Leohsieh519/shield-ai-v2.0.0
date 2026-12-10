@@ -85,6 +85,8 @@ class Settings(BaseSettings):
     exa_api_key: SecretStr | None = None
     # 中央氣象署開放資料的金鑰；沒填 = 不提供 cwa_forecast、cwa_observation 工具
     cwa_api_key: SecretStr | None = None
+    # ncdr_alerts 連 NCDR 用的 HTTP proxy：`http://[user:pass@]host:port`；沒填 = 不提供 ncdr_alerts
+    ncdr_proxy_url: SecretStr | None = None
     # 試用期總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
     quota_daily_turns_per_user: int = 50
     quota_daily_budget_usd: float = 3.0

@@ -7,6 +7,10 @@
   resolver，所以由 `_check_url` 直接檢查。
 - 重導手動處理，每一跳都重新檢查。
 - 回應大小上限、逾時。
+- `proxy`（目前只有 NCDR 用，#124）：主機管理員設定的 HTTP proxy 屬於可信設定，
+  proxy 本身不做 IP 檢查（它常在內網）。目標主機照樣檢查：每一跳先在本機解析目標主機，
+  任何一個位址不是公開 IP 就拒絕。實際連線時由 proxy 解析，本機檢查擋不了 DNS rebinding，
+  所以只給固定的目標主機用（呼叫端自己限制主機）。
 """
 
 import asyncio
@@ -91,29 +95,47 @@ def create_session() -> aiohttp.ClientSession:
     return aiohttp.ClientSession(connector=connector, cookie_jar=aiohttp.DummyCookieJar())
 
 
+async def _check_resolved(url: URL) -> None:
+    """走 proxy 時本機不會解析目標主機，這裡先解析一次檢查。"""
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(url.raw_host, url.port or 0)
+    except OSError as exc:
+        raise NetguardError("找不到這個主機") from exc
+    if any(not _is_public(str(info[4][0])) for info in infos):
+        raise NetguardError("不允許連到內部或保留的網路位址")
+
+
 async def fetch(
     session: aiohttp.ClientSession,
     url: str,
     *,
     max_bytes: int = MAX_BYTES,
     timeout_s: float = TIMEOUT_S,
+    proxy: str | None = None,
 ) -> FetchResult:
-    """GET 一個外部網址。`session` 必須來自 `create_session()`。
+    """GET 一個外部網址。
 
+    `session` 必須來自 `create_session()`；有 `proxy`（`http://[user:pass@]host:port`）時
+    改用一般 session，否則 resolver 會擋掉在內網的 proxy。
     `timeout_s` 是整趟（含所有重導）的期限，不是每一跳各自計算。
     """
     current = URL(url)
     try:
         async with asyncio.timeout(timeout_s):
-            return await _fetch(session, current, max_bytes)
+            return await _fetch(session, current, max_bytes, proxy)
     except TimeoutError as exc:
         raise NetguardError("連線逾時") from exc
 
 
-async def _fetch(session: aiohttp.ClientSession, current: URL, max_bytes: int) -> FetchResult:
+async def _fetch(
+    session: aiohttp.ClientSession, current: URL, max_bytes: int, proxy: str | None
+) -> FetchResult:
     for _ in range(MAX_REDIRECTS + 1):
         _check_url(current)
-        async with session.get(current, allow_redirects=False) as resp:
+        if proxy is not None:
+            await _check_resolved(current)
+        # proxy 網址裡的帳密由 aiohttp 轉成 Proxy-Authorization（https 目標走 CONNECT）
+        async with session.get(current, allow_redirects=False, proxy=proxy) as resp:
             location = resp.headers.get("Location")
             if resp.status in _REDIRECT_STATUSES and location:
                 current = current.join(URL(location))
