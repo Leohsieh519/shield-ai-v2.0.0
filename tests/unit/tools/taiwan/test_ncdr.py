@@ -4,6 +4,7 @@
 fake proxy 在 127.0.0.1：proxy 是可信設定，不經過 netguard 的 IP 檢查。
 """
 
+import asyncio
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -189,8 +190,8 @@ WEATHER_ROUTES: dict[str, Any] = {
         "entry": [
             entry("強風", "中央氣象署", f"{TARGET}/wind.cap"),
             entry("強風", "中央氣象署", f"{TARGET}/cancel.cap", updated="2026-12-10T19:00+08:00"),
-            entry("降雨", "中央氣象署", f"{TARGET}/missing.cap"),  # 讀不到：略過
-            entry("颱風", "中央氣象署", "http://8.8.4.4/evil.cap"),  # 不是 feed 的主機：不讀
+            entry("降雨", "中央氣象署", f"{TARGET}/missing.cap"),  # 讀不到：註明失敗
+            entry("颱風", "中央氣象署", "http://8.8.4.4/evil.cap"),  # 別的主機：不讀、註明失敗
             entry("地震", "中央氣象署", f"{TARGET}/quake.cap"),  # 不是天氣類
             entry("強風", "某單位", f"{TARGET}/other.cap"),  # 不是氣象署發布
         ]
@@ -229,6 +230,8 @@ async def test_alerts_all(proxy: Any, http: aiohttp.ClientSession) -> None:
     )
     assert "生效：12/10 10:23 ~ 12/11 23:00" in text
     assert "來源：https://www.cwa.gov.tw/V8/C/P/Warning/W25.html" in text
+    # 讀不到的 CAP 不默默略過；註明在不可信區塊外面
+    assert text.endswith("</untrusted_content>\n（另有 2 則警報讀取失敗，結果可能不完整。）")
 
 
 @pytest.mark.parametrize("region", ["台中市", "臺中市", "台中"])
@@ -242,7 +245,59 @@ async def test_alerts_region_tai_variants(
 
 async def test_alerts_region_no_match(proxy: Any, http: aiohttp.ClientSession) -> None:
     result, _ = await _run(proxy, http, WEATHER_ROUTES, "花蓮縣")
-    assert result.content == "目前沒有影響「花蓮縣」的天氣警特報。"
+    assert result.content == (
+        "目前沒有影響「花蓮縣」的天氣警特報。\n（另有 2 則警報讀取失敗，結果可能不完整。）"
+    )
+
+
+async def test_alerts_cap_rate_limited(proxy: Any, http: aiohttp.ClientSession) -> None:
+    # #151：其中一則 CAP 被 NCDR 擋下、回 JSON 的 Warning：其他照常顯示，並註明讀取失敗
+    routes = {
+        "/feed": {
+            "entry": [
+                entry("強風", "中央氣象署", f"{TARGET}/wind.cap"),
+                entry("降雨", "中央氣象署", f"{TARGET}/rain.cap"),
+            ]
+        },
+        "/wind.cap": WEATHER_ROUTES["/wind.cap"],
+        "/rain.cap": {"Warning": "限制存取間隔時間為3秒"},
+    }
+    with capture_logs() as logs:
+        result, _ = await _run(proxy, http, routes)
+    assert not result.is_error
+    assert "【強風】陸上強風特報" in result.content
+    assert result.content.endswith("\n（另有 1 則警報讀取失敗，結果可能不完整。）")
+    assert {"event": "ncdr_cap_failed", "category": "降雨"}.items() <= logs[-1].items()
+
+
+async def test_alerts_without_failures_has_no_note(proxy: Any, http: aiohttp.ClientSession) -> None:
+    routes = {
+        "/feed": {"entry": [entry("強風", "中央氣象署", f"{TARGET}/wind.cap")]},
+        "/wind.cap": WEATHER_ROUTES["/wind.cap"],
+    }
+    result, _ = await _run(proxy, http, routes)
+    assert result.content.endswith("</untrusted_content>")
+
+
+async def test_cap_downloads_are_limited(proxy: Any, http: aiohttp.ClientSession) -> None:
+    active, peak = 0, 0
+
+    async def slow_cap(_: web.Request) -> web.Response:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return web.Response(body=WEATHER_ROUTES["/wind.cap"], content_type="application/xml")
+
+    n = ncdr_alerts.CAP_CONCURRENCY + 3
+    routes: dict[str, Any] = {
+        "/feed": {"entry": [entry("強風", "中央氣象署", f"{TARGET}/{i}.cap") for i in range(n)]}
+    }
+    routes |= {f"/{i}.cap": slow_cap for i in range(n)}
+    result, seen = await _run(proxy, http, routes)
+    assert len(seen) == n + 1 and not result.is_error
+    assert peak == ncdr_alerts.CAP_CONCURRENCY
 
 
 async def test_alerts_none(proxy: Any, http: aiohttp.ClientSession) -> None:

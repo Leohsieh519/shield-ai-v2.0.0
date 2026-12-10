@@ -4,7 +4,6 @@ DeepSeek 的欄位差異見 docs/05-model-management.md §7；OpenRouter 見 §7
 （`XAIChatProvider`，適配器名稱 `xai`）。
 """
 
-import json
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from typing import Any, get_args
@@ -19,6 +18,7 @@ from shield_ai.providers.base import (
     ProviderError,
     ToolCallDelta,
     Usage,
+    sse_json,
 )
 
 _FINISH_REASONS: frozenset[str] = frozenset(get_args(FinishReason))
@@ -190,7 +190,7 @@ class OpenAIChatProvider:
                     body = line.removeprefix("data:").strip()
                     if body == "[DONE]":
                         return
-                    for chunk in parse_chunk(json.loads(body)):
+                    for chunk in parse_chunk(sse_json(body)):
                         yield chunk
         except TimeoutError as exc:
             raise ProviderError("供應商回應逾時", retryable=True) from exc

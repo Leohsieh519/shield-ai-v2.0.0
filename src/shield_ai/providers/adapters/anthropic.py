@@ -18,6 +18,7 @@ from shield_ai.providers.base import (
     ProviderError,
     ToolCallDelta,
     Usage,
+    sse_json,
 )
 
 API_VERSION = "2023-06-01"
@@ -247,7 +248,7 @@ class AnthropicProvider:
                     line = raw.decode().strip()
                     if not line.startswith("data:"):
                         continue  # `event:` 行、空行；事件種類也在 data 的 type 裡
-                    for chunk in parser.feed(json.loads(line.removeprefix("data:"))):
+                    for chunk in parser.feed(sse_json(line)):
                         yield chunk
         except TimeoutError as exc:
             raise ProviderError("供應商回應逾時", retryable=True) from exc
