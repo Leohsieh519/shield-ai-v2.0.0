@@ -63,9 +63,9 @@ VENDORS: tuple[Vendor, ...] = (
     Vendor(
         "gemini",
         "Google Gemini",
-        "https://generativelanguage.googleapis.com",
+        "https://generativelanguage.googleapis.com/v1beta",
         "GEMINI_API_KEYS",
-        adapter=None,
+        adapter="gemini",
     ),
     Vendor(
         "openai",

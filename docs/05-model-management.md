@@ -23,7 +23,7 @@
 |---|---|---|
 | `openai_chat` | **DeepSeek**、Qwen、Kimi、GLM、OpenRouter、Agnes、NVIDIA NIM、Ollama、vLLM… | 思考模式的 `reasoning_content` 要拆出來，不能混進回覆；各家 `tool_choice`、平行工具呼叫的支援程度不一 |
 | `anthropic` | Claude | 原生 `tool_use` / `tool_result` 區塊、prompt caching 斷點、extended thinking |
-| `gemini` | Google Gemini | `functionDeclarations` 格式、安全設定、多模態 parts |
+| `gemini` | Google Gemini | `functionDeclarations` 格式（schema 用 `parametersJsonSchema` 原樣送）、`thought` parts 拆成思考內容、Gemini 3 起送回 `functionCall` 要帶 thought signature（統一格式還沒有欄位保存，先用官方的略過驗證值）、安全設定、多模態 parts |
 | `openai_responses` | OpenAI（Responses API） | 不用伺服器端狀態，每次送完整歷史；tool call / 結果轉成 `function_call` / `function_call_output`（§7.2） |
 | `xai` | Grok | `openai_chat` 的薄子類 `XAIChatProvider`，只處理差異（§7.4） |
 | `typesafe` | **Jev**（預留，見 §6） | 不是聊天模型，是「判斷模型」，走另一個介面 |

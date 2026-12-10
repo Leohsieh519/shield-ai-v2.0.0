@@ -15,6 +15,7 @@ import aiohttp
 import structlog
 
 from shield_ai.providers.adapters.anthropic import AnthropicProvider
+from shield_ai.providers.adapters.gemini import GeminiProvider
 from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider, XAIChatProvider
 from shield_ai.providers.adapters.openai_responses import OpenAIResponsesProvider
 from shield_ai.providers.base import ChatProvider
@@ -59,11 +60,15 @@ def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
     def anthropic(record: ProviderRecord, key: str) -> ChatProvider:
         return AnthropicProvider(http, base_url=record.base_url, api_key=key)
 
+    def gemini(record: ProviderRecord, key: str) -> ChatProvider:
+        return GeminiProvider(http, base_url=record.base_url, api_key=key)
+
     return {
         "openai_chat": openai_chat,
         "openai_responses": openai_responses,
         "anthropic": anthropic,
         "xai": xai,
+        "gemini": gemini,
     }
 
 
