@@ -62,6 +62,9 @@ class AnswerState:
     """提問者開著無痕模式；頁尾加上「🕶 無痕模式」（11 §3.9）。"""
     files: tuple[FileProduced, ...] = ()
     """工具產生的檔案與圖片；回答完成時才附上（07 §5.2）。"""
+    remembered: int = 0
+    """這回合記住了幾件事；有 `undo_id` 時，結束的卡片顯示「🧠 已記住 ・ [復原]」（10 §4.1）。"""
+    undo_id: str | None = None
     deleted: bool = False
     """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
 
@@ -112,6 +115,18 @@ def _footer(state: AnswerState) -> str:
     return "-# " + " ・ ".join(parts) if parts else ""
 
 
+def _remembered(state: AnswerState) -> ui.Section[ui.LayoutView]:
+    """不顯示記住的內容：內容是模型寫的、沒有經過輸出審查，也可能是只在私訊使用的記憶。"""
+    count = "" if state.remembered == 1 else f" {state.remembered} 件事"
+    undo = ui.Button[ui.LayoutView](
+        style=discord.ButtonStyle.secondary,
+        label=theme.UNDO_LABEL,
+        emoji=theme.UNDO_EMOJI,
+        custom_id=state.undo_id,
+    )
+    return ui.Section(ui.TextDisplay(f"-# 🧠 已記住{count}"), accessory=undo)
+
+
 def render_answer(
     state: AnswerState, part: str, *, first: bool = True, last: bool = True
 ) -> ui.LayoutView:
@@ -134,7 +149,10 @@ def render_answer(
             items.append(ui.TextDisplay(f"❌ {state.error}"))
         elif state.status and not state.done:
             items.append(ui.TextDisplay(f"-# {state.status}"))
-        footer = _footer(state) if state.done or state.error is not None else ""
+        ended = state.done or state.error is not None
+        if ended and state.remembered and state.undo_id is not None:
+            items.append(_remembered(state))
+        footer = _footer(state) if ended else ""
         if footer:
             items.append(ui.TextDisplay(footer))
         if streaming and state.stop_id is not None:
