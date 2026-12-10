@@ -41,8 +41,12 @@ ASK_OPTION_MAX = 6000
 """Slash 字串參數的上限（Discord 規定）。"""
 ASK_MODAL_MAX = 4000
 """Modal 多行輸入框的上限（Discord 規定）。"""
-PREVIEW_CHARS = 100
-"""確認訊息顯示的問題字數（11 §3.4）。"""
+ASK_CONFIRMATION = "-# 💬 回答在下方 ↓"
+"""`/問` 的公開確認訊息（11 §3.4）。
+
+不顯示問題原文：Discord 已經在訊息上方顯示「某某 已使用 /問」，點開就看得到問題（#111）。
+卡片仍然回覆這則訊息，所以頻道裡的人知道是哪一題的回答，也能回覆卡片接續（§2.2）。
+"""
 
 
 class ZhTwTranslator(app_commands.Translator):
@@ -79,18 +83,6 @@ def make_newchat_command(reset: NewChatHandler) -> app_commands.Command[Any, ...
     return newchat
 
 
-def ask_confirmation(display_name: str, text: str) -> str:
-    """`/問` 的公開確認訊息：讓頻道裡的人知道卡片在回答什麼（11 §3.4）。
-
-    問題壓成一行、只取前 100 字，並跳脫 Markdown，避免程式碼區塊或標題把訊息版面弄亂。
-    """
-    preview = " ".join(text.split())
-    if len(preview) > PREVIEW_CHARS:
-        preview = preview[: PREVIEW_CHARS - 1] + "…"
-    name = discord.utils.escape_markdown(display_name)
-    return f"💬 {name} 問：{discord.utils.escape_markdown(preview)}\n-# 回答在下方 ↓"
-
-
 async def _ask(handle: InboundHandler, interaction: discord.Interaction, text: str) -> None:
     inbound = InboundMessage(
         platform="discord", user=user_ref(interaction.user), scope=_scope(interaction), text=text
@@ -101,7 +93,7 @@ async def _ask(handle: InboundHandler, interaction: discord.Interaction, text: s
         await handle(inbound, sink=InteractionSink(interaction))
         return
     # 先回 interaction（3 秒內），卡片由 bot 自己發，之後的更新沒有 15 分鐘限制（D13）
-    await interaction.response.send_message(ask_confirmation(interaction.user.display_name, text))
+    await interaction.response.send_message(ASK_CONFIRMATION)
     confirmation = await interaction.original_response()
     await handle(inbound, anchor=confirmation.id)
 
