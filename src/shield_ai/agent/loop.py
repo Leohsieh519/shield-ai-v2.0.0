@@ -235,7 +235,10 @@ class AgentLoop:
                 return
             if self._quota is not None:
                 try:
-                    refusal = await self._quota.check(inbound.user.id)
+                    scope = inbound.scope
+                    refusal = await self._quota.check(
+                        inbound.user.id, scope.guild_id, scope.channel_id
+                    )
                 except Exception as exc:
                     # 讀不到用量時拒絕（fail-closed，#63）：DB 壞掉時用量通常也記不進去，
                     # 放行等於花費完全不受控。多半是短暫被鎖住，所以標成可重試。

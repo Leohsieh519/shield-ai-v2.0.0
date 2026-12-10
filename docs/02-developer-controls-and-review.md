@@ -95,6 +95,13 @@ config/default.yaml（進版控的預設）
 | 預算上限 | 金額 / 日、金額 / 月 | 全域、伺服器；達 80% 私訊 Developer，達 100% 降級為 `fast` 模型或停止 |
 | 單回合上限 | tokens | 全域 |
 
+實作（`control/quotas.py` 的 `TrialQuota`，#131）：
+
+- 預設值在 `config/default.yaml`；`/admin` 的覆寫存在 DB 的 `quotas`：`global` 那一列改所有人的預設，`user` / `channel` / `guild` 那一列只改那一個對象（對象自己的覆寫 → 全域覆寫 → 預設）。key：`daily_turns`（每人每日回合數）、`daily_budget_usd` / `monthly_budget_usd`（全域；伺服器沒有預設，要設定了才有上限）、`user_rate_per_minute` / `channel_rate_per_minute` / `guild_rate_per_minute`。每次寫入都和稽核日誌在同一個交易裡。
+- 回合開始前依序檢查：每人每日回合數 → 全域預算 → 伺服器預算 → 速率限制，第一個超過的就回覆原因、不呼叫模型。速率限制只放記憶體（最近 60 秒），被擋下的請求不計入，重啟後重新計算。
+- 預算達 80% 時每個預算每個期間通知一次（目前記 warning；私訊 Owner / Developer 之後做），達 100% 停止服務（降級為 `fast` 之後做）。
+- 每日工具使用次數還沒做（工具呼叫要記在哪裡待決定，見 #131）。
+
 ### 3.5 存取控制
 
 - **內測名單**（使用者 / 伺服器）：決定內測期間誰可以使用 bot，只有這個用途，**不用來授權個別功能**（F10）；`code_exec` 另外有自己的**使用名單**（F12）。
