@@ -1,7 +1,8 @@
 """OpenAI Responses API（`POST /v1/responses`）的串流適配器（05 §7.2）。
 
 不使用伺服器端狀態：`store: false`、不送 `previous_response_id`，每次都送完整歷史，
-和其他 `ChatProvider` 一樣。
+和其他 `ChatProvider` 一樣。加密的 reasoning item 放在 `Message.provider_meta`，同一回合的
+工具迴圈內原樣送回（#149）。
 """
 
 from collections.abc import AsyncIterator
@@ -16,11 +17,13 @@ from shield_ai.providers.base import (
     FinishReason,
     Message,
     ProviderError,
+    ProviderMeta,
     ToolCallDelta,
     Usage,
     sse_json,
 )
 
+ADAPTER = "openai_responses"
 MIN_OUTPUT_TOKENS = 16
 """`max_output_tokens` 低於 16 會回 400；`/admin` 的 🧪 測試送 1，所以補到 16。"""
 # `response.failed` / `error` 事件裡可以重試的錯誤代碼，其他（invalid_prompt、圖片錯誤…）重試也沒用
@@ -34,7 +37,8 @@ _INCOMPLETE_REASONS: dict[str, FinishReason] = {
 def _input_items(messages: tuple[Message, ...]) -> list[dict[str, Any]]:
     """歷史轉成 input items：tool call 是 `function_call`，工具結果是 `function_call_output`。
 
-    `Message.reasoning`（思考摘要）不送回：Responses 只接受原本的 reasoning item（含密文）。
+    `Message.reasoning`（思考摘要）不送回：Responses 只接受原本的 reasoning item（含密文），
+    放在 `provider_meta`，排在這則 assistant 的 message / function_call 前面。
     """
     items: list[dict[str, Any]] = []
     for m in messages:
@@ -43,6 +47,8 @@ def _input_items(messages: tuple[Message, ...]) -> list[dict[str, Any]]:
                 {"type": "function_call_output", "call_id": m.tool_call_id, "output": m.content}
             )
             continue
+        if m.provider_meta is not None and m.provider_meta.adapter == ADAPTER:
+            items.extend(m.provider_meta.data["reasoning"])
         if m.content or not m.tool_calls:
             items.append({"role": m.role, "content": m.content})
         items.extend(
@@ -82,6 +88,8 @@ def build_payload(request: ChatRequest) -> dict[str, Any]:
     if params.reasoning_effort is not None:
         # 不是思考模型時帶 `reasoning` 會 400，所以只有指定 effort 時才要摘要
         payload["reasoning"] = {"effort": params.reasoning_effort, "summary": "auto"}
+        # `store: false` 時要拿到加密的 reasoning item，下一步才能原樣送回
+        payload["include"] = ["reasoning.encrypted_content"]
     return payload
 
 
@@ -99,6 +107,17 @@ def _usage(data: dict[str, Any]) -> Usage:
 def _failed(code: str | None) -> ProviderError:
     code = str(code or "unknown")[:64]
     return ProviderError(f"供應商回應失敗（{code}）", retryable=code in _RETRYABLE_CODES)
+
+
+def _reasoning_meta(response: dict[str, Any]) -> list[ChatChunk]:
+    """回應裡有密文的 reasoning item：用 `provider_meta` 帶出去。沒有密文的送回會 400
+    （`store: false` 時伺服器找不到），所以不帶。"""
+    items = [
+        i
+        for i in response.get("output") or []
+        if i.get("type") == "reasoning" and i.get("encrypted_content")
+    ]
+    return [ChatChunk(provider_meta=ProviderMeta(ADAPTER, {"reasoning": items}))] if items else []
 
 
 def parse_event(data: dict[str, Any]) -> list[ChatChunk]:
@@ -126,7 +145,8 @@ def parse_event(data: dict[str, Any]) -> list[ChatChunk]:
     if kind == "response.completed":
         response = data.get("response") or {}
         calls = any(i.get("type") == "function_call" for i in response.get("output") or [])
-        chunks = [ChatChunk(finish_reason="tool_calls" if calls else "stop")]
+        chunks = _reasoning_meta(response)
+        chunks.append(ChatChunk(finish_reason="tool_calls" if calls else "stop"))
         if response.get("usage"):
             chunks.append(ChatChunk(usage=_usage(response["usage"])))
         return chunks

@@ -20,6 +20,7 @@ from shield_ai.providers.base import (
     GenParams,
     Message,
     ProviderError,
+    ProviderMeta,
     ToolCall,
     ToolCallDelta,
     ToolSchema,
@@ -307,6 +308,94 @@ async def test_payload_for_tool_conversation(serve: Any) -> None:
         }
     ]
     assert body["tool_choice"] == {"type": "tool", "name": "web_search"}
+
+
+THINKING_STEP = (
+    _start(),
+    _block(0, {"type": "thinking", "thinking": "", "signature": ""}),
+    _delta(0, {"type": "thinking_delta", "thinking": "先查"}),
+    _delta(0, {"type": "signature_delta", "signature": "c2ln"}),
+    _stop(0),
+    _block(1, {"type": "redacted_thinking", "data": "密文"}),
+    _stop(1),
+    _block(2, {"type": "text", "text": ""}),
+    _delta(2, {"type": "text_delta", "text": "我查一下"}),
+    _stop(2),
+    _block(3, {"type": "tool_use", "id": "toolu_0", "name": "web_search", "input": {}}),
+    _delta(3, {"type": "input_json_delta", "partial_json": '{"query": "台中"}'}),
+    _stop(3),
+    *_end("tool_use", output_tokens=40),
+)
+TOOLS = (ToolSchema("web_search", "搜尋", {"type": "object", "properties": {}}),)
+HISTORY = (Message("system", "你是輝盾"), Message("user", "台中天氣？"))
+
+
+def _assistant(chunks: list[ChatChunk]) -> Message:
+    """照 agent loop 的方式把一步的串流組成 assistant 訊息。"""
+    deltas = [c.tool_call_delta for c in chunks if c.tool_call_delta]
+    calls = tuple(
+        ToolCall(
+            next(d.id for d in deltas if d.index == i and d.id),
+            next(d.name for d in deltas if d.index == i and d.name),
+            "".join(d.arguments_delta for d in deltas if d.index == i),
+        )
+        for i in sorted({d.index for d in deltas})
+    )
+    meta = [c.provider_meta for c in chunks if c.provider_meta]
+    text = "".join(c.text_delta or "" for c in chunks)
+    return Message("assistant", text, tool_calls=calls, provider_meta=meta[-1] if meta else None)
+
+
+async def test_thinking_blocks_are_sent_back_next_step(serve: Any) -> None:
+    """上一步的 thinking 區塊連同簽章（含 redacted_thinking）原樣出現在下一步的請求（#149）。"""
+    provider, seen = await serve(sse(*THINKING_STEP))
+    first = ChatRequest("claude-opus-5-5", HISTORY, tools=TOOLS)
+    assistant = _assistant(await collect(provider, first))
+    assert "c2ln" not in repr(assistant)  # 簽章、密文不進 repr（日誌）
+    tool = Message("tool", "晴", tool_call_id="toolu_0")
+    await collect(
+        provider, ChatRequest("claude-opus-5-5", (*HISTORY, assistant, tool), tools=TOOLS)
+    )
+    assert seen[1][1]["messages"][:1] == seen[0][1]["messages"]
+    assert seen[1][1]["messages"][1] == {
+        "role": "assistant",
+        "content": [
+            {"type": "thinking", "thinking": "先查", "signature": "c2ln"},
+            {"type": "redacted_thinking", "data": "密文"},
+            {"type": "text", "text": "我查一下"},
+            {"type": "tool_use", "id": "toolu_0", "name": "web_search", "input": {"query": "台中"}},
+        ],
+    }
+
+
+async def test_thinking_not_sent_back_when_prefix_changed(serve: Any) -> None:
+    """計畫提示只附在當次請求的尾端，下一步就不見了：簽章綁定的前綴變了，不送這則的 thinking，
+    退回沒有 thinking 的做法，避免 400（#149）。"""
+    provider, seen = await serve(sse(*THINKING_STEP))
+    plan = Message("system", "目前的計畫：查天氣")
+    assistant = _assistant(await collect(provider, ChatRequest("m", (*HISTORY, plan), tools=TOOLS)))
+    tool = Message("tool", "晴", tool_call_id="toolu_0")
+    await collect(provider, ChatRequest("m", (*HISTORY, assistant, tool, plan), tools=TOOLS))
+    assert seen[1][1]["messages"][1]["content"] == [
+        {"type": "text", "text": "我查一下"},
+        {"type": "tool_use", "id": "toolu_0", "name": "web_search", "input": {"query": "台中"}},
+    ]
+
+
+async def test_other_adapters_meta_is_ignored(serve: Any) -> None:
+    """備援換到 Anthropic 時，別家的 meta 不送出（#149）。"""
+    provider, seen = await serve(sse(_start(), *_end("end_turn")))
+    foreign = ProviderMeta("openai_responses", {"content": [{"type": "text", "text": "別家"}]})
+    assistant = Message("assistant", "好", provider_meta=foreign)
+    await collect(provider, ChatRequest("m", (Message("user", "hi"), assistant)))
+    assert seen[0][1]["messages"][1]["content"] == [{"type": "text", "text": "好"}]
+
+
+def test_no_meta_without_thinking() -> None:
+    parser = StreamParser()
+    parser.feed({"type": "content_block_start", "index": 0, "content_block": {"type": "text"}})
+    chunks = parser.feed({"type": "message_delta", "delta": {"stop_reason": "end_turn"}})
+    assert all(c.provider_meta is None for c in chunks)
 
 
 @pytest.mark.parametrize(

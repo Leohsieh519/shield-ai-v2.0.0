@@ -33,6 +33,7 @@ from shield_ai.providers.base import (
     ChatRequest,
     Message,
     ProviderError,
+    ProviderMeta,
     ToolCallDelta,
     Usage,
 )
@@ -619,6 +620,39 @@ async def test_ask_user_pauses_and_resume_continues(
     # 同一個提問只能回答一次
     again = await collect(ask_loop(provider, session_repo).resume("s1", {}))
     assert again == [TurnFailed("這個提問已經結束或過期了，請重新提問。")]
+
+
+META = ProviderMeta("fake", {"signature": "c2ln"})
+CALL_META = ProviderMeta("fake", {"thought_signature": "dGhvdWdodA"})
+
+
+def calls_with_meta(call_id: str, name: str, args: dict[str, Any]) -> list[ChatChunk]:
+    """一個工具呼叫，帶工具呼叫層級與訊息層級的 provider_meta（#149）。"""
+    delta = ToolCallDelta(0, id=call_id, name=name, provider_meta=CALL_META)
+    return [
+        ChatChunk(tool_call_delta=delta),
+        ChatChunk(tool_call_delta=ToolCallDelta(0, arguments_delta=json.dumps(args))),
+        ChatChunk(provider_meta=META),
+        ChatChunk(usage=Usage(10, 5), finish_reason="tool_calls"),
+    ]
+
+
+async def test_provider_meta_is_carried_to_next_step() -> None:
+    provider = FakeProvider(calls_with_meta("c0", "a", {"value": "1"}), text("好了"))
+    await run(provider, [make_tool("a")])
+    assistant = provider.requests[1].messages[2]
+    assert assistant.provider_meta == META
+    assert assistant.tool_calls[0].provider_meta == CALL_META
+
+
+async def test_provider_meta_survives_ask_user_pause(session_repo: SessionRepo) -> None:
+    """暫停時回合狀態連同 meta 存進 DB，恢復後同一回合的下一步照樣送回（#149）。"""
+    provider = FakeProvider(calls_with_meta("c1", "ask_user", ASK), text("今年的結果"))
+    await collect(ask_loop(provider, session_repo).run_turn(INBOUND, session_id="s1"))
+    await collect(ask_loop(provider, session_repo).resume("s1", {"period": "今年", "ok": True}))
+    assistant = provider.requests[1].messages[2]
+    assert assistant.provider_meta == META
+    assert assistant.tool_calls[0].provider_meta == CALL_META
 
 
 async def test_expired_question_cannot_resume(session_repo: SessionRepo) -> None:

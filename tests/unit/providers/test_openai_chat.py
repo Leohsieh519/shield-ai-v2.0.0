@@ -24,6 +24,7 @@ from shield_ai.providers.base import (
     ChatRequest,
     GenParams,
     Message,
+    ProviderMeta,
     ToolCall,
     ToolCallDelta,
     ToolSchema,
@@ -260,8 +261,9 @@ async def test_payload_for_tool_conversation(serve: Any) -> None:
             Message(
                 "assistant",
                 "",
-                tool_calls=(ToolCall("c0", "web_search", '{"query": "台中"}'),),
+                tool_calls=(ToolCall("c0", "web_search", '{"query": "台中"}', META),),
                 reasoning="要先搜尋",
+                provider_meta=META,  # 備援前別家留下的 meta：不送出、不出錯（#149）
             ),
             Message("tool", "晴", tool_call_id="c0"),
         ),
@@ -271,6 +273,7 @@ async def test_payload_for_tool_conversation(serve: Any) -> None:
     await collect(provider, request)
     body = seen[0][1]
     assistant = body["messages"][2]
+    assert set(assistant) == {"role", "content", "tool_calls", "reasoning_content"}
     assert assistant["reasoning_content"] == "要先搜尋"
     assert assistant["tool_calls"] == [
         {
@@ -283,6 +286,9 @@ async def test_payload_for_tool_conversation(serve: Any) -> None:
     assert body["tools"][0]["function"]["name"] == "web_search"
     assert body["tool_choice"] == {"type": "function", "function": {"name": "web_search"}}
     assert "reasoning_content" not in body["messages"][1]
+
+
+META = ProviderMeta("anthropic", {"content": [{"type": "thinking", "signature": "c2ln"}]})
 
 
 # ── xAI（05 §7.2）：SSE 依 docs.grok.com 的 chat-completions、reasoning、streaming 三頁範例 ──
@@ -343,8 +349,9 @@ async def test_xai_payload(serve: Any) -> None:
             Message(
                 "assistant",
                 "",
-                tool_calls=(ToolCall("c0", "web_search", "{}"),),
+                tool_calls=(ToolCall("c0", "web_search", "{}", META),),
                 reasoning="要先搜尋",
+                provider_meta=META,
             ),
             Message("tool", "晴", tool_call_id="c0"),
         ),
@@ -360,6 +367,7 @@ async def test_xai_payload(serve: Any) -> None:
     assert body["reasoning_effort"] == "low"
     assert body["tool_choice"] == "auto"
     assert body["messages"][1]["tool_calls"][0]["id"] == "c0"
+    assert "c2ln" not in json.dumps(body)
 
 
 async def test_xai_adapter_is_registered() -> None:

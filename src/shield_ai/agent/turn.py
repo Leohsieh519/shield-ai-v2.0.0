@@ -1,6 +1,7 @@
 """一個回合進行到一半的狀態：`ask_user` 暫停時存進 DB，`resume` 時讀回（07 §6.1）。
 
 只在 `agent/` 內部使用；存進 DB 的是這裡的 JSON，storage 不解析。
+訊息的 `provider_meta`（思考簽章等）也存進來：恢復後同一回合的工具迴圈照樣送回（#149）。
 """
 
 import json
@@ -16,7 +17,7 @@ from shield_ai.agent.inbound import (
     UserRef,
 )
 from shield_ai.memory.session import LoadedConversation
-from shield_ai.providers.base import Message, ToolCall, Usage
+from shield_ai.providers.base import Message, ProviderMeta, ToolCall, Usage
 
 VERSION = 1
 """格式版本：之後改格式時，讀到舊版可以回覆「已過期」而不是讀錯。"""
@@ -76,13 +77,22 @@ def _inbound(d: dict[str, Any]) -> InboundMessage:
     )
 
 
+def _meta(d: dict[str, Any] | None) -> ProviderMeta | None:
+    return None if d is None else ProviderMeta(d["adapter"], d["data"])
+
+
 def _message(d: dict[str, Any]) -> Message:
+    # `.get`：#149 之前存的等待狀態沒有 provider_meta
     return Message(
         role=d["role"],
         content=d["content"],
-        tool_calls=tuple(ToolCall(**c) for c in d["tool_calls"]),
+        tool_calls=tuple(
+            ToolCall(c["id"], c["name"], c["arguments"], _meta(c.get("provider_meta")))
+            for c in d["tool_calls"]
+        ),
         tool_call_id=d["tool_call_id"],
         reasoning=d["reasoning"],
+        provider_meta=_meta(d.get("provider_meta")),
     )
 
 

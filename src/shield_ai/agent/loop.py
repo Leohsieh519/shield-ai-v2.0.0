@@ -64,6 +64,7 @@ from shield_ai.providers.base import (
     Message,
     NoModelAvailable,
     ProviderError,
+    ProviderMeta,
     ToolCall,
     ToolCallDelta,
     ToolSchema,
@@ -95,6 +96,7 @@ class _PartialCall:
     id: str = ""
     name: str = ""
     arguments: str = ""
+    provider_meta: ProviderMeta | None = None
 
 
 @dataclass(slots=True)
@@ -114,6 +116,8 @@ def _merge(calls: dict[int, _PartialCall], delta: ToolCallDelta) -> None:
     if delta.name:
         call.name = delta.name
     call.arguments += delta.arguments_delta
+    if delta.provider_meta is not None:
+        call.provider_meta = delta.provider_meta
 
 
 def _add(total: Usage | None, usage: Usage) -> Usage:
@@ -296,6 +300,8 @@ class AgentLoop:
             text: list[str] = []
             reasoning: list[str] = []
             partial: dict[int, _PartialCall] = {}
+            # 供應商要原樣送回的資料（思考簽章等）：放進 assistant 訊息，只有產生它的適配器會讀
+            meta: ProviderMeta | None = None
             step_usage: Usage | None = None
             # `used` 在迴圈之後才用（記錄用量、footer）
             async for used, chunk in self._router.stream(choices, request):  # noqa: B007
@@ -311,6 +317,8 @@ class AgentLoop:
                     reasoning.append(chunk.reasoning_delta)
                 if chunk.tool_call_delta:
                     _merge(partial, chunk.tool_call_delta)
+                if chunk.provider_meta is not None:
+                    meta = chunk.provider_meta
                 if chunk.usage:
                     step_usage = _add(step_usage, chunk.usage)
             turn.answer.extend(text)
@@ -334,7 +342,10 @@ class AgentLoop:
             calls = (
                 ()
                 if last
-                else tuple(ToolCall(c.id, c.name, c.arguments) for _, c in sorted(partial.items()))
+                else tuple(
+                    ToolCall(c.id, c.name, c.arguments, c.provider_meta)
+                    for _, c in sorted(partial.items())
+                )
             )
             messages.append(
                 Message(
@@ -342,6 +353,7 @@ class AgentLoop:
                     "".join(text),
                     tool_calls=calls,
                     reasoning="".join(reasoning) or None,
+                    provider_meta=meta,
                 )
             )
             if not calls:
