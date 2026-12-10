@@ -8,7 +8,12 @@
 import discord
 import structlog
 
-from shield_ai.adapters.discord.prefix import NEW_CHAT, ParsedCommand, parse_prefix_command
+from shield_ai.adapters.discord.prefix import (
+    INCOGNITO,
+    NEW_CHAT,
+    ParsedCommand,
+    parse_prefix_command,
+)
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope, UserRef
 
 DEFAULT_PREFIXES = ("&",)
@@ -20,6 +25,7 @@ PREFIX_COMMANDS = {
     "q": "問",
     NEW_CHAT: NEW_CHAT,
     "newchat": NEW_CHAT,
+    INCOGNITO: INCOGNITO,
 }
 """前綴可用的指令名稱與別名（D18）。其他指令在各自的 Issue 實作時再加。"""
 

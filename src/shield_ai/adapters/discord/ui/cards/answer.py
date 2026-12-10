@@ -48,6 +48,8 @@ class AnswerState:
     """回答完提問後的一行紀錄，例如「✔ 期間：今年」。"""
     new_conversation: bool = False
     """這次回答開始了新的對話；頁尾加上「🆕 新對話」（11 §2.1）。"""
+    incognito: bool = False
+    """提問者開著無痕模式；頁尾加上「🕶 無痕模式」（11 §3.9）。"""
     deleted: bool = False
     """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
 
@@ -78,6 +80,8 @@ def _footer(state: AnswerState) -> str:
         parts.append(f"{state.elapsed_s:.1f} 秒")
     if state.new_conversation:
         parts.append("🆕 新對話")
+    if state.incognito:
+        parts.append("🕶 無痕模式")
     return "-# " + " ・ ".join(parts) if parts else ""
 
 

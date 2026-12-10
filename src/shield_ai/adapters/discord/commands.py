@@ -1,4 +1,4 @@
-"""Slash 指令：`/問`、`/新對話`，以及指令名稱的 `zh-TW` 在地化（11 §1、§1.6、§3.4）。
+"""Slash 指令：`/問`、`/新對話`、`/無痕`，以及指令名稱的 `zh-TW` 在地化（11 §1、§1.6、§3.4）。
 
 Slash 指令以英文名稱註冊，`locale_str` 的 `zh_TW` 參數是繁中介面顯示的名稱。
 """
@@ -36,6 +36,20 @@ NewChatHandler = Callable[[int, Scope], Awaitable[None]]
 """`(user_id, scope)` → 結束這位使用者在這個地方的對話（`ConversationMemory.reset`）。"""
 
 NEW_CHAT_REPLY = "🆕 已開始新對話，下一次提問不會帶入之前的內容。"
+
+IncognitoToggle = Callable[[int], bool]
+"""`user_id` → 切換無痕模式，回傳切換後是否開啟（`Incognito.toggle`）。"""
+
+INCOGNITO_ON = (
+    "🕶 已開啟無痕模式：這段期間不讀取、也不寫入記憶與對話歷史，結束後不會留下任何記憶。"
+    "再用一次 `/無痕` 關閉。\n-# bot 重新啟動後會自動關閉；開啟期間卡片頁尾會顯示「🕶 無痕模式」。"
+)
+INCOGNITO_OFF = "已關閉無痕模式，之後的對話會照常使用記憶。"
+
+
+def incognito_reply(on: bool) -> str:
+    return INCOGNITO_ON if on else INCOGNITO_OFF
+
 
 ASK_OPTION_MAX = 6000
 """Slash 字串參數的上限（Discord 規定）。"""
@@ -81,6 +95,19 @@ def make_newchat_command(reset: NewChatHandler) -> app_commands.Command[Any, ...
         await interaction.response.send_message(NEW_CHAT_REPLY, ephemeral=True)
 
     return newchat
+
+
+def make_incognito_command(toggle: IncognitoToggle) -> app_commands.Command[Any, ..., None]:
+    @app_commands.command(
+        name=locale_str("incognito", zh_TW="無痕"), description="開關無痕模式：不讀也不寫記憶"
+    )
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+    async def incognito(interaction: discord.Interaction) -> None:
+        on = toggle(interaction.user.id)
+        await interaction.response.send_message(incognito_reply(on), ephemeral=True)
+
+    return incognito
 
 
 async def _ask(handle: InboundHandler, interaction: discord.Interaction, text: str) -> None:

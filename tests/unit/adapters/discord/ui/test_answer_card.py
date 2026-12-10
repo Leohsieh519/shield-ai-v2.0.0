@@ -61,6 +61,17 @@ CASES: dict[str, tuple[AnswerState, str]] = {
         ),
         "明天晴。",
     ),
+    "done_incognito": (
+        AnswerState(
+            text="明天晴。",
+            status=None,
+            done=True,
+            model="deepseek-chat",
+            elapsed_s=3.21,
+            incognito=True,
+        ),
+        "明天晴。",
+    ),
     "failed": (
         AnswerState(text="查到一半", status=None, error="模型暫時無法使用", elapsed_s=2.0),
         "查到一半",

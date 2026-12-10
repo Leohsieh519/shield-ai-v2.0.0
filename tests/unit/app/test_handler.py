@@ -3,19 +3,21 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 
 from shield_ai.adapters.discord.ask import Waiting
-from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY
+from shield_ai.adapters.discord.commands import INCOGNITO_OFF, INCOGNITO_ON, NEW_CHAT_REPLY
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
+from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump
 from shield_ai.app.handler import PendingQuestions, RunningAnswers, make_inbound_handler
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.sessions import SessionRepo
@@ -164,6 +166,37 @@ async def test_ignores_unimplemented_commands() -> None:
     message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="設定")
     await handle(message)
     assert agent.sessions == [] and channel.sent == 0
+
+
+async def test_incognito_toggles_and_marks_cards() -> None:
+    channel = FakeChannel()
+    agent = FakeAgent([TurnCompleted(text="晴", model="m")])
+    incognito = Incognito()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        incognito=incognito,
+    )
+    toggle = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "", command="無痕")
+    await handle(toggle, anchor=5)
+    assert 1 in incognito and agent.sessions == []
+    assert channel.texts == [INCOGNITO_ON]
+
+    shown: list[bool] = []
+    original = AnswerRenderer.run
+
+    async def spy(self: AnswerRenderer, events: Any) -> Any:
+        shown.append(self.state.incognito)
+        return await original(self, events)
+
+    with patch.object(AnswerRenderer, "run", spy):
+        await handle(inbound(Scope(channel_id=10)))
+        await handle(toggle)
+        await handle(inbound(Scope(channel_id=10)))
+    assert shown == [True, False]
+    assert channel.texts == [INCOGNITO_ON, INCOGNITO_OFF]
 
 
 async def ask(memory: ConversationMemory, user_id: int, scope: Scope) -> None:

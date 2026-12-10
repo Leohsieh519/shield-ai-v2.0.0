@@ -4,6 +4,7 @@
   `/問` 是它的確認訊息；
   bot 不能自己發訊息的地方，卡片寫在 interaction 回覆上（`sink`），約 13 分鐘後轉私訊（D6）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
+- `&無痕` → 開關無痕模式（`/無痕` 共用同一個 `Incognito`）。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
 """
@@ -18,10 +19,15 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ask import Waiting
-from shield_ai.adapters.discord.commands import NEW_CHAT_REPLY, InboundHandler, NewChatHandler
+from shield_ai.adapters.discord.commands import (
+    NEW_CHAT_REPLY,
+    InboundHandler,
+    NewChatHandler,
+    incognito_reply,
+)
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
-from shield_ai.adapters.discord.prefix import ASK, NEW_CHAT
+from shield_ai.adapters.discord.prefix import ASK, INCOGNITO, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
@@ -29,6 +35,7 @@ from shield_ai.agent.events import AgentEvent, Question
 from shield_ai.agent.inbound import InboundMessage, MessageRef
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
 from shield_ai.storage.sessions import SessionRepo
 
@@ -121,7 +128,12 @@ class RunningAnswers:
 
 
 def make_inbound_handler(
-    agent: Agent, reset: NewChatHandler, channel: ChannelLookup, running: RunningAnswers
+    agent: Agent,
+    reset: NewChatHandler,
+    channel: ChannelLookup,
+    running: RunningAnswers,
+    *,
+    incognito: Incognito | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -132,18 +144,25 @@ def make_inbound_handler(
     async def handle(
         inbound: InboundMessage, *, anchor: int | None = None, sink: MessageSink | None = None
     ) -> None:
-        if inbound.command == NEW_CHAT:
-            # 不送進模型、不計用量。前綴指令沒辦法回 ephemeral，回覆原訊息標出是誰的對話。
-            await reset(inbound.user.id, inbound.scope)
+        async def reply(text: str) -> None:
+            # 前綴指令沒辦法回 ephemeral，回覆原訊息標出是誰的指令。
             place = place_id(inbound.scope)
             if anchor is None:
-                await channel(place).send(NEW_CHAT_REPLY)
+                await channel(place).send(text)
             else:
                 await channel(place).send(
-                    NEW_CHAT_REPLY,
+                    text,
                     reference=_reference(MessageRef(place, anchor)),
                     allowed_mentions=REPLY_PING,
                 )
+
+        if inbound.command == NEW_CHAT:
+            # 不送進模型、不計用量。
+            await reset(inbound.user.id, inbound.scope)
+            await reply(NEW_CHAT_REPLY)
+            return
+        if inbound.command == INCOGNITO and incognito is not None:
+            await reply(incognito_reply(incognito.toggle(inbound.user.id)))
             return
         if inbound.command != ASK:
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。
@@ -156,6 +175,7 @@ def make_inbound_handler(
             stop_id=stop_custom_id(session_id, inbound.user.id),
             asker=(session_id, inbound.user.id),
         )
+        renderer.state.incognito = incognito is not None and inbound.user.id in incognito
         with running.track(session_id):
             state = await run_card(
                 agent, session_id, renderer, agent.run_turn(inbound, session_id=session_id)

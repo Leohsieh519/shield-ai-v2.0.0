@@ -35,6 +35,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.memory.reset,
         lambda channel_id: bot.get_partial_messageable(channel_id),
         running,
+        incognito=services.incognito,
     )
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,
@@ -46,6 +47,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_ask=PendingQuestions(services.agent, services.sessions, running),
         admin=make_admin_command(services.catalog, services.discover),
         model=make_model_command(services.catalog, services.quota.turns_today),
+        on_incognito=services.incognito.toggle,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

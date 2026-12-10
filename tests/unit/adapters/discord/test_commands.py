@@ -1,4 +1,4 @@
-"""Slash 指令：`/問`、`/新對話`（11 §1、§1.6、§3.4）。"""
+"""Slash 指令：`/問`、`/新對話`、`/無痕`（11 §1、§1.6、§3.4）。"""
 
 from typing import Any
 from unittest.mock import MagicMock
@@ -9,10 +9,13 @@ from discord import app_commands
 
 from shield_ai.adapters.discord.commands import (
     ASK_CONFIRMATION,
+    INCOGNITO_OFF,
+    INCOGNITO_ON,
     NEW_CHAT_REPLY,
     AskModal,
     ZhTwTranslator,
     make_ask_command,
+    make_incognito_command,
     make_newchat_command,
 )
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
@@ -108,6 +111,25 @@ async def test_newchat_registered_as_english_with_zh_tw_name() -> None:
     payload = await _translated_payload(make_newchat_command(reset))
     assert payload["name"] == "newchat"
     assert payload["name_localizations"] == {"zh-TW": "新對話"}
+
+
+async def test_incognito_toggles_for_user_and_replies_ephemeral() -> None:
+    state = {7: False}
+
+    def toggle(user_id: int) -> bool:
+        state[user_id] = not state[user_id]
+        return state[user_id]
+
+    command = make_incognito_command(toggle)
+    first, second = FakeInteraction(None, 1), FakeInteraction(None, 1)
+    await command.callback(first)  # type: ignore[arg-type]
+    await command.callback(second)  # type: ignore[arg-type]
+    assert first.response.sent == [(INCOGNITO_ON, True)]
+    assert second.response.sent == [(INCOGNITO_OFF, True)]
+
+    payload = await _translated_payload(command)
+    assert payload["name"] == "incognito"
+    assert payload["name_localizations"] == {"zh-TW": "無痕"}
 
 
 class Recorder:

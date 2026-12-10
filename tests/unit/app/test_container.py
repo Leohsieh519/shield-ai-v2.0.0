@@ -71,10 +71,15 @@ async def test_builds_agent_with_memory(tmp_path: Path, monkeypatch: pytest.Monk
     async with agent_services(_settings(tmp_path, memory_max_turns=3)) as services:
         assert services.agent._memory is services.memory
         assert services.memory._max_turns == 3
+        assert services.agent._long_term is not None
+        assert services.agent._incognito is services.incognito
         assert list(services.agent._tools) == [
             "fetch_url",
             "calculate",
             "current_time",
+            "remember",
+            "recall",
+            "forget",
             "plan",
             "ask_user",
         ]
@@ -87,6 +92,9 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
             "fetch_url",
             "calculate",
             "current_time",
+            "remember",
+            "recall",
+            "forget",
             "plan",
             "ask_user",
         ]
@@ -100,6 +108,9 @@ async def test_cwa_tools_only_with_cwa_key(tmp_path: Path) -> None:
             "current_time",
             "cwa_forecast",
             "cwa_observation",
+            "remember",
+            "recall",
+            "forget",
             "plan",
             "ask_user",
         ]
