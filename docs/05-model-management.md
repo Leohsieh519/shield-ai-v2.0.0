@@ -224,6 +224,19 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 - **錯誤**：串流中途出錯時 HTTP 仍是 200，chunk 帶 `finish_reason: "error"`，適配器轉成可重試的 `ProviderError`。
 - **之後可以用**：`usage.cost` 是實際收費（單位是 credits，文件沒寫和美元的換算），catalog 做好後可以直接記錄，不必自己用價格換算。
 
+### 7.2 Anthropic 的差異
+
+`anthropic` 適配器（`providers/adapters/anthropic.py`，#119）直接用 aiohttp 打 `POST /v1/messages`（`anthropic-version: 2023-06-01`），不載入官方 SDK。填 `ANTHROPIC_API_KEYS` 後在 `/admin` 新增模型就能用（內建廠商，`price_schedule: flat`）：
+
+- **請求**：金鑰放 `x-api-key`。開頭的 `system` 訊息合併成頂層 `system`；對話中途的 `system`（計畫提示）不是每個模型都支援，改成 user 的文字區塊。`tool` 訊息轉成 `tool_result` 區塊，同一輪的連續訊息合併成一則（同一輪的 tool_result 必須在同一則 user 訊息裡）。`max_tokens` 必填（含思考），沒給時用 32000。`tool_choice`：`required` → `any`、指定工具 → `tool`（Opus 5.5、Sonnet 5.5 起強制呼叫工具會回 400，agent loop 只用 `auto` / `none`）。
+- **思考**：`reasoning_effort` 有值時送 `thinking: {type: "adaptive", display: "summarized"}` 與 `output_config.effort`；新模型預設不回思考文字，要 `summarized` 才拿得到。`thinking_delta` 拆到 `reasoning_delta`，`signature_delta` 略過。思考 token 數在 `usage.output_tokens_details.thinking_tokens`（有回才記），已包含在 `output_tokens`。Haiku 4.5 等舊模型只接受 `budget_tokens`，不要在這些模型開 `reasoning` 能力。
+- **思考內容不送回**：Anthropic 的 thinking 區塊要連同簽章原樣送回，統一格式的 `Message` 只有 `reasoning` 文字、沒有簽章，所以歷史裡不帶 thinking 區塊。官方文件說全部拿掉不會讓之後的區塊失效，但也提醒自己刪區塊可能遇到順序或簽章的 400；工具迴圈遇到這種 400 時就是這個原因。之後要保留跨步驟的思考，需要在 `Message` / `ChatChunk` 加簽章欄位（共用介面，另開 Issue）。
+- **工具呼叫**：`content_block_start`（`tool_use`）帶 id 與名稱，`input_json_delta` 的 `partial_json` 依序串起來是參數；`ToolCallDelta.index` 是第幾個工具呼叫（從 0 起算），不是內容區塊的 index。沒有參數的工具可能一個 `input_json_delta` 都沒有，區塊結束時補 `{}`。
+- **用量**：輸入在 `message_start`，輸出（累計值）在 `message_delta`，適配器在 `message_delta` 合併後只回一次。Anthropic 的 `input_tokens` 不含快取，統一格式的 `input_tokens` = `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`，`cached_tokens` = `cache_read_input_tokens`。快取寫入實際是輸入價的 1.25 倍，這裡照一般輸入價計，成本會略為低估。
+- **快取**：請求帶頂層 `cache_control: {type: "ephemeral"}`（自動快取到最後一個區塊），工具迴圈的下一步可以命中 system、工具清單和前面的歷史。
+- **`stop_reason`**：`end_turn` / `stop_sequence` → `stop`、`max_tokens` / `model_context_window_exceeded` → `length`、`tool_use` → `tool_calls`、`refusal` → `content_filter`。
+- **錯誤**：HTTP 429、5xx（含 529 overloaded）可以重試，其他 4xx 不行，錯誤代碼取 `error.type`。串流中途的 `error` 事件：`overloaded_error`、`api_error`、`rate_limit_error`、`timeout_error` 可以重試。
+
 ## 8. 資料表
 
 ```
