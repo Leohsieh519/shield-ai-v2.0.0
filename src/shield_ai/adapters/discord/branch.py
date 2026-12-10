@@ -1,0 +1,102 @@
+"""從回答卡接續（分支）：回覆卡片加前綴，或按卡片上的「💬 接著問」（11 §2.2）。
+
+只從卡片讀**公開顯示的**問答：答案是卡片上的本文，問題是卡片回覆的那則使用者訊息。
+原擁有者的記憶、設定、工具輸出都不碰（10 §6.1）。
+"""
+
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
+
+import discord
+
+from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES, PREFIX_COMMANDS
+from shield_ai.adapters.discord.prefix import parse_prefix_command
+from shield_ai.adapters.discord.ui import ids
+from shield_ai.adapters.discord.ui.cards.answer import ANSWER_TEXT_ID
+
+FOLLOW = "follow"
+
+BRANCH_RUNNING = "這個任務還在進行，完成後再接續。"
+UNKNOWN_QUESTION = "（這則回答的問題沒有顯示在頻道上）"
+"""卡片的問題看不到時（`/問` 的確認訊息不顯示問題、原訊息被刪掉）放在問題的位置。"""
+
+
+def follow_custom_id(session_id: str, owner_id: int) -> str:
+    """「💬 接著問」的 `custom_id`：參數放卡片擁有者，回覆卡片時靠它判斷是不是別人的卡片。"""
+    return ids.encode(FOLLOW, session_id, str(owner_id))
+
+
+@dataclass(frozen=True, slots=True)
+class CardBranch:
+    owner_id: int
+    """卡片擁有者（提問的人）；進行中的卡片是 0。"""
+    running: bool
+    """卡片還在執行或等待回答，不能接續。"""
+    question: str = UNKNOWN_QUESTION
+    answer: str = ""
+
+
+def _walk(components: Sequence[discord.Component]) -> Iterator[discord.Component]:
+    for component in components:
+        yield component
+        children: Sequence[discord.Component] = getattr(component, "children", ())
+        yield from _walk(children)
+
+
+async def _question(card: discord.Message) -> str:
+    ref = card.reference
+    if ref is None or ref.message_id is None:
+        return UNKNOWN_QUESTION
+    asked = ref.resolved
+    if not isinstance(asked, discord.Message):
+        try:
+            asked = await card.channel.fetch_message(ref.message_id)
+        except (discord.NotFound, discord.Forbidden):
+            return UNKNOWN_QUESTION
+    # `/問` 的卡片回覆的是 bot 自己的確認訊息，上面沒有問題（#111）
+    if asked.author.bot:
+        return UNKNOWN_QUESTION
+    parsed = parse_prefix_command(
+        asked.content,
+        prefixes=DEFAULT_PREFIXES,
+        commands=PREFIX_COMMANDS,
+        is_dm=asked.guild is None,
+    )
+    return parsed.content if parsed is not None else asked.content
+
+
+async def read_card(card: discord.Message, bot_id: int) -> CardBranch | None:
+    """讀出回答卡的公開問答。不是 bot 的回答卡（或是失敗的卡片）時回傳 `None`。"""
+    if card.author.id != bot_id:
+        return None
+    owner_id: int | None = None
+    has_buttons = False
+    answer = ""
+    for component in _walk(card.components):
+        if isinstance(component, discord.TextDisplay) and component.id == ANSWER_TEXT_ID:
+            answer = component.content
+        if isinstance(component, discord.Button) and component.custom_id:
+            parsed = ids.decode(component.custom_id)
+            if parsed is None:
+                continue
+            has_buttons = True
+            if parsed.action == FOLLOW:
+                owner_id = int(parsed.param)
+    if owner_id is None:
+        # 有停止鈕或提問鈕：還在進行中；什麼按鈕都沒有：失敗的卡片或不是回答卡
+        return CardBranch(0, running=True) if has_buttons else None
+    return CardBranch(owner_id, running=False, question=await _question(card), answer=answer)
+
+
+async def replied_card(message: discord.Message, bot_id: int) -> CardBranch | None:
+    """`message` 回覆的是 bot 的回答卡時，讀出那張卡片。"""
+    ref = message.reference
+    if ref is None or ref.message_id is None:
+        return None
+    card = ref.resolved
+    if not isinstance(card, discord.Message):
+        try:
+            card = await message.channel.fetch_message(ref.message_id)
+        except (discord.NotFound, discord.Forbidden):
+            return None
+    return await read_card(card, bot_id)

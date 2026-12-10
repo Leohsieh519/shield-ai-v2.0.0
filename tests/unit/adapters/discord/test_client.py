@@ -3,7 +3,12 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+import discord
+from discord.components import _component_factory
+
+from shield_ai.adapters.discord.branch import follow_custom_id
 from shield_ai.adapters.discord.client import ShieldBot, ping
+from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
 from shield_ai.agent.inbound import InboundMessage
 
 
@@ -61,7 +66,9 @@ async def test_on_message_forwards_inbound(tmp_path: Path) -> None:
 
     anchors: list[int | None] = []
 
-    async def handler(inbound: InboundMessage, *, anchor: int | None = None) -> None:
+    async def handler(
+        inbound: InboundMessage, *, anchor: int | None = None, branch: Any = None
+    ) -> None:
         received.append(inbound)
         anchors.append(anchor)
 
@@ -70,6 +77,37 @@ async def test_on_message_forwards_inbound(tmp_path: Path) -> None:
     await bot.close()
     assert [(m.command, m.text) for m in received] == [("問", "你好")]
     assert anchors == [42]  # 回答卡回覆這則訊息（#113）
+
+
+async def test_reply_to_answer_card_passes_branch(tmp_path: Path) -> None:
+    # 11 §2.2：回覆 bot 的回答卡加前綴，從那張卡片分支
+    state = AnswerState(text="星巴克", done=True, follow_id=follow_custom_id("s1", 8))
+    payload = render_answer(state, state.text).to_components()  # type: ignore[no-untyped-call]
+    card = SimpleNamespace(
+        author=SimpleNamespace(id=999, bot=True),
+        components=[_component_factory(d) for d in payload],
+        reference=None,
+    )
+    message = FakeMessage("&哪一家有插座？")
+    message.guild = SimpleNamespace(id=1)  # type: ignore[assignment]
+    reference = discord.MessageReference(message_id=3, channel_id=2)
+    message.reference = reference  # type: ignore[assignment]
+    branches: list[Any] = []
+
+    async def handler(
+        inbound: InboundMessage, *, anchor: int | None = None, branch: Any = None
+    ) -> None:
+        branches.append(branch)
+
+    bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", on_inbound=handler)
+    bot._connection.user = SimpleNamespace(id=999)  # type: ignore[assignment]
+    # Discord 沒附上被回覆的訊息時會去抓
+    message.channel.fetch_message = AsyncMock(return_value=card)  # type: ignore[attr-defined]
+    await bot.on_message(message)  # type: ignore[arg-type]
+    bot._connection.user = None
+    await bot.close()
+    (branch,) = branches
+    assert branch is not None and (branch.owner_id, branch.answer) == (8, "星巴克")
 
 
 async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> None:
@@ -85,7 +123,8 @@ async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> N
     ask = object()  # 註冊時不會呼叫
     cases: list[tuple[Any, Any, Any, Any, set[str], int]] = [
         (None, None, None, None, {"ping"}, 0),
-        (handler, reset, stop, ask, {"ping", "ask", "newchat"}, 3),  # 停止鈕、提問按鈕、下拉選單
+        # 接著問、停止鈕、提問按鈕、下拉選單
+        (handler, reset, stop, ask, {"ping", "ask", "newchat"}, 4),
     ]
     for on_inbound, on_new_chat, on_stop, on_ask, expected, dynamic_items in cases:
         bot = ShieldBot(

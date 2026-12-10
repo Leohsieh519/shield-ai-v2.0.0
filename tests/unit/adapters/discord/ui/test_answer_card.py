@@ -70,6 +70,18 @@ CASES: dict[str, tuple[AnswerState, str]] = {
         "台中明天",
     ),
     "with_plan": (AnswerState(text="進行中", status=None, plan=PLAN), "進行中"),
+    "done_with_follow": (
+        AnswerState(
+            text="明天晴。",
+            status=None,
+            done=True,
+            model="deepseek-chat",
+            elapsed_s=3.21,
+            stop_id="sa:1:stop:abc123:7",
+            follow_id="sa:1:follow:abc123:7",
+        ),
+        "明天晴。",
+    ),
 }
 
 
@@ -143,3 +155,39 @@ def test_stop_button_only_while_running(state: AnswerState, shown: bool) -> None
 def test_stop_button_only_on_last_part() -> None:
     state = AnswerState(text="x", status=None, stop_id="sa:1:stop:s:7")
     assert not _has_button(state, first=True, last=False)
+
+
+FOLLOW_ID = "sa:1:follow:" + "f" * 32 + ":" + "9" * 20
+
+
+@pytest.mark.parametrize(
+    ("state", "kwargs", "shown"),
+    [
+        (AnswerState(text="x", done=True, follow_id=FOLLOW_ID), {}, True),
+        (AnswerState(text="x", status=None, follow_id=FOLLOW_ID), {}, False),  # 還在串流
+        (AnswerState(text="x", error="已停止", follow_id=FOLLOW_ID), {}, False),
+        (AnswerState(text="x", done=True, follow_id=FOLLOW_ID), {"last": False}, False),
+        (AnswerState(text="x", done=True), {}, False),  # 沒有 follow_id
+    ],
+)
+def test_follow_button_only_on_finished_last_part(
+    state: AnswerState, kwargs: dict[str, Any], shown: bool
+) -> None:
+    # 11 §2.2：完成的回答卡才有「💬 接著問」，而且不會和停止鈕同時出現
+    dumped = json.dumps(_components(state, "x", **kwargs))
+    assert (FOLLOW_ID in dumped) is shown
+    assert '"custom_id": "sa:1:stop:' not in dumped or not shown
+
+
+def test_finished_card_with_follow_fits_budget() -> None:
+    state = AnswerState(
+        text="字",
+        done=True,
+        model="m" * 200,
+        fallback_from="f" * 200,
+        elapsed_s=999.9,
+        new_conversation=True,
+        plan=tuple(PlanItem("步驟" * 20, "done") for _ in range(MAX_PLAN_ITEMS + 5)),
+        follow_id=FOLLOW_ID,
+    )
+    assert within_limits(render_answer(state, "字" * CHUNK_LIMIT))
