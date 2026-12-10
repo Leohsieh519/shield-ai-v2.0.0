@@ -29,6 +29,7 @@ from shield_ai.providers.base import (
     ProviderError,
     ToolCallDelta,
     Usage,
+    sse_json,
 )
 
 _CONTENT_FILTER = frozenset(
@@ -262,7 +263,7 @@ class GeminiProvider:
                     line = raw.decode().strip()
                     if not line.startswith("data:"):
                         continue
-                    for chunk in parser.feed(json.loads(line.removeprefix("data:"))):
+                    for chunk in parser.feed(sse_json(line)):
                         yield chunk
         except TimeoutError as exc:
             raise ProviderError("供應商回應逾時", retryable=True) from exc

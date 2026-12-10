@@ -6,7 +6,8 @@
     "components": [
       {
         "type": 10,
-        "content": "台中明天▌"
+        "content": "台中明天▌",
+        "id": 100
       },
       {
         "type": 1,

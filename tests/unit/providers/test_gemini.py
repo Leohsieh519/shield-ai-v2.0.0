@@ -391,3 +391,11 @@ async def test_list_gemini_models() -> None:
     assert [(d.model_id, d.name) for d in found] == [("gemini-3-flash", "Gemini 3 Flash")]
     assert seen[0].headers["x-goog-api-key"] == KEY
     assert KEY not in seen[0].path_qs
+
+
+async def test_invalid_json_is_retryable(serve: Any) -> None:
+    # #151：串流中途某行不是合法 JSON（例如被截斷）→ 可重試的 ProviderError，不是 ValueError
+    provider, _ = await serve(sse(_event({"text": "x"}), 'data: {"truncated\n\n'))
+    with pytest.raises(ProviderError) as info:
+        await collect(provider)
+    assert info.value.retryable
