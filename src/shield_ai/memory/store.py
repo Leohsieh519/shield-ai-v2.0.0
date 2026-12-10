@@ -23,6 +23,8 @@ MAX_FACTS = 200
 ANYWHERE = "anywhere"
 DM_ONLY = "dm_only"
 USER = "user"
+SYSTEM = "system"
+EXTRACTED = "extracted"
 ACTIVE = "active"
 SUPERSEDED = "superseded"
 
@@ -97,13 +99,16 @@ class MemoryStore:
         visibility: str,
         importance: float = 0.5,
         supersedes: int | None = None,
+        source: str = "explicit",
+        confidence: float = 1.0,
     ) -> int:
-        """使用者明確要求記住的事（`source='explicit'`）。
+        """新增一條記憶：使用者明確要求記住的事（`explicit`），或自動擷取的（`extracted`）。
 
         `supersedes` 是被取代的舊記憶（例如「住台中」→「搬到台北」）：只能是本人的、
         還在使用中的記憶，標成 `superseded`（10 §4.2；保留供復原，清理之後再做）。
         """
         now = self._clock()
+        actor = SYSTEM if source == EXTRACTED else USER
         async with self._sessions.begin() as session:
             count = await session.scalar(
                 select(func.count())
@@ -135,8 +140,8 @@ class MemoryStore:
                 category=category,
                 content=content,
                 visibility=visibility,
-                source="explicit",
-                confidence=1.0,
+                source=source,
+                confidence=confidence,
                 importance=importance,
                 status=ACTIVE,
                 supersedes_id=replaced,
@@ -145,9 +150,9 @@ class MemoryStore:
             )
             session.add(memory)
             await session.flush()
-            session.add(MemoryEvent(memory_id=memory.id, action="create", actor=USER, at=now))
+            session.add(MemoryEvent(memory_id=memory.id, action="create", actor=actor, at=now))
             if replaced is not None:
-                session.add(MemoryEvent(memory_id=replaced, action="update", actor=USER, at=now))
+                session.add(MemoryEvent(memory_id=replaced, action="update", actor=actor, at=now))
             return memory.id
 
     async def delete(self, user_id: int, memory_id: int, *, visibilities: Sequence[str]) -> bool:

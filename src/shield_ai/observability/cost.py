@@ -80,8 +80,12 @@ class UsageRecorder:
         usage: Usage,
         price: Price | None = None,
         is_peak: Callable[[datetime], bool] | None = None,
+        purpose: str = "chat",
     ) -> None:
-        """`price` / `is_peak` 是這次呼叫的模型的價格；沒給時用建構時的設定。"""
+        """`price` / `is_peak` 是這次呼叫的模型的價格；沒給時用建構時的設定。
+
+        `purpose` 是呼叫的用途：回答是 `chat`，記憶的自動擷取是 `memory`。
+        """
         now = self._clock()
         price = price or self._price
         is_peak = is_peak or self._is_peak
@@ -90,7 +94,7 @@ class UsageRecorder:
             guild_id=guild_id,
             session_id=session_id,
             model=model,
-            purpose="chat",
+            purpose=purpose,
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
             cached_tokens=usage.cached_tokens,

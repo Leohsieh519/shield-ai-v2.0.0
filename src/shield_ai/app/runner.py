@@ -45,6 +45,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         incognito=services.incognito,
         fork=services.memory.branch,
         writes=services.writes,
+        learner=services.learner,
     )
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)

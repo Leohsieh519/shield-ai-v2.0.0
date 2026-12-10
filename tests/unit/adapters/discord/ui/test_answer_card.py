@@ -258,3 +258,11 @@ def test_finished_card_with_remembered_fits_budget() -> None:
         undo_id=UNDO_ID,
     )
     assert within_limits(render_answer(state, "字" * CHUNK_LIMIT))
+
+
+def test_learned_last_time_shows_dont_remember() -> None:
+    forget = "sa:1:undo:7:20"
+    state = AnswerState(text="x", done=True, learned=1, forget_id=forget)
+    dumped = json.dumps(_components(state, "x"), ensure_ascii=False)
+    assert "-# 🧠 我記住了" in dumped and forget in dumped and theme.FORGET_LABEL in dumped
+    assert "已記住" not in dumped
