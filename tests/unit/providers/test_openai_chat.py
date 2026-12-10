@@ -369,3 +369,11 @@ async def test_xai_adapter_is_registered() -> None:
     async with aiohttp.ClientSession() as http:
         provider = default_adapters(http)["xai"](record, KEY)
     assert isinstance(provider, XAIChatProvider)
+
+
+async def test_invalid_json_is_retryable(serve: Any) -> None:
+    # #151：串流中途某行不是合法 JSON（例如被截斷）→ 可重試的 ProviderError，不是 ValueError
+    provider, _ = await serve(sse(_event({"content": "x"}), 'data: {"truncated\n\n'))
+    with pytest.raises(ProviderError) as info:
+        await collect(provider)
+    assert info.value.retryable

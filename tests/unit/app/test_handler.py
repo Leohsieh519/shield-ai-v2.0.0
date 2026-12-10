@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 
 from shield_ai.adapters.discord.ask import Waiting
+from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow_custom_id
 from shield_ai.adapters.discord.commands import INCOGNITO_OFF, INCOGNITO_ON, NEW_CHAT_REPLY
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
@@ -197,6 +198,108 @@ async def test_incognito_toggles_and_marks_cards() -> None:
         await handle(inbound(Scope(channel_id=10)))
     assert shown == [True, False]
     assert channel.texts == [INCOGNITO_ON, INCOGNITO_OFF]
+
+
+async def test_finished_card_carries_follow_button() -> None:
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            await super().send(content, **kwargs)
+            return RecordingMessage(self)
+
+    agent = FakeAgent([TurnCompleted(text="晴", model="m")])
+    handle = make_inbound_handler(
+        agent, no_reset, lambda _: RecordingChannel(), RunningAnswers(agent)
+    )  # type: ignore[arg-type,return-value]
+    await handle(inbound(Scope(channel_id=10)))
+    last = json.dumps(views[-1].to_components(), ensure_ascii=False)
+    assert follow_custom_id(agent.sessions[0], 1) in last  # 11 §2.2
+
+
+class Forks:
+    def __init__(self) -> None:
+        self.calls: list[tuple[int, Scope, str, str]] = []
+
+    async def __call__(self, user_id: int, scope: Scope, question: str, answer: str) -> None:
+        self.calls.append((user_id, scope, question, answer))
+
+
+async def test_reply_to_others_card_forks_then_answers() -> None:
+    channel = FakeChannel()
+    agent = FakeAgent([TurnCompleted(text="路易莎有插座", model="m")])
+    forks = Forks()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,
+        RunningAnswers(agent),
+        fork=forks,  # type: ignore[arg-type,return-value]
+    )
+    scope = Scope(channel_id=10)
+    branch = CardBranch(2, running=False, question="推薦咖啡廳", answer="星巴克、路易莎")
+    await handle(inbound(scope), anchor=5, branch=branch)
+    assert forks.calls == [(1, scope, "推薦咖啡廳", "星巴克、路易莎")]
+    assert len(agent.sessions) == 1
+
+
+async def test_reply_to_own_card_continues_own_conversation() -> None:
+    agent = FakeAgent([TurnCompleted(text="晴", model="m")])
+    forks = Forks()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),
+        RunningAnswers(agent),
+        fork=forks,  # type: ignore[arg-type,return-value]
+    )
+    branch = CardBranch(1, running=False, question="q", answer="a")
+    await handle(inbound(Scope(channel_id=10)), branch=branch)
+    assert forks.calls == [] and len(agent.sessions) == 1
+
+
+async def test_reply_to_running_card_is_refused() -> None:
+    channel = FakeChannel()
+    agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
+    forks = Forks()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,
+        RunningAnswers(agent),
+        fork=forks,  # type: ignore[arg-type,return-value]
+    )
+    await handle(inbound(Scope(channel_id=10)), anchor=5, branch=CardBranch(2, running=True))
+    assert channel.texts == [BRANCH_RUNNING]
+    assert agent.sessions == [] and forks.calls == []
+
+
+async def test_branch_carries_only_public_qa_and_leaves_owner_alone(
+    conversation_repo: ConversationRepo,
+) -> None:
+    # 10 §10：A 接續 B 的卡片，A 的 context 有 B 公開的問答，B 的對話不受影響
+    memory = ConversationMemory(conversation_repo)
+    here = Scope(channel_id=10, guild_id=1)
+    b_loaded = await memory.load(2, here)
+    await memory.save_turn(b_loaded, "我的祕密是 X", "記住了", None)
+    await memory.save_turn(await memory.load(2, here), "推薦咖啡廳", "星巴克、路易莎", None)
+    await memory.save_turn(await memory.load(1, here), "A 原本的問題", "A 原本的回答", None)
+
+    await memory.branch(1, here, "推薦咖啡廳", "星巴克、路易莎")
+
+    a = await memory.load(1, here)
+    assert [m.content for m in a.history] == ["推薦咖啡廳", "星巴克、路易莎"]
+    b = await memory.load(2, here)
+    assert [m.content for m in b.history] == [
+        "我的祕密是 X",
+        "記住了",
+        "推薦咖啡廳",
+        "星巴克、路易莎",
+    ]
 
 
 async def ask(memory: ConversationMemory, user_id: int, scope: Scope) -> None:
@@ -422,3 +525,22 @@ async def test_short_answer_never_moves() -> None:
     handle = make_inbound_handler(agent, no_reset, lambda _: FakeChannel(), RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     await handle(inbound(Scope(channel_id=10, guild_id=1)), sink=InteractionSink(interaction))  # type: ignore[arg-type]
     assert interaction.dm.messages == [] and interaction.original_edits >= 1
+
+
+async def test_incognito_does_not_fork() -> None:
+    # 無痕期間回覆別人的卡片：不寫對話紀錄，所以不分支
+    agent = FakeAgent([TurnCompleted(text="晴", model="m")])
+    forks = Forks()
+    incognito = Incognito()
+    incognito.toggle(1)
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),
+        RunningAnswers(agent),
+        incognito=incognito,
+        fork=forks,  # type: ignore[arg-type,return-value]
+    )
+    branch = CardBranch(2, running=False, question="q", answer="a")
+    await handle(inbound(Scope(channel_id=10)), branch=branch)
+    assert forks.calls == [] and len(agent.sessions) == 1

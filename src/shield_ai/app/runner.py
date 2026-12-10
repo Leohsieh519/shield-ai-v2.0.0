@@ -36,6 +36,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         lambda channel_id: bot.get_partial_messageable(channel_id),
         running,
         incognito=services.incognito,
+        fork=services.memory.branch,
     )
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,

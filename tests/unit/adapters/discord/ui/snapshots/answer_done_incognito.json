@@ -6,7 +6,8 @@
     "components": [
       {
         "type": 10,
-        "content": "明天晴。"
+        "content": "明天晴。",
+        "id": 100
       },
       {
         "type": 10,

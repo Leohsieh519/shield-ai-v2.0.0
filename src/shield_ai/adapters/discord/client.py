@@ -12,12 +12,14 @@ from discord import app_commands
 from discord.ext import commands
 
 from shield_ai.adapters.discord.ask import AskHandler, make_ask_items
+from shield_ai.adapters.discord.branch import replied_card
 from shield_ai.adapters.discord.commands import (
     InboundHandler,
     IncognitoToggle,
     NewChatHandler,
     ZhTwTranslator,
     make_ask_command,
+    make_follow_button,
     make_incognito_command,
     make_newchat_command,
 )
@@ -86,6 +88,7 @@ class ShieldBot(commands.Bot):
         # 沒有啟用 Agent（沒有模型金鑰）時不會回答、也沒有對話可以結束，不註冊
         if self._on_inbound is not None:
             self.tree.add_command(make_ask_command(self._on_inbound))
+            self.add_dynamic_items(make_follow_button(self._on_inbound))
         if self._on_new_chat is not None:
             self.tree.add_command(make_newchat_command(self._on_new_chat))
         if self._on_incognito is not None:
@@ -105,6 +108,13 @@ class ShieldBot(commands.Bot):
         if self._on_inbound is None:
             return
         inbound = await to_inbound(message)
-        if inbound is not None:
-            # 回答卡回覆使用者這則訊息並提及，頻道熱鬧時才看得出在回答誰（#113）
-            await self._on_inbound(inbound, anchor=message.id)
+        if inbound is None:
+            return
+        # 回覆 bot 的回答卡：從那張卡片分支（11 §2.2）
+        branch = (
+            await replied_card(message, self.user.id)
+            if inbound.reply_to is not None and self.user is not None
+            else None
+        )
+        # 回答卡回覆使用者這則訊息並提及，頻道熱鬧時才看得出在回答誰（#113）
+        await self._on_inbound(inbound, anchor=message.id, branch=branch)

@@ -104,6 +104,25 @@ class ConversationMemory:
             now=self._clock(),
         )
 
+    async def branch(self, user_id: int, scope: Scope, question: str, answer: str) -> None:
+        """從別人的回答卡分支（11 §2.2）：結束目前的對話，新對話以那張卡片的問答開頭。
+
+        之後這位使用者在這裡提問就接著這段分支；卡片擁有者的對話不受影響。
+        """
+        place = place_id(scope)
+        now = self._clock()
+        await self._repo.end_active(user_id, place, now)
+        await self._repo.add_turn(
+            None,
+            user_id=user_id,
+            place_id=place,
+            guild_id=scope.guild_id,
+            question=question,
+            answer=answer,
+            reasoning=None,
+            now=now,
+        )
+
     async def reset(self, user_id: int, scope: Scope) -> None:
         """`/新對話`：結束目前的對話。"""
         await self._repo.end_active(user_id, place_id(scope), self._clock())
