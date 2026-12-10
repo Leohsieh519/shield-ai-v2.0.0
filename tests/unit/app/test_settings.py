@@ -20,6 +20,7 @@ ENV_NAMES = [
     "BACKUP_R2_SECRET_ACCESS_KEY",
     "BACKUP_R2_BUCKET",
     "EXA_API_KEY",
+    "CWA_API_KEY",
     "OWNER_IDS",
 ]
 

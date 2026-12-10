@@ -47,8 +47,9 @@ async def _catalog(
 
 
 def _settings(tmp_path: Path, **kwargs: object) -> Settings:
-    # 明確給值，不受開發者 shell 裡 export 的 EXA_API_KEY 影響
+    # 明確給值，不受開發者 shell 裡 export 的 EXA_API_KEY、CWA_API_KEY 影響
     kwargs.setdefault("exa_api_key", None)
+    kwargs.setdefault("cwa_api_key", None)
     return Settings(
         discord_token="t",  # type: ignore[arg-type]
         master_key=secrets.token_urlsafe(32),  # type: ignore[arg-type]
@@ -85,6 +86,19 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
             "fetch_url",
             "calculate",
             "current_time",
+            "plan",
+            "ask_user",
+        ]
+
+
+async def test_cwa_tools_only_with_cwa_key(tmp_path: Path) -> None:
+    async with agent_services(_settings(tmp_path, cwa_api_key="fake-cwa")) as services:
+        assert list(services.agent._tools) == [
+            "fetch_url",
+            "calculate",
+            "current_time",
+            "cwa_forecast",
+            "cwa_observation",
             "plan",
             "ask_user",
         ]
