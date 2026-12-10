@@ -14,7 +14,7 @@ from shield_ai.memory.retrieval import (
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore, StoredMemory
 from shield_ai.storage.db import create_engine
 
-DM = Scope(channel_id=5)
+DM = Scope(channel_id=5, bot_dm=True)
 GUILD = Scope(channel_id=6, guild_id=7)
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
 
@@ -34,6 +34,8 @@ def test_terms_split_cjk_into_pairs() -> None:
 def test_visibilities_by_place() -> None:
     assert visibilities(DM) == (ANYWHERE, DM_ONLY)
     assert visibilities(GUILD) == (ANYWHERE,)
+    # 群組私訊、使用者之間的私訊：沒有 guild，但頻道裡有其他人
+    assert visibilities(Scope(channel_id=9)) == (ANYWHERE,)
 
 
 def test_score_prefers_keyword_then_recency() -> None:

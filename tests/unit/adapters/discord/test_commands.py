@@ -16,6 +16,7 @@ from shield_ai.adapters.discord.commands import (
     AskModal,
     FollowModal,
     ZhTwTranslator,
+    _scope,
     make_ask_command,
     make_follow_button,
     make_incognito_command,
@@ -92,7 +93,7 @@ async def _translated_payload(command: Any) -> dict[str, Any]:
         (type("C", (), {"id": 10})(), 1, Scope(channel_id=10, guild_id=1)),
         (MagicMock(spec=discord.Thread, id=30, parent_id=10), 1,
          Scope(channel_id=10, guild_id=1, thread_id=30)),
-        (type("DM", (), {"id": 99})(), None, Scope(channel_id=99)),
+        (type("DM", (), {"id": 99})(), None, Scope(channel_id=99, bot_dm=True)),
     ],
 )  # fmt: skip
 async def test_newchat_resets_this_place_and_replies_ephemeral(
@@ -184,7 +185,7 @@ async def test_ask_without_content_opens_modal(content: str | None) -> None:
     await modal.on_submit(submit)  # type: ignore[arg-type]
     ((inbound, anchor),) = handle.calls
     assert inbound.text == code and anchor == 555  # 換行原樣保留
-    assert inbound.scope == Scope(channel_id=99)
+    assert inbound.scope == Scope(channel_id=99, bot_dm=True)
     assert submit.response.sent[0][1] is False
 
 
@@ -319,3 +320,17 @@ async def test_expired_follow_button() -> None:
     await button.callback(press)  # type: ignore[arg-type]
     assert press.response.sent == [(theme.EXPIRED_BUTTON, True)]
     assert press.response.modals == []
+
+
+@pytest.mark.parametrize(
+    ("guild_id", "bot_dm", "expected"),
+    [
+        (1, True, False),  # 伺服器
+        (None, True, True),  # 和 bot 的私訊
+        (None, False, False),  # 群組私訊、使用者之間的私訊（user-install）
+    ],
+)
+def test_scope_marks_only_bot_dm(guild_id: int | None, bot_dm: bool, expected: bool) -> None:
+    # dm_only 記憶只在 bot 私訊使用（10 §6.1）：群組私訊的 guild_id 也是 None，不能只看它
+    interaction = FakeInteraction(type("C", (), {"id": 99})(), guild_id, bot_dm=bot_dm)
+    assert _scope(interaction).bot_dm is expected  # type: ignore[arg-type]

@@ -17,7 +17,7 @@ from shield_ai.tools.builtin.memory import (
     make_memory_tools,
 )
 
-DM = Scope(channel_id=5)
+DM = Scope(channel_id=5, bot_dm=True)
 GUILD = Scope(channel_id=6, guild_id=7)
 
 

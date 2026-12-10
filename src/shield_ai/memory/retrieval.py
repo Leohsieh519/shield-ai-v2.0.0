@@ -28,7 +28,8 @@ NOTICE = "以下是關於使用者的背景資訊，自然地運用即可，不�
 
 
 def visibilities(scope: Scope) -> tuple[str, ...]:
-    return (ANYWHERE, DM_ONLY) if scope.guild_id is None else (ANYWHERE,)
+    # 只看 bot_dm，不看 guild_id：群組私訊沒有 guild，但頻道裡有其他人
+    return (ANYWHERE, DM_ONLY) if scope.bot_dm else (ANYWHERE,)
 
 
 def terms(text: str) -> list[str]:

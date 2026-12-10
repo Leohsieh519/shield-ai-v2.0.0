@@ -88,7 +88,11 @@ class ZhTwTranslator(app_commands.Translator):
 def _scope(interaction: discord.Interaction) -> Scope:
     # Slash 指令一定在某個頻道或私訊裡執行
     assert interaction.channel is not None
-    return scope_of(interaction.channel, interaction.guild_id)
+    # user-install 的指令也能在群組私訊、使用者之間的私訊用，那裡 guild_id 也是 None：
+    # 只有 interaction 的 context 是 bot 私訊才算（10 §6.1 的 dm_only 記憶）。
+    return scope_of(
+        interaction.channel, interaction.guild_id, bot_dm=interaction.context.dm_channel
+    )
 
 
 def make_newchat_command(reset: NewChatHandler) -> app_commands.Command[Any, ..., None]:

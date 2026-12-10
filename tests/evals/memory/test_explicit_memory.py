@@ -21,7 +21,7 @@ from shield_ai.providers.base import ChatChunk, ChatRequest, ToolCallDelta, Usag
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.tools.builtin.memory import make_memory_tools
 
-DM = Scope(channel_id=5)
+DM = Scope(channel_id=5, bot_dm=True)
 PUBLIC = Scope(channel_id=6, guild_id=7)
 
 
@@ -94,8 +94,19 @@ async def test_dm_secret_never_reaches_public_context(
     public = await bot.ask("今天心情不好，聊聊吧", say("好啊"), scope=PUBLIC)
     assert "憂鬱" not in public
     # 私訊的另一個頻道（沒有那段對話歷史）仍然用得到
-    elsewhere = await bot.ask("最近怎麼調適心情", say("…"), scope=Scope(channel_id=8))
+    elsewhere = await bot.ask("最近怎麼調適心情", say("…"), scope=Scope(channel_id=8, bot_dm=True))
     assert "<user_memory>" in elsewhere and "有憂鬱症" in elsewhere
+
+
+async def test_dm_secret_never_reaches_group_dm(
+    memory_store: MemoryStore, migrated_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    # 群組私訊、使用者和朋友的私訊（user-install 的 /問）：guild_id 是 None，但不是 bot 私訊
+    bot = make(memory_store, migrated_sessions)
+    await bot.ask("記住我有憂鬱症", remember("有憂鬱症", sensitive=True), say("好"), scope=DM)
+
+    group = await bot.ask("今天心情不好，聊聊吧", say("好啊"), scope=Scope(channel_id=9))
+    assert "憂鬱" not in group
 
 
 async def test_remembered_city_is_in_context_for_weather(

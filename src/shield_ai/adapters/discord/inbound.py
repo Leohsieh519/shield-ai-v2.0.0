@@ -64,11 +64,13 @@ def user_ref(author: discord.User | discord.Member) -> UserRef:
     )
 
 
-def scope_of(channel: discord.abc.Snowflake, guild_id: int | None) -> Scope:
+def scope_of(
+    channel: discord.abc.Snowflake, guild_id: int | None, *, bot_dm: bool = False
+) -> Scope:
     """訊息或 Slash 指令所在的頻道 → `Scope`；`&問` 和 `/新對話` 都用這個，才會對到同一段對話。"""
     if isinstance(channel, discord.Thread) and channel.parent_id is not None:
         return Scope(channel_id=channel.parent_id, guild_id=guild_id, thread_id=channel.id)
-    return Scope(channel_id=channel.id, guild_id=guild_id)
+    return Scope(channel_id=channel.id, guild_id=guild_id, bot_dm=bot_dm)
 
 
 def _parse(text: str, *, is_dm: bool) -> ParsedCommand | None:
@@ -114,7 +116,8 @@ async def to_inbound(message: discord.Message) -> InboundMessage | None:
     return InboundMessage(
         platform="discord",
         user=user_ref(message.author),
-        scope=scope_of(message.channel, message.guild.id if message.guild else None),
+        # bot 只收得到和自己的私訊（不在群組私訊裡），所以沒有 guild 就是 bot 私訊
+        scope=scope_of(message.channel, message.guild.id if message.guild else None, bot_dm=is_dm),
         text=parsed.content,
         attachments=tuple(attachment_ref(a) for a in message.attachments if a not in pasted),
         reply_to=reply_to,
