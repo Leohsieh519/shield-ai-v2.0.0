@@ -43,6 +43,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.inputs,
         incognito=services.incognito,
         fork=services.memory.branch,
+        writes=services.writes,
     )
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
@@ -54,10 +55,11 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_inbound=handler,
         on_new_chat=services.memory.reset,
         on_stop=running.stop,
-        on_ask=PendingQuestions(services.agent, services.sessions, running),
+        on_ask=PendingQuestions(services.agent, services.sessions, running, services.writes),
         admin=make_admin_command(services.catalog, services.discover),
         model=make_model_command(services.catalog, services.quota.turns_today),
         on_incognito=services.incognito.toggle,
+        on_undo=services.store.undo,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

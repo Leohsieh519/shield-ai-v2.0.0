@@ -15,6 +15,7 @@ from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow
 from shield_ai.adapters.discord.commands import INCOGNITO_OFF, INCOGNITO_ON, NEW_CHAT_REPLY
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
+from shield_ai.adapters.discord.memory import undo_custom_id
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
@@ -28,6 +29,7 @@ from shield_ai.app.handler import (
 )
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import ConversationMemory
+from shield_ai.memory.writes import TurnWrites
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.sessions import SessionRepo
 
@@ -279,6 +281,47 @@ async def test_finished_card_carries_follow_button() -> None:
     await handle(inbound(Scope(channel_id=10)))
     last = json.dumps(views[-1].to_components(), ensure_ascii=False)
     assert follow_custom_id(agent.sessions[0], 1) in last  # 11 §2.2
+
+
+async def test_card_shows_memories_remembered_this_turn() -> None:
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            await super().send(content, **kwargs)
+            return RecordingMessage(self)
+
+    writes = TurnWrites()
+    seen_external: list[bool] = []
+
+    class RememberingAgent(FakeAgent):
+        async def run_turn(
+            self, inbound: InboundMessage, *, session_id: str
+        ) -> AsyncIterator[AgentEvent]:
+            # 新回合：還沒讀過外部內容，`remember` 可以寫入
+            seen_external.append(writes.external(session_id))
+            writes.add(session_id, 12)
+            async for event in super().run_turn(inbound, session_id=session_id):
+                yield event
+
+    agent = RememberingAgent([TurnCompleted(text="好", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: RecordingChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        writes=writes,
+    )
+    await handle(inbound(Scope(channel_id=10)))
+    last = json.dumps(views[-1].to_components(), ensure_ascii=False)
+    assert seen_external == [False]
+    assert undo_custom_id(1, [12]) in last and "🧠 已記住" in last
+    # 回合結束後清掉：同一個 session 之後再寫入會被當成讀過外部內容
+    assert writes.take(agent.sessions[0]) == [] and writes.external(agent.sessions[0])
 
 
 class Forks:
