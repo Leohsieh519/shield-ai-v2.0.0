@@ -37,6 +37,7 @@ from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin.calculate import make_calculate
+from shield_ai.tools.builtin.create_file import make_create_file
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 from shield_ai.tools.builtin.read_attachment import make_read_attachment
@@ -89,6 +90,7 @@ def _tools(
         make_fetch_url(web),
         make_calculate(),
         make_current_time(),
+        make_create_file(),
         make_read_attachment(inputs, moderator),
     ]
     if settings.ncdr_proxy_url is None:

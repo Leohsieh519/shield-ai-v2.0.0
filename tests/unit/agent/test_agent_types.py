@@ -2,6 +2,7 @@ from typing import get_args
 
 from shield_ai.agent.events import (
     AgentEvent,
+    FileProduced,
     Option,
     PlanItem,
     PlanUpdated,
@@ -17,11 +18,12 @@ from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.providers.base import Usage
 
 
-def test_every_phase1_event_can_be_created() -> None:
+def test_every_event_can_be_created() -> None:
     events = [
         TextDelta("你好"),
         ToolCallStarted("c1", "web_search", {"query": "台中天氣"}),
         ToolCallFinished("c1", "web_search", ok=False, error="逾時"),
+        FileProduced("report.md", data=b"# hi"),
         PlanUpdated((PlanItem("搜尋", "done"), PlanItem("整理", "in_progress"))),
         QuestionAsked(
             (Question("q1", "要哪一段期間？", "single", (Option("全年", recommended=True),)),),

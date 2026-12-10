@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from shield_ai.agent.events import (
     AgentEvent,
+    FileProduced,
     Option,
     PlanItem,
     PlanUpdated,
@@ -952,3 +953,50 @@ async def test_empty_answer_is_not_moderated() -> None:
     events = await run(FakeProvider(text(" ")), moderator=Moderator([guard]))
     assert guard.answers == []  # 輸入照常審查，空白回答不送審
     assert isinstance(events[-1], TurnCompleted)
+
+
+def file_tool(*files: FileProduced) -> ToolSpec:
+    async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        return ToolResult("已產生", files=files)
+
+    return ToolSpec("make", "產生檔案", EchoArgs, func, Risk.WRITE)
+
+
+async def test_tool_files_become_events() -> None:
+    report = FileProduced("a.md", data=b"# hi")
+    image = FileProduced("cat.png", url="https://cdn.example.com/cat.png")
+    provider = FakeProvider(calls(("c1", "make", {"value": "x"})), text("好了"))
+    events = await run(provider, [file_tool(report, image)])
+    assert events[1:4] == [ToolCallFinished("c1", "make", ok=True), report, image]
+    assert isinstance(events[-1], TurnCompleted)
+    # 模型只看到工具回傳的文字，看不到檔案內容
+    assert tool_messages(provider.requests[1]) == {"c1": "已產生"}
+
+
+async def test_tool_files_are_moderated() -> None:
+    guard = GuardStub("壞內容")
+    provider = FakeProvider(calls(("c1", "make", {"value": "x"})), text("不該被呼叫"))
+    tool = file_tool(FileProduced("a.md", data="壞內容".encode()))
+    events = await run(provider, [tool], moderator=Moderator([guard]))
+    assert events[-1] == REMOVED
+    assert not any(isinstance(e, FileProduced) for e in events)
+    assert len(provider.requests) == 1
+
+
+async def test_tool_files_moderation_unavailable_fails_closed() -> None:
+    guard = GuardStub()
+    provider = FakeProvider(calls(("c1", "make", {"value": "x"})), text("不該被呼叫"))
+    tool = file_tool(FileProduced("a.md", data=b"ok"))
+    loop = AgentLoop(
+        provider,
+        model="m",
+        tools=[tool],
+        system_prompt="s",
+        moderator=Moderator([guard]),
+    )
+    events = []
+    async for e in loop.run_turn(INBOUND, session_id="s1"):
+        events.append(e)
+        guard.broken = True  # 輸入審查通過後才壞掉
+    assert events[-1] == TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)
+    assert not any(isinstance(e, FileProduced) for e in events)

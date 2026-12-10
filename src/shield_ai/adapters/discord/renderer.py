@@ -3,10 +3,12 @@
 - 同一則訊息每 `interval_s`（1.2 秒）最多編輯一次，只在內容真的變了才送出（07 §1 限制 6）。
 - 長答案用 `split_text` 切段：第一段在卡片上，其餘補發成接續訊息（07 §5.3）。
 - 送出 / 編輯透過 `MessageSink`，測試不需要連 Discord。
+- 工具產生的檔案（`FileProduced`）在回答完成時附在最後一則訊息上（07 §5.2）。
 """
 
 import asyncio
 import contextlib
+import io
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import aclosing
@@ -20,11 +22,13 @@ from shield_ai.adapters.discord.ui.budget import split_text, within_limits
 from shield_ai.adapters.discord.ui.cards.answer import (
     AnswerState,
     Asking,
+    attached,
     render_answer,
     tool_status,
 )
 from shield_ai.agent.events import (
     AgentEvent,
+    FileProduced,
     PlanUpdated,
     QuestionAsked,
     TextDelta,
@@ -40,11 +44,15 @@ EDIT_INTERVAL_S = 1.2
 
 
 class MessageSink(Protocol):
-    async def send(self, view: ui.LayoutView) -> Any:
+    """`files` 是要上傳的附件。空的時候不能動到訊息上已有的附件（不要傳 `attachments=[]`）。"""
+
+    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> Any:
         """送出新訊息，回傳之後編輯用的 handle（例如 `discord.Message`）。"""
         ...
 
-    async def edit(self, handle: Any, view: ui.LayoutView) -> None: ...
+    async def edit(
+        self, handle: Any, view: ui.LayoutView, *, files: Sequence[discord.File] = ()
+    ) -> None: ...
 
 
 class AnswerRenderer:
@@ -118,6 +126,8 @@ class AnswerRenderer:
                 self._running_tools = max(0, self._running_tools - 1)
                 if self._running_tools == 0:
                     s.status = None if s.text else "💭 整理結果中…"
+            case FileProduced(name=name):
+                s.files = (*(f for f in s.files if f.name != name), event)
             case PlanUpdated(items=items):
                 s.plan = items
             case TurnCompleted(
@@ -166,13 +176,24 @@ class AnswerRenderer:
     async def _send_parts(self) -> None:
         parts = split_text(self.state.text) if self.state.text else [""]
         for i, part in enumerate(parts):
-            view = render_answer(self.state, part, first=i == 0, last=i == len(parts) - 1)
+            last = i == len(parts) - 1
+            view = render_answer(self.state, part, first=i == 0, last=last)
             if not within_limits(view):
                 log.warning("卡片超過元件或字數上限", part_index=i)
             shown: list[dict[str, Any]] = view.to_components()  # type: ignore[no-untyped-call]
+            # 檔案元件只在回答完成時出現一次（最後一次更新），上傳也只發生在那一次
+            files = self._uploads() if last else []
             if i >= len(self._handles):
-                self._handles.append(await self.sink.send(view))
+                self._handles.append(await self.sink.send(view, files=files))
                 self._shown.append(shown)
             elif shown != self._shown[i]:
-                await self.sink.edit(self._handles[i], view)
+                await self.sink.edit(self._handles[i], view, files=files)
                 self._shown[i] = shown
+
+    def _uploads(self) -> list[discord.File]:
+        # 每次都建新的 discord.File：送出後它會被關閉，不能重複使用
+        return [
+            discord.File(io.BytesIO(f.data), filename=f.name)
+            for f in attached(self.state)
+            if f.data is not None
+        ]
