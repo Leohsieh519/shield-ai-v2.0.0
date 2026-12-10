@@ -100,4 +100,5 @@ class ShieldBot(commands.Bot):
             return
         inbound = await to_inbound(message)
         if inbound is not None:
-            await self._on_inbound(inbound)
+            # 回答卡回覆使用者這則訊息並提及，頻道熱鬧時才看得出在回答誰（#113）
+            await self._on_inbound(inbound, anchor=message.id)
