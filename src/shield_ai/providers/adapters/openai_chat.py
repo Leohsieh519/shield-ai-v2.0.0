@@ -1,10 +1,12 @@
 """OpenAI 相容 Chat Completions 的串流適配器（DeepSeek、Qwen、OpenRouter…）。
 
-DeepSeek 的欄位差異見 docs/05-model-management.md §7；OpenRouter 的差異見同一份 §7.1。
+DeepSeek 的欄位差異見 docs/05-model-management.md §7；OpenRouter 見 §7.1；xAI 見 §7.2
+（`XAIChatProvider`，適配器名稱 `xai`）。
 """
 
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any, get_args
 
 import aiohttp
@@ -20,6 +22,8 @@ from shield_ai.providers.base import (
 )
 
 _FINISH_REASONS: frozenset[str] = frozenset(get_args(FinishReason))
+# xAI 文件列出的 finish_reason 還有 end_turn（05 §7.2），意思和 stop 一樣
+_FINISH_ALIASES = {"end_turn": "stop"}
 # OpenRouter 的 reasoning_details 裡看得懂的類型與文字欄位；reasoning.encrypted 是密文，略過
 _REASONING_DETAIL_FIELDS = {"reasoning.text": "text", "reasoning.summary": "summary"}
 
@@ -117,6 +121,7 @@ def parse_chunk(data: dict[str, Any]) -> list[ChatChunk]:
                 )
             )
         reason = choice.get("finish_reason")
+        reason = _FINISH_ALIASES.get(reason, reason)
         if reason in _FINISH_REASONS:
             chunks.append(ChatChunk(finish_reason=reason))
         elif reason is not None:
@@ -155,7 +160,10 @@ class OpenAIChatProvider:
         self._read_timeout_s = read_timeout_s
 
     def __repr__(self) -> str:
-        return f"OpenAIChatProvider(url={self._url!r})"
+        return f"{type(self).__name__}(url={self._url!r})"
+
+    def _payload(self, request: ChatRequest) -> dict[str, Any]:
+        return build_payload(request)
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
         headers = {
@@ -166,7 +174,7 @@ class OpenAIChatProvider:
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=self._read_timeout_s)
         try:
             async with self._session.post(
-                self._url, json=build_payload(request), headers=headers, timeout=timeout
+                self._url, json=self._payload(request), headers=headers, timeout=timeout
             ) as resp:
                 if resp.status != 200:
                     code = await _error_code(resp)
@@ -190,3 +198,32 @@ class OpenAIChatProvider:
             raise ProviderError(
                 f"無法連線到供應商（{type(exc).__name__}）", retryable=True
             ) from exc
+
+
+class XAIChatProvider(OpenAIChatProvider):
+    """xAI（Grok）的 Chat Completions：和 OpenAI 相容，只處理差異（05 §7.2）。"""
+
+    __slots__ = ()
+
+    def _payload(self, request: ChatRequest) -> dict[str, Any]:
+        payload = build_payload(request)
+        # 文件的請求格式沒有 reasoning_content，Chat Completions 也無法接續思考，所以不送回
+        for message in payload["messages"]:
+            message.pop("reasoning_content", None)
+        # max_tokens 已標為 deprecated
+        if "max_tokens" in payload:
+            payload["max_completion_tokens"] = payload.pop("max_tokens")
+        return payload
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        # 用量可能每個 chunk 都帶（累計值），agent loop 會把每個 usage 加總，所以只送最後一個。
+        # completion_tokens 不含思考 token，要加回去，才和 Usage.output_tokens 的定義一致。
+        usage: Usage | None = None
+        async for chunk in super().stream(request):
+            if chunk.usage is None:
+                yield chunk
+            else:
+                usage = chunk.usage
+        if usage is not None:
+            output = usage.output_tokens + usage.reasoning_tokens
+            yield ChatChunk(usage=replace(usage, output_tokens=output))

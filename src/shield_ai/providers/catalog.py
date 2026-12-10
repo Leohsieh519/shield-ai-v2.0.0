@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping, Sequence
 import aiohttp
 import structlog
 
-from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
+from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider, XAIChatProvider
 from shield_ai.providers.base import ChatProvider
 from shield_ai.providers.keypool import KeyPool, PooledProvider
 from shield_ai.providers.vendors import VENDORS
@@ -48,7 +48,10 @@ def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
     def openai_chat(record: ProviderRecord, key: str) -> ChatProvider:
         return OpenAIChatProvider(http, base_url=record.base_url, api_key=key)
 
-    return {"openai_chat": openai_chat}
+    def xai(record: ProviderRecord, key: str) -> ChatProvider:
+        return XAIChatProvider(http, base_url=record.base_url, api_key=key)
+
+    return {"openai_chat": openai_chat, "xai": xai}
 
 
 class Catalog:

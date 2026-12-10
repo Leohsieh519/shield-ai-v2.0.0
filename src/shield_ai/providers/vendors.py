@@ -51,7 +51,7 @@ VENDORS: tuple[Vendor, ...] = (
         "NVIDIA_NIM_API_KEYS",
         key_rpm=40,  # 免費金鑰每把 40 RPM（#116）
     ),
-    Vendor("xai", "xAI（Grok）", "https://api.x.ai/v1", "XAI_API_KEYS"),
+    Vendor("xai", "xAI（Grok）", "https://api.x.ai/v1", "XAI_API_KEYS", adapter="xai"),
     # 之後：適配器還沒做
     Vendor(
         "anthropic",
