@@ -12,7 +12,7 @@
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -27,7 +27,7 @@ from shield_ai.adapters.discord.commands import (
     NewChatHandler,
     incognito_reply,
 )
-from shield_ai.adapters.discord.interaction_sink import InteractionSink
+from shield_ai.adapters.discord.interaction_sink import InteractionSink, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.prefix import ASK, INCOGNITO, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
@@ -69,17 +69,22 @@ class ChannelSink:
         self._channel = channel
         self._reply_to = reply_to
 
-    async def send(self, view: ui.LayoutView) -> Any:
+    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> Any:
         # 長答案拆成多則時，只有第一則回覆確認訊息
         reply_to, self._reply_to = self._reply_to, None
         if reply_to is None:
-            return await self._channel.send(view=view)
+            return await self._channel.send(view=view, **with_files(files))
         return await self._channel.send(
-            view=view, reference=_reference(reply_to), allowed_mentions=REPLY_PING
+            view=view,
+            reference=_reference(reply_to),
+            allowed_mentions=REPLY_PING,
+            **with_files(files),
         )
 
-    async def edit(self, handle: Any, view: ui.LayoutView) -> None:
-        await handle.edit(view=view)
+    async def edit(
+        self, handle: Any, view: ui.LayoutView, *, files: Sequence[discord.File] = ()
+    ) -> None:
+        await handle.edit(view=view, **with_files(files, editing=True))
 
 
 async def run_card(

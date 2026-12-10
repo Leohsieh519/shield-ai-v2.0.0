@@ -11,12 +11,14 @@ from discord import ui
 
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.cards.question import render_questions
-from shield_ai.agent.events import PlanItem, QuestionAsked
+from shield_ai.agent.events import FileProduced, PlanItem, QuestionAsked
 
 MAX_PLAN_ITEMS = 10
 """計畫最多顯示 10 步，其餘摺疊（07 §1 限制 3）。"""
 MAX_PLAN_ITEM_CHARS = 24
 """每一步的字數上限：計畫 + 3500 字的答案 + 頁尾才放得進 4000 字。"""
+MAX_FILES = 10
+"""一則訊息最多 10 個附件、MediaGallery 最多 10 張（07 §5.2），超過的不附上。"""
 
 ANSWER_TEXT_ID = 100
 """答案本文 `TextDisplay` 的元件 id：接續別人的卡片時靠它從卡片讀回答案（11 §2.2）。
@@ -58,6 +60,8 @@ class AnswerState:
     """這次回答開始了新的對話；頁尾加上「🆕 新對話」（11 §2.1）。"""
     incognito: bool = False
     """提問者開著無痕模式；頁尾加上「🕶 無痕模式」（11 §3.9）。"""
+    files: tuple[FileProduced, ...] = ()
+    """工具產生的檔案與圖片；回答完成時才附上（07 §5.2）。"""
     deleted: bool = False
     """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
 
@@ -75,6 +79,21 @@ def _plan_text(plan: tuple[PlanItem, ...]) -> str:
         lines.append(f"-# …還有 {len(plan) - MAX_PLAN_ITEMS} 步")
     done = sum(item.status == "done" for item in plan)
     return f"計畫  {done} / {len(plan)}\n" + "\n".join(lines)
+
+
+def attached(state: AnswerState) -> tuple[FileProduced, ...]:
+    """這次要附上的檔案：回答完成才附，最多 `MAX_FILES` 個。"""
+    return state.files[:MAX_FILES] if state.done else ()
+
+
+def _file_items(files: tuple[FileProduced, ...]) -> list[ui.Item[ui.LayoutView]]:
+    """圖片用 MediaGallery，其他檔案用 File 元件，放在答案正下方（07 §5.2）。"""
+    items: list[ui.Item[ui.LayoutView]] = []
+    images = [discord.MediaGalleryItem(f.url) for f in files if f.url is not None]
+    if images:
+        items.append(ui.MediaGallery(*images))
+    items.extend(ui.File(f"attachment://{f.name}") for f in files if f.data is not None)
+    return items
 
 
 def _footer(state: AnswerState) -> str:
@@ -108,6 +127,9 @@ def render_answer(
     if body:
         items.append(ui.TextDisplay(body, id=ANSWER_TEXT_ID))
     if last:
+        items.extend(_file_items(attached(state)))
+        if len(state.files) > MAX_FILES and state.done:
+            items.append(ui.TextDisplay(f"-# 還有 {len(state.files) - MAX_FILES} 個檔案沒有附上"))
         if state.error is not None:
             items.append(ui.TextDisplay(f"❌ {state.error}"))
         elif state.status and not state.done:

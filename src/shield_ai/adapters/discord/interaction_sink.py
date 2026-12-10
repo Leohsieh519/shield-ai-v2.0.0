@@ -13,7 +13,7 @@ interaction 回覆，而 interaction 的回覆權限只有 15 分鐘，所以：
    讓呼叫端停止 Agent。
 """
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -39,6 +39,14 @@ def can_post(interaction: discord.Interaction) -> bool:
         # 和 bot 的私訊可以；使用者之間的私訊、群組私訊（使用者安裝的 App）不行
         return interaction.context.dm_channel
     return interaction.is_guild_integration() and interaction.app_permissions.send_messages
+
+
+def with_files(files: Sequence[discord.File], *, editing: bool = False) -> dict[str, Any]:
+    """送出 / 編輯訊息時上傳附件的參數。沒有檔案就不傳：編輯時傳空的 `attachments` 會刪掉
+    訊息上已有的附件。"""
+    if not files:
+        return {}
+    return {"attachments" if editing else "files": list(files)}
 
 
 def notice(text: str) -> ui.LayoutView:
@@ -71,21 +79,25 @@ class InteractionSink:
     def deadline(self) -> datetime:
         return self._interaction.created_at + HANDOFF_AFTER
 
-    async def send(self, view: ui.LayoutView) -> Any:
+    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> Any:
         if self.stopped:
             return None
         # 再送 followup 會被 Discord 拒絕，答案停在一半：提前轉私訊
         if self._dm is None and self._followups_full() and not await self.hand_off():
             return None
         if self._dm is not None:
-            return await self._dm.send(view=view)
+            return await self._dm.send(view=view, **with_files(files))
         handle: Any
         if not self._original_used:
             self._original_used = True
-            await self._interaction.edit_original_response(view=view)
+            await self._interaction.edit_original_response(
+                view=view, **with_files(files, editing=True)
+            )
             handle = self._original
         else:
-            handle = await self._interaction.followup.send(view=view, wait=True)
+            handle = await self._interaction.followup.send(
+                view=view, wait=True, **with_files(files)
+            )
             self._followups += 1
         self._views[id(handle)] = (handle, view)
         return handle
@@ -93,20 +105,28 @@ class InteractionSink:
     def _followups_full(self) -> bool:
         return self._followups >= FOLLOWUP_LIMIT and not self._interaction.is_guild_integration()
 
-    async def edit(self, handle: Any, view: ui.LayoutView) -> None:
+    async def edit(
+        self, handle: Any, view: ui.LayoutView, *, files: Sequence[discord.File] = ()
+    ) -> None:
         if self.stopped or handle is None:
             return
         if self._dm is not None:
-            await self._moved.get(id(handle), handle).edit(view=view)
+            await self._moved.get(id(handle), handle).edit(
+                view=view, **with_files(files, editing=True)
+            )
             return
         self._views[id(handle)] = (handle, view)
-        await self._edit_here(handle, view)
+        await self._edit_here(handle, view, files)
 
-    async def _edit_here(self, handle: Any, view: ui.LayoutView) -> None:
+    async def _edit_here(
+        self, handle: Any, view: ui.LayoutView, files: Sequence[discord.File] = ()
+    ) -> None:
         if handle is self._original:
-            await self._interaction.edit_original_response(view=view)
+            await self._interaction.edit_original_response(
+                view=view, **with_files(files, editing=True)
+            )
         else:
-            await handle.edit(view=view)
+            await handle.edit(view=view, **with_files(files, editing=True))
 
     async def hand_off(self) -> bool:
         """轉到私訊；私訊傳不出去時回傳 False（之後的更新都略過）。
