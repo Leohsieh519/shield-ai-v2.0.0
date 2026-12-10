@@ -49,7 +49,8 @@ async def _load(session: aiohttp.ClientSession, index: int, ref: AttachmentRef) 
     if result.status >= 400:
         log.warning("attachment_download_failed", index=index, status=result.status)
         return InputFile(index, ref.filename, "unsupported", ref.size, note=DOWNLOAD_FAILED)
-    return to_input_file(index, ref.filename, result.body)
+    file = to_input_file(index, ref.filename, result.body)
+    return dataclasses.replace(file, url=ref.url) if file.kind == "image" else file
 
 
 class Inputs:

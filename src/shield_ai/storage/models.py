@@ -161,7 +161,7 @@ class Model(Base):
     alias: Mapped[str | None] = mapped_column(Text)
     display_name: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(Text)
-    """`chat`、`moderation` 或 `judgment`。"""
+    """`chat`、`moderation`、`judgment` 或 `image`（生圖，#125）。"""
     capabilities_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     price_in: Mapped[float] = mapped_column(Float, default=0.0)
     """USD / 每百萬 token；尖峰 / 離峰依供應商的 `price_schedule`。"""

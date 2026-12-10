@@ -13,7 +13,13 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 
 import structlog
 
-from shield_ai.providers.base import ChatChunk, ChatProvider, ChatRequest, ProviderError
+from shield_ai.providers.base import (
+    ChatChunk,
+    ChatProvider,
+    ChatRequest,
+    ImageProvider,
+    ProviderError,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -184,4 +190,32 @@ class PooledProvider:
                 self._pool.report(key, exc.status)
                 if started:
                     raise
+        raise ProviderError("沒有可用的金鑰（冷卻中或已停用）", retryable=True)
+
+
+class PooledImageProvider:
+    """`ImageProvider`：每次請求從 `KeyPool` 取一把金鑰，429 / 401 換下一把重試（#125）。"""
+
+    def __init__(
+        self,
+        pool: KeyPool,
+        make: Callable[[str], ImageProvider],
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._pool = pool
+        self._make = make
+        self._sleep = sleep
+
+    def __repr__(self) -> str:
+        return f"PooledImageProvider({self._pool!r})"
+
+    async def generate(self, prompt: str, *, image: str | None = None) -> str:
+        while (key := await self._pool.take(sleep=self._sleep)) is not None:
+            try:
+                return await self._make(key).generate(prompt, image=image)
+            except ProviderError as exc:
+                if exc.status not in (401, 429):
+                    raise
+                self._pool.report(key, exc.status)
         raise ProviderError("沒有可用的金鑰（冷卻中或已停用）", retryable=True)
