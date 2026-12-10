@@ -165,6 +165,36 @@ class MemoryStore:
             )
             return True
 
+    async def undo(self, user_id: int, memory_ids: Sequence[int]) -> int:
+        """回答卡的「復原」：刪掉本人剛記住的記憶，被它取代的舊記憶恢復成使用中（10 §4.2）。
+
+        事件記成 `reject`（10 §8.1 的「不要記 / 復原率」）。回傳實際復原的條數。
+        """
+        now = self._clock()
+        undone = 0
+        async with self._sessions.begin() as session:
+            for memory_id in memory_ids:
+                row = (
+                    await session.execute(
+                        delete(Memory)
+                        .where(Memory.id == memory_id, Memory.owner_type == USER)
+                        .where(Memory.owner_id == user_id, Memory.status == ACTIVE)
+                        .returning(Memory.supersedes_id)
+                    )
+                ).first()
+                if row is None:
+                    # 已經復原或刪掉了，或不是本人的記憶
+                    continue
+                if row.supersedes_id is not None:
+                    await session.execute(
+                        update(Memory)
+                        .where(Memory.id == row.supersedes_id, Memory.status == SUPERSEDED)
+                        .values(status=ACTIVE)
+                    )
+                session.add(MemoryEvent(memory_id=memory_id, action="reject", actor=USER, at=now))
+                undone += 1
+        return undone
+
     async def search(
         self, user_id: int, terms: Sequence[str], *, visibilities: Sequence[str], limit: int
     ) -> list[StoredMemory]:
