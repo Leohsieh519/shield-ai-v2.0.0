@@ -8,6 +8,7 @@
 - 回覆別人的回答卡、或按卡片上的「💬 接著問」→ 先從那張卡片分支（`fork`），再照常回答（11 §2.2）。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
+- 前綴指令、私訊、`/問` 都先經過 `guard_inbound` 的存取控制（#130）。
 """
 
 import asyncio
@@ -27,7 +28,7 @@ from shield_ai.adapters.discord.commands import (
     NewChatHandler,
     incognito_reply,
 )
-from shield_ai.adapters.discord.interaction_sink import InteractionSink, with_files
+from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.prefix import ASK, INCOGNITO, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
@@ -37,6 +38,7 @@ from shield_ai.agent.events import AgentEvent, Question
 from shield_ai.agent.inbound import InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
+from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
@@ -216,6 +218,34 @@ def make_inbound_handler(
             inputs.drop(session_id)
 
     return handle
+
+
+def guard_inbound(
+    access: AccessGate, handle: InboundHandler, channel: ChannelLookup
+) -> InboundHandler:
+    """存取控制（#130）：黑名單、內測模式、緊急停止 / 維護模式擋下時，回覆原因、不呼叫模型。
+
+    回覆送到和回答卡一樣的地方（回覆使用者的訊息，或 interaction 的回覆）。
+    """
+
+    async def guarded(
+        inbound: InboundMessage,
+        *,
+        anchor: int | None = None,
+        sink: MessageSink | None = None,
+        branch: CardBranch | None = None,
+    ) -> None:
+        scope = inbound.scope
+        decision = await access.check(inbound.user.id, scope.guild_id, scope.channel_id)
+        if decision.allowed:
+            await handle(inbound, anchor=anchor, sink=sink, branch=branch)
+            return
+        assert decision.reason is not None  # 不允許時一定有原因（Decision）
+        place = place_id(scope)
+        reply_to = MessageRef(place, anchor) if anchor is not None else None
+        await (sink or ChannelSink(channel(place), reply_to)).send(notice(decision.reason))
+
+    return guarded
 
 
 class PendingQuestions:
