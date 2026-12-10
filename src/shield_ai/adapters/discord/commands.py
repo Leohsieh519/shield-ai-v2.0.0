@@ -1,8 +1,11 @@
 """Slash 指令：`/問`、`/新對話`，以及指令名稱的 `zh-TW` 在地化（11 §1、§1.6、§3.4）。
 
+回答卡的「💬 接著問」也在這裡：效果和 `/問` 一樣，只是從那張卡片分支（11 §2.2）。
+
 Slash 指令以英文名稱註冊，`locale_str` 的 `zh_TW` 參數是繁中介面顯示的名稱。
 """
 
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
@@ -10,9 +13,11 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
+from shield_ai.adapters.discord.branch import FOLLOW, CardBranch, read_card
 from shield_ai.adapters.discord.inbound import attachment_ref, scope_of, user_ref
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
 from shield_ai.adapters.discord.renderer import MessageSink
+from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope
 
 
@@ -21,6 +26,7 @@ class InboundHandler(Protocol):
 
     `anchor` 是回答卡要回覆的訊息 id（`/問` 的確認訊息）。`sink` 有值時卡片寫在那裡
     （bot 不能自己發訊息的地方，D6），沒有時由 bot 在頻道發卡片（D13）。
+    `branch` 是要接續的回答卡（回覆卡片或按「💬 接著問」，11 §2.2）。
     """
 
     def __call__(
@@ -29,6 +35,7 @@ class InboundHandler(Protocol):
         *,
         anchor: int | None = None,
         sink: MessageSink | None = None,
+        branch: CardBranch | None = None,
     ) -> Awaitable[None]: ...
 
 
@@ -83,12 +90,24 @@ def make_newchat_command(reset: NewChatHandler) -> app_commands.Command[Any, ...
     return newchat
 
 
+async def _branch(
+    interaction: discord.Interaction, card: discord.Message | None
+) -> CardBranch | None:
+    if card is None:
+        return None
+    # 按鈕一定在 bot 的訊息上，這時 bot 已經登入
+    assert interaction.client.user is not None
+    return await read_card(card, interaction.client.user.id)
+
+
 async def _ask(
     handle: InboundHandler,
     interaction: discord.Interaction,
     text: str,
     attachments: tuple[AttachmentRef, ...] = (),
+    card: discord.Message | None = None,
 ) -> None:
+    """`card` 是按了「💬 接著問」的那張回答卡；先回應 interaction（3 秒內）才讀卡片。"""
     inbound = InboundMessage(
         platform="discord",
         user=user_ref(interaction.user),
@@ -99,12 +118,14 @@ async def _ask(
     if not can_post(interaction):
         # bot 不能自己發訊息：卡片就是 interaction 的回覆，約 13 分鐘後轉私訊（D6）
         await interaction.response.defer(thinking=True)
-        await handle(inbound, sink=InteractionSink(interaction))
+        branch = await _branch(interaction, card)
+        await handle(inbound, sink=InteractionSink(interaction), branch=branch)
         return
     # 先回 interaction（3 秒內），卡片由 bot 自己發，之後的更新沒有 15 分鐘限制（D13）
     await interaction.response.send_message(ASK_CONFIRMATION)
     confirmation = await interaction.original_response()
-    await handle(inbound, anchor=confirmation.id)
+    branch = await _branch(interaction, card)
+    await handle(inbound, anchor=confirmation.id, branch=branch)
 
 
 class AskModal(ui.Modal, title="問"):
@@ -150,3 +171,50 @@ def make_ask_command(handle: InboundHandler) -> app_commands.Command[Any, ..., N
         await _ask(handle, interaction, content, attachments)
 
     return ask
+
+
+class FollowModal(ui.Modal, title="接著問"):
+    """「💬 接著問」開的輸入框，送出後從那張回答卡分支（11 §2.2）。"""
+
+    content: ui.TextInput["FollowModal"] = ui.TextInput(
+        label="內容", style=discord.TextStyle.paragraph, max_length=ASK_MODAL_MAX
+    )
+
+    def __init__(self, handle: InboundHandler, card: discord.Message | None) -> None:
+        super().__init__()
+        self._handle = handle
+        self._card = card
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await _ask(self._handle, interaction, self.content.value, card=self._card)
+
+
+_FOLLOW_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(FOLLOW))
+
+
+def make_follow_button(handle: InboundHandler) -> type[ui.DynamicItem[ui.Button[Any]]]:
+    """回答卡「💬 接著問」的 handler：任何人都可以按，bot 重啟後也有效（07 §8）。"""
+
+    class FollowButton(ui.DynamicItem[ui.Button[Any]], template=_FOLLOW_TEMPLATE):
+        def __init__(self, custom_id: str) -> None:
+            super().__init__(
+                ui.Button(label=theme.FOLLOW_LABEL, emoji=theme.FOLLOW_EMOJI, custom_id=custom_id)
+            )
+            parsed = ids.decode(custom_id)
+            # template 已保證格式正確
+            assert parsed is not None
+            self.parsed = parsed
+
+        @classmethod
+        async def from_custom_id(
+            cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+        ) -> "FollowButton":
+            return cls(match.string)
+
+        async def callback(self, interaction: discord.Interaction) -> None:
+            if self.parsed.expired:
+                await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
+                return
+            await interaction.response.send_modal(FollowModal(handle, interaction.message))
+
+    return FollowButton

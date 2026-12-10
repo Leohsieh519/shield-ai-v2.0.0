@@ -7,15 +7,20 @@ import discord
 import pytest
 from discord import app_commands
 
+from shield_ai.adapters.discord.branch import CardBranch, follow_custom_id
 from shield_ai.adapters.discord.commands import (
     ASK_CONFIRMATION,
     NEW_CHAT_REPLY,
     AskModal,
+    FollowModal,
     ZhTwTranslator,
     make_ask_command,
+    make_follow_button,
     make_newchat_command,
 )
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
+from shield_ai.adapters.discord.ui import theme
+from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
 
 
@@ -114,12 +119,19 @@ class Recorder:
     def __init__(self) -> None:
         self.calls: list[tuple[InboundMessage, int | None]] = []
         self.sinks: list[Any] = []
+        self.branches: list[Any] = []
 
     async def __call__(
-        self, inbound: InboundMessage, *, anchor: int | None = None, sink: Any = None
+        self,
+        inbound: InboundMessage,
+        *,
+        anchor: int | None = None,
+        sink: Any = None,
+        branch: Any = None,
     ) -> None:
         self.calls.append((inbound, anchor))
         self.sinks.append(sink)
+        self.branches.append(branch)
 
 
 async def test_ask_confirms_publicly_then_hands_off_with_anchor() -> None:
@@ -237,3 +249,51 @@ async def test_commands_allow_user_install() -> None:
         payload = await _translated_payload(command)
         assert payload["integration_types"] == [0, 1]  # 伺服器安裝、使用者安裝
         assert payload["contexts"] == [0, 1, 2]  # 伺服器、和 bot 的私訊、其他私訊
+
+
+class FakeCard:
+    """按了「💬 接著問」的回答卡（`interaction.message`）。"""
+
+    def __init__(self, owner_id: int) -> None:
+        from discord.components import _component_factory
+
+        state = AnswerState(
+            text="星巴克、路易莎", done=True, follow_id=follow_custom_id("s1", owner_id)
+        )
+        payload = render_answer(state, state.text).to_components()  # type: ignore[no-untyped-call]
+        self.components = [_component_factory(d) for d in payload]
+        self.author = type("A", (), {"id": 999, "bot": True})()
+        self.reference = None
+
+
+async def test_follow_button_opens_modal_and_branches_from_card() -> None:
+    handle = Recorder()
+    card = FakeCard(owner_id=8)
+    button_cls = make_follow_button(handle)
+    button = button_cls(follow_custom_id("s1", 8))
+
+    press = FakeInteraction(type("C", (), {"id": 10})(), 1)
+    press.message = card  # type: ignore[attr-defined]
+    await button.callback(press)  # type: ignore[arg-type]
+    (modal,) = press.response.modals
+    assert isinstance(modal, FollowModal) and handle.calls == []
+
+    modal.content._value = "哪一家有插座？"
+    submit = FakeInteraction(type("C", (), {"id": 10})(), 1)
+    submit.client = type("B", (), {"user": type("U", (), {"id": 999})()})()  # type: ignore[attr-defined]
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    assert submit.response.sent == [(ASK_CONFIRMATION, False)]
+    ((inbound, anchor),) = handle.calls
+    assert inbound.text == "哪一家有插座？" and inbound.user == UserRef(7, "小明")
+    assert anchor == 555
+    (branch,) = handle.branches
+    assert isinstance(branch, CardBranch)
+    assert (branch.owner_id, branch.answer) == (8, "星巴克、路易莎")
+
+
+async def test_expired_follow_button() -> None:
+    button = make_follow_button(Recorder())("sa:0:follow:s1:8")
+    press = FakeInteraction(type("C", (), {"id": 10})(), 1)
+    await button.callback(press)  # type: ignore[arg-type]
+    assert press.response.sent == [(theme.EXPIRED_BUTTON, True)]
+    assert press.response.modals == []
