@@ -1,8 +1,20 @@
-"""存取控制的介面（02 §1、§3.1、§3.5，#118）。實作在之後的 Issue。"""
+"""存取控制（02 §1、§3.1、§3.5）：介面（#118）與 DB 實作 `AccessControl`（#130）。
 
+`runtime_settings` 的 key（值都是 bool，沒設定 = 關閉）：
+
+- `kill_switch`：緊急停止
+- `maintenance`：維護模式
+- `beta_mode`：內測模式
+"""
+
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Literal, Protocol
+
+from shield_ai.control.audit import Audit
+from shield_ai.storage.access import AccessRepo, Block
 
 
 class Role(StrEnum):
@@ -38,3 +50,151 @@ class AccessGate(Protocol):
         伺服器名單、使用者名單、黑名單的組合規則要有單元測試（02 §3.5）。
         """
         ...
+
+
+KILL_SWITCH = "kill_switch"
+MAINTENANCE = "maintenance"
+BETA_MODE = "beta_mode"
+
+# 被擋下時的回覆（11 §5）。黑名單的原因是給開發者看的，不顯示給使用者。
+MAINTENANCE_REPLY = "🛠️ 輝盾 AI 維護中，請稍後再試。"
+BETA_REPLY = "🔒 輝盾 AI 目前在內測，只開放給內測名單中的使用者與伺服器。"
+_BLOCKED_WHO = {"user": "你", "guild": "這個伺服器", "channel": "這個頻道"}
+
+TAIPEI = timezone(timedelta(hours=8))
+
+BlockKind = Literal["user", "guild", "channel"]
+BetaKind = Literal["user", "guild"]
+
+
+def blocked_reply(block: Block) -> str:
+    who = _BLOCKED_WHO[block.kind]
+    if block.until is None:
+        return f"⛔ {who}已被停止使用輝盾 AI。"
+    until = block.until.astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M")
+    return f"⏳ {who}暫時不能使用輝盾 AI，{until}（台灣時間）後恢復。"
+
+
+def _block_json(block: Block | None) -> dict[str, Any] | None:
+    if block is None:
+        return None
+    until = None if block.until is None else block.until.isoformat()
+    return {"reason": block.reason, "until": until}
+
+
+class AccessControl:
+    """`AccessGate` 的 DB 實作，加上 `/admin`「存取」頁要用的寫入 API（#132）。
+
+    所有寫入都經過 `Audit.record`。誰可以做哪個操作（例如緊急停止、指派 Developer 只限
+    Owner）由呼叫端檢查。
+    """
+
+    def __init__(
+        self,
+        repo: AccessRepo,
+        audit: Audit,
+        *,
+        owner_ids: Collection[int],
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._repo = repo
+        self._audit = audit
+        self._owner_ids = frozenset(owner_ids)
+        self._clock = clock
+
+    async def role(self, user_id: int) -> Role:
+        """Owner / Developer / User；Guild Admin 要看 Discord 權限，不在這裡判斷。"""
+        if user_id in self._owner_ids:
+            return Role.OWNER
+        if await self._repo.role(user_id) == Role.DEVELOPER:
+            return Role.DEVELOPER
+        return Role.USER
+
+    async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> Decision:
+        now = self._clock()
+        targets = [("user", user_id), ("channel", channel_id)]
+        if guild_id is not None:
+            targets.append(("guild", guild_id))
+        blocks = await self._repo.active_blocks(targets, now)
+        if blocks:
+            # 同時有好幾筆時：永久封鎖優先，其次是最晚結束的冷卻
+            block = max(
+                blocks, key=lambda b: (b.until is None, b.until.timestamp() if b.until else 0)
+            )
+            return Decision(False, blocked_reply(block))
+
+        modes = await self._repo.runtime([KILL_SWITCH, MAINTENANCE, BETA_MODE])
+        if modes.get(BETA_MODE) and not await self._repo.in_beta(user_id, guild_id):
+            return Decision(False, BETA_REPLY)
+        if modes.get(KILL_SWITCH):
+            return Decision(False, MAINTENANCE_REPLY)
+        if modes.get(MAINTENANCE) and await self.role(user_id) == Role.USER:
+            return Decision(False, MAINTENANCE_REPLY)
+        return Decision(True)
+
+    # ── 寫入：每一項都寫稽核日誌 ──
+
+    async def set_runtime(self, key: str, value: Any, *, actor_id: int, reason: str | None) -> None:
+        old = await self._repo.set_runtime(key, value, actor_id=actor_id, now=self._clock())
+        await self._audit.record(actor_id, "runtime.set", f"runtime:{key}", old, value, reason)
+
+    async def add_beta(
+        self, kind: BetaKind, target_id: int, *, actor_id: int, note: str | None
+    ) -> None:
+        """已經在名單上時不變，也不寫稽核。"""
+        if await self._repo.add_beta(
+            kind, target_id, note=note, actor_id=actor_id, now=self._clock()
+        ):
+            await self._audit.record(actor_id, "beta.add", f"{kind}:{target_id}", None, True, note)
+
+    async def remove_beta(
+        self, kind: BetaKind, target_id: int, *, actor_id: int, reason: str | None
+    ) -> None:
+        if await self._repo.remove_beta(kind, target_id):
+            target = f"{kind}:{target_id}"
+            await self._audit.record(actor_id, "beta.remove", target, True, None, reason)
+
+    async def add_blacklist(
+        self,
+        kind: BlockKind,
+        target_id: int,
+        *,
+        actor_id: int,
+        reason: str | None,
+        until: datetime | None,
+    ) -> None:
+        """`until` 是冷卻結束的時間，None 是永久封鎖；已經在黑名單上時覆蓋。"""
+        old = await self._repo.add_block(
+            kind, target_id, reason=reason, until=until, actor_id=actor_id, now=self._clock()
+        )
+        new = Block(kind, target_id, reason, until)
+        await self._audit.record(
+            actor_id,
+            "blacklist.add",
+            f"{kind}:{target_id}",
+            _block_json(old),
+            _block_json(new),
+            reason,
+        )
+
+    async def remove_blacklist(
+        self, kind: BlockKind, target_id: int, *, actor_id: int, reason: str | None
+    ) -> None:
+        old = await self._repo.remove_block(kind, target_id)
+        if old is not None:
+            target = f"{kind}:{target_id}"
+            await self._audit.record(
+                actor_id, "blacklist.remove", target, _block_json(old), None, reason
+            )
+
+    async def set_role(
+        self,
+        user_id: int,
+        role: Literal[Role.DEVELOPER, Role.USER],
+        *,
+        actor_id: int,
+        reason: str | None,
+    ) -> None:
+        """指派或取消 Developer（只限 Owner，02 §1）。"""
+        old = await self._repo.set_role(user_id, role, now=self._clock())
+        await self._audit.record(actor_id, "role.set", f"user:{user_id}", old, str(role), reason)

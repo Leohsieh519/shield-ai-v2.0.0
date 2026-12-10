@@ -1,4 +1,4 @@
-"""稽核日誌的介面（02 §2，#118）。實作在之後的 Issue。"""
+"""稽核日誌的介面（02 §2，#118）。DB 實作是 `storage.audit.AuditRepo`（#130）。"""
 
 from typing import Any, Protocol
 

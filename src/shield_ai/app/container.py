@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
+from shield_ai.control.access import AccessControl
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.observability.cost import Price, UsageRecorder
@@ -27,6 +28,8 @@ from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.storage.access import AccessRepo
+from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
@@ -67,6 +70,8 @@ class AgentServices:
     """🔍 探索：列出供應商 `/models` 的模型。"""
     quota: TrialQuota
     """`/模型` 顯示今天的用量。"""
+    access: AccessControl
+    """存取控制（handler 入口）與名單、模式的寫入（`/admin`「存取」頁）。"""
 
 
 def _tools(
@@ -241,6 +246,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     return await list_gemini_models(http, base_url=provider.base_url, api_key=key)
                 return await list_models(http, base_url=provider.base_url, api_key=key)
 
-            yield AgentServices(agent, memory, session_repo, catalog, discover, quota)
+            access = AccessControl(
+                AccessRepo(sessions), AuditRepo(sessions), owner_ids=settings.owner_ids
+            )
+            yield AgentServices(agent, memory, session_repo, catalog, discover, quota, access)
     finally:
         await engine.dispose()
