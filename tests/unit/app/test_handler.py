@@ -38,6 +38,7 @@ class FakeChannel:
         self.edits = 0
         self.texts: list[str] = []
         self.references: list[discord.MessageReference | None] = []
+        self.mentions: list[discord.AllowedMentions | None] = []
 
     async def send(
         self,
@@ -45,9 +46,11 @@ class FakeChannel:
         *,
         view: Any = None,
         reference: discord.MessageReference | None = None,
+        allowed_mentions: discord.AllowedMentions | None = None,
     ) -> FakeMessage:
         self.sent += 1
         self.references.append(reference)
+        self.mentions.append(allowed_mentions)
         if content is not None:
             self.texts.append(content)
         return FakeMessage(self)
@@ -109,12 +112,16 @@ async def test_slash_card_replies_to_confirmation_only_first_part() -> None:
     assert second is None
 
 
-async def test_prefix_card_is_not_a_reply() -> None:
+async def test_prefix_card_replies_and_mentions_the_asker() -> None:
+    # #113：前綴指令的卡片回覆使用者的訊息並提及，只提及被回覆的人
     channel = FakeChannel()
     agent = FakeAgent([TurnCompleted(text="晴", model="m")])
     handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
-    await handle(inbound(Scope(channel_id=10)))
-    assert channel.references == [None]
+    await handle(inbound(Scope(channel_id=10)), anchor=777)
+    ((reference,), (mentions,)) = (channel.references, channel.mentions)
+    assert reference is not None and (reference.message_id, reference.channel_id) == (777, 10)
+    assert mentions is not None and mentions.replied_user is True
+    assert mentions.everyone is False and mentions.users is False and mentions.roles is False
 
 
 async def test_stop_button_cancels_only_while_running() -> None:
@@ -176,14 +183,17 @@ async def test_newchat_resets_only_own_conversation_here(
     channels = {10: FakeChannel(), 30: FakeChannel(), 99: FakeChannel()}
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
     handle = make_inbound_handler(agent, memory.reset, channels.__getitem__, RunningAnswers(agent))  # type: ignore[arg-type]
-    await handle(InboundMessage("discord", UserRef(1, "Leo"), here, "", command="新對話"))
+    await handle(InboundMessage("discord", UserRef(1, "Leo"), here, "", command="新對話"), anchor=5)
 
     assert (await memory.load(1, here)).is_new
     assert not (await memory.load(2, here)).is_new  # 同頻道其他人
     assert not (await memory.load(1, thread)).is_new  # 同一人在討論串
     assert not (await memory.load(1, dm)).is_new  # 同一人在私訊
     assert agent.sessions == []  # 不送進模型
-    assert channels[10].texts == [f"<@1> {NEW_CHAT_REPLY}"]
+    assert channels[10].texts == [NEW_CHAT_REPLY]  # 回覆原訊息並提及，不用另外寫 <@id>（#113）
+    ((reference,), (mentions,)) = (channels[10].references, channels[10].mentions)
+    assert reference is not None and reference.message_id == 5
+    assert mentions is not None and mentions.replied_user is True
 
 
 async def test_newchat_in_thread_and_dm_replies_there() -> None:
@@ -197,11 +207,13 @@ async def test_newchat_in_thread_and_dm_replies_there() -> None:
     handle = make_inbound_handler(agent, reset, channels.__getitem__, RunningAnswers(agent))  # type: ignore[arg-type]
     thread = Scope(channel_id=10, guild_id=1, thread_id=30)
     dm = Scope(channel_id=99)
-    await handle(InboundMessage("discord", UserRef(1, "Leo"), thread, "", command="新對話"))
-    await handle(InboundMessage("discord", UserRef(1, "Leo"), dm, "", command="新對話"))
+    await handle(
+        InboundMessage("discord", UserRef(1, "Leo"), thread, "", command="新對話"), anchor=6
+    )
+    await handle(InboundMessage("discord", UserRef(1, "Leo"), dm, "", command="新對話"), anchor=7)
     assert resets == [(1, thread), (1, dm)]
-    assert channels[30].texts == [f"<@1> {NEW_CHAT_REPLY}"]
-    assert channels[99].texts == [NEW_CHAT_REPLY]  # 私訊不用標出是誰
+    assert channels[30].texts == channels[99].texts == [NEW_CHAT_REPLY]
+    assert [r.message_id for r in channels[30].references + channels[99].references if r] == [6, 7]
 
 
 async def test_deleted_card_cancels_agent() -> None:

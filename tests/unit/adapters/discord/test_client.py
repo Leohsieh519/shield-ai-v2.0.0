@@ -48,6 +48,7 @@ async def test_owner_ids(tmp_path: Path) -> None:
 class FakeMessage:
     def __init__(self, content: str) -> None:
         self.content = content
+        self.id = 42
         self.guild = None
         self.attachments: list[Any] = []
         self.reference = None
@@ -58,13 +59,17 @@ class FakeMessage:
 async def test_on_message_forwards_inbound(tmp_path: Path) -> None:
     received: list[InboundMessage] = []
 
-    async def handler(inbound: InboundMessage) -> None:
+    anchors: list[int | None] = []
+
+    async def handler(inbound: InboundMessage, *, anchor: int | None = None) -> None:
         received.append(inbound)
+        anchors.append(anchor)
 
     bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", on_inbound=handler)
     await bot.on_message(FakeMessage("你好"))  # type: ignore[arg-type]
     await bot.close()
     assert [(m.command, m.text) for m in received] == [("問", "你好")]
+    assert anchors == [42]  # 回答卡回覆這則訊息（#113）
 
 
 async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> None:

@@ -1,6 +1,7 @@
 """前綴指令與私訊的處理（接到 `ShieldBot` 的 `on_inbound`）。
 
-- `&問` / 私訊 / `/問` → Agent → 回答卡。`/問` 的卡片回覆它的確認訊息（`anchor`）；
+- `&問` / 私訊 / `/問` → Agent → 回答卡。卡片回覆 `anchor`：前綴指令是使用者的訊息（並提及，#113），
+  `/問` 是它的確認訊息；
   bot 不能自己發訊息的地方，卡片寫在 interaction 回覆上（`sink`），約 13 分鐘後轉私訊（D6）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
@@ -33,6 +34,19 @@ from shield_ai.storage.sessions import SessionRepo
 
 ChannelLookup = Callable[[int], discord.abc.Messageable]
 
+REPLY_PING = discord.AllowedMentions(everyone=False, users=False, roles=False, replied_user=True)
+"""回覆時只提及被回覆的人，模型回答裡的 @everyone、@使用者照樣不會通知。
+
+其他三項一定要明確寫 False：`AllowedMentions` 的預設值都是 True，會蓋過 bot 全域的 `none()`。
+"""
+
+
+def _reference(reply_to: MessageRef) -> discord.MessageReference:
+    # 使用者在卡片發出前刪掉原訊息時，照樣發卡片，只是不回覆
+    return discord.MessageReference(
+        message_id=reply_to.message_id, channel_id=reply_to.channel_id, fail_if_not_exists=False
+    )
+
 
 class ChannelSink:
     """`AnswerRenderer` 的 `MessageSink`：在頻道發卡片、之後原地編輯。"""
@@ -48,12 +62,9 @@ class ChannelSink:
         reply_to, self._reply_to = self._reply_to, None
         if reply_to is None:
             return await self._channel.send(view=view)
-        reference = discord.MessageReference(
-            message_id=reply_to.message_id,
-            channel_id=reply_to.channel_id,
-            fail_if_not_exists=False,
+        return await self._channel.send(
+            view=view, reference=_reference(reply_to), allowed_mentions=REPLY_PING
         )
-        return await self._channel.send(view=view, reference=reference)
 
     async def edit(self, handle: Any, view: ui.LayoutView) -> None:
         await handle.edit(view=view)
@@ -122,12 +133,17 @@ def make_inbound_handler(
         inbound: InboundMessage, *, anchor: int | None = None, sink: MessageSink | None = None
     ) -> None:
         if inbound.command == NEW_CHAT:
-            # 不送進模型、不計用量。前綴指令沒辦法回 ephemeral，在伺服器裡標出是誰的對話。
+            # 不送進模型、不計用量。前綴指令沒辦法回 ephemeral，回覆原訊息標出是誰的對話。
             await reset(inbound.user.id, inbound.scope)
-            reply = NEW_CHAT_REPLY
-            if inbound.scope.guild_id is not None:
-                reply = f"<@{inbound.user.id}> {reply}"
-            await channel(place_id(inbound.scope)).send(reply)
+            place = place_id(inbound.scope)
+            if anchor is None:
+                await channel(place).send(NEW_CHAT_REPLY)
+            else:
+                await channel(place).send(
+                    NEW_CHAT_REPLY,
+                    reference=_reference(MessageRef(place, anchor)),
+                    allowed_mentions=REPLY_PING,
+                )
             return
         if inbound.command != ASK:
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。
