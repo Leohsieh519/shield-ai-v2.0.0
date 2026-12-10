@@ -49,6 +49,7 @@ async def _catalog(
 def _settings(tmp_path: Path, **kwargs: object) -> Settings:
     # 明確給值，不受開發者 shell 裡 export 的 EXA_API_KEY 影響
     kwargs.setdefault("exa_api_key", None)
+    kwargs.setdefault("ncdr_proxy_url", None)
     return Settings(
         discord_token="t",  # type: ignore[arg-type]
         master_key=secrets.token_urlsafe(32),  # type: ignore[arg-type]
@@ -88,6 +89,12 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
             "plan",
             "ask_user",
         ]
+
+
+async def test_ncdr_alerts_only_with_proxy(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, ncdr_proxy_url="http://u:p@10.0.0.5:8888")
+    async with agent_services(settings) as services:
+        assert "ncdr_alerts" in services.agent._tools
 
 
 async def test_production_without_moderation_fails_closed(tmp_path: Path) -> None:

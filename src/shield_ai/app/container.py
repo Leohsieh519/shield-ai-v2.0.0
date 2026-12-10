@@ -37,6 +37,7 @@ from shield_ai.tools.builtin.calculate import make_calculate
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 from shield_ai.tools.builtin.web_search import make_web_search
+from shield_ai.tools.taiwan.ncdr_alerts import NcdrFeed, make_ncdr_alerts
 
 log = structlog.get_logger(__name__)
 
@@ -71,6 +72,11 @@ def _tools(
 ) -> list[ToolSpec]:
     # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
     tools = [make_fetch_url(web), make_calculate(), make_current_time()]
+    if settings.ncdr_proxy_url is None:
+        log.warning("未設定 NCDR_PROXY_URL，不提供 ncdr_alerts")
+    else:
+        # 經 proxy 連 NCDR：用一般 session，netguard 的 resolver 會擋掉在內網的 proxy
+        tools.append(make_ncdr_alerts(NcdrFeed(http, settings.ncdr_proxy_url.get_secret_value())))
     if settings.exa_api_key is None:
         log.warning("未設定 EXA_API_KEY，不提供 web_search")
     else:

@@ -250,3 +250,29 @@ async def test_timeout_covers_all_redirects(session: aiohttp.ClientSession) -> N
             await fetch(session, f"http://127.0.0.1:{server.port}/", timeout_s=0.4)
     finally:
         await server.close()
+
+
+async def test_proxy_skips_proxy_check_but_checks_target() -> None:
+    # proxy 是管理員設定的可信設定（常在內網），不做 IP 檢查；目標主機照樣檢查（#124）
+    seen: list[str] = []
+
+    async def handler(request: web.Request) -> web.Response:
+        seen.append(str(request.url))
+        return web.Response(text="ok")
+
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", handler)
+    proxy = TestServer(app, host="127.0.0.1")
+    await proxy.start_server()
+    try:
+        async with aiohttp.ClientSession() as http:
+            proxy_url = f"http://127.0.0.1:{proxy.port}"
+            result = await fetch(http, "http://8.8.8.8/x", proxy=proxy_url)
+            assert result.body == b"ok"
+            with pytest.raises(NetguardError):
+                await fetch(http, "http://10.0.0.1/x", proxy=proxy_url)
+            with pytest.raises(NetguardError):
+                await fetch(http, "http://localhost/x", proxy=proxy_url)
+    finally:
+        await proxy.close()
+    assert seen == ["http://8.8.8.8/x"]
