@@ -1,0 +1,80 @@
+"""`read_attachment`：分段讀取使用者這一回合附上的檔案（docs/12-attachments-and-media.md §2）。
+
+- Agent 先看到附件清單，需要時才讀；每次只回傳一段，省 token 也不撐爆 context。
+- 附件是不可信內容，一律包成 `untrusted`（01 §6.3）。
+- 讀出的文字和一般訊息一樣要經過輸入審查，審查無法使用時不回傳內容（fail-closed，12 §3.1）。
+"""
+
+from pydantic import BaseModel, Field
+
+from shield_ai.inputs.attachments import Inputs
+from shield_ai.safety.moderation.base import ModerationUnavailable
+from shield_ai.safety.moderation.categories import Action
+from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+PAGE_CHARS = 8000
+"""每次回傳的字數。"""
+
+
+class ReadAttachmentArgs(BaseModel):
+    id: int = Field(ge=1, description="附件編號，例如 [附件 1] 就填 1")
+    offset: int = Field(
+        default=0, ge=0, description="從第幾個字開始讀；讀下一段時使用上次結果提供的值"
+    )
+
+
+def _error(message: str) -> ToolResult:
+    return ToolResult(message, is_error=True)
+
+
+async def _read(
+    inputs: Inputs, moderator: Moderator | None, args: ReadAttachmentArgs, ctx: ToolContext
+) -> ToolResult:
+    file = inputs.get(ctx.session_id, args.id)
+    if file is None:
+        return _error(
+            f"沒有附件 {args.id}。附件只能在上傳的那一回合讀取，之前的附件請使用者重新上傳。"
+        )
+    if file.kind != "text":
+        return _error(f"附件 {args.id} 讀不到內容：{file.note}。")
+    page = file.text[args.offset : args.offset + PAGE_CHARS]
+    if args.offset and not page:
+        return _error(f"offset 超過全文長度（共 {len(file.text)} 字）。")
+    if moderator is not None:
+        try:
+            verdict = await moderator.check(page)
+        except ModerationUnavailable:
+            return _error("內容審查暫時無法使用，現在不能讀取附件。")
+        if verdict.action is Action.BLOCK:
+            return _error("這段附件內容不符合使用規範，無法讀取。")
+    notes = [file.note] if file.note else []
+    end = args.offset + len(page)
+    if end < len(file.text):
+        notes.append(
+            f"全文共 {len(file.text)} 字，這裡是第 {args.offset}–{end} 字；用 offset={end} 讀下一段"
+        )
+    if notes:
+        page += "\n\n" + "\n".join(f"（{note}。）" for note in notes)
+    return ToolResult.untrusted(page, source=f"附件 {args.id}：{file.name}")
+
+
+def make_read_attachment(inputs: Inputs, moderator: Moderator | None) -> ToolSpec:
+    """`moderator` 是 None 時不審查（只限本機開發，和 Agent 的輸入審查一致）。"""
+
+    async def run(args: ReadAttachmentArgs, ctx: ToolContext) -> ToolResult:
+        return await _read(inputs, moderator, args, ctx)
+
+    return ToolSpec(
+        name="read_attachment",
+        description=(
+            "讀取使用者這一回合附上的檔案內容（訊息裡的「[附件 N]」）。"
+            "內容很長時只回傳一段，結果會說明下一段的 offset；只讀回答需要的部分。"
+        ),
+        args_model=ReadAttachmentArgs,
+        func=run,
+        risk=Risk.NONE,
+        flag="tools.read_attachment",
+        timeout_s=60,
+        parallel_safe=True,
+    )

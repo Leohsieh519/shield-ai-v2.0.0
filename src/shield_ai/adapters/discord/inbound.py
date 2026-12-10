@@ -38,6 +38,16 @@ def _is_paste(attachment: discord.Attachment) -> bool:
     )
 
 
+def attachment_ref(attachment: discord.Attachment) -> AttachmentRef:
+    return AttachmentRef(
+        id=attachment.id,
+        filename=attachment.filename,
+        size=attachment.size,
+        url=attachment.url,
+        content_type=attachment.content_type,
+    )
+
+
 def user_ref(author: discord.User | discord.Member) -> UserRef:
     """訊息作者或下 Slash 指令的人 → `UserRef`。"""
     roles = author.roles if isinstance(author, discord.Member) else []
@@ -100,13 +110,7 @@ async def to_inbound(message: discord.Message) -> InboundMessage | None:
         user=user_ref(message.author),
         scope=scope_of(message.channel, message.guild.id if message.guild else None),
         text=parsed.content,
-        attachments=tuple(
-            AttachmentRef(
-                id=a.id, filename=a.filename, size=a.size, url=a.url, content_type=a.content_type
-            )
-            for a in message.attachments
-            if a not in pasted
-        ),
+        attachments=tuple(attachment_ref(a) for a in message.attachments if a not in pasted),
         reply_to=reply_to,
         command=parsed.command,
         model=parsed.model,

@@ -10,10 +10,10 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
-from shield_ai.adapters.discord.inbound import scope_of, user_ref
+from shield_ai.adapters.discord.inbound import attachment_ref, scope_of, user_ref
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
 from shield_ai.adapters.discord.renderer import MessageSink
-from shield_ai.agent.inbound import InboundMessage, Scope
+from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope
 
 
 class InboundHandler(Protocol):
@@ -83,9 +83,18 @@ def make_newchat_command(reset: NewChatHandler) -> app_commands.Command[Any, ...
     return newchat
 
 
-async def _ask(handle: InboundHandler, interaction: discord.Interaction, text: str) -> None:
+async def _ask(
+    handle: InboundHandler,
+    interaction: discord.Interaction,
+    text: str,
+    attachments: tuple[AttachmentRef, ...] = (),
+) -> None:
     inbound = InboundMessage(
-        platform="discord", user=user_ref(interaction.user), scope=_scope(interaction), text=text
+        platform="discord",
+        user=user_ref(interaction.user),
+        scope=_scope(interaction),
+        text=text,
+        attachments=attachments,
     )
     if not can_post(interaction):
         # bot 不能自己發訊息：卡片就是 interaction 的回覆，約 13 分鐘後轉私訊（D6）
@@ -105,12 +114,13 @@ class AskModal(ui.Modal, title="問"):
         label="內容", style=discord.TextStyle.paragraph, max_length=ASK_MODAL_MAX
     )
 
-    def __init__(self, handle: InboundHandler) -> None:
+    def __init__(self, handle: InboundHandler, attachments: tuple[AttachmentRef, ...] = ()) -> None:
         super().__init__()
         self._handle = handle
+        self._attachments = attachments
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await _ask(self._handle, interaction, self.content.value)
+        await _ask(self._handle, interaction, self.content.value, self._attachments)
 
 
 def make_ask_command(handle: InboundHandler) -> app_commands.Command[Any, ..., None]:
@@ -120,15 +130,23 @@ def make_ask_command(handle: InboundHandler) -> app_commands.Command[Any, ..., N
     # 使用者安裝的 App：bot 不在的伺服器、群組私訊也能用（D6）
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-    @app_commands.rename(content=locale_str("content", zh_TW="內容"))
-    @app_commands.describe(content="想問的內容；不填會開一個可以換行的輸入框")
+    @app_commands.rename(
+        content=locale_str("content", zh_TW="內容"),
+        attachment=locale_str("attachment", zh_TW="附件"),
+    )
+    @app_commands.describe(
+        content="想問的內容；不填會開一個可以換行的輸入框",
+        attachment="要一起交給 AI 讀的檔案（文字檔等，上限 8 MB）",
+    )
     async def ask(
         interaction: discord.Interaction,
         content: app_commands.Range[str, 1, ASK_OPTION_MAX] | None = None,
+        attachment: discord.Attachment | None = None,
     ) -> None:
+        attachments = () if attachment is None else (attachment_ref(attachment),)
         if content is None or not content.strip():
-            await interaction.response.send_modal(AskModal(handle))
+            await interaction.response.send_modal(AskModal(handle, attachments))
             return
-        await _ask(handle, interaction, content)
+        await _ask(handle, interaction, content, attachments)
 
     return ask

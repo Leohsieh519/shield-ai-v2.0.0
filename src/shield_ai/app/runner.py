@@ -35,6 +35,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.memory.reset,
         lambda channel_id: bot.get_partial_messageable(channel_id),
         running,
+        services.inputs,
     )
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,
