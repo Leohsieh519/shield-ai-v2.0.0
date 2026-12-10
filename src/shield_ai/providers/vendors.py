@@ -67,7 +67,13 @@ VENDORS: tuple[Vendor, ...] = (
         "GEMINI_API_KEYS",
         adapter=None,
     ),
-    Vendor("openai", "OpenAI", "https://api.openai.com/v1", "OPENAI_API_KEYS", adapter=None),
+    Vendor(
+        "openai",
+        "OpenAI",
+        "https://api.openai.com/v1",
+        "OPENAI_API_KEYS",
+        adapter="openai_responses",
+    ),
 )
 
 STARTER_MODELS: dict[str, tuple[str, NewModel]] = {

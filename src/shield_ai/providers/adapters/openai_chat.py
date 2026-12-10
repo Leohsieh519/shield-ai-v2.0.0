@@ -1,6 +1,6 @@
 """OpenAI 相容 Chat Completions 的串流適配器（DeepSeek、Qwen、OpenRouter…）。
 
-DeepSeek 的欄位差異見 docs/05-model-management.md §7；OpenRouter 見 §7.1；xAI 見 §7.2
+DeepSeek 的欄位差異見 docs/05-model-management.md §7；OpenRouter 見 §7.1；xAI 見 §7.4
 （`XAIChatProvider`，適配器名稱 `xai`）。
 """
 
@@ -22,7 +22,7 @@ from shield_ai.providers.base import (
 )
 
 _FINISH_REASONS: frozenset[str] = frozenset(get_args(FinishReason))
-# xAI 文件列出的 finish_reason 還有 end_turn（05 §7.2），意思和 stop 一樣
+# xAI 文件列出的 finish_reason 還有 end_turn（05 §7.4），意思和 stop 一樣
 _FINISH_ALIASES = {"end_turn": "stop"}
 # OpenRouter 的 reasoning_details 裡看得懂的類型與文字欄位；reasoning.encrypted 是密文，略過
 _REASONING_DETAIL_FIELDS = {"reasoning.text": "text", "reasoning.summary": "summary"}
@@ -201,7 +201,7 @@ class OpenAIChatProvider:
 
 
 class XAIChatProvider(OpenAIChatProvider):
-    """xAI（Grok）的 Chat Completions：和 OpenAI 相容，只處理差異（05 §7.2）。"""
+    """xAI（Grok）的 Chat Completions：和 OpenAI 相容，只處理差異（05 §7.4）。"""
 
     __slots__ = ()
 

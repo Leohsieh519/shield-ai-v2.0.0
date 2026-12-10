@@ -15,6 +15,7 @@ import aiohttp
 import structlog
 
 from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider, XAIChatProvider
+from shield_ai.providers.adapters.openai_responses import OpenAIResponsesProvider
 from shield_ai.providers.base import ChatProvider
 from shield_ai.providers.keypool import KeyPool, PooledProvider
 from shield_ai.providers.vendors import VENDORS
@@ -51,7 +52,14 @@ def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
     def xai(record: ProviderRecord, key: str) -> ChatProvider:
         return XAIChatProvider(http, base_url=record.base_url, api_key=key)
 
-    return {"openai_chat": openai_chat, "xai": xai}
+    def openai_responses(record: ProviderRecord, key: str) -> ChatProvider:
+        return OpenAIResponsesProvider(http, base_url=record.base_url, api_key=key)
+
+    return {
+        "openai_chat": openai_chat,
+        "openai_responses": openai_responses,
+        "xai": xai,
+    }
 
 
 class Catalog:
