@@ -116,8 +116,10 @@ config/default.yaml（進版控的預設）
   └─ 3. 判定 → allow / warn / block
 Agent 最終輸出
   └─ 模型層審查 → allow / redact / block
+生圖 / 修圖的提示詞（`image_gen`、`image_edit`）
+  └─ 送出前模型層審查，無法審查時不生圖（§4.3）
 生圖結果
-  └─ （可選）影像審查
+  └─ （可選）影像審查（`moderation_image`，還沒實作）
 ```
 
 ### 4.2 審查等級

@@ -12,7 +12,11 @@ from shield_ai.inputs.attachments import DOWNLOAD_FAILED, Inputs
 from shield_ai.inputs.files import IMAGE_TOO_BIG, MAX_BYTES, MAX_FILES, TOO_BIG, TOO_MANY
 from shield_ai.safety import netguard
 
-FILES = {"/a.txt": "第一行\n第二行".encode(), "/big": b"x" * 100}
+FILES = {
+    "/a.txt": "第一行\n第二行".encode(),
+    "/big": b"x" * 100,
+    "/p.png": b"\x89PNG\r\n\x1a\n",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -67,6 +71,15 @@ async def test_prepare_downloads_and_lists(base: str, session: aiohttp.ClientSes
     assert inputs.get("s1", 2) is None and inputs.get("other", 1) is None
     inputs.drop("s1")
     assert inputs.get("s1", 1) is None
+
+
+async def test_image_keeps_url_not_bytes(base: str, session: aiohttp.ClientSession) -> None:
+    # image_edit 要用時才重新下載原圖（#125）；文字附件不留網址
+    inputs = Inputs(session)
+    await inputs.prepare("s1", _inbound("", _ref(f"{base}/p.png"), _ref(f"{base}/a.txt")))
+    image, text = inputs.get("s1", 1), inputs.get("s1", 2)
+    assert image is not None and image.kind == "image" and image.url == f"{base}/p.png"
+    assert text is not None and text.url == ""
 
 
 async def test_limits_and_failures(base: str, session: aiohttp.ClientSession) -> None:

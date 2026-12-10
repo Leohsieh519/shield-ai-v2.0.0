@@ -22,7 +22,7 @@ class NewModel:
     model_id: str
     display_name: str
     kind: str
-    """`chat`、`moderation` 或 `judgment`。"""
+    """`chat`、`moderation`、`judgment` 或 `image`（生圖，#125）。"""
     price_in: float = 0.0
     price_out: float = 0.0
     price_cache_hit: float = 0.0
