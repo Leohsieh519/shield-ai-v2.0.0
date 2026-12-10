@@ -93,6 +93,7 @@ bot = Bot(
 
 **模型 SDK 的取捨**：`openai`、`anthropic`、`google-genai` 三個官方 SDK 全部載入，會多出數十 MB。所以：
 - **`openai_chat` 適配器直接用 aiohttp 實作**（discord.py 已經依賴它，不另外加 httpx）。這是 DeepSeek 等最常用的路徑，不依賴任何 SDK。
+- **`gemini` 適配器也直接用 aiohttp 實作**（`streamGenerateContent?alt=sse`），不載入 `google-genai`（#120）。
 - 其他適配器**延遲載入（lazy import）**：只有開發者在 DB 啟用了該供應商，才會 import 對應的 SDK。
 - CI 加一個檢查：`python -X importtime -m shield_ai --check` 的總記憶體必須低於門檻，防止有人不小心引入大型相依。
 
