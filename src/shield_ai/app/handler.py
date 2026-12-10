@@ -43,6 +43,7 @@ from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
 from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.inputs.links import find_links
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
 from shield_ai.memory.writes import TurnWrites
@@ -233,7 +234,12 @@ def make_inbound_handler(
         if writes is not None:
             writes.begin(session_id)
         if inputs is not None:
+            linked = bool(find_links(inbound.text))
             inbound = await inputs.prepare(session_id, inbound)
+            if linked and writes is not None:
+                # 附件清單裡有第三方控制的文字（例如雲端檔名），沒有不可信標記：
+                # 有連結的回合一律當成讀過外部內容，不悄悄寫入記憶（#162）
+                writes.mark_external(session_id)
         place = place_id(inbound.scope)
         reply_to = MessageRef(place, anchor) if anchor is not None else None
         renderer = AnswerRenderer(

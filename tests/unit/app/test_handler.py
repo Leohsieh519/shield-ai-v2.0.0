@@ -689,3 +689,35 @@ async def test_channel_sink_uploads_files_only_when_given() -> None:
     handle.edit.assert_awaited_with(view=view)
     await sink.edit(handle, view, files=[f])
     handle.edit.assert_awaited_with(view=view, attachments=[f])
+
+
+async def test_turn_with_links_counts_as_external() -> None:
+    # 附件清單裡的雲端檔名、網址是第三方控制的文字：有連結的回合不能悄悄寫入記憶（#162）
+    writes = TurnWrites()
+    seen: list[bool] = []
+
+    class CheckingAgent(FakeAgent):
+        def run_turn(
+            self, inbound: InboundMessage, *, session_id: str
+        ) -> AsyncIterator[AgentEvent]:
+            seen.append(writes.external(session_id))
+            return super().run_turn(inbound, session_id=session_id)
+
+    agent = CheckingAgent(
+        [TurnCompleted(text="好", model="m"), TurnCompleted(text="好", model="m")]
+    )
+    inputs: Any = FakeInputs()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        inputs,
+        writes=writes,
+    )
+    linked = dataclasses.replace(
+        inbound(Scope(channel_id=10)), text="幫我看 https://drive.google.com/file/d/abc/view"
+    )
+    await handle(linked)
+    await handle(inbound(Scope(channel_id=10)))
+    assert seen == [True, False]
