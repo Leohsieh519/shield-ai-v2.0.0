@@ -17,6 +17,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
+from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.incognito import Incognito
@@ -42,6 +43,7 @@ from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
+from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.base import ToolSpec
@@ -89,6 +91,8 @@ class AgentServices:
     """`/無痕` 的開關。"""
     inputs: Inputs
     """收到訊息時下載附件（12 §2）；`read_attachment` 從這裡讀。"""
+    flags: LayeredFlags
+    """分層功能旗標的寫入（`/admin`「功能與配額」頁、`/設定`「功能」頁）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -277,6 +281,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             )
             inputs = Inputs(web)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
+            flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref)),
                 # 記憶工具排在最後：既有工具的順序不變（05 §7）
@@ -293,6 +298,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 planner=Planner(),
                 sessions=session_repo,
                 moderator=moderator,
+                flags=flags,
                 # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
                 recorder=UsageRecorder(usage, price=Price(0, 0, 0)),
             )
@@ -307,7 +313,16 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
 
             access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             yield AgentServices(
-                agent, memory, session_repo, catalog, discover, quota, access, incognito, inputs
+                agent,
+                memory,
+                session_repo,
+                catalog,
+                discover,
+                quota,
+                access,
+                incognito,
+                inputs,
+                flags,
             )
     finally:
         await engine.dispose()

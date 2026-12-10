@@ -16,6 +16,9 @@
 才放在 `TurnCompleted` 一次送出；被擋的回答不顯示、不存進對話記憶。
 工具產生的檔案（`ToolResult.files`）也要審查通過才送出 `FileProduced`。
 
+工具依功能旗標（`Flags`，02 §2）過濾：每回合（含 `resume`）依使用者與地方重新判斷，
+被關閉的工具不放進送給模型的工具清單；模型仍然呼叫時當成沒有這個工具。
+
 尚未包含（之後的 Issue）：歷史壓縮、ToolRegistry。
 """
 
@@ -52,6 +55,7 @@ from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.planner import PLAN_TOOL, Planner
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump, load
+from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.retrieval import MemoryRetriever, context_block
@@ -181,6 +185,7 @@ class AgentLoop:
         planner: Planner | None = None,
         sessions: SessionRepo | None = None,
         moderator: Moderator | None = None,
+        flags: Flags | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`provider` 是 `Router` 時依它選模型與備援（#89）；是單一 `ChatProvider` 時固定用
@@ -192,6 +197,7 @@ class AgentLoop:
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
         都排在 `tools` 之後（既有工具的順序不變，05 §7）。
+        `flags` 是 None 時不過濾工具（測試用）；`ToolSpec.flag` 是 None 的工具一律提供。
         """
         if planner is not None:
             tools = [*tools, planner.tool()]
@@ -217,6 +223,7 @@ class AgentLoop:
         self._planner = planner
         self._sessions = sessions
         self._moderator = moderator
+        self._flags = flags
         self._clock = clock
         self._running: set[str] = set()
         self._cancelled: set[str] = set()
@@ -279,6 +286,15 @@ class AgentLoop:
     async def _steps(self, turn: Turn, session_id: str) -> AsyncIterator[AgentEvent]:
         """從 `turn.step` 開始跑到回合結束，或停在 `ask_user` 等待回答。"""
         inbound = turn.inbound
+        try:
+            visible = await self._visible(inbound)
+        except Exception as exc:
+            # 讀不到旗標時拒絕（fail-closed）：放行等於被關閉的工具又能用
+            log.error("flags_check_failed", error=type(exc).__name__)
+            yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+            return
+        # 順序和 `tools` 一樣：同一個地方每回合的工具清單相同，prompt 快取才會命中（05 §7）
+        schemas = tuple(s for s in self._schemas if s.name in visible)
         ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
         messages = turn.messages
         # 每一步都重新選模型：主要模型恢復了就換回來；用了備援時 footer 註明原本的選擇
@@ -293,7 +309,7 @@ class AgentLoop:
             request = ChatRequest(
                 model="",  # Router 換成實際模型的 ID
                 messages=(*messages, recitation) if recitation else tuple(messages),
-                tools=self._schemas,
+                tools=schemas,
                 tool_choice="none" if last else "auto",
                 params=self._params,
             )
@@ -379,7 +395,7 @@ class AgentLoop:
                 )
                 return
 
-            prepared = [self._prepare(c) for c in calls]
+            prepared = [self._prepare(c, visible) for c in calls]
             ask = self._pick_ask(prepared)
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask]
@@ -590,8 +606,24 @@ class AgentLoop:
         if self._sessions is not None:
             await self._sessions.delete(session_id)
 
-    def _prepare(self, call: ToolCall) -> _Prepared:
-        spec = self._tools.get(call.name)
+    async def _visible(self, inbound: InboundMessage) -> frozenset[str]:
+        """這位使用者在這個地方看得到的工具名稱（依 `ToolSpec.flag`）。"""
+        if self._flags is None:
+            return frozenset(self._tools)
+        scope = inbound.scope
+        names = set()
+        for spec in self._tools.values():
+            if spec.flag is None or await self._flags.enabled(
+                spec.flag,
+                guild_id=scope.guild_id,
+                channel_id=scope.channel_id,
+                user_id=inbound.user.id,
+            ):
+                names.add(spec.name)
+        return frozenset(names)
+
+    def _prepare(self, call: ToolCall, visible: frozenset[str]) -> _Prepared:
+        spec = self._tools.get(call.name) if call.name in visible else None
         if spec is None:
             return _Prepared(call, None, None, {}, f"沒有名為 {call.name} 的工具")
         try:
