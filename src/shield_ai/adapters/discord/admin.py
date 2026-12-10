@@ -1,4 +1,6 @@
-"""開發者面板 `/admin` 的「🤖 模型」頁（05 §2、#90）。
+"""開發者面板 `/admin`（D20）與「🤖 模型」頁（05 §2、#90）。
+
+- 面板用 `ui/panel.py` 的多頁框架（#118）；目前只有「模型」這一頁。
 
 - 只註冊在 `DEV_GUILD_ID`（D19），只有 Discord 應用程式的擁有者能用（#65 決定 4），
   回覆都是 ephemeral。
@@ -19,6 +21,7 @@ from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
 from shield_ai.adapters.discord.ui import theme
+from shield_ai.adapters.discord.ui.panel import TIMEOUT_S, Page, Panel, PanelView, Role
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
@@ -38,8 +41,6 @@ CUSTOM = "custom"
 ROLES = ("default", "moderation")
 ROLE_KIND = {"default": "chat", "moderation": "moderation"}
 """角色只能選這種模型。"""
-PANEL_TIMEOUT_S = 14 * 60
-"""ephemeral 面板靠 interaction 編輯，15 分鐘後就改不了。"""
 PAGE_CHARS = 3500
 MAX_OPTIONS = 25
 DENIED = "⛔ 只有 bot 的擁有者可以使用 /admin。"
@@ -205,59 +206,56 @@ class _OwnerOnly:
         return False
 
 
-class ModelsPanel(_OwnerOnly, ui.LayoutView):
-    def __init__(self, catalog: Catalog, discover: Discover) -> None:
-        super().__init__(timeout=PANEL_TIMEOUT_S)
+def staff(role: Role) -> bool:
+    """Owner / Developer 才看得到（02 §3.0）。"""
+    return role in ("owner", "developer")
+
+
+class AdminPanel(_OwnerOnly, PanelView):
+    """`/admin` 面板（D20）。目前只有「🤖 模型」頁，其他頁之後加（#132）。"""
+
+    def __init__(self, catalog: Catalog, discover: Discover, role: Role) -> None:
+        super().__init__(ADMIN, role)
         self.catalog = catalog
         self.discover = discover
-        self.origin: discord.Interaction | None = None
-        """開面板的 interaction：其他步驟改完後用它更新面板。"""
         self.render()
 
-    def render(self) -> "ModelsPanel":
-        self.clear_items()
-        add = ui.Button[ModelsPanel](
+    def models_page(self) -> list[ui.Item["AdminPanel"]]:
+        add = ui.Button[AdminPanel](
             label="➕ 新增供應商",
             style=discord.ButtonStyle.secondary,
-            custom_id="admin:add_provider",
+            custom_id=self.custom_id("add_provider"),
         )
         add.callback = self._add_provider  # type: ignore[method-assign]
-        explore = ui.Button[ModelsPanel](
-            label="➕ 新增模型", style=discord.ButtonStyle.primary, custom_id="admin:explore"
+        explore = ui.Button[AdminPanel](
+            label="➕ 新增模型",
+            style=discord.ButtonStyle.primary,
+            custom_id=self.custom_id("explore"),
         )
         explore.callback = self._explore  # type: ignore[method-assign]
-        roles = ui.Button[ModelsPanel](
-            label="🎭 角色", style=discord.ButtonStyle.secondary, custom_id="admin:roles"
+        roles = ui.Button[AdminPanel](
+            label="🎭 角色", style=discord.ButtonStyle.secondary, custom_id=self.custom_id("roles")
         )
         roles.callback = self._roles  # type: ignore[method-assign]
-        test = ui.Button[ModelsPanel](
-            label="🧪 測試", style=discord.ButtonStyle.secondary, custom_id="admin:test"
+        test = ui.Button[AdminPanel](
+            label="🧪 測試", style=discord.ButtonStyle.secondary, custom_id=self.custom_id("test")
         )
         test.callback = self._test  # type: ignore[method-assign]
-        keys = ui.Button[ModelsPanel](
-            label="🔑 金鑰", style=discord.ButtonStyle.secondary, custom_id="admin:keys"
+        keys = ui.Button[AdminPanel](
+            label="🔑 金鑰", style=discord.ButtonStyle.secondary, custom_id=self.custom_id("keys")
         )
         keys.callback = self._keys  # type: ignore[method-assign]
-        items: list[ui.Item[ModelsPanel]] = [
+        items: list[ui.Item[AdminPanel]] = [
             ui.TextDisplay(page_text(self.catalog)),
             ui.ActionRow(explore, add, roles, test, keys),
         ]
         if options := toggle_options(self.catalog):
-            toggle = ui.Select[ModelsPanel](
-                placeholder="啟用 / 停用…", options=options, custom_id="admin:toggle"
+            toggle = ui.Select[AdminPanel](
+                placeholder="啟用 / 停用…", options=options, custom_id=self.custom_id("toggle")
             )
             toggle.callback = self._toggle  # type: ignore[method-assign]
             items.append(ui.ActionRow(toggle))
-        self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
-        return self
-
-    async def refresh(self) -> None:
-        if self.origin is None:
-            return
-        try:
-            await self.origin.edit_original_response(view=self.render())
-        except discord.HTTPException as exc:
-            log.warning("更新 /admin 面板失敗", status=exc.status)
+        return items
 
     async def _add_provider(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(view=VendorPick(self), ephemeral=True)
@@ -323,6 +321,9 @@ class ModelsPanel(_OwnerOnly, ui.LayoutView):
         return True
 
 
+ADMIN = Panel[AdminPanel]("admin", (Page("models", "模型", "🤖", staff, AdminPanel.models_page),))
+
+
 def working(
     catalog: Catalog,
     chain: Sequence[int],
@@ -342,8 +343,8 @@ def working(
 class RolesView(_OwnerOnly, ui.LayoutView):
     """🎭 每個角色選主要模型與備援；改完立刻生效（Router 與審查器每次都讀目錄）。"""
 
-    def __init__(self, panel: ModelsPanel) -> None:
-        super().__init__(timeout=PANEL_TIMEOUT_S)
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__(timeout=TIMEOUT_S)
         self._panel = panel
         self.render()
 
@@ -426,7 +427,7 @@ class ProviderModal(_OwnerOnly, ui.Modal, title="新增供應商"):
         placeholder="QWEN_API_KEYS",
     )
 
-    def __init__(self, panel: ModelsPanel) -> None:
+    def __init__(self, panel: AdminPanel) -> None:
         super().__init__()
         self._panel = panel
 
@@ -467,13 +468,13 @@ class ProviderPick(_OwnerOnly, ui.LayoutView):
 
     def __init__(
         self,
-        panel: ModelsPanel,
+        panel: AdminPanel,
         providers: list[ProviderRecord],
         *,
         purpose: Literal["explore", "test", "keys"] = "explore",
         note: str = "",
     ) -> None:
-        super().__init__(timeout=PANEL_TIMEOUT_S)
+        super().__init__(timeout=TIMEOUT_S)
         self._panel, self._purpose, self._list = panel, purpose, providers
         self._providers = {p.id: p for p in providers}
         placeholder, custom_id = {
@@ -507,7 +508,7 @@ class ProviderPick(_OwnerOnly, ui.LayoutView):
         await interaction.edit_original_response(view=await explore_view(self._panel, provider))
 
 
-async def explore_view(panel: ModelsPanel, provider: ProviderRecord, done: str = "") -> "ModelPick":
+async def explore_view(panel: AdminPanel, provider: ProviderRecord, done: str = "") -> "ModelPick":
     """列出供應商 `/models` 的模型讓人選；取不到時只能手動輸入。`done` 放在說明最前面。"""
     try:
         found = await panel.discover(provider)
@@ -520,8 +521,8 @@ async def explore_view(panel: ModelsPanel, provider: ProviderRecord, done: str =
 class VendorPick(_OwnerOnly, ui.LayoutView):
     """➕ 新增供應商：選內建廠商（base URL 與金鑰名稱自動帶入），或「其他」自己填（#104）。"""
 
-    def __init__(self, panel: ModelsPanel) -> None:
-        super().__init__(timeout=PANEL_TIMEOUT_S)
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__(timeout=TIMEOUT_S)
         self._panel = panel
         later = "、".join(v.label for v in VENDORS if v.adapter is None)
         select = ui.Select[VendorPick](
@@ -583,13 +584,13 @@ class ModelPick(_OwnerOnly, ui.LayoutView):
 
     def __init__(
         self,
-        panel: ModelsPanel,
+        panel: AdminPanel,
         provider: ProviderRecord,
         found: list[Discovered],
         note: str,
         keyword: str = "",
     ) -> None:
-        super().__init__(timeout=PANEL_TIMEOUT_S)
+        super().__init__(timeout=TIMEOUT_S)
         self._panel, self._provider, self._found = panel, provider, found
         existing = {m.model_id for m in panel.catalog.models(provider.id)}
         options = pick_options(found, existing, keyword)
@@ -652,7 +653,7 @@ class KeysModal(_OwnerOnly, ui.Modal, title="貼上金鑰"):
     金鑰只出現在這個 Modal；之後介面只顯示末四碼，日誌和稽核不記金鑰。
     """
 
-    def __init__(self, panel: ModelsPanel, provider: ProviderRecord) -> None:
+    def __init__(self, panel: AdminPanel, provider: ProviderRecord) -> None:
         super().__init__()
         self._panel, self._provider = panel, provider
         # 不預先填入舊的金鑰：Modal 的內容會送回 Discord
@@ -682,7 +683,7 @@ class KeysModal(_OwnerOnly, ui.Modal, title="貼上金鑰"):
 
 class ModelModal(_OwnerOnly, ui.Modal, title="新增模型"):
     def __init__(
-        self, panel: ModelsPanel, provider: ProviderRecord, found: Discovered | None
+        self, panel: AdminPanel, provider: ProviderRecord, found: Discovered | None
     ) -> None:
         super().__init__()
         self._panel, self._provider = panel, provider
@@ -757,7 +758,8 @@ def make_admin_command(
         if not await is_owner(interaction):
             await interaction.response.send_message(DENIED, ephemeral=True)
             return
-        panel = ModelsPanel(catalog, discover)
+        # 目前只有 Owner 能用；Developer 指派在 Phase 2 的「存取」頁（02 §1）
+        panel = AdminPanel(catalog, discover, "owner")
         panel.origin = interaction
         await interaction.response.send_message(view=panel, ephemeral=True)
 

@@ -47,16 +47,31 @@ def parse_models(data: dict[str, Any]) -> list[Discovered]:
     return sorted(found, key=lambda d: d.model_id)
 
 
-async def list_models(
-    http: aiohttp.ClientSession, *, base_url: str, api_key: str, timeout_s: float = 15
-) -> list[Discovered]:
-    """OpenAI 相容的 `GET {base_url}/models`。失敗時丟 `ProviderError`（訊息不含金鑰）。"""
-    url = base_url.rstrip("/") + "/models"
+def parse_gemini_models(data: dict[str, Any]) -> list[Discovered]:
+    """Gemini 的 `models.list`：只留能 `generateContent` 的模型，ID 去掉 `models/` 前綴。"""
+    found = []
+    for item in data.get("models") or []:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        if "generateContent" not in (item.get("supportedGenerationMethods") or []):
+            continue
+        name = item.get("displayName")
+        found.append(
+            Discovered(
+                model_id=item["name"].removeprefix("models/"),
+                name=name if isinstance(name, str) else None,
+            )
+        )
+    return sorted(found, key=lambda d: d.model_id)
+
+
+async def _get_json(
+    http: aiohttp.ClientSession, url: str, headers: dict[str, str], timeout_s: float
+) -> dict[str, Any]:
+    """失敗時丟 `ProviderError`（訊息不含金鑰）。"""
     try:
         async with http.get(
-            url,
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=aiohttp.ClientTimeout(total=timeout_s),
+            url, headers=headers, timeout=aiohttp.ClientTimeout(total=timeout_s)
         ) as resp:
             if resp.status != 200:
                 raise ProviderError(
@@ -69,4 +84,22 @@ async def list_models(
         raise ProviderError("供應商回應逾時", retryable=True) from exc
     except (aiohttp.ClientError, ValueError) as exc:
         raise ProviderError(f"無法取得模型清單（{type(exc).__name__}）", retryable=True) from exc
-    return parse_models(data if isinstance(data, dict) else {})
+    return data if isinstance(data, dict) else {}
+
+
+async def list_models(
+    http: aiohttp.ClientSession, *, base_url: str, api_key: str, timeout_s: float = 15
+) -> list[Discovered]:
+    """OpenAI 相容的 `GET {base_url}/models`。"""
+    url = base_url.rstrip("/") + "/models"
+    headers = {"Authorization": f"Bearer {api_key}"}
+    return parse_models(await _get_json(http, url, headers, timeout_s))
+
+
+async def list_gemini_models(
+    http: aiohttp.ClientSession, *, base_url: str, api_key: str, timeout_s: float = 15
+) -> list[Discovered]:
+    """Gemini 的 `GET {base_url}/models`；一頁最多 1000 個，一次取完。金鑰放 header 不放 URL。"""
+    url = base_url.rstrip("/") + "/models?pageSize=1000"
+    headers = {"x-goog-api-key": api_key}
+    return parse_gemini_models(await _get_json(http, url, headers, timeout_s))

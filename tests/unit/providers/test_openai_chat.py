@@ -13,16 +13,25 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider, ProviderError, parse_chunk
+from shield_ai.providers.adapters.openai_chat import (
+    OpenAIChatProvider,
+    ProviderError,
+    XAIChatProvider,
+    parse_chunk,
+)
 from shield_ai.providers.base import (
     ChatChunk,
     ChatRequest,
+    GenParams,
     Message,
     ToolCall,
     ToolCallDelta,
     ToolSchema,
     Usage,
 )
+from shield_ai.providers.catalog import default_adapters
+from shield_ai.providers.vendors import VENDORS
+from shield_ai.storage.catalog import ProviderRecord
 
 KEY = "fake-test-key"  # 測試用的假金鑰；gitleaks:allow
 REQUEST = ChatRequest(model="deepseek-flash", messages=(Message("user", "hi"),))
@@ -69,7 +78,9 @@ async def serve() -> AsyncIterator[Callable[[Handler], Awaitable[tuple[OpenAICha
     servers: list[TestServer] = []
     sessions: list[aiohttp.ClientSession] = []
 
-    async def start(handler: Handler, **kwargs: Any) -> tuple[OpenAIChatProvider, Any]:
+    async def start(
+        handler: Handler, cls: type[OpenAIChatProvider] = OpenAIChatProvider, **kwargs: Any
+    ) -> tuple[OpenAIChatProvider, Any]:
         app = web.Application()
         app[SEEN] = []
         app.router.add_post("/v1/chat/completions", handler)
@@ -79,7 +90,7 @@ async def serve() -> AsyncIterator[Callable[[Handler], Awaitable[tuple[OpenAICha
         session = aiohttp.ClientSession()
         sessions.append(session)
         base = f"http://127.0.0.1:{server.port}/v1/"
-        return OpenAIChatProvider(session, base_url=base, api_key=KEY, **kwargs), app[SEEN]
+        return cls(session, base_url=base, api_key=KEY, **kwargs), app[SEEN]
 
     yield start
     for s in sessions:
@@ -272,3 +283,89 @@ async def test_payload_for_tool_conversation(serve: Any) -> None:
     assert body["tools"][0]["function"]["name"] == "web_search"
     assert body["tool_choice"] == {"type": "function", "function": {"name": "web_search"}}
     assert "reasoning_content" not in body["messages"][1]
+
+
+# ── xAI（05 §7.2）：SSE 依 docs.grok.com 的 chat-completions、reasoning、streaming 三頁範例 ──
+
+XAI_USAGE = {
+    "prompt_tokens": 32,
+    "completion_tokens": 9,
+    "total_tokens": 135,
+    "prompt_tokens_details": {"text_tokens": 32, "cached_tokens": 6},
+    "completion_tokens_details": {"reasoning_tokens": 94},
+    "num_sources_used": 0,
+}
+
+
+def _xai_event(delta: dict[str, Any], usage: dict[str, Any], finish: str | None = None) -> str:
+    data = {
+        "id": "x",
+        "object": "chat.completion.chunk",
+        "model": "grok-4.7",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        "usage": usage,
+        "system_fingerprint": "fp_x",
+    }
+    return f"data: {json.dumps(data)}\n\n"
+
+
+async def test_xai_stream(serve: Any) -> None:
+    # 文件的串流範例每個 chunk 都帶 usage（累計值）：只能算最後一次，不能加總
+    early = {**XAI_USAGE, "completion_tokens": 0, "total_tokens": 40}
+    provider, seen = await serve(
+        sse(
+            _xai_event({"role": "assistant", "reasoning_content": "先想"}, early),
+            _xai_event({"reasoning_content": "一下"}, early),
+            _xai_event({"content": "答案"}, XAI_USAGE),
+            _xai_event({}, XAI_USAGE, finish="stop"),
+        ),
+        cls=XAIChatProvider,
+    )
+    chunks = await collect(provider)
+    assert [c.reasoning_delta for c in chunks if c.reasoning_delta] == ["先想", "一下"]
+    assert [c.text_delta for c in chunks if c.text_delta] == ["答案"]
+    assert [c.finish_reason for c in chunks if c.finish_reason] == ["stop"]
+    # completion_tokens 不含思考 token（32 + 9 + 94 = 135），輸出要算 9 + 94
+    assert [c.usage for c in chunks if c.usage] == [Usage(32, 103, 6, 94)]
+    assert seen[0][1]["stream_options"] == {"include_usage": True}
+
+
+def test_xai_end_turn_is_stop() -> None:
+    assert parse_chunk(_chunk({}, finish="end_turn")) == [ChatChunk(finish_reason="stop")]
+
+
+async def test_xai_payload(serve: Any) -> None:
+    provider, seen = await serve(sse(_event({"content": "ok"}, finish="stop")), cls=XAIChatProvider)
+    request = ChatRequest(
+        model="grok-4.7",
+        messages=(
+            Message("user", "台中天氣？"),
+            Message(
+                "assistant",
+                "",
+                tool_calls=(ToolCall("c0", "web_search", "{}"),),
+                reasoning="要先搜尋",
+            ),
+            Message("tool", "晴", tool_call_id="c0"),
+        ),
+        tools=(ToolSchema("web_search", "搜尋", {"type": "object", "properties": {}}),),
+        params=GenParams(max_tokens=1, reasoning_effort="low"),
+    )
+    await collect(provider, request)
+    body = seen[0][1]
+    # 文件的請求格式沒有 reasoning_content；max_tokens 已 deprecated
+    assert all("reasoning_content" not in m for m in body["messages"])
+    assert body["max_completion_tokens"] == 1
+    assert "max_tokens" not in body
+    assert body["reasoning_effort"] == "low"
+    assert body["tool_choice"] == "auto"
+    assert body["messages"][1]["tool_calls"][0]["id"] == "c0"
+
+
+async def test_xai_adapter_is_registered() -> None:
+    vendor = next(v for v in VENDORS if v.name == "xai")
+    assert vendor.adapter == "xai"
+    record = ProviderRecord(1, "xai", "xai", vendor.base_url, vendor.key_env, True, {})
+    async with aiohttp.ClientSession() as http:
+        provider = default_adapters(http)["xai"](record, KEY)
+    assert isinstance(provider, XAIChatProvider)

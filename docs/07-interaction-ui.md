@@ -262,6 +262,14 @@ sa:{版本}:{動作}:{session_id}:{參數}      # 上限 100 字元
 - Handler 是**無狀態**的：從 `custom_id` 解析出 session，再從 DB 讀狀態，所以 bot 重啟後舊按鈕還是能按。
 - 每次處理都檢查：session 是否還存在、按的人是否有權限、目前狀態是否允許這個動作（例如已完成的任務不能再暫停）。如果不符合，回覆 ephemeral 說明。
 - 格式帶版本號：之後改格式時，舊版按鈕可以回覆「這個按鈕已過期」。
+- **管理面板例外**（`/admin`、`/設定`、`/伺服器設定`、`/記憶`）：面板是 ephemeral，只能靠 interaction 編輯，15 分鐘後就改不了，所以用一般的（非持久）view，不走 `DynamicItem`；14 分鐘後按鈕失效，重新下指令即可。`custom_id` 仍用同一個編碼：`sa:1:panel:{面板}:{頁}.{動作}`，例如 `sa:1:panel:admin:models.explore`；頁面選單的動作固定是 `page`。
+
+### 8.1 多頁面板框架（`ui/panel.py`）
+
+- `Page(key, label, emoji, visible(role) -> bool, render(view) -> 元件)`、`Panel(name, pages)`；`PanelView` 是面板本身，各面板繼承它，加上自己的資料與按鈕 callback。
+- 面板是一個 Container：上面是目前這一頁的元件，下面是頁面選單。選單只列出這個角色看得到的頁；收到看不到的頁（偽造的值）時留在原本那頁。
+- 子步驟（例如「🎭 角色」「➕ 新增模型」）另外開 ephemeral 訊息或 Modal，改完用 `PanelView.refresh()` 透過開面板的 interaction 重畫面板。
+- 角色型別目前是 `panel.py` 裡的暫時 `Literal`，`control/access.py` 的 `Role` 定好後換掉（#118）。
 
 ## 9. 程式結構
 
@@ -276,6 +284,7 @@ src/shield_ai/adapters/discord/
 │   │   ├── approval.py
 │   │   ├── result.py
 │   │   └── error.py
+│   ├── panel.py            # 多頁 ephemeral 面板框架（§8.1）
 │   ├── panels/             # 管理面板、設定、模型選擇器（多頁）
 │   ├── budget.py           # 元件數 / 字數預算檢查，超過時自動摺疊或拆分
 │   └── ids.py              # custom_id 編碼 / 解碼
