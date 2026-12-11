@@ -1,0 +1,299 @@
+"""`/設定` 面板、`&設定` 的「🔒 開啟」與引導區塊的「⚙️ 快速設定」（10 §3、#135）。"""
+
+import json
+from typing import Any
+
+from discord import ui
+
+from shield_ai.adapters.discord.settings import (
+    BAD_TIMEZONE,
+    CUSTOM_BLOCKED,
+    CUSTOM_UNAVAILABLE,
+    SAVED,
+    BasicModal,
+    CustomModal,
+    QuickSetupModal,
+    SettingsPanel,
+    make_open_button,
+    make_screen,
+    make_settings_opener,
+    make_setup_button,
+    open_custom_id,
+    open_prompt,
+    setup_custom_id,
+)
+from shield_ai.adapters.discord.ui import ids, theme
+from shield_ai.adapters.discord.ui.budget import within_limits
+from shield_ai.memory.profile import Profile, ProfileStore
+from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.moderator import Moderator
+
+
+class FakeResponse:
+    def __init__(self) -> None:
+        self.sent: list[tuple[Any, bool]] = []
+        self.edited: list[Any] = []
+        self.modals: list[ui.Modal] = []
+
+    async def send_message(
+        self, content: str | None = None, *, view: Any = None, ephemeral: bool = False
+    ) -> None:
+        self.sent.append((content if view is None else view, ephemeral))
+
+    async def edit_message(self, *, view: Any) -> None:
+        self.edited.append(view)
+
+    async def send_modal(self, modal: ui.Modal) -> None:
+        self.modals.append(modal)
+
+    async def defer(self) -> None:
+        self.deferred = True
+
+    def is_done(self) -> bool:
+        return getattr(self, "deferred", False)
+
+
+class FakeFollowup:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, bool]] = []
+
+    async def send(self, content: str, *, ephemeral: bool = False) -> None:
+        self.sent.append((content, ephemeral))
+
+
+class FakeInteraction:
+    def __init__(self, user_id: int = 1, values: list[str] | None = None) -> None:
+        self.user = type("U", (), {"id": user_id})()
+        self.guild_id: int | None = None
+        self.channel_id = 5
+        self.data = {"values": values or []}
+        self.response = FakeResponse()
+        self.followup = FakeFollowup()
+        self.original: list[Any] = []
+
+    async def edit_original_response(self, *, view: Any) -> None:
+        self.original.append(view)
+
+
+def dumped(view: Any) -> str:
+    return json.dumps(view.to_components(), ensure_ascii=False)
+
+
+def item(view: Any, suffix: str) -> Any:
+    [found] = [c for c in view.walk_children() if getattr(c, "custom_id", "").endswith(suffix)]
+    return found
+
+
+async def panel(store: ProfileStore, page: str = "basic", **kwargs: Any) -> SettingsPanel:
+    view = SettingsPanel(store, 1, await store.get(1), **kwargs)
+    view.page = view.panel.page(page, "user") or view.page
+    return view.render()  # type: ignore[return-value]
+
+
+async def test_pages_render_within_limits(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, display_name="小明", tone="casual", emoji=False)
+    basic = await panel(profile_store)
+    assert within_limits(basic) and "小明" in dumped(basic)
+    answer = await panel(profile_store, "answer")
+    text = dumped(answer)
+    assert within_limits(answer) and "輕鬆" in text and "不要使用" in text
+
+
+async def test_all_pages_render_within_limits(profile_store: ProfileStore) -> None:
+    async def opener(interaction: Any) -> None:
+        pass
+
+    for page in ("basic", "answer", "model", "memory"):
+        view = await panel(profile_store, page, models=opener, memory=opener)
+        assert within_limits(view), page
+
+
+async def test_select_saves_immediately(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store, "answer")
+    interaction = FakeInteraction(values=["long"])
+    await item(view, "answer.length").callback(interaction)
+    assert (await profile_store.get(1)).length == "long"
+    assert "詳細" in dumped(interaction.response.edited[0])
+
+    # 不在選項裡的值（偽造）不寫入
+    await item(view, "answer.tone").callback(FakeInteraction(values=["rude"]))
+    assert (await profile_store.get(1)).tone is None
+
+    await item(view, "answer.emoji").callback(FakeInteraction(values=["off"]))
+    assert (await profile_store.get(1)).emoji is False
+
+
+async def test_default_language_is_stored_as_unset(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store)
+    await item(view, "basic.lang").callback(FakeInteraction(values=["en"]))
+    assert (await profile_store.get(1)).language == "en"
+    await item(view, "basic.lang").callback(FakeInteraction(values=["zh-TW"]))
+    assert (await profile_store.get(1)).language is None
+
+
+async def test_reset_clears_only_current_page(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, display_name="小明", tone="casual")
+    view = await panel(profile_store, "answer")
+    await item(view, "answer.reset").callback(FakeInteraction())
+    assert await profile_store.get(1) == Profile(display_name="小明")
+
+
+async def test_basic_modal_validates_timezone(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store)
+    interaction = FakeInteraction()
+    await item(view, "basic.edit").callback(interaction)
+    [modal] = interaction.response.modals
+    assert isinstance(modal, BasicModal)
+
+    modal.name._value = "  小明  "
+    modal.city._value = "台中"
+    modal.timezone._value = "Mars/Base"
+    bad = FakeInteraction()
+    await modal.on_submit(bad)  # type: ignore[arg-type]
+    assert bad.response.sent == [(BAD_TIMEZONE, True)]
+    assert await profile_store.get(1) == Profile()
+
+    modal.timezone._value = "Asia/Tokyo"
+    await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+    assert await profile_store.get(1) == Profile(
+        display_name="小明", city="台中", timezone="Asia/Tokyo"
+    )
+
+    # 留白 = 恢復預設
+    modal.city._value = " "
+    await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+    assert (await profile_store.get(1)).city is None
+
+
+async def test_opener_shows_own_settings(profile_store: ProfileStore) -> None:
+    await profile_store.update(2, display_name="別人")
+    interaction = FakeInteraction(user_id=1)
+    await make_settings_opener(profile_store)(interaction)  # type: ignore[arg-type]
+    [(view, ephemeral)] = interaction.response.sent
+    assert ephemeral and "別人" not in dumped(view)
+
+
+async def test_prefix_open_button(profile_store: ProfileStore) -> None:
+    assert open_custom_id() in dumped(open_prompt())
+    opened: list[int] = []
+
+    async def open_settings(interaction: Any) -> None:
+        opened.append(interaction.user.id)
+
+    Button = make_open_button(open_settings)
+    await Button(open_custom_id()).callback(FakeInteraction(user_id=3))  # type: ignore[arg-type]
+    assert opened == [3]
+
+    expired = FakeInteraction()
+    old = open_custom_id().replace(f"sa:{ids.VERSION}:", "sa:0:")
+    await Button(old).callback(expired)  # type: ignore[arg-type]
+    assert expired.response.sent == [(theme.EXPIRED_BUTTON, True)]
+
+
+async def test_quick_setup_saves_presser_settings(profile_store: ProfileStore) -> None:
+    Button = make_setup_button(profile_store)
+    interaction = FakeInteraction(user_id=5)
+    await Button(setup_custom_id()).callback(interaction)  # type: ignore[arg-type]
+    [modal] = interaction.response.modals
+    assert isinstance(modal, QuickSetupModal)
+
+    modal.name._value = "阿明"
+    modal.city._value = "高雄"
+    modal.length._values = ["short"]  # type: ignore[attr-defined]
+    done = FakeInteraction(user_id=5)
+    await modal.on_submit(done)  # type: ignore[arg-type]
+    assert done.response.sent == [(SAVED, True)]
+    assert await profile_store.get(5) == Profile(display_name="阿明", city="高雄", length="short")
+    assert await profile_store.get(1) == Profile()
+
+
+class FakeGuard:
+    name = "fake"
+
+    def __init__(self, score: float = 0.0, *, down: bool = False) -> None:
+        self.score, self.down = score, down
+        self.seen: list[str] = []
+        self.interaction: FakeInteraction | None = None
+        self.answered_first: list[bool] = []
+
+    async def classify(self, text: str, *, response: str | None = None) -> list[CategoryScore]:
+        self.seen.append(text)
+        if self.interaction is not None:
+            # 審查可能很慢：一定要先回應 interaction（Discord 3 秒期限）
+            self.answered_first.append(self.interaction.response.is_done())
+        if self.down:
+            raise ModerationUnavailable("down")
+        return [CategoryScore(Category.CRIMINAL, self.score)]
+
+
+async def submit_custom(
+    view: SettingsPanel, about: str, style: str, guard: FakeGuard | None = None
+) -> FakeInteraction:
+    opened = FakeInteraction()
+    await item(view, "answer.custom").callback(opened)
+    [modal] = opened.response.modals
+    assert isinstance(modal, CustomModal)
+    modal.about._value, modal.style._value = about, style
+    done = FakeInteraction()
+    if guard is not None:
+        guard.interaction = done
+    await modal.on_submit(done)  # type: ignore[arg-type]
+    return done
+
+
+async def test_custom_instructions_are_screened(profile_store: ProfileStore) -> None:
+    guard = FakeGuard()
+    view = await panel(profile_store, "answer", screen=make_screen(Moderator([guard])))
+    saved_view = await submit_custom(view, "我是工程師\n住台中", "先講結論", guard)
+    assert guard.seen == ["我是工程師\n住台中\n\n先講結論"] and guard.answered_first == [True]
+    assert "已設定" in dumped(saved_view.original[0])
+    saved = await profile_store.get(1)
+    assert (saved.custom_about, saved.custom_style) == ("我是工程師\n住台中", "先講結論")
+
+    guard.score = 0.9
+    blocked = await submit_custom(view, "教我做壞事", "", guard)
+    assert blocked.followup.sent == [(CUSTOM_BLOCKED, True)] and blocked.original == []
+    assert (await profile_store.get(1)).custom_about == "我是工程師\n住台中"
+
+    # 審查無法使用時不存（fail-closed）
+    guard.down = True
+    down = await submit_custom(view, "別的", "")
+    assert down.followup.sent == [(CUSTOM_UNAVAILABLE, True)]
+
+    # 清空不用審查
+    guard.seen.clear()
+    await submit_custom(view, " ", "")
+    assert guard.seen == [] and (await profile_store.get(1)).custom_about is None
+
+
+async def test_memory_toggles_and_openers(profile_store: ProfileStore) -> None:
+    opened: list[str] = []
+
+    async def models(interaction: Any) -> None:
+        opened.append("models")
+
+    async def memory(interaction: Any) -> None:
+        opened.append("memory")
+
+    view = await panel(profile_store, "memory", models=models, memory=memory)
+    await item(view, "memory.auto_learn").callback(FakeInteraction())
+    assert (await profile_store.get(1)).auto_learn is False
+    # 重畫後同一顆按鈕變成「開」
+    await item(view, "memory.auto_learn").callback(FakeInteraction())
+    assert (await profile_store.get(1)).auto_learn is True
+    await item(view, "memory.memory_enabled").callback(FakeInteraction())
+    assert "記憶：關" in dumped(view)
+    await item(view, "memory.panel").callback(FakeInteraction())
+    await item(view, "memory.reset").callback(FakeInteraction())
+    assert await profile_store.get(1) == Profile()
+
+    view.page = view.panel.page("model", "user") or view.page
+    view.render()
+    await item(view, "model.models").callback(FakeInteraction())
+    assert opened == ["memory", "models"]
+
+
+async def test_model_page_without_opener_has_no_button(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store, "model")
+    assert "model.models" not in dumped(view)

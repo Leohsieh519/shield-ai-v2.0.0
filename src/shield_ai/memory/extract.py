@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore, learns
 from shield_ai.memory.retrieval import terms
 from shield_ai.memory.session import place_id
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryFull, MemoryStore
@@ -98,8 +99,11 @@ class AutoLearner:
         *,
         incognito: Incognito,
         writes: TurnWrites,
+        profiles: ProfileStore | None = None,
     ) -> None:
+        """`profiles` 有值時，`/設定` 關掉記憶或自動學習的使用者不擷取（10 §3）。"""
         self._store = store
+        self._profiles = profiles
         self._complete = complete
         self._incognito = incognito
         self._writes = writes
@@ -137,6 +141,9 @@ class AutoLearner:
         return saved
 
     async def _learn(self, session_id: str, user_id: int, question: str, answer: str) -> list[int]:
+        if self._profiles is not None and not learns(await self._profiles.get(user_id)):
+            self.counts["disabled"] += 1
+            return []
         both = (ANYWHERE, DM_ONLY)
         found = await self._store.search(
             user_id, terms(question), visibilities=both, limit=MAX_EXISTING

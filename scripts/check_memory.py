@@ -33,7 +33,10 @@ def main() -> None:
     parser.add_argument("--max-mb", type=float, required=True)
     args = parser.parse_args()
 
-    # 執行期會載入的模組：入口（設定、日誌、Discord）與 storage
+    # 執行期會載入的模組：入口（設定、日誌、Discord）與 storage；
+    # 收到附件才延遲載入的解析器（pypdf）也算進去（docs/12-attachments-and-media.md §4）
+    import pypdf  # noqa: F401
+
     import shield_ai.__main__  # noqa: F401
     import shield_ai.storage.db  # noqa: F401
     import shield_ai.storage.models  # noqa: F401

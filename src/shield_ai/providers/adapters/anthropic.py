@@ -74,6 +74,13 @@ def _blocks(message: Message) -> list[dict[str, Any]]:
         else []
     )
     blocks.extend(
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": image.media_type, "data": image.base64()},
+        }
+        for image in message.images
+    )
+    blocks.extend(
         {"type": "tool_use", "id": c.id, "name": c.name, "input": _tool_input(c.arguments)}
         for c in message.tool_calls
     )

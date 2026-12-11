@@ -104,6 +104,13 @@ class Settings(BaseSettings):
     # 功能旗標與工具開關的預設（02 §2 最上層）：`tools.image_gen: false` 這種格式；
     # 沒列出的 key 預設開啟。執行期的全域 / 伺服器 / 頻道 / 使用者設定存在 DB 的 `flags`
     flags: dict[str, bool] = {}
+    # 審查的違規分級（02 §4.4、#138）：使用者輸入被擋下算一次，到門檻自動冷卻
+    moderation_strike_limit_24h: int = 3
+    moderation_cooldown_minutes: int = 60
+    moderation_strike_limit_7d: int = 6
+    moderation_long_cooldown_hours: int = 24
+    # 被擋下內容的加密原文片段保留幾天（事件本身永久保留）
+    moderation_excerpt_days: int = 30
 
     # ── 金鑰（H11）──
     master_key: SecretStr

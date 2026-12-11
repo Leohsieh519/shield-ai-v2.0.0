@@ -389,7 +389,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 ## 7. 資料與儲存
 
 - **SQLAlchemy 2.0 async + Alembic**：預設 SQLite（aiosqlite，WAL），需要時切換到託管 PostgreSQL，只改 `DATABASE_URL`（判斷方式見 [`09-deployment.md`](09-deployment.md) §4）。
-- 主要資料表：`users`、`user_profiles`、`guild_settings`、`runtime_settings`（全域執行期設定：緊急停止、維護模式、內測模式、計費模式）、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`browser_profiles`、`credentials`（鑰匙圈，加密）。
+- 主要資料表：`users`、`user_profiles`、`guild_settings`、`runtime_settings`（全域執行期設定：緊急停止、維護模式、內測模式、計費模式）、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`conversation_attachments`（附件抽出的文字，跟著對話保存，12 文件 §3.1）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`browser_profiles`、`credentials`（鑰匙圈，加密）。
 - 各領域的資料表另見：模型與費用（05 文件 §8）、Skills / 擴充 / 連接器（06 文件 §7）、記憶（10 文件 §9）。
 - 不使用 Redis：單一行程部署，速率限制與設定快取都放在記憶體中（介面保留，之後多行程時再換）。
 - 資料保留政策可設定（例如對話內容 30 天後刪除，統計數字保留）。
@@ -400,7 +400,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 - **Trace**：每個 turn 一個 trace id，記錄在結構化日誌與 DB（`/admin`「系統」頁的 Trace 查詢從 DB 讀取）。OpenTelemetry exporter 為**選用**，因為 bot 主機只有 512 MB，預設不載入。
 - **成本統計**：每次模型呼叫記錄 tokens 與估算金額（依 DB `models` 表的價格），可依使用者 / 伺服器 / 模型彙總。
 - `/admin`「狀態」頁顯示：各供應商延遲與錯誤率、熔斷狀態、今日費用、佇列長度。
-  延遲與錯誤率由 Router 記錄，只放記憶體、保留最近 1 小時，重啟後歸零（#139，`observability/status.py`）；今日費用從 `usage_events` 加總（台灣時間的一天）；主機記憶體讀 cgroup v2 或 `/proc/meminfo`，讀不到就不顯示。
+  延遲與錯誤率由 Router 記錄，只放記憶體、保留最近 1 小時，重啟後歸零（#139，`observability/status.py`）；今日費用從 `usage_events` 加總（台灣時間的一天）；主機記憶體讀 cgroup v2 或 `/proc/meminfo`，讀不到就顯示「讀不到」。熔斷狀態與佇列長度還沒顯示（02 §3.0）。
 
 ## 9. 技術選型
 

@@ -1,4 +1,4 @@
-"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/記憶`、`/說明`、
+"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/記憶`、`/設定`、`/說明`、
 `/伺服器設定`、`/admin`。
 
 也把前綴指令與私訊轉成 `InboundMessage`。
@@ -45,9 +45,19 @@ from shield_ai.adapters.discord.mention import (
     send_hint,
 )
 from shield_ai.adapters.discord.quote import fetch_quote
+from shield_ai.adapters.discord.settings import (
+    SettingsOpener,
+    make_settings_command,
+    make_settings_opener,
+    make_setup_button,
+)
+from shield_ai.adapters.discord.settings import (
+    make_open_button as make_settings_button,
+)
 from shield_ai.adapters.discord.sync import sync_if_changed
 from shield_ai.adapters.discord.welcome import DismissButton
 from shield_ai.agent.inbound import InboundMessage
+from shield_ai.memory.profile import ProfileStore
 
 ReplyChannels = Callable[[int], Awaitable[Collection[int]]]
 """`guild_id` → 開放 @ 回覆的頻道（`ServerSettings.reply_channels`）。"""
@@ -78,6 +88,8 @@ class ShieldBot(commands.Bot):
         on_incognito: IncognitoToggle | None = None,
         on_undo: UndoHandler | None = None,
         memory_panel: PanelOpener | None = None,
+        profiles: ProfileStore | None = None,
+        settings: SettingsOpener | None = None,
         prefixes: PrefixLookup = default_prefixes,
         server: app_commands.Command[Any, ..., None] | None = None,
         reply_channels: ReplyChannels = no_reply_channels,
@@ -90,6 +102,8 @@ class ShieldBot(commands.Bot):
         `model` 是 `/模型`（全域指令，和 `/問` 一樣只在啟用 Agent 時註冊）。
         `on_undo` 是回答卡「🧠 已記住」旁的「↩️ 復原」（`MemoryStore.undo`）。
         `memory_panel` 開 `/記憶` 面板（Slash 指令與 `&記憶` 的「🔒 開啟」按鈕共用）。
+        `profiles` 是 `/設定`、`&設定` 的「🔒 開啟」與引導區塊的「⚙️ 快速設定」讀寫的設定；
+        `settings` 開 `/設定` 面板（沒有給的話只用 `profiles` 組一個沒有審查與外部按鈕的）。
         `prefixes` 是伺服器可用的前綴（自訂前綴，D10）；`server` 是 `/伺服器設定`。
         `reply_channels` 是開放 @ 回覆的頻道（11 §1.4）。
         """
@@ -121,6 +135,8 @@ class ShieldBot(commands.Bot):
         self._on_incognito = on_incognito
         self._on_undo = on_undo
         self._memory_panel = memory_panel
+        self._profiles = profiles
+        self._settings = settings
         self._prefixes = prefixes
         self._server = server
         self._reply_channels = reply_channels
@@ -151,6 +167,12 @@ class ShieldBot(commands.Bot):
         if self._memory_panel is not None:
             self.tree.add_command(make_memory_command(self._memory_panel))
             self.add_dynamic_items(make_open_button(self._memory_panel))
+        if self._profiles is not None:
+            open_settings = self._settings or make_settings_opener(self._profiles)
+            self.tree.add_command(make_settings_command(open_settings))
+            self.add_dynamic_items(
+                make_settings_button(open_settings), make_setup_button(self._profiles)
+            )
         if self._on_ask is not None:
             self.add_dynamic_items(*make_ask_items(self._on_ask))
         if self._model is not None:

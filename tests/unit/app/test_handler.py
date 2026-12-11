@@ -20,6 +20,7 @@ from shield_ai.adapters.discord.memory import open_custom_id, undo_custom_id
 from shield_ai.adapters.discord.quote import MISSING as QUOTE_MISSING
 from shield_ai.adapters.discord.quote import NOT_FOUND, Quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer
+from shield_ai.adapters.discord.settings import open_custom_id as settings_open_custom_id
 from shield_ai.adapters.discord.ui.cards.welcome import dismiss_custom_id
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
@@ -177,10 +178,14 @@ async def test_card_carries_stop_button_for_asker() -> None:
 class FakeInputs:
     def __init__(self) -> None:
         self.prepared: list[str] = []
+        self.incognito: list[bool] = []
         self.dropped: list[str] = []
 
-    async def prepare(self, session_id: str, inbound: InboundMessage) -> InboundMessage:
+    async def prepare(
+        self, session_id: str, inbound: InboundMessage, *, incognito: bool = False
+    ) -> InboundMessage:
         self.prepared.append(session_id)
+        self.incognito.append(incognito)
         return dataclasses.replace(inbound, text=f"{inbound.text}\n[附件 1] a.txt")
 
     def unprocessed(self, session_id: str) -> tuple[str, ...]:
@@ -221,6 +226,7 @@ async def test_attachments_are_listed_then_dropped_after_turn() -> None:
     await handle(dataclasses.replace(inbound(Scope(channel_id=10)), attachments=(ref,)))
     assert seen == ["台中天氣？\n[附件 1] a.txt"]
     assert inputs.prepared == inputs.dropped == agent.sessions
+    assert inputs.incognito == [False]
     # 沒處理的附件列在回答卡頁尾（12 §2.1）
     final = json.dumps(views[-1].to_components(), ensure_ascii=False)
     assert "-# ⚠ 附件 2 未處理：無法辨識的檔案格式" in final
@@ -232,7 +238,7 @@ async def test_ignores_unimplemented_commands() -> None:
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
     handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     scope = Scope(channel_id=10)
-    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="設定")
+    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="任務")
     await handle(message)
     assert agent.sessions == [] and channel.sent == 0
 
@@ -351,6 +357,11 @@ async def test_prefix_memory_replies_with_private_open_button() -> None:
     assert agent.sessions == []  # 不送進模型
     assert open_custom_id() in json.dumps(views[0].to_components(), ensure_ascii=False)
     assert channel.references[0] is not None
+
+    settings = dataclasses.replace(message, command="設定")
+    await handle(settings, anchor=6)
+    assert agent.sessions == []
+    assert settings_open_custom_id() in json.dumps(views[1].to_components(), ensure_ascii=False)
 
 
 async def test_first_time_card_carries_welcome_once(conversation_repo: ConversationRepo) -> None:

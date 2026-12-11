@@ -6,6 +6,7 @@
   完整網址含金鑰，所以不寫進日誌、錯誤訊息或 `InputFile`。
 """
 
+import asyncio
 import dataclasses
 import json
 import re
@@ -112,7 +113,7 @@ class Drive:
         if mime in _EXPORTS:
             export, label = _EXPORTS[mime]
             body = await self._get(f"/{drive_id}/export", {"mimeType": export}, not_found=FAILED)
-            file = to_input_file(index, name, body)
+            file = await asyncio.to_thread(to_input_file, index, name, body)
             if file.kind != "text":
                 return file
             note = "；".join(n for n in (file.note, FIRST_SHEET if export == CSV else "") if n)
@@ -123,7 +124,7 @@ class Drive:
         if int(meta.get("size", 0)) > MAX_BYTES:
             return InputFile(index, name, "unsupported", int(meta["size"]), note=TOO_BIG)
         body = await self._get(f"/{drive_id}", {**common, "alt": "media"}, not_found=NOT_SHARED)
-        file = to_input_file(index, name, body)
+        file = await asyncio.to_thread(to_input_file, index, name, body)
         if file.kind == "text" and mime == CSV:
             return dataclasses.replace(file, media_type=CSV)
         return file

@@ -1,0 +1,154 @@
+"""`moderation_events` 的 repository（02 §4.4、#138）。
+
+原文片段用 `MASTER_KEY` 加密（`storage.types.seal`），清空片段不刪事件：
+審查紀錄是防濫用的安全紀錄，刪掉等於累犯歸零（#138 的決定）。
+
+自動冷卻寫進 `blacklist`，和稽核在同一個交易裡（`add_audit`，同 `AccessRepo`）。
+"""
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.storage.access import Block
+from shield_ai.storage.audit import Change, add_audit
+from shield_ai.storage.models import Blacklist, ModerationEvent
+from shield_ai.storage.types import seal
+
+SYSTEM_ACTOR = 0
+"""系統自動處置的稽核 `actor_id`（#138 的決定）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class NewModerationEvent:
+    user_id: int
+    guild_id: int | None
+    channel_id: int
+    session_id: str | None
+    target: str
+    verdict: str
+    categories: list[str]
+    provider: str
+    content_hash: str
+    excerpt: str | None
+    """原文片段（明文）；寫入時加密。"""
+    status: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Strike:
+    """算累犯次數需要的欄位（不含片段與雜湊）。"""
+
+    id: int
+    target: str
+    verdict: str
+    status: str
+    categories: list[str]
+    created_at: datetime
+
+
+class ModerationRepo:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], *, master_key: bytes) -> None:
+        self._sessions = sessions
+        self._key = master_key
+
+    async def add(self, event: NewModerationEvent) -> int:
+        excerpt = None if event.excerpt is None else seal(self._key, event.excerpt)
+        row = ModerationEvent(
+            user_id=event.user_id,
+            guild_id=event.guild_id,
+            channel_id=event.channel_id,
+            session_id=event.session_id,
+            target=event.target,
+            verdict=event.verdict,
+            categories=event.categories,
+            provider=event.provider,
+            content_hash=event.content_hash,
+            excerpt=excerpt,
+            status=event.status,
+            created_at=event.created_at,
+        )
+        async with self._sessions.begin() as session:
+            session.add(row)
+        return row.id
+
+    async def recent(self, user_id: int, *, since: datetime) -> list[Strike]:
+        """這個人 `since` 之後的事件，舊的在前；哪些算次數由 `control.moderation` 判斷。"""
+        async with self._sessions() as session:
+            rows = await session.execute(
+                select(
+                    ModerationEvent.id,
+                    ModerationEvent.target,
+                    ModerationEvent.verdict,
+                    ModerationEvent.status,
+                    ModerationEvent.categories,
+                    ModerationEvent.created_at,
+                )
+                .where(ModerationEvent.user_id == user_id, ModerationEvent.created_at > since)
+                .order_by(ModerationEvent.id)
+            )
+        return [Strike(*row) for row in rows]
+
+    async def cool_down(self, user_id: int, *, until: datetime, reason: str, now: datetime) -> bool:
+        """自動冷卻：寫 `blacklist` 與稽核（`actor_id=0`）。回傳有沒有寫入。
+
+        已經是永久封鎖、或現有的冷卻比較晚結束時不寫：一個對象只有一列，
+        覆蓋會把永久封鎖或更長的冷卻縮短（#138 的決定）。
+        """
+        async with self._sessions.begin() as session:
+            row = await session.get(Blacklist, ("user", user_id))
+            if row is not None and (row.until is None or row.until >= until):
+                return False
+            old = None if row is None else Block("user", user_id, row.reason, row.until).as_json()
+            await session.merge(
+                Blacklist(
+                    kind="user",
+                    target_id=user_id,
+                    reason=reason,
+                    until=until,
+                    added_by=SYSTEM_ACTOR,
+                    added_at=now,
+                )
+            )
+            change = Change(SYSTEM_ACTOR, "blacklist.add", f"user:{user_id}", reason)
+            add_audit(session, change, old, Block("user", user_id, reason, until).as_json(), now)
+        return True
+
+    async def clear_excerpts(self, *, before: datetime) -> int:
+        """清空 `before` 之前建立的事件的原文片段（每日清理工作）。回傳清了幾筆。"""
+        return await self._clear(ModerationEvent.created_at < before)
+
+    async def forget_user(self, user_id: int) -> int:
+        """「刪除我的所有資料」（#135 呼叫）：只清這個人的原文片段，事件與黑名單保留。"""
+        return await self._clear(ModerationEvent.user_id == user_id)
+
+    async def export_user(self, user_id: int) -> list[dict[str, Any]]:
+        """「匯出我的所有資料」（#135 呼叫）：只有中繼資料，不含片段、雜湊、處理者。"""
+        async with self._sessions() as session:
+            rows = await session.execute(
+                select(
+                    ModerationEvent.created_at,
+                    ModerationEvent.target,
+                    ModerationEvent.categories,
+                    ModerationEvent.status,
+                )
+                .where(ModerationEvent.user_id == user_id)
+                .order_by(ModerationEvent.id)
+            )
+        return [
+            {"created_at": at.isoformat(), "target": target, "categories": cats, "status": status}
+            for at, target, cats, status in rows
+        ]
+
+    async def _clear(self, condition: Any) -> int:
+        async with self._sessions.begin() as session:
+            result = await session.execute(
+                update(ModerationEvent)
+                .where(condition, ModerationEvent.excerpt.is_not(None))
+                .values(excerpt=None)
+            )
+        return int(result.rowcount)  # type: ignore[attr-defined]

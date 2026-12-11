@@ -7,6 +7,7 @@ import pytest
 from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.files import CSV, InputFile
+from shield_ai.memory.incognito import Incognito
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
@@ -44,8 +45,10 @@ def _inputs(*files: InputFile) -> Inputs:
     return inputs
 
 
-async def _read(inputs: Inputs, guard: Guard | None = None, **args: Any) -> ToolResult:
-    tool = make_read_attachment(inputs, Moderator([guard]) if guard else None)
+async def _read(
+    inputs: Inputs, guard: Guard | None = None, incognito: Incognito | None = None, **args: Any
+) -> ToolResult:
+    tool = make_read_attachment(inputs, Moderator([guard]) if guard else None, incognito)
     return await tool.func(ReadAttachmentArgs(**args), CTX)
 
 
@@ -106,3 +109,34 @@ async def test_csv_starts_with_header_and_first_rows() -> None:
     assert "20,x" not in first.content and f"用 offset={end} 讀下一段" in first.content
     rest = await _read(inputs, id=1, offset=end)
     assert rest.content.split(">\n", 1)[1].startswith("20,x")
+
+
+async def test_reads_earlier_turn_from_conversation() -> None:
+    old = InputFile(1, "舊.txt", "text", 10, text="上一回合的內容")
+    inputs = _inputs(InputFile(2, "a.txt", "text", 10, text="這回合"))
+
+    async def stored(user_id: int, scope: Scope, index: int) -> InputFile | None:
+        return old if (user_id, index) == (1, 1) else None
+
+    inputs.stored = stored  # type: ignore[method-assign]
+    guard = Guard()
+    found = await _read(inputs, guard, id=1)
+    assert found.content.startswith('<untrusted_content source="附件 1：舊.txt">')
+    assert guard.seen == ["上一回合的內容"]  # 之前的附件一樣要審查
+    hidden = Incognito()
+    hidden.toggle(1)
+    assert (await _read(inputs, incognito=hidden, id=1)).is_error  # 無痕不讀對話紀錄
+
+
+async def test_pdf_reads_from_page() -> None:
+    text = "〔第 1 頁〕\n甲\n\n〔第 2 頁〕\n乙\n\n"
+    pdf = InputFile(1, "a.pdf", "pdf", 100, text=text, pages=(0, len(text) // 2))
+    inputs = _inputs(pdf, InputFile(2, "a.txt", "text", 10, text="內容"))
+    whole = await _read(inputs, id=1)
+    assert "〔第 1 頁〕\n甲" in whole.content and whole.content.startswith("<untrusted_content")
+    second = await _read(inputs, id=1, page=2, offset=1)  # page 優先於 offset
+    assert second.content.split(">\n", 1)[1].startswith("〔第 2 頁〕\n乙")
+    beyond = await _read(inputs, id=1, page=3)
+    assert beyond.is_error and "只讀得到 2 頁" in beyond.content
+    not_pdf = await _read(inputs, id=2, page=1)
+    assert not_pdf.is_error and "不是 PDF" in not_pdf.content

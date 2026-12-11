@@ -18,11 +18,13 @@ from pydantic import BaseModel, Field
 from shield_ai.agent.events import FileProduced
 from shield_ai.inputs.attachments import DOWNLOAD_TIMEOUT_S, Inputs
 from shield_ai.inputs.files import MAX_IMAGE_BYTES
+from shield_ai.memory.session import place_id
 from shield_ai.providers.base import ImageProvider, ProviderError
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.violations import ModerationEvent, ViolationLog, report
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 log = structlog.get_logger(__name__)
@@ -52,14 +54,27 @@ def _error(message: str) -> ToolResult:
     return ToolResult(message, is_error=True)
 
 
-async def _blocked(moderator: Moderator | None, prompt: str) -> ToolResult | None:
-    """提示詞的審查；`moderator` 是 None 時不審查（只限本機開發）。"""
+async def _blocked(
+    moderator: Moderator | None, violations: ViolationLog | None, prompt: str, ctx: ToolContext
+) -> ToolResult | None:
+    """提示詞的審查；`moderator` 是 None 時不審查（只限本機開發）。擋下與警告都寫入審查事件。"""
     if moderator is None:
         return None
     try:
         verdict = await moderator.check(prompt)
     except ModerationUnavailable:
         return _error("內容審查暫時無法使用，現在不能生圖。")
+    if verdict.action is not Action.ALLOW:
+        event = ModerationEvent(
+            user_id=ctx.user.id,
+            guild_id=ctx.scope.guild_id,
+            channel_id=place_id(ctx.scope),
+            session_id=ctx.session_id,
+            target="image_prompt",
+            verdict=verdict,
+            content=prompt,
+        )
+        await report(violations, event)
     if verdict.action is Action.BLOCK:
         return _error("這個提示詞不符合使用規範，無法生圖。")
     return None
@@ -97,9 +112,11 @@ async def _source(web: aiohttp.ClientSession, url: str, media_type: str) -> str 
     return f"data:{media_type};base64,{base64.b64encode(result.body).decode()}"
 
 
-def make_image_gen(chain: ImageChain, moderator: Moderator | None) -> ToolSpec:
+def make_image_gen(
+    chain: ImageChain, moderator: Moderator | None, violations: ViolationLog | None = None
+) -> ToolSpec:
     async def run(args: ImageGenArgs, ctx: ToolContext) -> ToolResult:
-        if blocked := await _blocked(moderator, args.prompt):
+        if blocked := await _blocked(moderator, violations, args.prompt, ctx):
             return blocked
         return await _generate(chain, args.prompt)
 
@@ -116,7 +133,11 @@ def make_image_gen(chain: ImageChain, moderator: Moderator | None) -> ToolSpec:
 
 
 def make_image_edit(
-    chain: ImageChain, inputs: Inputs, web: aiohttp.ClientSession, moderator: Moderator | None
+    chain: ImageChain,
+    inputs: Inputs,
+    web: aiohttp.ClientSession,
+    moderator: Moderator | None,
+    violations: ViolationLog | None = None,
 ) -> ToolSpec:
     """`web` 必須來自 `netguard.create_session()`。"""
 
@@ -128,7 +149,7 @@ def make_image_edit(
             )
         if file.kind != "image":
             return _error(f"附件 {args.id} 不是可以修改的圖片（png、jpg、webp、gif）。")
-        if blocked := await _blocked(moderator, args.prompt):
+        if blocked := await _blocked(moderator, violations, args.prompt, ctx):
             return blocked
         image = await _source(web, file.url, file.media_type)
         if image is None:

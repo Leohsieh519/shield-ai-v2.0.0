@@ -34,8 +34,8 @@ def sqlite_path(database_url: str) -> Path:
     return Path(make_url(database_url).database or "")
 
 
-def seconds_until_next(now: datetime, hour_utc: int) -> float:
-    target = now.replace(hour=hour_utc, minute=0, second=0, microsecond=0)
+def seconds_until_next(now: datetime, hour_utc: int, minute: int = 0) -> float:
+    target = now.replace(hour=hour_utc, minute=minute, second=0, microsecond=0)
     if target <= now:
         target += timedelta(days=1)
     return (target - now).total_seconds()

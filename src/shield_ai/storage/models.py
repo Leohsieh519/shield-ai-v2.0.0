@@ -80,6 +80,37 @@ class ConversationMessage(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class ConversationAttachment(Base):
+    """附件抽出的文字，跟著對話保存（12 §3.1，#126）。原始檔案不存，只存讀得到文字的附件。"""
+
+    __tablename__ = "conversation_attachments"
+    __table_args__ = (UniqueConstraint("conversation_id", "seq"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("conversation_messages.id", ondelete="CASCADE")
+    )
+    """帶來這個附件的那一則 `user` 訊息。"""
+    seq: Mapped[int] = mapped_column(Integer)
+    """「附件 N」的 N：整段對話連續編號，之後的回合也對得到同一個檔案。"""
+    name: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    """`text` 或 `pdf`。"""
+    label: Mapped[str | None] = mapped_column(Text)
+    media_type: Mapped[str | None] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(Integer)
+    """原始檔案的位元組數（只顯示用）。"""
+    chars: Mapped[int] = mapped_column(Integer)
+    """`text` 的字數：`text` 壓縮過，SQL 算不出長度，每位使用者的總量上限要用。"""
+    note: Mapped[str | None] = mapped_column(Text)
+    pages: Mapped[list[int] | None] = mapped_column(JSON)
+    """PDF 每頁在 `text` 裡的開始位置。"""
+    text: Mapped[str | None] = mapped_column(CompressedText)
+    """NULL = 超過保存上限被清掉（列保留，讀取時請使用者重新上傳）。"""
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
 class UsageEvent(Base):
     """每次呼叫模型一筆（05 §4）。試用期用來算總量；正式計費時再填 `points`。"""
 
@@ -386,3 +417,39 @@ class MemoryEvent(Base):
     actor: Mapped[str] = mapped_column(Text)
     """`user`（本人操作）或 `system`（自動擷取、到期等）。"""
     at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+# ── Phase 2：審查（02 §4.4、#138） ──
+
+
+class ModerationEvent(Base):
+    """審查擋下 / 警告的事件。事件本身永久保留；原文片段 30 天後清空（#138）。"""
+
+    __tablename__ = "moderation_events"
+    __table_args__ = (
+        Index("ix_moderation_events_status_created", "status", "created_at"),
+        Index("ix_moderation_events_user_created", "user_id", "created_at"),
+        Index("ix_moderation_events_created", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    guild_id: Mapped[int | None] = mapped_column(BigInteger)
+    channel_id: Mapped[int] = mapped_column(BigInteger)
+    """討論串裡是 thread id（同 `place_id`）。"""
+    session_id: Mapped[str | None] = mapped_column(Text)
+    target: Mapped[str] = mapped_column(Text)
+    """`input`、`response` 或 `image_prompt`。"""
+    verdict: Mapped[str] = mapped_column(Text)
+    """`block` 或 `warn`。"""
+    categories: Mapped[list[str]] = mapped_column(JSON)
+    provider: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(Text)
+    """HMAC-SHA256 hex（金鑰由 `MASTER_KEY` 用 HKDF 衍生）；純 SHA-256 的短句猜得出原文。"""
+    excerpt: Mapped[bytes | None] = mapped_column(LargeBinary)
+    """加密片段（`storage.types.seal`，和 `EncryptedCompressed` 同一種格式）。只有 `block` 才存。"""
+    status: Mapped[str] = mapped_column(Text)
+    """`pending`、`logged`、`false_positive` 或 `confirmed`。"""
+    resolved_by: Mapped[int | None] = mapped_column(BigInteger)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)

@@ -9,6 +9,7 @@ import pytest
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.extract import MAX_CANDIDATES, AutoLearner, parse
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.providers.base import Message
@@ -70,6 +71,23 @@ async def test_rules(memory_store: MemoryStore, tmp_path: Path) -> None:
 async def test_at_most_a_few_per_turn(memory_store: MemoryStore) -> None:
     auto = learner(memory_store, *(item(f"事實{i}") for i in range(MAX_CANDIDATES + 2)))
     assert len(await auto.learn("s", 1, DM, "很多事", "好")) == MAX_CANDIDATES
+
+
+async def test_settings_can_turn_off_learning(
+    memory_store: MemoryStore, profile_store: ProfileStore
+) -> None:
+    async def complete(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
+        return json.dumps({"memories": [item("在學 Rust")]})
+
+    auto = AutoLearner(
+        memory_store, complete, incognito=Incognito(), writes=TurnWrites(), profiles=profile_store
+    )
+    await profile_store.update(1, auto_learn=False)
+    await profile_store.update(2, memory_enabled=False)
+    assert await auto.learn("s", 1, DM, "我在學 Rust", "加油") == []
+    assert await auto.learn("s", 2, DM, "我在學 Rust", "加油") == []
+    assert auto.counts["disabled"] == 2
+    assert len(await auto.learn("s", 3, DM, "我在學 Rust", "加油")) == 1
 
 
 async def test_model_error_is_swallowed(memory_store: MemoryStore) -> None:

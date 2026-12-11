@@ -27,7 +27,10 @@ from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.control.quotas import TrialQuota
+from shield_ai.memory.profile import Profile, ProfileStore
+from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
+from shield_ai.memory.store import ANYWHERE, MemoryStore
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
     ChatChunk,
@@ -40,9 +43,10 @@ from shield_ai.providers.base import (
 )
 from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
-from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator
-from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
+from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
@@ -146,6 +150,48 @@ async def test_plain_answer() -> None:
     assert "你是輝盾" in request.messages[0].content
     assert UNTRUSTED_NOTICE in request.messages[0].content
     assert request.messages[1].content == "台中天氣？"
+
+
+async def test_applies_user_settings(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, display_name="小明", length="short")
+    await profile_store.update(2, display_name="別人")
+    provider = FakeProvider(text("晴"))
+    await run(provider, profiles=profile_store)
+    settings = provider.requests[0].messages[1]
+    assert settings.role == "system" and "<user_settings>" in settings.content
+    assert "小明" in settings.content and "精簡" in settings.content
+    assert "別人" not in settings.content
+
+
+async def test_memory_switches_skip_long_term_memory(
+    profile_store: ProfileStore, memory_store: MemoryStore
+) -> None:
+    await memory_store.add(1, "住台中", category="basic", visibility=ANYWHERE)
+
+    async def prompt() -> str:
+        provider = FakeProvider(text("晴"))
+        await run(provider, profiles=profile_store, long_term=MemoryRetriever(memory_store))
+        return "\n".join(m.content for m in provider.requests[0].messages)
+
+    assert "住台中" in await prompt()
+    await profile_store.update(1, use_in_public=False)  # INBOUND 在伺服器頻道
+    assert "住台中" not in await prompt()
+    await profile_store.update(1, use_in_public=None, memory_enabled=False)
+    assert "住台中" not in await prompt()
+
+
+async def test_no_settings_block_when_unset_or_unreadable(profile_store: ProfileStore) -> None:
+    provider = FakeProvider(text("晴"))
+    await run(provider, profiles=profile_store)
+    assert [m.role for m in provider.requests[0].messages] == ["system", "user"]
+
+    class Broken(ProfileStore):
+        async def get(self, user_id: int) -> Profile:
+            raise RuntimeError("db locked")
+
+    provider = FakeProvider(text("晴"))
+    events = await run(provider, profiles=Broken(None))  # type: ignore[arg-type]
+    assert events[-1] == TurnCompleted("晴", model="Fake", usage=Usage(10, 5))
 
 
 async def test_runs_every_tool_call_and_feeds_results_back() -> None:
@@ -301,7 +347,7 @@ def ask(text_: str, *, user: int = 1, channel: int = 2) -> InboundMessage:
 
 
 async def run_with(
-    provider: FakeProvider, memory: ConversationMemory, inbound: InboundMessage
+    provider: FakeProvider, memory: ConversationMemory, inbound: InboundMessage, **kwargs: Any
 ) -> list[AgentEvent]:
     loop = AgentLoop(
         provider,
@@ -310,6 +356,7 @@ async def run_with(
         tools=[make_tool("echo")],
         system_prompt="你是輝盾",
         memory=memory,
+        **kwargs,
     )
     return [e async for e in loop.run_turn(inbound, session_id="s")]
 
@@ -331,6 +378,25 @@ async def test_second_turn_carries_previous_qa(conversation_repo: ConversationRe
         Message("assistant", "台中晴天", reasoning="想一下"),
         Message("user", "那後天呢？"),
     )
+
+
+async def test_turn_attachments_saved_with_answer(conversation_repo: ConversationRepo) -> None:
+    # 附件文字和問答在同一個交易保存，之後的回合讀得到（12 §3.1，#126）
+    memory = ConversationMemory(conversation_repo)
+    file = StoredAttachment(1, "a.txt", "text", 3, "abc")
+    sessions: list[str] = []
+
+    def attachments(session_id: str) -> tuple[StoredAttachment, ...]:
+        sessions.append(session_id)
+        return (file,)
+
+    provider = FakeProvider(text("好"), ProviderError("x", retryable=True))
+    await run_with(provider, memory, ask("看附件"), attachments=attachments)
+    assert sessions == ["s"]
+    assert await memory.attachment(1, Scope(channel_id=2), 1) == file
+    # 失敗的回合不保存，也不取附件
+    await run_with(provider, memory, ask("再看"), attachments=attachments)
+    assert sessions == ["s"]
 
 
 async def test_other_user_does_not_see_history(conversation_repo: ConversationRepo) -> None:
@@ -1204,3 +1270,81 @@ async def test_tool_files_moderation_unavailable_fails_closed() -> None:
         guard.broken = True  # 輸入審查通過後才壞掉
     assert events[-1] == TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)
     assert not any(isinstance(e, FileProduced) for e in events)
+
+
+# ── 審查事件（#138）──
+
+
+class Violations:
+    def __init__(self, *, broken: bool = False, penalty: Penalty | None = None) -> None:
+        self.events: list[ModerationEvent] = []
+        self.broken = broken
+        self.penalty = penalty
+
+    async def record(self, event: ModerationEvent) -> Penalty | None:
+        if self.broken:
+            raise OSError("database is locked")
+        self.events.append(event)
+        return self.penalty
+
+
+def summary(log: Violations) -> list[tuple[Any, ...]]:
+    return [
+        (e.user_id, e.channel_id, e.session_id, e.target, e.verdict.action, e.content, e.prompt)
+        for e in log.events
+    ]
+
+
+async def test_blocked_and_warned_input_are_recorded() -> None:
+    log = Violations()
+    events = await run(FakeProvider(), moderator=Moderator([GuardStub("台中")]), violations=log)
+    assert events == [BLOCKED]
+    log2 = Violations()
+    guard = GuardStub("台中", Category.VIOLENCE)
+    await run(FakeProvider(text("晴")), moderator=Moderator([guard]), violations=log2)
+    assert summary(log) == [(1, 2, "s1", "input", Action.BLOCK, "台中天氣？", None)]
+    assert summary(log2) == [(1, 2, "s1", "input", Action.WARN, "台中天氣？", None)]
+
+
+async def test_blocked_answer_is_recorded_with_prompt() -> None:
+    log = Violations()
+    guard = GuardStub("笨蛋", Category.HATE)
+    await run(FakeProvider(text("某某是笨蛋")), moderator=Moderator([guard]), violations=log)
+    assert summary(log) == [(1, 2, "s1", "response", Action.BLOCK, "某某是笨蛋", "台中天氣？")]
+
+
+async def test_allowed_content_is_not_recorded() -> None:
+    log = Violations()
+    await run(FakeProvider(text("晴")), moderator=Moderator([GuardStub()]), violations=log)
+    assert log.events == []
+
+
+async def test_typed_answer_is_recorded_as_input(session_repo: SessionRepo) -> None:
+    log = Violations()
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    guard = GuardStub("壞話")
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]), violations=log)
+    await collect(agent.run_turn(INBOUND, session_id="s1"))
+    await collect(agent.resume("s1", {"period": "壞話", "ok": True}))
+    assert summary(log) == [(1, 2, "s1", "input", Action.BLOCK, "壞話", None)]
+
+
+async def test_penalty_replaces_blocked_reply() -> None:
+    """這一則觸發自動冷卻時，回覆改成暫停到什麼時候（不顯示原文與分類，#138）。"""
+    penalty = Penalty(datetime(2026, 12, 11, 4, 30, tzinfo=UTC))
+    log = Violations(penalty=penalty)
+    events = await run(FakeProvider(), moderator=Moderator([GuardStub("台中")]), violations=log)
+    assert events == [TurnFailed(penalty_reply(penalty))]
+    assert penalty_reply(penalty) == (
+        "⚠️ 這則內容不符合使用規範。多次違規，暫停使用到 2026-12-11 12:30（台灣時間）。"
+    )
+
+
+async def test_record_failure_keeps_moderation_result() -> None:
+    """記錄失敗只記 warning：擋下的照樣擋，警告的照樣回答。"""
+    broken = Violations(broken=True)
+    blocked = await run(FakeProvider(), moderator=Moderator([GuardStub("台中")]), violations=broken)
+    assert blocked == [BLOCKED]
+    guard = GuardStub("台中", Category.VIOLENCE)
+    warned = await run(FakeProvider(text("晴")), moderator=Moderator([guard]), violations=broken)
+    assert isinstance(warned[-1], TurnCompleted)

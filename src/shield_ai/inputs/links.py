@@ -6,6 +6,7 @@
 - 日誌不記網址（使用者輸入的內容）。
 """
 
+import asyncio
 import dataclasses
 import re
 
@@ -68,7 +69,7 @@ async def load_link(session: aiohttp.ClientSession, index: int, url: str) -> Inp
         return InputFile(index, url, "unsupported", 0, note=note)
     if result.content_type in _HTML_TYPES:
         return _page(index, url, result.body)
-    file = to_input_file(index, url, result.body)
+    file = await asyncio.to_thread(to_input_file, index, url, result.body)
     if file.kind == "image":
         # image_edit 要用時才重新下載（#125）
         return dataclasses.replace(file, url=url)

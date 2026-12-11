@@ -60,6 +60,7 @@ from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import Profile, ProfileStore, profile_block, reads_memory
 from shield_ai.memory.retrieval import MemoryRetriever, context_block
 from shield_ai.memory.session import ConversationMemory, LoadedConversation, place_id
 from shield_ai.observability.cost import UsageRecorder
@@ -80,6 +81,13 @@ from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.violations import (
+    ModerationEvent,
+    ViolationLog,
+    penalty_reply,
+    report,
+)
+from shield_ai.storage.conversations import StoredAttachment
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
@@ -180,13 +188,16 @@ class AgentLoop:
         max_input_chars: int = MAX_INPUT_CHARS,
         params: GenParams | None = None,
         memory: ConversationMemory | None = None,
+        attachments: Callable[[str], Sequence[StoredAttachment]] | None = None,
         long_term: MemoryRetriever | None = None,
+        profiles: ProfileStore | None = None,
         incognito: Incognito | None = None,
         quota: TrialQuota | None = None,
         recorder: UsageRecorder | None = None,
         planner: Planner | None = None,
         sessions: SessionRepo | None = None,
         moderator: Moderator | None = None,
+        violations: ViolationLog | None = None,
         flags: Flags | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -195,11 +206,15 @@ class AgentLoop:
 
         `memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）；
         `long_term` 是 None 時不帶長期記憶。`incognito` 裡的使用者兩者都不讀不寫。
+        `attachments(session_id)` 是這回合讀得到文字的附件，和問答一起保存（12 §3.1）。
+        `profiles` 有值時帶入使用者的 `/設定`（10 §3）；設定不是記憶，無痕時照樣套用。
+        `/設定` 關掉記憶（或公開頻道不使用記憶）時不帶長期記憶；對話歷史照常。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
         都排在 `tools` 之後（既有工具的順序不變，05 §7）。
         `flags` 是 None 時不過濾工具（測試用）；`ToolSpec.flag` 是 None 的工具一律提供。
+        `violations` 是 None 時不記錄審查事件（測試用，#138）。
         """
         if planner is not None:
             tools = [*tools, planner.tool()]
@@ -219,13 +234,16 @@ class AgentLoop:
         self._max_input_chars = max_input_chars
         self._params = params or GenParams()
         self._memory = memory
+        self._attachments = attachments
         self._long_term = long_term
+        self._profiles = profiles
         self._incognito = incognito
         self._quota = quota
         self._recorder = recorder
         self._planner = planner
         self._sessions = sessions
         self._moderator = moderator
+        self._violations = violations
         self._flags = flags
         self._clock = clock
         self._running: set[str] = set()
@@ -259,17 +277,22 @@ class AgentLoop:
                     yield TurnFailed(refusal)
                     return
             # 配額之後才審查：額度用完的人不用再打一次審查 API
-            if (blocked := await self._moderate(inbound.user.id, inbound.text)) is not None:
+            if (blocked := await self._moderate(inbound, session_id, inbound.text)) is not None:
                 yield blocked
                 return
             incognito = self._incognito is not None and inbound.user.id in self._incognito
-            remembered = await self._recall(inbound) if not incognito else None
+            profile = await self._profile(inbound.user.id)
+            block = profile_block(profile)
+            settings = Message("system", block) if block else None
+            recalls = not incognito and reads_memory(profile, bot_dm=inbound.scope.bot_dm)
+            remembered = await self._recall(inbound) if recalls else None
             loaded = (
                 await self._load(self._memory, inbound) if self._memory and not incognito else None
             )
             history = loaded.history if loaded else ()
             messages = [
                 Message("system", self._system),
+                *([settings] if settings else []),
                 *([remembered] if remembered else []),
                 *history,
                 Message("user", inbound.text),
@@ -382,15 +405,23 @@ class AgentLoop:
                 final = "".join(turn.answer)
                 # 空白回答不用審查（有些審查服務遇到空內容會回錯誤，變成誤擋）
                 if final.strip() and (
-                    blocked := await self._moderate(inbound.user.id, inbound.text, response=final)
+                    blocked := await self._moderate(
+                        inbound, session_id, inbound.text, response=final
+                    )
                 ):
                     yield blocked
                     return
                 # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
                 # 這個 generator，yield 之後的程式不一定會執行。
                 if self._memory is not None and turn.loaded is not None:
+                    stored = self._attachments(session_id) if self._attachments else ()
                     await self._save(
-                        self._memory, turn.loaded, inbound.text, final, "".join(reasoning) or None
+                        self._memory,
+                        turn.loaded,
+                        inbound.text,
+                        final,
+                        "".join(reasoning) or None,
+                        stored,
                     )
                 yield TurnCompleted(
                     final,
@@ -415,7 +446,7 @@ class AgentLoop:
             )
             files = [f for p in runnable for f in results[p.call.id].files]
             if files:
-                if blocked := await self._moderate_files(inbound.user.id, inbound.text, files):
+                if blocked := await self._moderate_files(inbound, session_id, files):
                     yield blocked
                     return
                 for file in files:
@@ -429,7 +460,9 @@ class AgentLoop:
                 reviewed = {i.text for i in plan_before}
                 added = "\n".join(i.text for i in plan if i.text not in reviewed)
                 if added and (
-                    blocked := await self._moderate(inbound.user.id, inbound.text, response=added)
+                    blocked := await self._moderate(
+                        inbound, session_id, inbound.text, response=added
+                    )
                 ):
                     yield blocked
                     return
@@ -458,7 +491,8 @@ class AgentLoop:
         event = to_event(ask.args)
         # 題目與選項也是模型寫的、會顯示在提問卡上（#84）。被擋時不存等待狀態，回合結束
         inbound = turn.inbound
-        if blocked := await self._moderate(inbound.user.id, inbound.text, response=_shown(event)):
+        shown = _shown(event)
+        if blocked := await self._moderate(inbound, session_id, inbound.text, response=shown):
             return blocked
         turn.ask_call_id = ask.call.id
         turn.questions = event.questions
@@ -503,7 +537,10 @@ class AgentLoop:
             typed = "\n".join(a for a in answers.values() if isinstance(a, str))
             if typed and (
                 blocked := await self._moderate(
-                    turn.inbound.user.id, typed, unavailable="內容審查暫時無法使用，請稍後重新提問"
+                    turn.inbound,
+                    session_id,
+                    typed,
+                    unavailable="內容審查暫時無法使用，請稍後重新提問",
                 )
             ):
                 yield blocked
@@ -529,7 +566,8 @@ class AgentLoop:
 
     async def _moderate(
         self,
-        user_id: int,
+        inbound: InboundMessage,
+        session_id: str,
         text: str,
         *,
         response: str | None = None,
@@ -538,6 +576,8 @@ class AgentLoop:
         """擋下時回傳要回覆的訊息（不重複原文）；審查無法使用時拒絕處理（fail-closed，02 §4.3）。
 
         有 `response` 時審查的是 bot 的回答，`text` 是它的提問。
+        擋下與警告都寫入審查事件；寫入失敗不影響擋不擋（`report` 只記 error log）。
+        這一則觸發自動冷卻時，回覆改成告知暫停到什麼時候（#138）。
         """
         if self._moderator is None:
             return None
@@ -546,27 +586,42 @@ class AgentLoop:
         except ModerationUnavailable:
             log.error("moderation_unavailable")
             return TurnFailed(unavailable, retryable=True)
+        penalty = None
+        if verdict.action is not Action.ALLOW:
+            event = ModerationEvent(
+                user_id=inbound.user.id,
+                guild_id=inbound.scope.guild_id,
+                channel_id=place_id(inbound.scope),
+                session_id=session_id,
+                target="input" if response is None else "response",
+                verdict=verdict,
+                content=text if response is None else response,
+                prompt=None if response is None else text,
+            )
+            penalty = await report(self._violations, event)
         if verdict.action is Action.BLOCK:
-            # 只記使用者與分類；moderation_events 與審查佇列是 Phase 2
+            # 日誌只記使用者與分類；片段加密存在 moderation_events
             log.warning(
                 "moderation_blocked",
-                user_id=user_id,
+                user_id=inbound.user.id,
                 target="input" if response is None else "response",
                 categories=sorted(c.value for c in verdict.categories),
             )
             if response is not None:
                 return TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
+            if penalty is not None:
+                return TurnFailed(penalty_reply(penalty))
             return TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
         return None
 
     async def _moderate_files(
-        self, user_id: int, text: str, files: list[FileProduced]
+        self, inbound: InboundMessage, session_id: str, files: list[FileProduced]
     ) -> TurnFailed | None:
         """檔案內容是模型寫的、會附在回答上：和回答一樣要審查（#84）。"""
         content = "\n".join(f.data.decode("utf-8", "replace") for f in files if f.data is not None)
         if not content.strip():
             return None
-        return await self._moderate(user_id, text, response=content)
+        return await self._moderate(inbound, session_id, inbound.text, response=content)
 
     @staticmethod
     async def _load(
@@ -579,6 +634,17 @@ class AgentLoop:
             # 不知道進行中的對話是哪一段，硬存會多開一段新對話，把原本的對話切斷。
             log.warning("memory_load_failed", error=type(exc).__name__)
             return None
+
+    async def _profile(self, user_id: int) -> Profile:
+        """使用者的 `/設定`（只有下指令者本人的）。"""
+        if self._profiles is None:
+            return Profile()
+        try:
+            return await self._profiles.get(user_id)
+        except Exception as exc:
+            # 讀不到設定時照常回答，只是用預設值
+            log.warning("profile_load_failed", error=type(exc).__name__)
+            return Profile()
 
     async def _recall(self, inbound: InboundMessage) -> Message | None:
         """這回合相關的長期記憶（只有下指令者本人、這個地方看得到的）。"""
@@ -599,9 +665,10 @@ class AgentLoop:
         question: str,
         answer: str,
         reasoning: str | None,
+        attachments: Sequence[StoredAttachment],
     ) -> None:
         try:
-            await memory.save_turn(loaded, question, answer, reasoning)
+            await memory.save_turn(loaded, question, answer, reasoning, attachments)
         except Exception as exc:
             # 回答已經產生，DB 寫入失敗（例如磁碟滿）不該讓使用者拿不到回答；只是這輪不會被記住。
             log.warning("memory_save_failed", error=type(exc).__name__)

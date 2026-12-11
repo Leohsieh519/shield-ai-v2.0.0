@@ -1,6 +1,11 @@
-"""開發者面板 `/admin`（D20）與「🤖 模型」頁（05 §2、#90）。
+"""開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）
+與「🤖 模型」頁（05 §2、#90）。
 
-- 面板用 `ui/panel.py` 的多頁框架（#118）；目前只有「模型」這一頁。
+- 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
+- 首頁：緊急停止 / 維護模式的狀態與開關、全域今天與本月的費用 vs 預算。模式的寫入走
+  `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止只限 Owner、要二次確認。
+- 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
+  （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
 - 只註冊在 `DEV_GUILD_ID`（D19），只有 Discord 應用程式的擁有者能用（#65 決定 4），
   回覆都是 ephemeral。
@@ -12,6 +17,7 @@
 import functools
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from typing import Any, Literal
 
 import discord
@@ -22,6 +28,9 @@ from sqlalchemy.exc import IntegrityError
 
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S, Page, Panel, PanelView, Role
+from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl
+from shield_ai.control.quotas import Period, TrialQuota
+from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
@@ -46,6 +55,15 @@ PROBE_PROMPT = "一顆紅色的蘋果放在白色桌面上"
 PAGE_CHARS = 3500
 MAX_OPTIONS = 25
 DENIED = "⛔ 只有 bot 的擁有者可以使用 /admin。"
+OWNER_ONLY = "⛔ 緊急停止只有 Owner 可以操作。"
+KILL_WARNING = (
+    "### 🛑 確定要緊急停止嗎？\n"
+    "所有人（包含 Owner / Developer）都只會收到「維護中」，直到 Owner 在 /admin 首頁解除。\n"
+    "按「確定停止」後要填原因，會寫進稽核日誌。"
+)
+REASON_CHARS = 200
+"""緊急停止原因的長度上限。"""
+_PERIOD: dict[Period, str] = {"daily": "今天", "monthly": "本月"}
 
 
 async def is_owner(interaction: discord.Interaction) -> bool:
@@ -93,6 +111,98 @@ def page_text(catalog: Catalog) -> str:
         lines.append(f"- `{role}`：{chain}")
     lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）。")
     return _clip("\n".join(lines), PAGE_CHARS)
+
+
+@dataclass(frozen=True, slots=True)
+class Status:
+    """首頁的狀態摘要：開面板、每次變更、按 🔄 時重新讀。"""
+
+    modes: dict[str, bool]
+    """`AccessControl.modes()`：緊急停止、維護模式、內測模式。"""
+    spend: dict[Period, tuple[float, float]]
+    """`TrialQuota.global_spend()`：今天、本月的 `(花費, 預算)`，USD。"""
+
+
+@dataclass(frozen=True, slots=True)
+class Home:
+    """首頁讀寫的對象。"""
+
+    access: AccessControl
+    quota: TrialQuota
+    board: StatusBoard
+    """📊 狀態頁的統計。"""
+
+    async def status(self) -> Status:
+        return Status(await self.access.modes(), await self.quota.global_spend())
+
+
+def home_text(status: Status) -> str:
+    modes = status.modes
+    lines = ["## 🏠 首頁", "### 狀態"]
+    lines.append(
+        "- 🛑 緊急停止：**開啟中**，所有人都只會收到「維護中」"
+        if modes[KILL_SWITCH]
+        else "- 🛑 緊急停止：關閉"
+    )
+    lines.append(
+        "- 🛠️ 維護模式：**開啟中**，只有 Owner / Developer 能用"
+        if modes[MAINTENANCE]
+        else "- 🛠️ 維護模式：關閉"
+    )
+    lines.append(
+        "- 🔒 內測模式：**開啟中**，只開放給內測名單" if modes[BETA_MODE] else "- 🔒 內測模式：關閉"
+    )
+    lines.append("### 費用（全域，台灣時間）")
+    for period, (spent, budget) in status.spend.items():
+        # 預算 0 就是停止服務（02 §3.4）
+        share = f"（{spent / budget:.0%}）" if budget > 0 else "（預算是 0，已停止服務）"
+        lines.append(f"- {_PERIOD[period]}：${spent:.4f} / ${budget:g}{share}")
+    return "\n".join(lines)
+
+
+def _size(n: int) -> str:
+    return f"{n / 2**30:.1f} GiB" if n >= 2**30 else f"{n / 2**20:.0f} MiB"
+
+
+def _space(space: Space | None) -> str:
+    if space is None:
+        return "讀不到"
+    share = space.used_bytes / space.total_bytes
+    return f"{_size(space.used_bytes)} / {_size(space.total_bytes)}（{share:.0%}）"
+
+
+def status_text(report: StatusReport) -> str:
+    lines = ["## 📊 狀態", "### 模型（最近 1 小時）"]
+    models = sorted(report.models.values(), key=lambda h: (-h.calls, h.name))
+    for h in models:
+        latency = f"{round(h.avg_latency_s * 1000)} ms" if h.avg_latency_s is not None else "—"
+        lines.append(
+            f"- **{h.name}**：{h.calls} 次 · 錯誤 {h.errors}（{h.error_rate:.0%}）"
+            f" · 平均延遲 {latency}"
+        )
+    if not models:
+        lines.append("- 最近 1 小時沒有呼叫模型。")
+    lines.append("### 今日費用（台灣時間）")
+    lines.append(f"合計 **${report.cost_today_usd:.4f}**")
+    for model_id, cost in sorted(report.cost_today_by_model.items(), key=lambda kv: -kv[1]):
+        lines.append(f"- `{model_id}`：${cost:.4f}")
+    if not report.cost_today_by_model:
+        lines.append("- 今天還沒有費用紀錄。")
+    lines.append("### 主機")
+    lines.append(f"- 記憶體：{_space(report.memory)}")
+    lines.append(f"- 磁碟：{_space(report.disk)}")
+    lines.append(
+        "-# 延遲是成功呼叫到第一個字的平均；模型統計只存在記憶體，重啟後歸零。"
+        "費用依模型 ID 加總，不含工具。"
+    )
+    return _clip("\n".join(lines), PAGE_CHARS)
+
+
+def notice(text: str) -> ui.LayoutView:
+    """只有文字的 view：Components V2 的訊息不能改回純文字。"""
+    view = ui.LayoutView()
+    view.add_item(ui.TextDisplay(text))
+    return view
 
 
 def toggle_options(catalog: Catalog) -> list[discord.SelectOption]:
@@ -229,13 +339,93 @@ def staff(role: Role) -> bool:
 
 
 class AdminPanel(_OwnerOnly, PanelView):
-    """`/admin` 面板（D20）。目前只有「🤖 模型」頁，其他頁之後加（#132）。"""
+    """`/admin` 面板（D20）。目前有「🏠 首頁」「📊 狀態」「🤖 模型」，其他頁之後加（#132）。"""
 
-    def __init__(self, catalog: Catalog, discover: Discover, role: Role) -> None:
+    def __init__(
+        self, catalog: Catalog, discover: Discover, role: Role, home: Home, status: Status
+    ) -> None:
         super().__init__(ADMIN, role)
         self.catalog = catalog
         self.discover = discover
+        self.home = home
+        self.status = status
+        self.report: StatusReport | None = None
+        """📊 狀態頁的資料：切換到狀態頁、按 🔄 時讀。"""
         self.render()
+
+    def home_page(self) -> list[ui.Item["AdminPanel"]]:
+        killed = self.status.modes[KILL_SWITCH]
+        kill = ui.Button[AdminPanel](
+            label="▶️ 解除緊急停止" if killed else "🛑 緊急停止",
+            style=discord.ButtonStyle.success if killed else discord.ButtonStyle.danger,
+            custom_id=self.custom_id("kill"),
+            disabled=self.role != "owner",
+        )
+        kill.callback = self._kill  # type: ignore[method-assign]
+        maintenance = ui.Button[AdminPanel](
+            label="🛠️ 關閉維護模式" if self.status.modes[MAINTENANCE] else "🛠️ 開啟維護模式",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("maintenance"),
+        )
+        maintenance.callback = self._maintenance  # type: ignore[method-assign]
+        reload = ui.Button[AdminPanel](
+            label="🔄 重新整理",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("reload"),
+        )
+        reload.callback = self._reload  # type: ignore[method-assign]
+        return [ui.TextDisplay(home_text(self.status)), ui.ActionRow(kill, maintenance, reload)]
+
+    async def _kill(self, interaction: discord.Interaction) -> None:
+        """緊急停止只限 Owner（02 §1）；開啟要二次確認，解除不用。
+
+        按鈕上寫的是按下去的效果，所以依面板畫出來時的狀態決定開或關。
+        """
+        if self.role != "owner":
+            await interaction.response.send_message(OWNER_ONLY, ephemeral=True)
+            return
+        if not self.status.modes[KILL_SWITCH]:
+            await interaction.response.send_message(view=KillConfirm(self), ephemeral=True)
+            return
+        await self.home.access.set_runtime(
+            KILL_SWITCH, False, actor_id=interaction.user.id, reason=None
+        )
+        await self._reload(interaction)
+
+    async def _maintenance(self, interaction: discord.Interaction) -> None:
+        on = not self.status.modes[MAINTENANCE]
+        actor = interaction.user.id
+        await self.home.access.set_runtime(MAINTENANCE, on, actor_id=actor, reason=None)
+        await self._reload(interaction)
+
+    async def _reload(self, interaction: discord.Interaction) -> None:
+        self.status = await self.home.status()
+        await interaction.response.edit_message(view=self.render())
+
+    async def reload(self) -> None:
+        """重新讀首頁的狀態，用開面板的 interaction 重畫（從另外開的確認訊息改完之後）。"""
+        self.status = await self.home.status()
+        await self.refresh()
+
+    async def _switch(self, interaction: discord.Interaction) -> None:
+        # 頁面是同步畫的：切到狀態頁前先讀最新的統計
+        if _selected(interaction) == "status":
+            self.report = await self.home.board.report()
+        await super()._switch(interaction)
+
+    def status_page(self) -> list[ui.Item["AdminPanel"]]:
+        assert self.report is not None  # 切換到狀態頁時一定先讀過（`_switch`）
+        refresh = ui.Button[AdminPanel](
+            label="🔄 重新整理",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("refresh"),
+        )
+        refresh.callback = self._refresh_status  # type: ignore[method-assign]
+        return [ui.TextDisplay(status_text(self.report)), ui.ActionRow(refresh)]
+
+    async def _refresh_status(self, interaction: discord.Interaction) -> None:
+        self.report = await self.home.board.report()
+        await interaction.response.edit_message(view=self.render())
 
     def models_page(self) -> list[ui.Item["AdminPanel"]]:
         add = ui.Button[AdminPanel](
@@ -338,7 +528,69 @@ class AdminPanel(_OwnerOnly, PanelView):
         return True
 
 
-ADMIN = Panel[AdminPanel]("admin", (Page("models", "模型", "🤖", staff, AdminPanel.models_page),))
+ADMIN = Panel[AdminPanel](
+    "admin",
+    (
+        Page("home", "首頁", "🏠", staff, AdminPanel.home_page),
+        Page("status", "狀態", "📊", staff, AdminPanel.status_page),
+        Page("models", "模型", "🤖", staff, AdminPanel.models_page),
+    ),
+)
+
+
+class KillConfirm(_OwnerOnly, ui.LayoutView):
+    """🛑 緊急停止的二次確認（02 §3.0）。"""
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel = panel
+        confirm = ui.Button[KillConfirm](
+            label="🛑 確定停止…", style=discord.ButtonStyle.danger, custom_id="admin:kill:confirm"
+        )
+        confirm.callback = self._confirm  # type: ignore[method-assign]
+        cancel = ui.Button[KillConfirm](
+            label="取消", style=discord.ButtonStyle.secondary, custom_id="admin:kill:cancel"
+        )
+        cancel.callback = self._cancel  # type: ignore[method-assign]
+        self.add_item(
+            ui.Container(
+                ui.TextDisplay(KILL_WARNING), ui.ActionRow(confirm, cancel), accent_color=theme.RED
+            )
+        )
+
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(KillReasonModal(self._panel))
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=notice("已取消，沒有緊急停止。"))
+
+
+class KillReasonModal(_OwnerOnly, ui.Modal, title="緊急停止"):
+    """緊急停止的原因（必填），送出才真的停止；原因寫進稽核日誌。"""
+
+    reason: ui.TextInput["KillReasonModal"] = ui.TextInput(
+        label="原因（會寫進稽核日誌）",
+        style=discord.TextStyle.paragraph,
+        max_length=REASON_CHARS,
+    )
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        reason = self.reason.value.strip()
+        if not reason:
+            await interaction.response.send_message("請填原因，沒有緊急停止。", ephemeral=True)
+            return
+        await self._panel.home.access.set_runtime(
+            KILL_SWITCH, True, actor_id=interaction.user.id, reason=reason
+        )
+        # 從確認訊息的按鈕開的 Modal：確認訊息換成完成訊息，主面板另外更新
+        await interaction.response.edit_message(
+            view=notice("🛑 已緊急停止。要恢復時在首頁按「▶️ 解除緊急停止」。")
+        )
+        await self._panel.reload()
 
 
 def working(
@@ -767,9 +1019,9 @@ class ModelModal(_OwnerOnly, ui.Modal, title="新增模型"):
 
 
 def make_admin_command(
-    catalog: Catalog, discover: Discover
+    catalog: Catalog, discover: Discover, home: Home
 ) -> app_commands.Command[Any, ..., None]:
-    @app_commands.command(name="admin", description="開發者面板：模型目錄")
+    @app_commands.command(name="admin", description="開發者面板：狀態、緊急停止、模型目錄")
     @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def admin(interaction: discord.Interaction) -> None:
@@ -777,7 +1029,7 @@ def make_admin_command(
             await interaction.response.send_message(DENIED, ephemeral=True)
             return
         # 目前只有 Owner 能用；Developer 指派在 Phase 2 的「存取」頁（02 §1）
-        panel = AdminPanel(catalog, discover, "owner")
+        panel = AdminPanel(catalog, discover, "owner", home, await home.status())
         panel.origin = interaction
         await interaction.response.send_message(view=panel, ephemeral=True)
 

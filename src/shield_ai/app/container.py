@@ -18,11 +18,13 @@ from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.flags import LayeredFlags
+from shield_ai.control.moderation import StrikeRules, ViolationRecorder, hash_key
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
@@ -56,6 +58,7 @@ from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.guild_settings import GuildSettingsRepo
+from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
@@ -112,8 +115,14 @@ class AgentServices:
     """每個回合記住的記憶與讀過的外部內容（#137）。"""
     learner: AutoLearner
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
+    profiles: ProfileStore
+    """`/設定` 的個人設定（10 §3）。"""
+    moderator: Moderator | None
+    """內容審查（`/設定` 的自訂指令存之前要審查）；本機開發沒有審查模型時是 None。"""
     guilds: GuildSettingsRepo
     """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
+    violations: ViolationRecorder
+    """審查事件（#138）：每日清理過期的原文片段。"""
     status: StatusBoard
     """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
 
@@ -136,6 +145,8 @@ def _tools(
     inputs: Inputs,
     moderator: Moderator | None,
     catalog: Catalog,
+    incognito: Incognito,
+    violations: ViolationRecorder,
 ) -> list[ToolSpec]:
     # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
     tools = [
@@ -143,7 +154,7 @@ def _tools(
         make_calculate(),
         make_current_time(),
         make_create_file(),
-        make_read_attachment(inputs, moderator),
+        make_read_attachment(inputs, moderator, incognito),
     ]
     if settings.ncdr_proxy_url is None:
         log.warning("未設定 NCDR_PROXY_URL，不提供 ncdr_alerts")
@@ -166,8 +177,8 @@ def _tools(
     else:
         images = functools.partial(_images, catalog)
         tools += [
-            make_image_gen(images, moderator),
-            make_image_edit(images, inputs, web, moderator),
+            make_image_gen(images, moderator, violations),
+            make_image_edit(images, inputs, web, moderator, violations),
         ]
     return tools
 
@@ -332,6 +343,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
             store = MemoryStore(sessions)
+            profiles = ProfileStore(sessions)
             incognito = Incognito()
             writes = TurnWrites()
             quota = TrialQuota(
@@ -355,8 +367,22 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 drive = None
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
-            inputs = Inputs(web, drive=drive)
+            inputs = Inputs(web, drive=drive, memory=memory)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
+            master_key = decode_key(settings.master_key)
+            access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
+            violations = ViolationRecorder(
+                ModerationRepo(sessions, master_key=master_key),
+                hash_key=hash_key(master_key),
+                role=access.role,
+                rules=StrikeRules(
+                    limit_24h=settings.moderation_strike_limit_24h,
+                    cooldown=timedelta(minutes=settings.moderation_cooldown_minutes),
+                    limit_7d=settings.moderation_strike_limit_7d,
+                    long_cooldown=timedelta(hours=settings.moderation_long_cooldown_hours),
+                ),
+                excerpt_days=settings.moderation_excerpt_days,
+            )
             flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
@@ -368,19 +394,25 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137）
                 tools=[
                     *watch_external(
-                        _tools(settings, http, web, inputs, moderator, catalog), writes
+                        _tools(
+                            settings, http, web, inputs, moderator, catalog, incognito, violations
+                        ),
+                        writes,
                     ),
-                    *make_memory_tools(store, incognito, writes),
+                    *make_memory_tools(store, incognito, writes, profiles),
                 ],
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
+                attachments=inputs.to_store,
                 long_term=MemoryRetriever(store),
+                profiles=profiles,
                 incognito=incognito,
                 quota=quota,
                 planner=Planner(),
                 sessions=session_repo,
                 moderator=moderator,
+                violations=violations,
                 flags=flags,
                 recorder=recorder,
             )
@@ -393,7 +425,6 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     return await list_gemini_models(http, base_url=provider.base_url, api_key=key)
                 return await list_models(http, base_url=provider.base_url, api_key=key)
 
-            access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             yield AgentServices(
                 agent,
                 memory,
@@ -412,8 +443,12 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     _extraction(catalog, recorder, stats),
                     incognito=incognito,
                     writes=writes,
+                    profiles=profiles,
                 ),
+                profiles,
+                moderator,
                 GuildSettingsRepo(sessions),
+                violations,
                 StatusBoard(stats, usage),
             )
     finally:
