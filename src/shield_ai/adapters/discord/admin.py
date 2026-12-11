@@ -54,8 +54,11 @@ DENIED = "⛔ 只有 bot 的擁有者可以使用 /admin。"
 OWNER_ONLY = "⛔ 緊急停止只有 Owner 可以操作。"
 KILL_WARNING = (
     "### 🛑 確定要緊急停止嗎？\n"
-    "所有人（包含 Owner / Developer）都只會收到「維護中」，直到 Owner 在 /admin 首頁解除。"
+    "所有人（包含 Owner / Developer）都只會收到「維護中」，直到 Owner 在 /admin 首頁解除。\n"
+    "按「確定停止」後要填原因，會寫進稽核日誌。"
 )
+REASON_CHARS = 200
+"""緊急停止原因的長度上限。"""
 _PERIOD: dict[Period, str] = {"daily": "今天", "monthly": "本月"}
 
 
@@ -475,7 +478,7 @@ class KillConfirm(_OwnerOnly, ui.LayoutView):
         super().__init__(timeout=TIMEOUT_S)
         self._panel = panel
         confirm = ui.Button[KillConfirm](
-            label="🛑 確定停止", style=discord.ButtonStyle.danger, custom_id="admin:kill:confirm"
+            label="🛑 確定停止…", style=discord.ButtonStyle.danger, custom_id="admin:kill:confirm"
         )
         confirm.callback = self._confirm  # type: ignore[method-assign]
         cancel = ui.Button[KillConfirm](
@@ -489,16 +492,38 @@ class KillConfirm(_OwnerOnly, ui.LayoutView):
         )
 
     async def _confirm(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(KillReasonModal(self._panel))
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=notice("已取消，沒有緊急停止。"))
+
+
+class KillReasonModal(_OwnerOnly, ui.Modal, title="緊急停止"):
+    """緊急停止的原因（必填），送出才真的停止；原因寫進稽核日誌。"""
+
+    reason: ui.TextInput["KillReasonModal"] = ui.TextInput(
+        label="原因（會寫進稽核日誌）",
+        style=discord.TextStyle.paragraph,
+        max_length=REASON_CHARS,
+    )
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        reason = self.reason.value.strip()
+        if not reason:
+            await interaction.response.send_message("請填原因，沒有緊急停止。", ephemeral=True)
+            return
         await self._panel.home.access.set_runtime(
-            KILL_SWITCH, True, actor_id=interaction.user.id, reason=None
+            KILL_SWITCH, True, actor_id=interaction.user.id, reason=reason
         )
+        # 從確認訊息的按鈕開的 Modal：確認訊息換成完成訊息，主面板另外更新
         await interaction.response.edit_message(
             view=notice("🛑 已緊急停止。要恢復時在首頁按「▶️ 解除緊急停止」。")
         )
         await self._panel.reload()
-
-    async def _cancel(self, interaction: discord.Interaction) -> None:
-        await interaction.response.edit_message(view=notice("已取消，沒有緊急停止。"))
 
 
 def working(

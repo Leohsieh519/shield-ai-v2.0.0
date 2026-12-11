@@ -21,6 +21,7 @@ from shield_ai.adapters.discord.admin import (
     Home,
     KeysModal,
     KillConfirm,
+    KillReasonModal,
     ModelModal,
     ModelPick,
     ProviderModal,
@@ -695,7 +696,7 @@ def test_home_text_zero_budget() -> None:
 
 async def _runtime_audit(db: async_sessionmaker[AsyncSession]) -> list[Any]:
     rows = await AuditRepo(db).recent(10)
-    return [(r.actor_id, r.action, r.target, r.old, r.new) for r in reversed(rows)]
+    return [(r.actor_id, r.action, r.target, r.old, r.new, r.reason) for r in reversed(rows)]
 
 
 async def test_kill_switch_needs_confirmation(
@@ -713,10 +714,25 @@ async def test_kill_switch_needs_confirmation(
     await confirm._cancel(cancel)  # type: ignore[arg-type]
     assert not (await home.access.modes())[KILL_SWITCH]
 
-    await confirm._confirm(FakeInteraction())  # type: ignore[arg-type]
-    assert (await home.access.modes())[KILL_SWITCH]
+    # 確定停止 → 跳 Modal 填原因，送出才停止
+    press = FakeInteraction()
+    await confirm._confirm(press)  # type: ignore[arg-type]
+    modal = press.response.modals[0]
+    assert isinstance(modal, KillReasonModal) and modal.reason.required
+    assert modal.reason.max_length == 200
+    assert not (await home.access.modes())[KILL_SWITCH]
+
+    blank = FakeInteraction()
+    fill(modal, reason="   ")
+    await modal.on_submit(blank)  # type: ignore[arg-type]
+    assert not (await home.access.modes())[KILL_SWITCH] and blank.response.sent
+
+    submit = FakeInteraction()
+    fill(modal, reason=" 供應商帳單異常 ")
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    assert (await home.access.modes())[KILL_SWITCH] and submit.response.edited
     assert await _runtime_audit(db_sessions) == [
-        (OWNER, "runtime.set", "runtime:kill_switch", None, True)
+        (OWNER, "runtime.set", "runtime:kill_switch", None, True, "供應商帳單異常")
     ]
     # 主面板重新讀狀態並重畫：按鈕變成解除
     assert panel.status.modes[KILL_SWITCH] and panel.origin.original == [panel]  # type: ignore[attr-defined]
@@ -744,6 +760,8 @@ async def test_kill_switch_owner_only(catalog: Catalog, home: Home) -> None:
     assert not (await home.access.modes())[KILL_SWITCH]
     # 確認訊息本身也只有 Owner 能按
     assert not await KillConfirm(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    # 填原因的 Modal 也只有 Owner 能送出
+    assert not await KillReasonModal(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
 
 
 async def test_maintenance_toggle_is_audited(
@@ -756,6 +774,6 @@ async def test_maintenance_toggle_is_audited(
     await panel._maintenance(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
     assert not (await home.access.modes())[MAINTENANCE]
     assert await _runtime_audit(db_sessions) == [
-        (DEV, "runtime.set", "runtime:maintenance", None, True),
-        (DEV, "runtime.set", "runtime:maintenance", True, False),
+        (DEV, "runtime.set", "runtime:maintenance", None, True, None),
+        (DEV, "runtime.set", "runtime:maintenance", True, False, None),
     ]
