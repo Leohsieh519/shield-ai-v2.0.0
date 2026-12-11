@@ -95,3 +95,30 @@ def test_memories_fts_trigram_finds_chinese(tmp_path: Path) -> None:
 
         conn.execute("DELETE FROM memories WHERE id = 2")
         assert search(conn, "日本東京") == []
+
+
+def test_moderation_events_upgrade_and_downgrade(tmp_path: Path) -> None:
+    """0007 只加 `moderation_events`：退回 0006 時整張表與索引一起移除（#138）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+
+    def indexes(conn: sqlite3.Connection) -> set[str]:
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='moderation_events'"
+        ).fetchall()
+        return {row[0] for row in rows if not row[0].startswith("sqlite_")}
+
+    command.upgrade(config, "0007")
+    with sqlite3.connect(db_path) as conn:
+        assert indexes(conn) == {
+            "ix_moderation_events_status_created",
+            "ix_moderation_events_user_created",
+            "ix_moderation_events_created",
+        }
+    command.downgrade(config, "0006")
+    assert _version(db_path) == "0006"
+    with sqlite3.connect(db_path) as conn:
+        tables = conn.execute(
+            "SELECT name FROM sqlite_master WHERE name='moderation_events'"
+        ).fetchall()
+        assert tables == [] and indexes(conn) == set()
