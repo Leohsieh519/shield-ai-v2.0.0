@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -12,14 +13,20 @@ from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.flags import FlagRepo
-from shield_ai.storage.models import Base, UserGuildProfile
+from shield_ai.storage.models import Base, ModerationEvent, UserGuildProfile
+from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent
 from shield_ai.storage.sessions import SessionRepo
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
+KEY = bytes(32)
 ME, OTHER = 1, 2
 USER_COLUMNS = {"user_id", "owner_id", "scope_id", "target_id"}
 NOT_USER_TABLES = {"model_roles"}
 """`scope_id` 是全域或伺服器，不是使用者。"""
+
+
+def user_data(sessions: async_sessionmaker[AsyncSession], **kwargs: Any) -> UserData:
+    return UserData(sessions, ModerationRepo(sessions, master_key=KEY), **kwargs)
 
 
 async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None:
@@ -54,6 +61,22 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     )
     flags = LayeredFlags(FlagRepo(sessions), defaults={})
     await flags.set("user", user_id, "tools.web_search", False, actor_id=user_id, reason=None)
+    await ModerationRepo(sessions, master_key=KEY).add(
+        NewModerationEvent(
+            user_id=user_id,
+            guild_id=None,
+            channel_id=2,
+            session_id="s1",
+            target="input",
+            verdict="block",
+            categories=["hate"],
+            provider="stub",
+            content_hash="ab",
+            excerpt=f"片段{user_id}",
+            status="pending",
+            created_at=NOW,
+        )
+    )
 
 
 async def count(sessions: async_sessionmaker[AsyncSession], table: str) -> int:
@@ -70,7 +93,7 @@ async def test_delete_removes_only_my_rows(
     await fill(migrated_sessions, OTHER)
     before = {t: await count(migrated_sessions, t) for t in DELETED_TABLES}
 
-    counts = await UserData(migrated_sessions).delete(ME)
+    counts = await user_data(migrated_sessions).delete(ME)
     after = {t: await count(migrated_sessions, t) for t in DELETED_TABLES}
     # user_model_prefs 要有模型才能建，這裡沒有資料；其他每張表都刪掉了「我」的列、留著別人的
     for table in DELETED_TABLES - {"user_model_prefs"}:
@@ -81,9 +104,15 @@ async def test_delete_removes_only_my_rows(
     assert await ProfileStore(migrated_sessions).get(OTHER) != await ProfileStore(
         migrated_sessions
     ).get(ME)
-    exported = await UserData(migrated_sessions).export(ME)
+    exported = await user_data(migrated_sessions).export(ME)
     assert exported["memories"] == [] and exported["conversations"] == []
     assert exported["settings"] is None and exported["disabled_features"] == []
+    # 審查事件保留，只清掉我的原文片段（#138）
+    assert counts["moderation_excerpts"] == 1
+    async with migrated_sessions() as session:
+        events = {e.user_id: e for e in await session.scalars(select(ModerationEvent))}
+    assert events[ME].excerpt is None and events[ME].categories == ["hate"]
+    assert events[OTHER].excerpt is not None
 
 
 def test_every_table_with_a_user_id_is_accounted_for() -> None:
@@ -98,7 +127,7 @@ async def test_export_has_my_data_only(
 ) -> None:
     await fill(migrated_sessions, ME)
     await fill(migrated_sessions, OTHER)
-    exported = await UserData(migrated_sessions, clock=lambda: NOW).export(ME)
+    exported = await user_data(migrated_sessions, clock=lambda: NOW).export(ME)
     text = json.dumps(exported, ensure_ascii=False)
     assert "名字2" not in text and "問題2" not in text and "記憶2" not in text
     assert exported["settings"]["display_name"] == "名字1"
@@ -108,3 +137,13 @@ async def test_export_has_my_data_only(
     [conversation] = exported["conversations"]
     assert [m["content"] for m in conversation["messages"]] == ["問題1", "回答1"]
     assert conversation["attachments"][0]["text"] == "附件1"
+    # 審查事件只匯出中繼資料，不含片段
+    assert exported["moderation_events"] == [
+        {
+            "created_at": NOW.isoformat(),
+            "target": "input",
+            "categories": ["hate"],
+            "status": "pending",
+        }
+    ]
+    assert "片段" not in text
