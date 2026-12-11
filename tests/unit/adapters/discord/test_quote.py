@@ -24,7 +24,7 @@ def attachment(name: str) -> Any:
 
 def message(content: str = "", **kwargs: Any) -> Any:
     values: dict[str, Any] = {
-        "author": SimpleNamespace(display_name="sangege"),
+        "author": SimpleNamespace(id=42, display_name="sangege"),
         "content": content,
         "embeds": [],
         "attachments": [],
@@ -37,7 +37,7 @@ def message(content: str = "", **kwargs: Any) -> Any:
 def test_quote_has_text_embeds_and_attachments() -> None:
     embed = discord.Embed(title="新聞標題", description="摘要")
     quote = quote_of(message("看這個", embeds=[embed], attachments=[attachment("a.png")]))
-    assert quote.author == "sangege" and not quote.forwarded
+    assert quote.author == "sangege" and quote.author_id == 42 and not quote.forwarded
     assert quote.text == "看這個\n\n新聞標題\n摘要"
     assert [a.filename for a in quote.attachments] == ["a.png"]
 

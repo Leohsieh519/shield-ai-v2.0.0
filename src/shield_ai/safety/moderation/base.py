@@ -29,3 +29,14 @@ class ModerationProvider(Protocol):
         「`text` 這個提問下的 `response`（bot 的回答）」，只看回答安不安全（#84）。
         """
         ...
+
+
+class ImageModerationProvider(ModerationProvider, Protocol):
+    """也能審查圖片的審查模型（`moderation_image` 角色，02 §4.5）；只審文字的不用實作。"""
+
+    async def classify_image(self, media_type: str, data: bytes) -> tuple[CategoryScore, ...]:
+        """`data` 是圖片原始內容（`media_type` 例如 `image/png`），不能寫進日誌或錯誤訊息。
+
+        回傳方式和 `classify` 一樣；失敗時丟 `ModerationUnavailable`。
+        """
+        ...
