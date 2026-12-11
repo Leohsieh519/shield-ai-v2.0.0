@@ -154,7 +154,7 @@ def _tools(
         make_calculate(),
         make_current_time(),
         make_create_file(),
-        make_read_attachment(inputs, moderator, incognito),
+        make_read_attachment(inputs, moderator, incognito, violations),
     ]
     if settings.ncdr_proxy_url is None:
         log.warning("未設定 NCDR_PROXY_URL，不提供 ncdr_alerts")
