@@ -16,7 +16,7 @@
 4. 認領 Issue：把自己設為 Assignee，避免兩邊做同一件事。工作是依 Issue 動態分配，不固定誰負責哪個模組。
 5. 架構層級的變更先更新 `docs/DECISIONS.md` 或寫 ADR（`docs/adr/`）。
 6. 兩邊的協調（交接、請對方確認、卡住的地方）一律寫在 **Issue / PR 留言**。兩邊的 AI 開工前都會讀 Issue，留在個人對話裡的內容另一邊看不到。
-7. 每次開工，AI 會先跑 `scripts/pending.py`，回報：等你審查 / 核准的 PR、你的 PR 已核准但還沒合併（或核准被作廢、落後 `main`、CI 失敗）的、另一邊在 PR / Issue 上等你回覆的留言。推 commit、核准、合併、開始做 Issue 之前，AI 也會先看那個 PR / Issue 的最新留言。AI 可以依 `AGENTS.md` §5 的條件審查、核准另一位的 PR；重要修改合併前會等你說「好」。
+7. 每次開工，AI 會先跑 `scripts/pending.py`，回報：等你審查 / 核准的 PR、你的 PR 已核准但還沒合併（或核准被作廢、落後 `main`、CI 失敗）的、另一邊在 PR / Issue 上等你回覆的留言。推 commit、核准、合併、開始做 Issue 之前，AI 也會先看那個 PR / Issue 的最新留言。AI 可以依 `AGENTS.md` §5 的條件與「怎麼審查 PR」審查、核准另一位的 PR（先對照 Issue 的決定、在 PR 最新的 commit 跑檢查；有要修的地方用 Comment，不用 Request changes）；重要修改合併前會等你說「好」。
 
 ## 2. 開發環境（macOS 與 Windows 都適用）
 
