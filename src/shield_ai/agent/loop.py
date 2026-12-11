@@ -82,6 +82,7 @@ from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ModerationEvent, ViolationLog, report
+from shield_ai.storage.conversations import StoredAttachment
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
@@ -182,6 +183,7 @@ class AgentLoop:
         max_input_chars: int = MAX_INPUT_CHARS,
         params: GenParams | None = None,
         memory: ConversationMemory | None = None,
+        attachments: Callable[[str], Sequence[StoredAttachment]] | None = None,
         long_term: MemoryRetriever | None = None,
         profiles: ProfileStore | None = None,
         incognito: Incognito | None = None,
@@ -199,6 +201,7 @@ class AgentLoop:
 
         `memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）；
         `long_term` 是 None 時不帶長期記憶。`incognito` 裡的使用者兩者都不讀不寫。
+        `attachments(session_id)` 是這回合讀得到文字的附件，和問答一起保存（12 §3.1）。
         `profiles` 有值時帶入使用者的 `/設定`（10 §3）；設定不是記憶，無痕時照樣套用。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
@@ -225,6 +228,7 @@ class AgentLoop:
         self._max_input_chars = max_input_chars
         self._params = params or GenParams()
         self._memory = memory
+        self._attachments = attachments
         self._long_term = long_term
         self._profiles = profiles
         self._incognito = incognito
@@ -401,8 +405,14 @@ class AgentLoop:
                 # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
                 # 這個 generator，yield 之後的程式不一定會執行。
                 if self._memory is not None and turn.loaded is not None:
+                    stored = self._attachments(session_id) if self._attachments else ()
                     await self._save(
-                        self._memory, turn.loaded, inbound.text, final, "".join(reasoning) or None
+                        self._memory,
+                        turn.loaded,
+                        inbound.text,
+                        final,
+                        "".join(reasoning) or None,
+                        stored,
                     )
                 yield TurnCompleted(
                     final,
@@ -643,9 +653,10 @@ class AgentLoop:
         question: str,
         answer: str,
         reasoning: str | None,
+        attachments: Sequence[StoredAttachment],
     ) -> None:
         try:
-            await memory.save_turn(loaded, question, answer, reasoning)
+            await memory.save_turn(loaded, question, answer, reasoning, attachments)
         except Exception as exc:
             # 回答已經產生，DB 寫入失敗（例如磁碟滿）不該讓使用者拿不到回答；只是這輪不會被記住。
             log.warning("memory_save_failed", error=type(exc).__name__)
