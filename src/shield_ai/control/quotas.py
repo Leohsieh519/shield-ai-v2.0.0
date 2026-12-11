@@ -11,7 +11,8 @@
 - 速率限制只放記憶體（01 §8：單一行程），重啟後重新計算。
 - 每日工具使用次數（使用者、伺服器）：工具每次實際執行寫一筆 `usage_events`
   （`purpose='tool'`、`model` 是工具名稱、token 與費用都是 0，不影響預算），
-  查詢時依各工具目前的 `cost_weight` 加權。工具呼叫前檢查，超過就不執行那個工具。
+  查詢時依各工具目前的 `cost_weight` 加權。工具呼叫前檢查，超過就不執行那個工具；
+  上限設成 0 表示不限制。
 """
 
 import time
@@ -56,6 +57,8 @@ TOOL_KEYS: dict[ToolScope, str] = {
     "guild": "guild_daily_tool_uses",
 }
 """每日工具使用次數（加權後）：`global`，或對應的 `user` / `guild`。"""
+NO_TOOL_LIMIT = 0
+"""每日工具使用次數設成 0 = 不限制（要禁止工具用功能旗標關掉，02 §2）。"""
 TOOL_PURPOSE = "tool"
 
 _RATE_WHO = {"user": "你", "channel": "這個頻道", "guild": "這個伺服器"}
@@ -228,6 +231,7 @@ class TrialQuota:
 
         `weights` 是各工具目前的 `cost_weight`：今天的紀錄依它換算，`calls` 也依它扣。
         一次呼叫的權重超過剩下的次數就不執行（不會只用掉一部分）。
+        上限是 0 表示不限制（`NO_TOOL_LIMIT`）：不查用量、一律放行。
         """
         day = self._today()
         targets: list[tuple[ToolScope, int]] = [("user", user_id)]
@@ -236,13 +240,15 @@ class TrialQuota:
         values = await self._limits(list(targets))
         left: list[tuple[ToolScope, int, int]] = []
         for scope, target_id in targets:
+            limit = int(self._limit(values, TOOL_KEYS[scope], scope, target_id))
+            if limit == NO_TOOL_LIMIT:
+                continue
             counts = await self._repo.tool_uses_since(
                 day,
                 user_id=target_id if scope == "user" else None,
                 guild_id=target_id if scope == "guild" else None,
             )
             used = sum(n * weights.get(name, 1) for name, n in counts.items())
-            limit = int(self._limit(values, TOOL_KEYS[scope], scope, target_id))
             left.append((scope, limit, limit - used))
         reasons: list[str | None] = []
         for name in calls:

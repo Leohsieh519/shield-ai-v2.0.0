@@ -285,6 +285,26 @@ async def test_tool_uses_overrides(make: MakeQuota) -> None:
     assert await quota.allow_tools(2, GUILD, WEIGHTS, ["a"]) != [None]
 
 
+async def test_tool_limit_zero_means_unlimited(make: MakeQuota) -> None:
+    # 預設就是 0：使用者與伺服器都不限制
+    off = make(daily_tool_uses={"user": 0, "guild": 0})
+    await use_tools(off, 3, OTHER_GUILD, *["heavy"] * 50)
+    assert await off.allow_tools(3, OTHER_GUILD, WEIGHTS, ["heavy", "heavy"]) == [None, None]
+    # 個別對象的覆寫設成 0：只有那位使用者不限制，伺服器上限照樣有效
+    quota = make(daily_tool_uses={"user": 1, "guild": 100})
+    await use_tools(quota, 1, GUILD, "a")
+    await use_tools(quota, 2, GUILD, "a")
+    await quota.set("user", 1, TOOL_KEYS["user"], 0, actor_id=DEV, reason="測試人員")
+    assert await quota.allow_tools(1, GUILD, WEIGHTS, ["heavy"]) == [None]
+    assert await quota.allow_tools(2, GUILD, WEIGHTS, ["a"]) != [None]
+    await quota.set("guild", GUILD, TOOL_KEYS["guild"], 2, actor_id=DEV, reason=None)
+    refused = await quota.allow_tools(1, GUILD, WEIGHTS, ["a"])
+    assert refused[0] is not None and refused[0].startswith("這個伺服器")
+    # 全域覆寫設成 0：所有人都不限制
+    await quota.set("global", 0, TOOL_KEYS["user"], 0, actor_id=DEV, reason=None)
+    assert await quota.allow_tools(2, None, WEIGHTS, ["heavy"]) == [None]
+
+
 async def test_tool_uses_reset_at_taipei_midnight(make: MakeQuota) -> None:
     # 台灣時間 12-05 23:30 用掉的，不算在 12-06
     yesterday = make(now=datetime(2026, 12, 5, 15, 30, tzinfo=UTC))
