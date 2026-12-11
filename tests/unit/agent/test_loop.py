@@ -44,7 +44,7 @@ from shield_ai.providers.base import (
 from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action, Category
-from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.moderator import Moderator, Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.quotas import QuotaRepo
@@ -1351,6 +1351,28 @@ async def test_penalty_replaces_blocked_reply() -> None:
     assert penalty_reply(penalty) == (
         "⚠️ 這則內容不符合使用規範。多次違規，暫停使用到 2026-12-11 12:30（台灣時間）。"
     )
+
+
+async def test_blocked_image_is_recorded_as_input() -> None:
+    """被擋下的圖片寫一筆 `target=input` 的事件，內容不放圖片（#127）。"""
+    log = Violations()
+    verdict = Verdict(Action.BLOCK, frozenset({Category.MINORS}), "guard")
+    events = await run(
+        FakeProvider(text("晴")), blocked_images=lambda s: ((3, verdict),), violations=log
+    )
+    assert isinstance(events[-1], TurnCompleted)
+    assert summary(log) == [(1, 2, "s1", "input", Action.BLOCK, "附件 3（圖片）", None)]
+
+
+async def test_blocked_image_penalty_ends_the_turn() -> None:
+    penalty = Penalty(datetime(2026, 12, 11, 4, 30, tzinfo=UTC))
+    verdict = Verdict(Action.BLOCK, frozenset({Category.MINORS}), "guard")
+    events = await run(
+        FakeProvider(),
+        blocked_images=lambda s: ((1, verdict),),
+        violations=Violations(penalty=penalty),
+    )
+    assert events == [TurnFailed(penalty_reply(penalty))]
 
 
 async def test_record_failure_keeps_moderation_result() -> None:
