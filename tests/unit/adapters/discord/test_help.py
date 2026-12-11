@@ -75,6 +75,15 @@ def test_commands_page_lists_only_available_commands() -> None:
         assert later not in COMMANDS_TEXT
 
 
+async def test_opener_starts_on_requested_page() -> None:
+    interaction = FakeInteraction()
+    await make_help_opener(("&",))(interaction, "memory")  # type: ignore[arg-type]
+    assert "## 🧠 記憶與隱私" in dumped(interaction.response.sent[0][0])
+    unknown = FakeInteraction()
+    await make_help_opener(("&",))(unknown, "沒有這頁")  # type: ignore[arg-type]
+    assert "## 📖 開始使用" in dumped(unknown.response.sent[0][0])
+
+
 async def test_opener_sends_ephemeral_panel_and_switches_pages() -> None:
     interaction = FakeInteraction()
     await make_help_opener(("&",))(interaction)  # type: ignore[arg-type]
@@ -96,20 +105,24 @@ def test_prompt_is_public_card_with_open_button() -> None:
 async def test_open_button_opens_panel_for_clicker() -> None:
     opened: list[Any] = []
 
-    async def open_help(interaction: Any) -> None:
-        opened.append(interaction)
+    async def open_help(interaction: Any, page: str) -> None:
+        opened.append((interaction, page))
 
     button = make_help_button(open_help)(open_custom_id())
     interaction = FakeInteraction()
     await button.callback(interaction)  # type: ignore[arg-type]
-    assert opened == [interaction]
+    assert opened == [(interaction, "start")]
+
+    # 引導區塊的「🧠 記憶說明」直接開記憶頁
+    await make_help_button(open_help)(open_custom_id("memory")).callback(interaction)  # type: ignore[arg-type]
+    assert opened[-1] == (interaction, "memory")
 
 
 async def test_expired_open_button_is_refused() -> None:
     opened: list[Any] = []
 
-    async def open_help(interaction: Any) -> None:
-        opened.append(interaction)
+    async def open_help(interaction: Any, page: str) -> None:
+        opened.append((interaction, page))
 
     old = open_custom_id().replace(f"sa:{ids.VERSION}:", "sa:0:")
     interaction = FakeInteraction()

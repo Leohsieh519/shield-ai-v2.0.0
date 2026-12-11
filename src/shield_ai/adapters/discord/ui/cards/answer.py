@@ -11,6 +11,7 @@ from discord import ui
 
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.cards.question import render_questions
+from shield_ai.adapters.discord.ui.cards.welcome import render_welcome
 from shield_ai.agent.events import FileProduced, PlanItem, QuestionAsked
 
 MAX_PLAN_ITEMS = 10
@@ -70,6 +71,8 @@ class AnswerState:
     learned: int = 0
     """上一輪在這裡自動記住幾件事；有 `forget_id` 時顯示「🧠 我記住了 ・ [不要記]」（10 §4.2）。"""
     forget_id: str | None = None
+    welcome_owner: int | None = None
+    """第一次使用：完成的卡片最下面附上提問者的引導區塊（11 §3.1）。"""
     deleted: bool = False
     """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
 
@@ -186,6 +189,8 @@ def render_answer(
     accent = theme.RED if state.error is not None else theme.ANSWER_COLOR
     view = ui.LayoutView(timeout=None)
     view.add_item(ui.Container(*items, accent_color=accent))
+    if last and state.done and state.error is None and state.welcome_owner is not None:
+        view.add_item(render_welcome(state.welcome_owner))
     if last and state.asking is not None:
         asking = state.asking
         view.add_item(

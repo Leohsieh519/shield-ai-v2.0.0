@@ -23,7 +23,10 @@ OPEN = "help"
 OPEN_LABEL = "完整說明"
 OPEN_EMOJI = "📖"
 
-HelpOpener = Callable[[discord.Interaction], Awaitable[None]]
+HelpOpener = Callable[[discord.Interaction, str], Awaitable[None]]
+"""`(interaction, 頁面)` → 開啟按的人自己的說明面板，停在那一頁（不存在的頁停在第一頁）。"""
+START = "start"
+MEMORY_PAGE = "memory"
 
 
 def _prefix_line(prefixes: Sequence[str]) -> str:
@@ -115,11 +118,11 @@ def _everyone(role: panel.Role) -> bool:
 
 def help_panel(prefixes: Sequence[str]) -> panel.Panel[panel.PanelView]:
     pages = (
-        ("start", "開始使用", "📖", start_text(prefixes)),
+        (START, "開始使用", "📖", start_text(prefixes)),
         ("commands", "指令", "🧾", COMMANDS_TEXT),
         ("conversation", "對話", "💬", CONVERSATION_TEXT),
         ("attachments", "附件與連結", "📎", ATTACHMENTS_TEXT),
-        ("memory", "記憶與隱私", "🧠", MEMORY_TEXT),
+        (MEMORY_PAGE, "記憶與隱私", "🧠", MEMORY_TEXT),
     )
     return panel.Panel(
         PANEL,
@@ -134,16 +137,18 @@ def make_help_opener(prefixes: Sequence[str]) -> HelpOpener:
     """開啟按的人自己的說明面板（ephemeral）；Slash 指令與「📖 完整說明」按鈕共用。"""
     help_ = help_panel(prefixes)
 
-    async def open_help(interaction: discord.Interaction) -> None:
+    async def open_help(interaction: discord.Interaction, page: str = START) -> None:
         view = panel.PanelView(help_, "user")
+        view.page = help_.page(page, "user") or view.page
         view.origin = interaction
         await interaction.response.send_message(view=view.render(), ephemeral=True)
 
     return open_help
 
 
-def open_custom_id() -> str:
-    return ids.encode(OPEN, PANEL)
+def open_custom_id(page: str = START) -> str:
+    """參數放要開的頁（舊按鈕沒有參數，開第一頁）。"""
+    return ids.encode(OPEN, PANEL, page)
 
 
 def help_prompt(prefixes: Sequence[str]) -> ui.LayoutView:
@@ -187,7 +192,7 @@ def make_help_button(open_help: HelpOpener) -> type[ui.DynamicItem[ui.Button[Any
             if self.parsed.expired:
                 await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
                 return
-            await open_help(interaction)
+            await open_help(interaction, self.parsed.param or START)
 
     return HelpButton
 
@@ -199,6 +204,6 @@ def make_help_command(open_help: HelpOpener) -> app_commands.Command[Any, ..., N
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def help_(interaction: discord.Interaction) -> None:
-        await open_help(interaction)
+        await open_help(interaction, START)
 
     return help_

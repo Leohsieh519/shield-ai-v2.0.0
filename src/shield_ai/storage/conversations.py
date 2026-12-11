@@ -45,6 +45,12 @@ class ConversationRepo:
             row = (await session.execute(stmt)).first()
         return None if row is None else ActiveConversation(row.id, row.last_active_at)
 
+    async def any_for_user(self, user_id: int) -> bool:
+        """這位使用者在任何地方有沒有過對話（第一次使用的引導，11 §3.1）。"""
+        stmt = select(Conversation.id).where(Conversation.user_id == user_id).limit(1)
+        async with self._sessions() as session:
+            return (await session.execute(stmt)).first() is not None
+
     async def end_active(self, user_id: int, place_id: int, now: datetime) -> None:
         stmt = (
             update(Conversation)

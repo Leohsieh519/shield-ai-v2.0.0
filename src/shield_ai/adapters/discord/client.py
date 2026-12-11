@@ -38,6 +38,7 @@ from shield_ai.adapters.discord.memory import (
     make_undo_button,
 )
 from shield_ai.adapters.discord.sync import sync_if_changed
+from shield_ai.adapters.discord.welcome import DismissButton
 
 
 @app_commands.command(name="ping", description="確認 bot 是否在線")
@@ -110,7 +111,7 @@ class ShieldBot(commands.Bot):
             # 說明只在有 Agent 時註冊：沒有 Agent 時說明裡的指令都不能用
             open_help = make_help_opener(DEFAULT_PREFIXES)
             self.tree.add_command(make_help_command(open_help))
-            self.add_dynamic_items(make_help_button(open_help))
+            self.add_dynamic_items(make_help_button(open_help), DismissButton)
         if self._on_new_chat is not None:
             self.tree.add_command(make_newchat_command(self._on_new_chat))
         if self._on_incognito is not None:
