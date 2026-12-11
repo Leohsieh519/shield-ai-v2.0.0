@@ -10,6 +10,7 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.interaction_sink import (
+    DM_DISALLOWED,
     DM_FAILED,
     FOLLOWUP_LIMIT,
     HANDOFF_AFTER,
@@ -201,3 +202,20 @@ async def test_files_are_uploaded_with_the_card() -> None:
     assert interaction.original_files == {"attachments": [f]}
     await sink.send(view("第二段"), files=[f])
     assert interaction.followup.files == {"files": [f]}
+
+
+async def test_dm_disallowed_in_settings_stops_without_dm() -> None:
+    interaction = FakeInteraction()
+    sink = InteractionSink(interaction)  # type: ignore[arg-type]
+    stopped: list[bool] = []
+
+    async def on_stopped() -> None:
+        stopped.append(True)
+
+    sink.on_stopped = on_stopped
+    sink.allow_dm = False
+    await sink.send(view("回答到一半"))
+    assert not await sink.hand_off()
+    assert interaction.dm.messages == [] and stopped == [True]
+    assert sink.stopped and "/設定" in interaction.original
+    assert DM_DISALLOWED.split("，")[0] in interaction.original

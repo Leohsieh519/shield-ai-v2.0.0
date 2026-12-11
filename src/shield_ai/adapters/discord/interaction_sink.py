@@ -9,8 +9,8 @@ interaction 回覆，而 interaction 的回覆權限只有 15 分鐘，所以：
    原卡片改成「完成後私訊交給你」。renderer 照常編輯舊的 handle，這裡轉到私訊的訊息上。
 3. 使用者安裝的 App 在 bot 不在的伺服器，一個 interaction 最多 5 則 followup（Discord 文件
    Followup Messages）：要第 6 則 followup 時提前轉私訊，不讓長答案被截斷。
-4. 私訊傳不出去（使用者關閉私訊）時，原卡片改成提示，之後的更新都略過，並呼叫 `on_stopped`
-   讓呼叫端停止 Agent。
+4. 私訊傳不出去（使用者關閉私訊）、或使用者在 `/設定` 不允許 bot 私訊（`allow_dm`）時，
+   原卡片改成提示，之後的更新都略過，並呼叫 `on_stopped` 讓呼叫端停止 Agent。
 """
 
 from collections.abc import Awaitable, Callable, Sequence
@@ -29,6 +29,10 @@ HANDOFF_AFTER = timedelta(minutes=13)
 """interaction 的回覆權限是 15 分鐘，留 2 分鐘給轉移本身。"""
 HANDOFF_NOTICE = "⏳ 還在進行中，完成後會**私訊**交給你。"
 DM_FAILED = "⚠️ 回答太長，需要改用私訊，但沒辦法私訊你，所以先停止了。請開啟私訊後再問一次。"
+DM_DISALLOWED = (
+    "⚠️ 需要改用私訊交給你，但你在 `/設定` →「通知」關閉了私訊，所以先停止了。"
+    "可以在 bot 能發言的頻道再問一次。"
+)
 FOLLOWUP_LIMIT = 5
 """使用者安裝的 App 不在伺服器裡時，每個 interaction 的 followup 上限。"""
 
@@ -74,6 +78,8 @@ class InteractionSink:
         self.stopped = False
         self.on_stopped: Callable[[], Awaitable[None]] | None = None
         """私訊傳不出去、停止更新時呼叫（停止 Agent，不要在背景繼續花錢）。"""
+        self.allow_dm = True
+        """使用者在 `/設定` 允不允許 bot 私訊；不允許時不轉私訊、直接停止。"""
 
     @property
     def deadline(self) -> datetime:
@@ -136,19 +142,25 @@ class InteractionSink:
         """
         if self._dm is not None or self.stopped:
             return not self.stopped
+        if not self.allow_dm:
+            await self._stop(DM_DISALLOWED)
+            return False
         try:
             dm = await self._interaction.user.create_dm()
             moved = {key: await dm.send(view=view) for key, (_, view) in self._views.items()}
         except discord.HTTPException as exc:
             log.warning("轉私訊失敗", status=exc.status)
-            self.stopped = True
-            await self._try_notice(DM_FAILED)
-            if self.on_stopped is not None:
-                await self.on_stopped()
+            await self._stop(DM_FAILED)
             return False
         self._dm, self._moved = dm, moved
         await self._try_notice(HANDOFF_NOTICE)
         return True
+
+    async def _stop(self, text: str) -> None:
+        self.stopped = True
+        await self._try_notice(text)
+        if self.on_stopped is not None:
+            await self.on_stopped()
 
     async def _try_notice(self, text: str) -> None:
         # 原卡片只剩提示；長答案的其他幾則清成同樣的提示，避免停在一半的內容
