@@ -47,8 +47,14 @@ ADAPTER = "openai_chat"
 """「其他 OpenAI 相容」的供應商用這個適配器。"""
 CUSTOM = "custom"
 """➕ 新增供應商選單裡「其他 OpenAI 相容」的值。"""
-ROLES = ("default", "fast", "moderation", "image")
-ROLE_KIND = {"default": "chat", "fast": "chat", "moderation": "moderation", "image": "image"}
+ROLES = ("default", "fast", "moderation", "moderation_image", "image")
+ROLE_KIND = {
+    "default": "chat",
+    "fast": "chat",
+    "moderation": "moderation",
+    "moderation_image": "moderation",
+    "image": "image",
+}
 """角色只能選這種模型。"""
 PROBE_PROMPT = "一顆紅色的蘋果放在白色桌面上"
 """🧪 測試生圖模型用的提示詞。"""

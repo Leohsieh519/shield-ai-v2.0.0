@@ -1,6 +1,7 @@
 """安全分類模型（NIM NemoGuard 類）：本機 fake server，不打真實 API。"""
 
 import asyncio
+import base64
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
@@ -9,6 +10,7 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from structlog.testing import capture_logs
 
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
@@ -264,3 +266,37 @@ async def test_no_key_is_unavailable(nim: Any) -> None:
         with pytest.raises(ModerationUnavailable):
             await guard.classify("你好")
     assert app[SEEN] == []  # 沒有金鑰就不送出
+
+
+PNG = b"\x89PNG\r\n\x1a\nfake-image-bytes"
+
+
+async def test_image_sent_as_data_uri(nim: Any) -> None:
+    async def handler(request: web.Request) -> web.Response:
+        body = await request.json()
+        request.app[SEEN].append((dict(request.headers), body))
+        return web.json_response(
+            completion('{"User Safety": "unsafe", "Safety Categories": "Sexual"}')
+        )
+
+    base_url, app = await nim(handler)
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=KEY, model="vision-guard", base_url=base_url)
+        scores = await guard.classify_image("image/png", PNG)
+    assert scores == (CategoryScore(Category.SEXUAL, 1.0),)
+    [(_, body)] = app[SEEN]
+    url = f"data:image/png;base64,{base64.b64encode(PNG).decode()}"
+    assert body["model"] == "vision-guard"
+    assert body["messages"] == [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}
+    ]
+
+
+async def test_image_http_error_raises_without_leaking_data(nim: Any) -> None:
+    base_url, _ = await nim(reply(status=500))
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=KEY, model="vision-guard", base_url=base_url)
+        with capture_logs() as logs, pytest.raises(ModerationUnavailable) as exc:
+            await guard.classify_image("image/png", PNG)
+    encoded = base64.b64encode(PNG).decode()
+    assert encoded not in str(exc.value) and encoded not in str(logs)
