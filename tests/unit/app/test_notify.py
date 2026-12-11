@@ -1,0 +1,65 @@
+"""`/設定` →「🔔 通知」：長任務完成時 @ 或私訊（10 §3，#135）。"""
+
+from typing import Any
+from unittest.mock import MagicMock
+
+import discord
+
+from shield_ai.app.notify import DONE, Notifier
+from shield_ai.memory.profile import ProfileStore
+
+
+class FakeChannel:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.sent: list[tuple[str, Any]] = []
+        self.fail = fail
+
+    async def send(self, content: str, *, allowed_mentions: Any = None) -> None:
+        if self.fail:
+            raise discord.Forbidden(MagicMock(status=403, reason="x"), "no")
+        self.sent.append((content, allowed_mentions))
+
+
+def notifier(store: ProfileStore, channel: FakeChannel, dm: FakeChannel) -> Notifier:
+    async def open_dm(user_id: int) -> Any:
+        return dm
+
+    return Notifier(store, lambda _: channel, open_dm)  # type: ignore[arg-type,return-value]
+
+
+CARD = type("Card", (), {"jump_url": "https://discord.com/channels/1/2/3"})()
+
+
+async def test_default_only_updates_card(profile_store: ProfileStore) -> None:
+    channel, dm = FakeChannel(), FakeChannel()
+    await notifier(profile_store, channel, dm).task_done(1, 2, CARD)
+    assert channel.sent == [] and dm.sent == []
+    assert await notifier(profile_store, channel, dm).allows_dm(1)
+
+
+async def test_mention_pings_only_the_user(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, notify_mode="mention")
+    channel, dm = FakeChannel(), FakeChannel()
+    await notifier(profile_store, channel, dm).task_done(1, 2, CARD)
+    [(text, mentions)] = channel.sent
+    assert text.startswith("<@1> " + DONE) and CARD.jump_url in text
+    assert mentions.everyone is False and mentions.roles is False
+    assert [u.id for u in mentions.users] == [1]
+
+
+async def test_dm_respects_allow_dm(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, notify_mode="dm")
+    channel, dm = FakeChannel(), FakeChannel()
+    await notifier(profile_store, channel, dm).task_done(1, 2, None)
+    assert dm.sent == [(DONE + "。", None)]
+
+    await profile_store.update(1, allow_dm=False)
+    dm.sent.clear()
+    await notifier(profile_store, channel, dm).task_done(1, 2, CARD)
+    assert dm.sent == [] and channel.sent == []
+    assert not await notifier(profile_store, channel, dm).allows_dm(1)
+
+
+async def test_send_failure_is_swallowed(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, notify_mode="mention")
+    await notifier(profile_store, FakeChannel(fail=True), FakeChannel()).task_done(1, 2, CARD)
