@@ -5,10 +5,13 @@
 - 貼上超過字數上限時 Discord 會自動變成 `message.txt` 附件，這裡把它的文字接回內容（11 §1.5）。
 """
 
+from collections.abc import Awaitable, Callable, Sequence
+
 import discord
 import structlog
 
 from shield_ai.adapters.discord.prefix import (
+    ASK,
     HELP,
     INCOGNITO,
     MEMORY,
@@ -20,7 +23,16 @@ from shield_ai.adapters.discord.prefix import (
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope, UserRef
 
 DEFAULT_PREFIXES = ("&",)
-"""預設前綴；全形 `＆` 由解析器的 NFKC 處理（D9）。伺服器自訂前綴是 P2。"""
+"""預設前綴；全形 `＆` 由解析器的 NFKC 處理（D9）。伺服器自訂前綴見 `server.py`（D10）。"""
+
+PrefixLookup = Callable[[int | None], Awaitable[Sequence[str]]]
+"""`guild_id`（私訊是 None）→ 那裡可用的前綴（`ServerSettings.prefixes`）。"""
+
+
+async def default_prefixes(guild_id: int | None) -> Sequence[str]:
+    """沒有伺服器設定時（測試、沒有啟用 Agent）用的 `PrefixLookup`。"""
+    return DEFAULT_PREFIXES
+
 
 PREFIX_COMMANDS = {
     "問": "問",
@@ -79,21 +91,33 @@ def scope_of(
     return Scope(channel_id=channel.id, guild_id=guild_id, bot_dm=bot_dm)
 
 
-def _parse(text: str, *, is_dm: bool) -> ParsedCommand | None:
-    return parse_prefix_command(
-        text, prefixes=DEFAULT_PREFIXES, commands=PREFIX_COMMANDS, is_dm=is_dm
-    )
+def parse(text: str, prefixes: Sequence[str], *, is_dm: bool) -> ParsedCommand | None:
+    return parse_prefix_command(text, prefixes=prefixes, commands=PREFIX_COMMANDS, is_dm=is_dm)
 
 
-async def to_inbound(message: discord.Message) -> InboundMessage | None:
-    """轉成 `InboundMessage`；不是給 bot 的訊息回傳 `None`。"""
+async def to_inbound(
+    message: discord.Message,
+    prefixes: Sequence[str] = DEFAULT_PREFIXES,
+    *,
+    ask_text: str | None = None,
+) -> InboundMessage | None:
+    """轉成 `InboundMessage`；不是給 bot 的訊息回傳 `None`。
+
+    `prefixes` 是這則訊息所在地方可用的前綴（伺服器自訂前綴，D10）。
+    `ask_text` 有值時不看前綴，直接當成 `問` 這段內容（`@bot 內容`，11 §1.4）。
+    """
     if message.author.bot:
         return None
     is_dm = message.guild is None
-    text = message.content
+    text = message.content if ask_text is None else ask_text
     # 伺服器裡有打字時，前綴一定在打的字裡：沒有前綴就不用下載 message.txt，
     # 避免和 bot 無關的長文貼上（最多 8 MB）也被讀進記憶體。
-    if not is_dm and text.strip() and _parse(text, is_dm=False) is None:
+    if (
+        ask_text is None
+        and not is_dm
+        and text.strip()
+        and parse(text, prefixes, is_dm=False) is None
+    ):
         return None
 
     pasted: list[discord.Attachment] = []
@@ -109,7 +133,9 @@ async def to_inbound(message: discord.Message) -> InboundMessage | None:
         pasted.append(attachment)
         text = f"{text}\n{body}" if text else body
 
-    parsed = _parse(text, is_dm=is_dm)
+    parsed = (
+        ParsedCommand(ASK, text) if ask_text is not None else parse(text, prefixes, is_dm=is_dm)
+    )
     if parsed is None:
         return None
 

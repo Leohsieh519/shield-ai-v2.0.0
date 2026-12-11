@@ -13,6 +13,7 @@ from shield_ai.adapters.discord.help import (
     make_help_opener,
     open_custom_id,
 )
+from shield_ai.adapters.discord.inbound import default_prefixes
 from shield_ai.adapters.discord.ui import ids, panel, theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 
@@ -34,8 +35,9 @@ class FakeResponse:
 
 
 class FakeInteraction:
-    def __init__(self, values: list[str] | None = None) -> None:
+    def __init__(self, values: list[str] | None = None, guild_id: int | None = None) -> None:
         self.user = type("U", (), {"id": 1})()
+        self.guild_id = guild_id
         self.response = FakeResponse()
         self.data = {"values": values or []}
 
@@ -67,26 +69,41 @@ def test_start_page_shows_current_prefixes() -> None:
     assert "目前的前綴：`&`、`$ai`" in text and "`&問 內容`" in text
 
 
+def test_start_page_adds_space_after_word_prefix() -> None:
+    text = dumped(panel.PanelView(help_panel(("metaai",)), "user").render())
+    assert "`metaai 問 內容`" in text and "`metaai 明天台中會下雨嗎`" in text
+
+
 def test_commands_page_lists_only_available_commands() -> None:
-    for command in ("/問", "/新對話", "/無痕", "/記憶", "/設定", "/模型", "/說明"):
+    for command in ("/問", "/新對話", "/無痕", "/記憶", "/設定", "/模型", "/說明", "/伺服器設定"):
         assert command in COMMANDS_TEXT
     # 還沒實作的指令不列（11 §1.6）
-    for later in ("/任務", "/技能", "/瀏覽器", "/伺服器設定"):
+    for later in ("/任務", "/技能", "/瀏覽器"):
         assert later not in COMMANDS_TEXT
 
 
 async def test_opener_starts_on_requested_page() -> None:
     interaction = FakeInteraction()
-    await make_help_opener(("&",))(interaction, "memory")  # type: ignore[arg-type]
+    await make_help_opener(default_prefixes)(interaction, "memory")  # type: ignore[arg-type]
     assert "## 🧠 記憶與隱私" in dumped(interaction.response.sent[0][0])
     unknown = FakeInteraction()
-    await make_help_opener(("&",))(unknown, "沒有這頁")  # type: ignore[arg-type]
+    await make_help_opener(default_prefixes)(unknown, "沒有這頁")  # type: ignore[arg-type]
     assert "## 📖 開始使用" in dumped(unknown.response.sent[0][0])
+
+
+async def test_opener_shows_the_guilds_own_prefixes() -> None:
+    async def prefixes(guild_id: int | None) -> tuple[str, ...]:
+        return ("ai!",) if guild_id == 7 else ("&",)
+
+    interaction = FakeInteraction(guild_id=7)
+    await make_help_opener(prefixes)(interaction)  # type: ignore[arg-type]
+    text = dumped(interaction.response.sent[0][0])
+    assert "目前的前綴：`ai!`" in text and "`ai!問 內容`" in text
 
 
 async def test_opener_sends_ephemeral_panel_and_switches_pages() -> None:
     interaction = FakeInteraction()
-    await make_help_opener(("&",))(interaction)  # type: ignore[arg-type]
+    await make_help_opener(default_prefixes)(interaction)  # type: ignore[arg-type]
     [(view, ephemeral)] = interaction.response.sent
     assert ephemeral and "開始使用" in dumped(view)
 

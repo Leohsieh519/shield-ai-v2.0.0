@@ -17,6 +17,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
+from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
@@ -53,6 +54,8 @@ from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
+from shield_ai.storage.flags import FlagRepo
+from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
@@ -101,6 +104,8 @@ class AgentServices:
     """`/無痕` 的開關。"""
     inputs: Inputs
     """收到訊息時下載附件與連結（12 §2）；`read_attachment` 從這裡讀。"""
+    flags: LayeredFlags
+    """分層功能旗標的寫入（`/admin`「功能與配額」頁、`/設定`「功能」頁）。"""
     store: MemoryStore
     """長期記憶（回答卡的「復原」用）。"""
     writes: TurnWrites
@@ -109,6 +114,8 @@ class AgentServices:
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
     profiles: ProfileStore
     """`/設定` 的個人設定（10 §3）。"""
+    guilds: GuildSettingsRepo
+    """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -347,6 +354,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
             inputs = Inputs(web, drive=drive)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
+            flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
             agent = AgentLoop(
@@ -369,6 +377,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 planner=Planner(),
                 sessions=session_repo,
                 moderator=moderator,
+                flags=flags,
                 recorder=recorder,
             )
 
@@ -391,6 +400,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 access,
                 incognito,
                 inputs,
+                flags,
                 store,
                 writes,
                 AutoLearner(
@@ -400,6 +410,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     writes=writes,
                 ),
                 profiles,
+                GuildSettingsRepo(sessions),
             )
     finally:
         await engine.dispose()

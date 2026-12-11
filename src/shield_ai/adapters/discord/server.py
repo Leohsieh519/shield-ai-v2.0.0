@@ -1,0 +1,302 @@
+"""`/伺服器設定`：伺服器管理員的面板（docs/11-user-flows.md §1.1、§1.6，#133）。
+
+- 限「管理伺服器」權限：指令預設只讓有這個權限的人看到，按鈕與 Modal 也再檢查一次
+  （伺服器可以在整合設定裡把指令開放給別人）。
+- 「前綴」頁：最多 3 個自訂前綴，可以選擇是否保留預設的 `&`（11 §1.1）。
+  `guild_settings.prefixes` 存的是這個伺服器**實際可用的全部前綴**，空的就是 `&`。
+- 「@回覆頻道」頁：在選定的頻道裡 `@Shield AI 內容` 等同 `&問 內容`（11 §1.4，`mention.py`）。
+- 每則伺服器訊息都要查前綴，所以 `ServerSettings` 把設定快取在記憶體；bot 是單一程序，
+  寫入時順便更新快取即可。
+"""
+
+import unicodedata
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import discord
+from discord import app_commands, ui
+from discord.app_commands import locale_str
+
+from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES
+from shield_ai.adapters.discord.ui import panel
+from shield_ai.storage.audit import Change
+from shield_ai.storage.guild_settings import GuildConfig, GuildSettingsRepo
+
+PANEL = "server"
+PREFIX_PAGE = "prefix"
+REPLY_PAGE = "reply"
+MAX_REPLY_CHANNELS = 25
+"""頻道選單一次最多選 25 個。"""
+MAX_PREFIXES = 3
+MAX_PREFIX_LEN = 12
+FORBIDDEN_START = ("/", "@", "#", "<")
+POPULAR_PREFIXES = frozenset({"!", "?", ".", "$", "-", "+", ";", ">", "%", "~", "p!", "m!"})
+"""其他熱門 bot 常用的前綴：設定成一樣時提醒，但仍然可以設定（11 §1.1）。"""
+DENIED = "⛔ 只有有「管理伺服器」權限的人可以使用 /伺服器設定。"
+
+
+def prefix_error(prefix: str) -> str | None:
+    """不符合 11 §1.1 的限制時回傳原因。"""
+    if not 1 <= len(prefix) <= MAX_PREFIX_LEN:
+        return f"`{prefix}` 的長度要在 1–{MAX_PREFIX_LEN} 字之間"
+    if any(ch.isspace() for ch in prefix):
+        return f"`{prefix}` 不能包含空白"
+    if unicodedata.normalize("NFKC", prefix).startswith(FORBIDDEN_START):
+        return f"`{prefix}` 不能以 `/`、`@`、`#`、`<` 開頭"
+    return None
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).casefold()
+
+
+def parse_prefixes(text: str, *, keep_default: bool) -> tuple[list[str], list[str]]:
+    """Modal 的輸入（一行一個）→ `(要存的前綴, 錯誤)`。全形 / 大小寫相同的視為重複。"""
+    custom: list[str] = []
+    errors: list[str] = []
+    seen = {_fold(p) for p in DEFAULT_PREFIXES}
+    for line in text.splitlines():
+        prefix = line.strip()
+        if not prefix:
+            continue
+        if (error := prefix_error(prefix)) is not None:
+            errors.append(error)
+        elif _fold(prefix) not in seen:
+            seen.add(_fold(prefix))
+            custom.append(prefix)
+    if len(custom) > MAX_PREFIXES:
+        errors.append(f"自訂前綴最多 {MAX_PREFIXES} 個")
+    if not custom:
+        # 沒有自訂前綴就一定要有 `&`，不然沒有前綴可用
+        return [], errors
+    return ([*DEFAULT_PREFIXES, *custom] if keep_default else custom), errors
+
+
+class ServerSettings:
+    """伺服器設定的讀寫與快取。"""
+
+    def __init__(
+        self,
+        repo: GuildSettingsRepo,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._repo = repo
+        self._clock = clock
+        self._cache: dict[int, GuildConfig] = {}
+
+    async def config(self, guild_id: int) -> GuildConfig:
+        if guild_id not in self._cache:
+            self._cache[guild_id] = await self._repo.get(guild_id)
+        return self._cache[guild_id]
+
+    async def prefixes(self, guild_id: int | None) -> tuple[str, ...]:
+        """這裡可用的前綴；私訊只有預設前綴（11 §1.1）。"""
+        if guild_id is None:
+            return DEFAULT_PREFIXES
+        return (await self.config(guild_id)).prefixes or DEFAULT_PREFIXES
+
+    async def set_prefixes(self, guild_id: int, prefixes: Sequence[str], actor_id: int) -> None:
+        change = Change(actor_id, "guild_prefixes", f"guild:{guild_id}", None)
+        await self._repo.set_prefixes(guild_id, prefixes, change=change, now=self._clock())
+        self._cache.pop(guild_id, None)
+
+    async def reply_channels(self, guild_id: int) -> tuple[int, ...]:
+        return (await self.config(guild_id)).reply_channels
+
+    async def set_reply_channels(
+        self, guild_id: int, channel_ids: Sequence[int], actor_id: int
+    ) -> None:
+        change = Change(actor_id, "guild_reply_channels", f"guild:{guild_id}", None)
+        await self._repo.set_reply_channels(guild_id, channel_ids, change=change, now=self._clock())
+        self._cache.pop(guild_id, None)
+
+
+def can_manage(interaction: discord.Interaction) -> bool:
+    return interaction.guild_id is not None and interaction.permissions.manage_guild
+
+
+class _ManagersOnly:
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if can_manage(interaction):
+            return True
+        await interaction.response.send_message(DENIED, ephemeral=True)
+        return False
+
+
+def _shown(prefixes: Sequence[str]) -> str:
+    return "、".join(f"`{p}`" for p in prefixes)
+
+
+def prefix_text(prefixes: Sequence[str]) -> str:
+    return "\n".join(
+        [
+            "## ⌨️ 前綴",
+            f"目前的前綴：{_shown(prefixes)}",
+            "",
+            f"・最多 {MAX_PREFIXES} 個自訂前綴，例如 `metaai`、`$ai`、`hello!ai`；"
+            "可以選擇是否保留 `&`",
+            "・不分全形、半形與大小寫；字母或數字結尾的前綴，後面要接空格",
+            f"・長度 1–{MAX_PREFIX_LEN} 字，不能有空白，不能以 `/`、`@`、`#`、`<` 開頭",
+            "-# 私訊一律用預設的 `&`。",
+        ]
+    )
+
+
+def reply_text(channels: Sequence[int]) -> str:
+    shown = "、".join(f"<#{c}>" for c in channels) or "（沒有，任何頻道 @bot 都不會回答）"
+    return "\n".join(
+        [
+            "## 📣 @回覆頻道",
+            f"開放的頻道：{shown}",
+            "",
+            "・在這些頻道裡 `@Shield AI 內容` 等同於 `&問 內容`",
+            "・單純 @、或只回覆 bot 的訊息不會觸發",
+            "・其他頻道 @bot 時，會顯示一則 30 秒後自動刪除的提示，"
+            "告訴成員怎麼問（同一個人在同一個頻道 24 小時只提示一次）",
+        ]
+    )
+
+
+class ServerPanel(_ManagersOnly, panel.PanelView):
+    """`/伺服器設定` 面板：「前綴」與「@回覆頻道」頁。"""
+
+    def __init__(
+        self,
+        settings: ServerSettings,
+        guild_id: int,
+        prefixes: Sequence[str],
+        reply_channels: Sequence[int] = (),
+    ) -> None:
+        super().__init__(SERVER_PANEL, "guild_admin")
+        self.settings, self.guild_id = settings, guild_id
+        self.prefixes = tuple(prefixes)
+        self.reply_channels = tuple(reply_channels)
+
+    def reply_page(self) -> list[ui.Item["ServerPanel"]]:
+        pick = ui.ChannelSelect["ServerPanel"](
+            custom_id=self.custom_id("channels"),
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            placeholder="選擇開放 @ 回覆的頻道…",
+            min_values=0,
+            max_values=MAX_REPLY_CHANNELS,
+            default_values=[discord.Object(id=c) for c in self.reply_channels],
+        )
+        pick.callback = self._pick_channels  # type: ignore[method-assign]
+        return [ui.TextDisplay(reply_text(self.reply_channels)), ui.ActionRow(pick)]
+
+    async def _pick_channels(self, interaction: discord.Interaction) -> None:
+        data: dict[str, Any] = dict(interaction.data or {})
+        channel_ids = [int(v) for v in data.get("values") or []]
+        await self.settings.set_reply_channels(self.guild_id, channel_ids, interaction.user.id)
+        self.reply_channels = await self.settings.reply_channels(self.guild_id)
+        await interaction.response.edit_message(view=self.render())
+
+    def prefix_page(self) -> list[ui.Item["ServerPanel"]]:
+        edit = ui.Button["ServerPanel"](
+            label="設定前綴", emoji="✏️", custom_id=self.custom_id("edit")
+        )
+        edit.callback = self._edit  # type: ignore[method-assign]
+        reset = ui.Button["ServerPanel"](
+            label="改回預設",
+            emoji="↩️",
+            custom_id=self.custom_id("reset"),
+            disabled=self.prefixes == DEFAULT_PREFIXES,
+        )
+        reset.callback = self._reset  # type: ignore[method-assign]
+        return [ui.TextDisplay(prefix_text(self.prefixes)), ui.ActionRow(edit, reset)]
+
+    async def save(self, interaction: discord.Interaction, prefixes: Sequence[str]) -> None:
+        await self.settings.set_prefixes(self.guild_id, prefixes, interaction.user.id)
+        self.prefixes = await self.settings.prefixes(self.guild_id)
+
+    async def _edit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(PrefixModal(self))
+
+    async def _reset(self, interaction: discord.Interaction) -> None:
+        await self.save(interaction, [])
+        await interaction.response.edit_message(view=self.render())
+
+
+def _prefix_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
+    return view.prefix_page()
+
+
+def _reply_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
+    return view.reply_page()
+
+
+SERVER_PANEL = panel.Panel[ServerPanel](
+    PANEL,
+    (
+        panel.Page(PREFIX_PAGE, "前綴", "⌨️", lambda role: True, _prefix_page),
+        panel.Page(REPLY_PAGE, "@回覆頻道", "📣", lambda role: True, _reply_page),
+    ),
+)
+
+
+class PrefixModal(_ManagersOnly, ui.Modal, title="設定前綴"):
+    def __init__(self, view: ServerPanel) -> None:
+        super().__init__()
+        self._view = view
+        custom = [p for p in view.prefixes if p not in DEFAULT_PREFIXES]
+        self.prefixes: ui.TextInput[PrefixModal] = ui.TextInput(
+            label=f"自訂前綴（一行一個，最多 {MAX_PREFIXES} 個）",
+            style=discord.TextStyle.paragraph,
+            placeholder="metaai\n$ai",
+            default="\n".join(custom) or None,
+            required=False,
+            max_length=(MAX_PREFIX_LEN + 1) * MAX_PREFIXES + 10,
+        )
+        keep = all(p in view.prefixes for p in DEFAULT_PREFIXES)
+        self.keep: ui.Select[PrefixModal] = ui.Select(
+            custom_id="server:keep_default",
+            options=[
+                discord.SelectOption(label="保留 &（建議）", value="yes", default=keep),
+                discord.SelectOption(label="不保留，只用自訂前綴", value="no", default=not keep),
+            ],
+        )
+        self.add_item(self.prefixes)
+        self.add_item(ui.Label(text="預設前綴 &", component=self.keep))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        keep = (self.keep.values or ["yes"])[0] == "yes"
+        prefixes, errors = parse_prefixes(self.prefixes.value, keep_default=keep)
+        if errors:
+            await interaction.response.send_message(
+                "沒有儲存：\n" + "\n".join(f"・{e}" for e in errors), ephemeral=True
+            )
+            return
+        await self._view.save(interaction, prefixes)
+        await interaction.response.edit_message(view=self._view.render())
+        popular = [p for p in prefixes if _fold(p) in POPULAR_PREFIXES]
+        if popular:
+            await interaction.followup.send(
+                f"⚠️ {_shown(popular)} 和其他熱門 bot 的前綴相同，可能會同時觸發好幾個 bot。",
+                ephemeral=True,
+            )
+
+
+def make_server_command(settings: ServerSettings) -> app_commands.Command[Any, ..., None]:
+    @app_commands.command(
+        name=locale_str("server", zh_TW="伺服器設定"),
+        description="伺服器管理員：自訂前綴、@回覆頻道",
+    )
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.guild_only()
+    async def server(interaction: discord.Interaction) -> None:
+        if interaction.guild_id is None or not can_manage(interaction):
+            await interaction.response.send_message(DENIED, ephemeral=True)
+            return
+        guild_id = interaction.guild_id
+        view = ServerPanel(
+            settings,
+            guild_id,
+            await settings.prefixes(guild_id),
+            await settings.reply_channels(guild_id),
+        )
+        view.origin = interaction
+        await interaction.response.send_message(view=view.render(), ephemeral=True)
+
+    return server

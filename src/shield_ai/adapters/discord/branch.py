@@ -9,8 +9,7 @@ from dataclasses import dataclass
 
 import discord
 
-from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES, PREFIX_COMMANDS
-from shield_ai.adapters.discord.prefix import parse_prefix_command
+from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES, parse
 from shield_ai.adapters.discord.ui import ids
 from shield_ai.adapters.discord.ui.cards.answer import ANSWER_TEXT_ID
 
@@ -43,7 +42,7 @@ def _walk(components: Sequence[discord.Component]) -> Iterator[discord.Component
         yield from _walk(children)
 
 
-async def _question(card: discord.Message) -> str:
+async def _question(card: discord.Message, prefixes: Sequence[str]) -> str:
     ref = card.reference
     if ref is None or ref.message_id is None:
         return UNKNOWN_QUESTION
@@ -56,16 +55,13 @@ async def _question(card: discord.Message) -> str:
     # `/問` 的卡片回覆的是 bot 自己的確認訊息，上面沒有問題（#111）
     if asked.author.bot:
         return UNKNOWN_QUESTION
-    parsed = parse_prefix_command(
-        asked.content,
-        prefixes=DEFAULT_PREFIXES,
-        commands=PREFIX_COMMANDS,
-        is_dm=asked.guild is None,
-    )
+    parsed = parse(asked.content, prefixes, is_dm=asked.guild is None)
     return parsed.content if parsed is not None else asked.content
 
 
-async def read_card(card: discord.Message, bot_id: int) -> CardBranch | None:
+async def read_card(
+    card: discord.Message, bot_id: int, prefixes: Sequence[str] = DEFAULT_PREFIXES
+) -> CardBranch | None:
     """讀出回答卡的公開問答。不是 bot 的回答卡（或是失敗的卡片）時回傳 `None`。"""
     if card.author.id != bot_id:
         return None
@@ -85,10 +81,14 @@ async def read_card(card: discord.Message, bot_id: int) -> CardBranch | None:
     if owner_id is None:
         # 有停止鈕或提問鈕：還在進行中；什麼按鈕都沒有：失敗的卡片或不是回答卡
         return CardBranch(0, running=True) if has_buttons else None
-    return CardBranch(owner_id, running=False, question=await _question(card), answer=answer)
+    return CardBranch(
+        owner_id, running=False, question=await _question(card, prefixes), answer=answer
+    )
 
 
-async def replied_card(message: discord.Message, bot_id: int) -> CardBranch | None:
+async def replied_card(
+    message: discord.Message, bot_id: int, prefixes: Sequence[str] = DEFAULT_PREFIXES
+) -> CardBranch | None:
     """`message` 回覆的是 bot 的回答卡時，讀出那張卡片。"""
     ref = message.reference
     if ref is None or ref.message_id is None:
@@ -99,4 +99,4 @@ async def replied_card(message: discord.Message, bot_id: int) -> CardBranch | No
             card = await message.channel.fetch_message(ref.message_id)
         except (discord.NotFound, discord.Forbidden):
             return None
-    return await read_card(card, bot_id)
+    return await read_card(card, bot_id, prefixes)

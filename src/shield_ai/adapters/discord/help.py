@@ -4,7 +4,7 @@
 - `&說明`：前綴指令不能回 ephemeral，先在頻道回一張「開始使用」的卡片，
   附「📖 完整說明」按鈕，按的人自己開面板（07 §10）。說明不是私密內容，所以卡片直接公開。
 - 只列出**目前已經能用**的指令與功能；之後的 Issue 加上新指令時要一起更新這裡。
-- 顯示目前的前綴（11 §1.1）。伺服器自訂前綴是 #133，在那之前只有預設前綴。
+- 顯示這裡可用的前綴（11 §1.1）：伺服器有自訂前綴（#133）時顯示自訂的。
 """
 
 import re
@@ -15,6 +15,7 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
+from shield_ai.adapters.discord.inbound import PrefixLookup
 from shield_ai.adapters.discord.ui import ids, panel, theme
 
 PANEL = "help"
@@ -36,7 +37,8 @@ def _prefix_line(prefixes: Sequence[str]) -> str:
 
 def start_text(prefixes: Sequence[str]) -> str:
     """「開始使用」頁；`&說明` 的卡片也用這段。"""
-    first = prefixes[0]
+    # 字母或數字結尾的前綴（例如 metaai）後面要接空格（11 §1.1）
+    first = f"{prefixes[0]} " if prefixes[0][-1].isalnum() else prefixes[0]
     return "\n".join(
         [
             "## 📖 開始使用",
@@ -64,6 +66,7 @@ COMMANDS_TEXT = "\n".join(
         "・`/設定`、`&設定`：稱呼、城市、回答的語氣與長度",
         "・`/模型`：選擇模型、查看今日用量",
         "・`/說明`、`&說明`：開啟這份說明",
+        "・`/伺服器設定`：伺服器管理員自訂前綴、開放 @ 回覆的頻道（需要「管理伺服器」權限）",
         "",
         "-# 前綴指令只認中文名稱和 `ask`、`q`、`newchat`；"
         "其他詞都當成問題，例如 `&help 我寫信` 會直接回答。",
@@ -134,11 +137,11 @@ def help_panel(prefixes: Sequence[str]) -> panel.Panel[panel.PanelView]:
     )
 
 
-def make_help_opener(prefixes: Sequence[str]) -> HelpOpener:
+def make_help_opener(prefixes: PrefixLookup) -> HelpOpener:
     """開啟按的人自己的說明面板（ephemeral）；Slash 指令與「📖 完整說明」按鈕共用。"""
-    help_ = help_panel(prefixes)
 
     async def open_help(interaction: discord.Interaction, page: str = START) -> None:
+        help_ = help_panel(await prefixes(interaction.guild_id))
         view = panel.PanelView(help_, "user")
         view.page = help_.page(page, "user") or view.page
         view.origin = interaction

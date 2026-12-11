@@ -14,7 +14,13 @@ from discord import app_commands, ui
 from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.branch import FOLLOW, CardBranch, read_card
-from shield_ai.adapters.discord.inbound import attachment_ref, scope_of, user_ref
+from shield_ai.adapters.discord.inbound import (
+    PrefixLookup,
+    attachment_ref,
+    default_prefixes,
+    scope_of,
+    user_ref,
+)
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
 from shield_ai.adapters.discord.renderer import MessageSink
 from shield_ai.adapters.discord.ui import ids, theme
@@ -122,13 +128,14 @@ def make_incognito_command(toggle: IncognitoToggle) -> app_commands.Command[Any,
 
 
 async def _branch(
-    interaction: discord.Interaction, card: discord.Message | None
+    interaction: discord.Interaction, card: discord.Message | None, prefixes: PrefixLookup
 ) -> CardBranch | None:
     if card is None:
         return None
     # 按鈕一定在 bot 的訊息上，這時 bot 已經登入
     assert interaction.client.user is not None
-    return await read_card(card, interaction.client.user.id)
+    # 卡片的問題是用這個伺服器的前綴問的（D10）
+    return await read_card(card, interaction.client.user.id, await prefixes(interaction.guild_id))
 
 
 async def _ask(
@@ -137,6 +144,7 @@ async def _ask(
     text: str,
     attachments: tuple[AttachmentRef, ...] = (),
     card: discord.Message | None = None,
+    prefixes: PrefixLookup = default_prefixes,
 ) -> None:
     """`card` 是按了「💬 接著問」的那張回答卡；先回應 interaction（3 秒內）才讀卡片。"""
     inbound = InboundMessage(
@@ -149,13 +157,13 @@ async def _ask(
     if not can_post(interaction):
         # bot 不能自己發訊息：卡片就是 interaction 的回覆，約 13 分鐘後轉私訊（D6）
         await interaction.response.defer(thinking=True)
-        branch = await _branch(interaction, card)
+        branch = await _branch(interaction, card, prefixes)
         await handle(inbound, sink=InteractionSink(interaction), branch=branch)
         return
     # 先回 interaction（3 秒內），卡片由 bot 自己發，之後的更新沒有 15 分鐘限制（D13）
     await interaction.response.send_message(ASK_CONFIRMATION)
     confirmation = await interaction.original_response()
-    branch = await _branch(interaction, card)
+    branch = await _branch(interaction, card, prefixes)
     await handle(inbound, anchor=confirmation.id, branch=branch)
 
 
@@ -211,19 +219,26 @@ class FollowModal(ui.Modal, title="接著問"):
         label="內容", style=discord.TextStyle.paragraph, max_length=ASK_MODAL_MAX
     )
 
-    def __init__(self, handle: InboundHandler, card: discord.Message | None) -> None:
+    def __init__(
+        self, handle: InboundHandler, card: discord.Message | None, prefixes: PrefixLookup
+    ) -> None:
         super().__init__()
         self._handle = handle
         self._card = card
+        self._prefixes = prefixes
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await _ask(self._handle, interaction, self.content.value, card=self._card)
+        await _ask(
+            self._handle, interaction, self.content.value, card=self._card, prefixes=self._prefixes
+        )
 
 
 _FOLLOW_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(FOLLOW))
 
 
-def make_follow_button(handle: InboundHandler) -> type[ui.DynamicItem[ui.Button[Any]]]:
+def make_follow_button(
+    handle: InboundHandler, prefixes: PrefixLookup = default_prefixes
+) -> type[ui.DynamicItem[ui.Button[Any]]]:
     """回答卡「💬 接著問」的 handler：任何人都可以按，bot 重啟後也有效（07 §8）。"""
 
     class FollowButton(ui.DynamicItem[ui.Button[Any]], template=_FOLLOW_TEMPLATE):
@@ -246,6 +261,8 @@ def make_follow_button(handle: InboundHandler) -> type[ui.DynamicItem[ui.Button[
             if self.parsed.expired:
                 await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
                 return
-            await interaction.response.send_modal(FollowModal(handle, interaction.message))
+            await interaction.response.send_modal(
+                FollowModal(handle, interaction.message, prefixes)
+            )
 
     return FollowButton
