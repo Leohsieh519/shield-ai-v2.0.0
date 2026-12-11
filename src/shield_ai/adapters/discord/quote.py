@@ -19,7 +19,7 @@ from shield_ai.agent.inbound import AttachmentRef, InboundMessage
 from shield_ai.tools.base import wrap_untrusted
 
 MISSING = "找不到被回覆的訊息，只根據你的問題回答"
-"""被回覆的訊息已被刪除，或 bot 沒有讀取訊息歷史的權限（11 §2.3 第 5 點）。"""
+"""被回覆的訊息已被刪除、bot 沒有讀取訊息歷史的權限，或 Discord 暫時出錯（11 §2.3 第 5 點）。"""
 SOURCE = "quote"
 
 
@@ -68,7 +68,8 @@ async def fetch_quote(message: discord.Message) -> Quote | None:
         return None
     try:
         replied = await message.channel.fetch_message(ref.message_id)
-    except (discord.NotFound, discord.Forbidden):
+    except discord.HTTPException:
+        # 刪除（404）、沒有權限（403），或 Discord 暫時出錯（5xx、429）：照樣回答（11 §2.3 第 5 點）
         return NOT_FOUND
     return quote_of(replied)
 

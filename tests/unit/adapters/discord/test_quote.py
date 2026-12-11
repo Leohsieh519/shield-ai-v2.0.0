@@ -60,9 +60,16 @@ async def test_fetch_refetches_replied_message() -> None:
     mine.channel.fetch_message.assert_awaited_once_with(3)
 
 
-async def test_fetch_missing_or_forbidden() -> None:
-    for error in (discord.NotFound, discord.Forbidden):
-        failing = AsyncMock(side_effect=error(MagicMock(status=404), "x"))
+async def test_fetch_missing_forbidden_or_discord_error() -> None:
+    # 5xx / 429 也不能讓 on_message 丟例外、使用者收不到回答（PR #168 審查意見）
+    errors = (
+        discord.NotFound(MagicMock(status=404), "x"),
+        discord.Forbidden(MagicMock(status=403), "x"),
+        discord.DiscordServerError(MagicMock(status=503), "x"),
+        discord.HTTPException(MagicMock(status=429), "x"),
+    )
+    for error in errors:
+        failing = AsyncMock(side_effect=error)
         mine = SimpleNamespace(
             reference=discord.MessageReference(message_id=3, channel_id=2),
             channel=SimpleNamespace(fetch_message=failing),
