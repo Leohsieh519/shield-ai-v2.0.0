@@ -5,11 +5,14 @@
   bot 不能自己發訊息的地方，卡片寫在 interaction 回覆上（`sink`），約 13 分鐘後轉私訊（D6）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
 - `&無痕` → 開關無痕模式（`/無痕` 共用同一個 `Incognito`）。
+- `&記憶` → 回一顆「🔒 開啟（只有你看得到）」，按下去開 `/記憶` 面板（07 §10）。
 - 回覆別人的回答卡、或按卡片上的「💬 接著問」→ 先從那張卡片分支（`fork`），再照常回答（11 §2.2）。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
 - 前綴指令、私訊、`/問` 都先經過 `guard_inbound` 的存取控制（#130）。
 - 回合結束時，這回合記住的記憶顯示成「🧠 已記住 ・ [復原]」（`TurnWrites`，10 §4.1）。
+- 回答完成後在背景自動擷取記憶（`AutoLearner`），下一次在同一個地方回答時
+  顯示「🧠 我記住了 ・ [不要記]」（10 §4.2）。
 """
 
 import asyncio
@@ -31,8 +34,8 @@ from shield_ai.adapters.discord.commands import (
 )
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
-from shield_ai.adapters.discord.memory import undo_custom_id
-from shield_ai.adapters.discord.prefix import ASK, INCOGNITO, NEW_CHAT
+from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
+from shield_ai.adapters.discord.prefix import ASK, INCOGNITO, MEMORY, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
@@ -42,6 +45,7 @@ from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
 from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.memory.extract import AutoLearner
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
 from shield_ai.memory.writes import TurnWrites
@@ -170,6 +174,7 @@ def make_inbound_handler(
     incognito: Incognito | None = None,
     fork: ForkHandler | None = None,
     writes: TurnWrites | None = None,
+    learner: AutoLearner | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -179,16 +184,23 @@ def make_inbound_handler(
     `fork` 是 `ConversationMemory.branch`，
     None 時（沒有對話記憶）不分支。
     `writes` 記錄每個回合記住的記憶與讀過的外部內容（`remember` 共用同一個）。
+    `learner` 有值時，回答完成後在背景自動擷取記憶。
     """
 
-    async def notify(inbound: InboundMessage, anchor: int | None, text: str) -> None:
+    async def notify(
+        inbound: InboundMessage, anchor: int | None, text: str | None, view: Any = None
+    ) -> None:
         # 前綴指令沒辦法回 ephemeral，回覆原訊息標出是誰的
         place = place_id(inbound.scope)
+        extra = {} if view is None else {"view": view}
         if anchor is None:
-            await channel(place).send(text)
+            await channel(place).send(text, **extra)
         else:
             await channel(place).send(
-                text, reference=_reference(MessageRef(place, anchor)), allowed_mentions=REPLY_PING
+                text,
+                reference=_reference(MessageRef(place, anchor)),
+                allowed_mentions=REPLY_PING,
+                **extra,
             )
 
     async def handle(
@@ -205,6 +217,9 @@ def make_inbound_handler(
             return
         if inbound.command == INCOGNITO and incognito is not None:
             await notify(inbound, anchor, incognito_reply(incognito.toggle(inbound.user.id)))
+            return
+        if inbound.command == MEMORY:
+            await notify(inbound, anchor, None, open_prompt())
             return
         if inbound.command != ASK:
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。
@@ -232,6 +247,9 @@ def make_inbound_handler(
             asker=(session_id, inbound.user.id),
         )
         renderer.state.incognito = incognito is not None and inbound.user.id in incognito
+        if learner is not None and (learned := learner.take(inbound.user.id, inbound.scope)):
+            renderer.state.learned = len(learned)
+            renderer.state.forget_id = undo_custom_id(inbound.user.id, learned)
         events = agent.run_turn(inbound, session_id=session_id)
         with running.track(session_id):
             state = await run_card(
@@ -244,6 +262,11 @@ def make_inbound_handler(
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
         if state.asking is None:
+            # 這回合已經明確記住了就不再擷取，避免同一件事記兩次
+            if learner is not None and state.done and not state.remembered:
+                learner.schedule(
+                    session_id, inbound.user.id, inbound.scope, inbound.text, state.text
+                )
             if inputs is not None:
                 inputs.drop(session_id)
             if writes is not None:

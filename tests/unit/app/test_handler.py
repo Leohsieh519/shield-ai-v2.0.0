@@ -15,7 +15,7 @@ from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow
 from shield_ai.adapters.discord.commands import INCOGNITO_OFF, INCOGNITO_ON, NEW_CHAT_REPLY
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
-from shield_ai.adapters.discord.memory import undo_custom_id
+from shield_ai.adapters.discord.memory import open_custom_id, undo_custom_id
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
@@ -27,8 +27,10 @@ from shield_ai.app.handler import (
     RunningAnswers,
     make_inbound_handler,
 )
+from shield_ai.memory.extract import AutoLearner
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import ConversationMemory
+from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.sessions import SessionRepo
@@ -306,6 +308,115 @@ async def test_card_shows_memories_remembered_this_turn() -> None:
     assert undo_custom_id(1, [12]) in last and "🧠 已記住" in last
     # 回合結束後清掉：同一個 session 之後再寫入會被當成讀過外部內容
     assert writes.take(agent.sessions[0]) == [] and writes.external(agent.sessions[0])
+
+
+async def test_prefix_memory_replies_with_private_open_button() -> None:
+    views: list[Any] = []
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            views.append(kwargs.pop("view", None))
+            return await super().send(content, **kwargs)
+
+    agent = FakeAgent([])
+    channel = RecordingChannel()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+    )
+    message = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "", command="記憶")
+    await handle(message, anchor=5)
+    assert agent.sessions == []  # 不送進模型
+    assert open_custom_id() in json.dumps(views[0].to_components(), ensure_ascii=False)
+    assert channel.references[0] is not None
+
+
+async def test_auto_learning_runs_after_answer_and_shows_next_time(
+    memory_store: MemoryStore,
+) -> None:
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            await super().send(content, **kwargs)
+            return RecordingMessage(self)
+
+    replies: list[str | Exception] = [
+        RuntimeError("擷取模型掛了"),
+        '{"memories": [{"content": "在學 Rust", "category": "fact", "sensitive": false,'
+        ' "about_user": true, "confidence": 0.9}]}',
+    ]
+    seen: list[str] = []
+
+    async def complete(user_id: int, session_id: str, messages: Any) -> str:
+        seen.append(messages[-1].content)
+        reply = replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    writes = TurnWrites()
+    learner = AutoLearner(memory_store, complete, incognito=Incognito(), writes=writes)
+    agent = FakeAgent([TurnCompleted(text="加油", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: RecordingChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        writes=writes,
+        learner=learner,
+    )
+    scope = Scope(channel_id=10)
+    # 擷取失敗不影響回答：卡片照常完成
+    await handle(inbound(scope))
+    await asyncio.gather(*learner._tasks)
+    assert "加油" in json.dumps(views[-1].to_components(), ensure_ascii=False)
+    assert "台中天氣？" in seen[0] and "加油" in seen[0]
+
+    await handle(inbound(scope))
+    await asyncio.gather(*learner._tasks)
+    [learned] = await memory_store.recent(1, visibilities=("anywhere",), limit=5)
+    await handle(inbound(scope))
+    last = json.dumps(views[-1].to_components(), ensure_ascii=False)
+    assert "🧠 我記住了" in last and undo_custom_id(1, [learned.id]) in last
+
+
+async def test_no_auto_learning_when_remembered_explicitly(memory_store: MemoryStore) -> None:
+    called: list[str] = []
+
+    async def complete(user_id: int, session_id: str, messages: Any) -> str:
+        called.append(session_id)
+        return '{"memories": []}'
+
+    writes = TurnWrites()
+    learner = AutoLearner(memory_store, complete, incognito=Incognito(), writes=writes)
+
+    class RememberingAgent(FakeAgent):
+        async def run_turn(
+            self, inbound: InboundMessage, *, session_id: str
+        ) -> AsyncIterator[AgentEvent]:
+            writes.add(session_id, 12)
+            async for event in super().run_turn(inbound, session_id=session_id):
+                yield event
+
+    agent = RememberingAgent([TurnCompleted(text="好", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        writes=writes,
+        learner=learner,
+    )
+    await handle(inbound(Scope(channel_id=10)))
+    await asyncio.gather(*learner._tasks)
+    assert called == []
 
 
 class Forks:
