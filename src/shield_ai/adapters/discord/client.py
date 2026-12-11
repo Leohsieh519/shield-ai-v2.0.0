@@ -4,7 +4,7 @@
 也把前綴指令與私訊轉成 `InboundMessage`。
 """
 
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +38,22 @@ from shield_ai.adapters.discord.memory import (
     make_open_button,
     make_undo_button,
 )
+from shield_ai.adapters.discord.mention import (
+    HintLimiter,
+    make_send_button,
+    mention_text,
+    send_hint,
+)
 from shield_ai.adapters.discord.sync import sync_if_changed
 from shield_ai.adapters.discord.welcome import DismissButton
+from shield_ai.agent.inbound import InboundMessage
+
+ReplyChannels = Callable[[int], Awaitable[Collection[int]]]
+"""`guild_id` → 開放 @ 回覆的頻道（`ServerSettings.reply_channels`）。"""
+
+
+async def no_reply_channels(guild_id: int) -> Collection[int]:
+    return ()
 
 
 @app_commands.command(name="ping", description="確認 bot 是否在線")
@@ -65,6 +79,7 @@ class ShieldBot(commands.Bot):
         memory_panel: PanelOpener | None = None,
         prefixes: PrefixLookup = default_prefixes,
         server: app_commands.Command[Any, ..., None] | None = None,
+        reply_channels: ReplyChannels = no_reply_channels,
     ) -> None:
         """`admin` 只註冊在 `dev_guild_id`（D19）；沒有設定測試伺服器時不註冊。
 
@@ -75,6 +90,7 @@ class ShieldBot(commands.Bot):
         `on_undo` 是回答卡「🧠 已記住」旁的「↩️ 復原」（`MemoryStore.undo`）。
         `memory_panel` 開 `/記憶` 面板（Slash 指令與 `&記憶` 的「🔒 開啟」按鈕共用）。
         `prefixes` 是伺服器可用的前綴（自訂前綴，D10）；`server` 是 `/伺服器設定`。
+        `reply_channels` 是開放 @ 回覆的頻道（11 §1.4）。
         """
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
@@ -106,6 +122,8 @@ class ShieldBot(commands.Bot):
         self._memory_panel = memory_panel
         self._prefixes = prefixes
         self._server = server
+        self._reply_channels = reply_channels
+        self._hints = HintLimiter()
 
     async def setup_hook(self) -> None:
         await self.tree.set_translator(ZhTwTranslator())
@@ -114,6 +132,9 @@ class ShieldBot(commands.Bot):
         if self._on_inbound is not None:
             self.tree.add_command(make_ask_command(self._on_inbound))
             self.add_dynamic_items(make_follow_button(self._on_inbound, self._prefixes))
+            self.add_dynamic_items(
+                make_send_button(self._ask_message, lambda: self.user.id if self.user else None)
+            )
             # 說明只在有 Agent 時註冊：沒有 Agent 時說明裡的指令都不能用
             open_help = make_help_opener(self._prefixes)
             self.tree.add_command(make_help_command(open_help))
@@ -146,7 +167,7 @@ class ShieldBot(commands.Bot):
         if message.author.bot:
             return
         prefixes = await self._prefixes(message.guild.id if message.guild else None)
-        inbound = await to_inbound(message, prefixes)
+        inbound = await to_inbound(message, prefixes) or await self._mention(message, prefixes)
         if inbound is None:
             return
         # 回覆 bot 的回答卡：從那張卡片分支（11 §2.2）
@@ -157,3 +178,25 @@ class ShieldBot(commands.Bot):
         )
         # 回答卡回覆使用者這則訊息並提及，頻道熱鬧時才看得出在回答誰（#113）
         await self._on_inbound(inbound, anchor=message.id, branch=branch)
+
+    async def _mention(
+        self, message: discord.Message, prefixes: Sequence[str]
+    ) -> InboundMessage | None:
+        """`@bot 內容`：開放的頻道當成 `問`；沒開放的頻道顯示 D17 提示（11 §1.4）。"""
+        if message.guild is None or self.user is None:
+            return None
+        text = mention_text(message.content, self.user.id)
+        if text is None:
+            return None
+        channel = message.channel
+        opened = await self._reply_channels(message.guild.id)
+        if channel.id in opened or getattr(channel, "parent_id", None) in opened:
+            return await to_inbound(message, prefixes, ask_text=text)
+        await send_hint(message, prefixes[0], self._hints)
+        return None
+
+    async def _ask_message(self, message: discord.Message, text: str) -> None:
+        """D17 提示的「📨 直接送出」：把原訊息當成 `&問` 處理。"""
+        inbound = await to_inbound(message, ask_text=text)
+        if inbound is not None and self._on_inbound is not None:
+            await self._on_inbound(inbound, anchor=message.id)
