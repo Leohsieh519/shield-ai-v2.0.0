@@ -21,7 +21,7 @@ from shield_ai.inputs.files import (
 from shield_ai.providers.base import ImagePart
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
-from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import IMAGE_BLOCKED, IMAGE_UNAVAILABLE, Moderator
 from shield_ai.storage.conversations import StoredAttachment
 
@@ -165,6 +165,12 @@ async def test_blocked_or_unchecked_image_is_withheld(
         assert file is not None and (file.kind, file.note) == (kind, note)
         assert inputs.take_images("s1") == ()
         assert inputs.unprocessed("s1") == (f"附件 1 未處理：{note}",)
+        # 只有判定 block 的交給 Agent 寫審查事件；審查失敗不是違規
+        rejected = inputs.take_blocked("s1")
+        assert [(i, v.action) for i, v in rejected] == (
+            [(1, Action.BLOCK)] if kind == "unsupported" else []
+        )
+        assert inputs.take_blocked("s1") == ()
 
 
 async def test_limits_and_failures(base: str, session: aiohttp.ClientSession) -> None:

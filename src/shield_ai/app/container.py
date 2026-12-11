@@ -413,6 +413,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 memory=memory,
                 attachments=inputs.to_store,
                 images=inputs.take_images,
+                blocked_images=inputs.take_blocked,
                 # 使用者的模型沒有 vision 時，用 `vision` 角色把圖片轉成文字描述（#127）
                 vision=Router(catalog_source(catalog, role="vision"), stats=stats),
                 long_term=MemoryRetriever(store),

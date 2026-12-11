@@ -85,9 +85,10 @@ from shield_ai.providers.base import (
 from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
-from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.moderator import Moderator, Verdict
 from shield_ai.safety.moderation.violations import (
     ModerationEvent,
+    Penalty,
     ViolationLog,
     penalty_reply,
     report,
@@ -209,6 +210,7 @@ class AgentLoop:
         memory: ConversationMemory | None = None,
         attachments: Callable[[str], Sequence[StoredAttachment]] | None = None,
         images: Callable[[str], Sequence[tuple[int, ImagePart]]] | None = None,
+        blocked_images: Callable[[str], Sequence[tuple[int, Verdict]]] | None = None,
         vision: Router | None = None,
         long_term: MemoryRetriever | None = None,
         profiles: ProfileStore | None = None,
@@ -230,6 +232,7 @@ class AgentLoop:
         `attachments(session_id)` 是這回合讀得到文字的附件，和問答一起保存（12 §3.1）。
         `images(session_id)` 取走這回合審查通過的圖片；`vision` 是 `vision` 角色的 Router，
         把圖片轉成文字描述用（None 時當成沒有設定）。
+        `blocked_images(session_id)` 取走這回合被審查擋下的圖片，寫成 `target=input` 的審查事件。
         `profiles` 有值時帶入使用者的 `/設定`（10 §3）；設定不是記憶，無痕時照樣套用。
         `/設定` 關掉記憶（或公開頻道不使用記憶）時不帶長期記憶；對話歷史照常。
 
@@ -259,6 +262,7 @@ class AgentLoop:
         self._memory = memory
         self._attachments = attachments
         self._images = images
+        self._blocked_images = blocked_images
         self._vision = vision
         self._long_term = long_term
         self._profiles = profiles
@@ -304,6 +308,9 @@ class AgentLoop:
             # 配額之後才審查：額度用完的人不用再打一次審查 API
             if (blocked := await self._moderate(inbound, session_id, inbound.text)) is not None:
                 yield blocked
+                return
+            if (penalty := await self._report_images(inbound, session_id)) is not None:
+                yield TurnFailed(penalty_reply(penalty))
                 return
             incognito = self._incognito is not None and inbound.user.id in self._incognito
             profile = await self._profile(inbound.user.id)
@@ -705,6 +712,23 @@ class AgentLoop:
                 return TurnFailed(penalty_reply(penalty))
             return TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
         return None
+
+    async def _report_images(self, inbound: InboundMessage, session_id: str) -> Penalty | None:
+        """被擋下的圖片寫入審查事件（#127）；圖片本身已經不交給模型。
+        `content` 不放圖片內容。觸發自動冷卻時回傳 `Penalty`，這回合改成告知暫停。"""
+        penalty = None
+        for index, verdict in self._blocked_images(session_id) if self._blocked_images else ():
+            event = ModerationEvent(
+                user_id=inbound.user.id,
+                guild_id=inbound.scope.guild_id,
+                channel_id=place_id(inbound.scope),
+                session_id=session_id,
+                target="input",
+                verdict=verdict,
+                content=f"附件 {index}（圖片）",
+            )
+            penalty = await report(self._violations, event) or penalty
+        return penalty
 
     async def _moderate_files(
         self, inbound: InboundMessage, session_id: str, files: list[FileProduced]
