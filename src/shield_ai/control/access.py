@@ -129,6 +129,12 @@ class AccessControl:
             return Decision(False, MAINTENANCE_REPLY)
         return Decision(True)
 
+    async def modes(self) -> dict[str, bool]:
+        """緊急停止、維護模式、內測模式現在有沒有開（`/admin` 首頁顯示用）。"""
+        keys = [KILL_SWITCH, MAINTENANCE, BETA_MODE]
+        values = await self._repo.runtime(keys)
+        return {key: bool(values.get(key)) for key in keys}
+
     # ── 寫入：每一項都在同一個交易裡寫稽核日誌（02 §2） ──
 
     async def set_runtime(self, key: str, value: Any, *, actor_id: int, reason: str | None) -> None:

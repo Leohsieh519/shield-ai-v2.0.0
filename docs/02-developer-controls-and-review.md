@@ -54,6 +54,11 @@ config/default.yaml（進版控的預設）
 - 每一個變更都寫入稽核日誌；危險操作（緊急停止、fail-open、封鎖、刪除供應商）要二次確認。
 - 面板是 ephemeral，15 分鐘後按鈕失效；重新輸入 `/admin` 即可。
 - 下面各表的「面板頁」欄寫的是在面板的哪一頁操作。
+- 🏠 首頁目前的實作（#132）：
+  - 顯示緊急停止、維護模式、內測模式的狀態（`AccessControl.modes()`），以及全域今天、本月的花費 vs 預算（`TrialQuota.global_spend()`，台灣時間；預算 0 顯示「已停止服務」）。線上、佇列、記憶體 / 磁碟之後補。
+  - 🛑 緊急停止只限 Owner（Developer 看得到但按鈕停用，按下去也會被拒絕），開啟前另開確認訊息二次確認，按「確定停止」後跳 Modal 填原因（必填，最多 200 字，寫進稽核日誌；Modal 也只有 Owner 能送出）才真的停止；▶️ 解除不用確認。🛠️ 維護模式 Owner / Developer 都能切換。
+  - 寫入都走 `AccessControl.set_runtime`，和稽核日誌在同一個交易裡。
+  - `/admin` 目前仍只有 Owner 能開；Developer 等 🔑 存取頁能指派 Developer 時一起開放。
 
 ### 3.1 系統層級
 
