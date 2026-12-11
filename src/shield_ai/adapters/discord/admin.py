@@ -62,10 +62,11 @@ ADAPTER = "openai_chat"
 """「其他 OpenAI 相容」的供應商用這個適配器。"""
 CUSTOM = "custom"
 """➕ 新增供應商選單裡「其他 OpenAI 相容」的值。"""
-ROLES = ("default", "fast", "moderation", "moderation_image", "image")
+ROLES = ("default", "fast", "vision", "moderation", "moderation_image", "image")
 ROLE_KIND = {
     "default": "chat",
     "fast": "chat",
+    "vision": "chat",
     "moderation": "moderation",
     "moderation_image": "moderation",
     "image": "image",
