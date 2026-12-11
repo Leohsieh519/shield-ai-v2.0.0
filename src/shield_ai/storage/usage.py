@@ -54,6 +54,22 @@ class UsageRepo:
         async with self._sessions() as session:
             return int((await session.execute(stmt)).scalar_one())
 
+    async def tool_uses_since(
+        self, since: datetime, *, user_id: int | None = None, guild_id: int | None = None
+    ) -> dict[str, int]:
+        """從 `since` 起各工具執行了幾次（`purpose='tool'`）：這位使用者的，或這個伺服器的。"""
+        stmt = (
+            select(UsageEvent.model, func.count())
+            .where(UsageEvent.purpose == "tool", UsageEvent.created_at >= since)
+            .group_by(UsageEvent.model)
+        )
+        if user_id is not None:
+            stmt = stmt.where(UsageEvent.user_id == user_id)
+        if guild_id is not None:
+            stmt = stmt.where(UsageEvent.guild_id == guild_id)
+        async with self._sessions() as session:
+            return {name: int(n) for name, n in (await session.execute(stmt)).all()}
+
     async def cost_since(self, since: datetime, *, guild_id: int | None = None) -> float:
         """從 `since` 起的總花費（USD）：全域，或只算 `guild_id` 這個伺服器的。"""
         stmt = select(func.coalesce(func.sum(UsageEvent.cost_usd), 0.0)).where(

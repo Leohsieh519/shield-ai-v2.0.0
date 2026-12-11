@@ -346,6 +346,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     "channel": settings.quota_channel_rate_per_minute,
                     "guild": settings.quota_guild_rate_per_minute,
                 },
+                daily_tool_uses={
+                    "user": settings.quota_daily_tool_uses_per_user,
+                    "guild": settings.quota_daily_tool_uses_per_guild,
+                },
             )
             if settings.google_api_key is None:
                 log.warning("未設定 GOOGLE_API_KEY，Google 雲端連結當成一般連結抓")
