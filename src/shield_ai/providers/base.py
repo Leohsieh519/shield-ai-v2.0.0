@@ -5,6 +5,7 @@
 每個協定適配器（openai_chat、anthropic…）都把各家 API 轉成這裡的型別；Agent 主迴圈只認得這套格式。
 """
 
+import base64
 import json
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
@@ -34,6 +35,21 @@ class ToolCall:
 
 
 @dataclass(frozen=True, slots=True)
+class ImagePart:
+    """交給 vision 模型的圖片（12 §1、#127）。只在同一回合的記憶體裡，不存 DB、不進日誌。"""
+
+    media_type: str
+    """`image/png`、`image/jpeg`、`image/webp` 或 `image/gif`。"""
+    data: bytes = field(repr=False)
+
+    def base64(self) -> str:
+        return base64.b64encode(self.data).decode()
+
+    def data_uri(self) -> str:
+        return f"data:{self.media_type};base64,{self.base64()}"
+
+
+@dataclass(frozen=True, slots=True)
 class Message:
     role: Literal["system", "user", "assistant", "tool"]
     content: str
@@ -45,6 +61,11 @@ class Message:
     """`assistant` 的思考內容。DeepSeek 在帶工具的請求中要求原樣送回（05 §7），其他供應商可忽略。"""
     provider_meta: ProviderMeta | None = None
     """`assistant` 訊息層級的不透明資料（例如 Anthropic 的 thinking 區塊）。"""
+    images: tuple[ImagePart, ...] = ()
+    """只有 `user` 會有：交給 vision 模型的圖片。
+
+    模型沒有 vision 時呼叫端不放（依 `Choice.vision` 判斷）。
+    """
 
 
 @dataclass(frozen=True, slots=True)

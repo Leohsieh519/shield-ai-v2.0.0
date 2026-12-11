@@ -26,6 +26,8 @@ class NewModel:
     price_in: float = 0.0
     price_out: float = 0.0
     price_cache_hit: float = 0.0
+    capabilities: Mapping[str, Any] = field(default_factory=dict)
+    """模型能力（05 §1.2），例如 `{"vision": True}`。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +66,12 @@ class ModelRecord:
     price_cache_hit: float
     multiplier: float
     enabled: bool
+    capabilities: Mapping[str, Any] = field(default_factory=dict)
+    """`models.capabilities_json`（05 §1.2），例如 `{"vision": true}`；沒寫的能力當成沒有。"""
+
+    @property
+    def vision(self) -> bool:
+        return self.capabilities.get("vision") is True
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +237,7 @@ class CatalogRepo:
                     r.price_cache_hit,
                     r.multiplier,
                     r.enabled,
+                    dict(r.capabilities_json or {}),
                 )
                 for r in rows
             ]
@@ -251,6 +260,7 @@ async def _add_model(session: AsyncSession, provider_id: int, m: NewModel, order
         price_in=m.price_in,
         price_out=m.price_out,
         price_cache_hit=m.price_cache_hit,
+        capabilities_json=dict(m.capabilities),
         sort_order=order,
     )
     session.add(model)

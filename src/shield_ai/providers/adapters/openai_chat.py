@@ -42,6 +42,12 @@ def _reasoning(delta: dict[str, Any]) -> str:
 
 def _message_json(message: Message) -> dict[str, Any]:
     data: dict[str, Any] = {"role": message.role, "content": message.content}
+    if message.images:
+        text = [{"type": "text", "text": message.content}] if message.content else []
+        data["content"] = text + [
+            {"type": "image_url", "image_url": {"url": image.data_uri()}}
+            for image in message.images
+        ]
     if message.tool_calls:
         data["tool_calls"] = [
             {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments}}

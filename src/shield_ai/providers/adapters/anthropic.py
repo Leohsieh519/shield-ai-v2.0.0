@@ -67,12 +67,17 @@ def _blocks(message: Message) -> list[dict[str, Any]]:
         return [
             {"type": "tool_result", "tool_use_id": message.tool_call_id, "content": message.content}
         ]
+    # 圖片放在文字前面（官方建議的順序）
+    blocks: list[dict[str, Any]] = [
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": image.media_type, "data": image.base64()},
+        }
+        for image in message.images
+    ]
     # 空字串的 text 區塊會被拒絕；assistant 只呼叫工具時 content 是空的
-    blocks: list[dict[str, Any]] = (
-        [{"type": "text", "text": message.content}]
-        if message.content or message.role != "assistant"
-        else []
-    )
+    if message.content or (message.role != "assistant" and not message.images):
+        blocks.append({"type": "text", "text": message.content})
     blocks.extend(
         {"type": "tool_use", "id": c.id, "name": c.name, "input": _tool_input(c.arguments)}
         for c in message.tool_calls

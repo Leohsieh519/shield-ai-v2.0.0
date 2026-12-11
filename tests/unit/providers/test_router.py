@@ -149,7 +149,11 @@ async def catalog(repo: CatalogRepo) -> Catalog:
                 extra={"price_schedule": "deepseek"},
             ),
             NewProvider(
-                "other", "openai_chat", "https://o", "OTHER", (NewModel("o1", "O1", "chat"),)
+                "other",
+                "openai_chat",
+                "https://o",
+                "OTHER",
+                (NewModel("o1", "O1", "chat", capabilities={"vision": True}),),
             ),
         ],
         {"default": [("deepseek", "flash"), ("other", "o1")]},
@@ -169,6 +173,8 @@ async def test_catalog_default_role_with_prices(catalog_repo: CatalogRepo) -> No
     assert [x.name for x in choices] == ["Flash", "O1"]
     assert choices[0].price == Price(input=0.3, cache_hit=0.006, output=1.2)
     assert choices[0].is_peak is is_deepseek_peak and choices[1].is_peak is always_peak
+    # 模型能力 `vision`（05 §1.2、#127）：沒寫就是沒有
+    assert [x.vision for x in choices] == [False, True]
     assert await run(Router(catalog_source(c))) == [("Flash", "deepseek/flash")]
 
 

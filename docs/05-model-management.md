@@ -68,6 +68,8 @@ class ChatProvider(Protocol):
 
 這些型別用 `dataclass` 而不是 Pydantic：它們只在程式內部傳遞、不需要驗證，串流時每個 token 都會建立一個 `ChatChunk`，越輕越好。
 
+**圖片輸入**（#127）：`Message.images: tuple[ImagePart, ...]`（只有 `user`），`ImagePart(media_type, data)` 的 `data` 不進 repr / 日誌，只在同一回合的記憶體裡。各適配器的格式：`openai_chat` / `xai` → `image_url`（`data:` URI）、`anthropic` → `image` 區塊（base64，放在文字前面）、`gemini` → `inlineData`、`openai_responses` → `input_image`。模型有沒有 vision 看 `models.capabilities_json` 的 `vision`（`ModelRecord.vision`、`Choice.vision`）；沒有 vision 的模型呼叫端不放圖片。
+
 **生圖模型**（`kind=image`、角色 `image`，#125）走另一個介面，`image_gen` / `image_edit` 工具用它：
 
 ```python
