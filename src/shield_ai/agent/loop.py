@@ -60,6 +60,7 @@ from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever, context_block
 from shield_ai.memory.session import ConversationMemory, LoadedConversation, place_id
 from shield_ai.observability.cost import UsageRecorder
@@ -181,6 +182,7 @@ class AgentLoop:
         params: GenParams | None = None,
         memory: ConversationMemory | None = None,
         long_term: MemoryRetriever | None = None,
+        profiles: ProfileStore | None = None,
         incognito: Incognito | None = None,
         quota: TrialQuota | None = None,
         recorder: UsageRecorder | None = None,
@@ -195,6 +197,7 @@ class AgentLoop:
 
         `memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）；
         `long_term` 是 None 時不帶長期記憶。`incognito` 裡的使用者兩者都不讀不寫。
+        `profiles` 有值時帶入使用者的 `/設定`（10 §3）；設定不是記憶，無痕時照樣套用。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
@@ -220,6 +223,7 @@ class AgentLoop:
         self._params = params or GenParams()
         self._memory = memory
         self._long_term = long_term
+        self._profiles = profiles
         self._incognito = incognito
         self._quota = quota
         self._recorder = recorder
@@ -263,6 +267,7 @@ class AgentLoop:
                 yield blocked
                 return
             incognito = self._incognito is not None and inbound.user.id in self._incognito
+            settings = await self._settings(inbound.user.id)
             remembered = await self._recall(inbound) if not incognito else None
             loaded = (
                 await self._load(self._memory, inbound) if self._memory and not incognito else None
@@ -270,6 +275,7 @@ class AgentLoop:
             history = loaded.history if loaded else ()
             messages = [
                 Message("system", self._system),
+                *([settings] if settings else []),
                 *([remembered] if remembered else []),
                 *history,
                 Message("user", inbound.text),
@@ -579,6 +585,18 @@ class AgentLoop:
             # 不知道進行中的對話是哪一段，硬存會多開一段新對話，把原本的對話切斷。
             log.warning("memory_load_failed", error=type(exc).__name__)
             return None
+
+    async def _settings(self, user_id: int) -> Message | None:
+        """使用者的 `/設定`（只有下指令者本人的）。"""
+        if self._profiles is None:
+            return None
+        try:
+            block = await self._profiles.context(user_id)
+        except Exception as exc:
+            # 讀不到設定時照常回答，只是用預設值
+            log.warning("profile_load_failed", error=type(exc).__name__)
+            return None
+        return Message("system", block) if block else None
 
     async def _recall(self, inbound: InboundMessage) -> Message | None:
         """這回合相關的長期記憶（只有下指令者本人、這個地方看得到的）。"""
