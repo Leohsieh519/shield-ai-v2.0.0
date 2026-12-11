@@ -36,6 +36,11 @@ class ModelHealth:
         return self.errors / self.calls if self.calls else 0.0
 
 
+def _prune(calls: deque[tuple[float, bool, float | None]], cutoff: float) -> None:
+    while calls and calls[0][0] < cutoff:
+        calls.popleft()
+
+
 class ModelStats:
     """各模型的延遲與錯誤率（只存記憶體，保留最近 1 小時）。
 
@@ -50,16 +55,19 @@ class ModelStats:
         self._names: dict[str, str] = {}
 
     def record(self, key: str, name: str, *, ok: bool, latency_s: float | None = None) -> None:
+        now = self._clock()
         self._names[key] = name
-        self._calls.setdefault(key, deque()).append((self._clock(), ok, latency_s))
+        calls = self._calls.setdefault(key, deque())
+        calls.append((now, ok, latency_s))
+        # 寫入時也清掉過期的紀錄：沒有人看狀態頁時記憶體也不會一直長大
+        _prune(calls, now - STATS_WINDOW_S)
 
     def snapshot(self) -> dict[str, ModelHealth]:
         """最近 1 小時有呼叫過的模型。"""
         cutoff = self._clock() - STATS_WINDOW_S
         result = {}
         for key, calls in self._calls.items():
-            while calls and calls[0][0] < cutoff:
-                calls.popleft()
+            _prune(calls, cutoff)
             if not calls:
                 continue
             latencies = [s for _, ok, s in calls if ok and s is not None]

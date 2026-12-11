@@ -101,6 +101,16 @@ def test_keeps_only_the_last_hour() -> None:
     assert stats.snapshot() == {}
 
 
+def test_old_calls_are_dropped_without_snapshot() -> None:
+    # 沒有人看狀態頁（不呼叫 snapshot）時，紀錄也只留最近 1 小時，記憶體不會一直長大
+    clock = Clock()
+    stats = ModelStats(clock=clock)
+    for _ in range(100):
+        stats.record("1", "Flash", ok=True, latency_s=1.0)
+        clock.now += 60
+    assert len(stats._calls["1"]) <= STATS_WINDOW_S / 60 + 1
+
+
 def event(model: str, cost: float, at: datetime, purpose: str = "chat") -> UsageRecord:
     return UsageRecord(1, None, "s", model, purpose, 1, 1, 0, 0, cost, at)
 
