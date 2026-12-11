@@ -2,6 +2,7 @@
 
 import io
 import zipfile
+from collections.abc import Callable
 
 import pytest
 
@@ -14,7 +15,9 @@ from shield_ai.inputs.files import (
     MAX_TEXT_CHARS,
     MEDIA,
     OFFICE,
-    PDF_PENDING,
+    PDF_BROKEN,
+    PDF_ENCRYPTED,
+    PDF_NO_TEXT,
     TOO_MANY,
     TRUNCATED,
     UNKNOWN,
@@ -70,7 +73,7 @@ def test_image_over_limit() -> None:
 @pytest.mark.parametrize(
     ("data", "kind", "note"),
     [
-        (b"%PDF-1.7\n%\xe2\xe3", "pdf", PDF_PENDING),
+        (b"%PDF-1.7\n%\xe2\xe3", "unsupported", PDF_BROKEN),
         (_zip("[Content_Types].xml"), "unsupported", OFFICE),
         (_zip("a.txt"), "unsupported", ARCHIVE),
         (b"\x1f\x8b\x08\x00\x00", "unsupported", ARCHIVE),
@@ -117,16 +120,65 @@ def test_unprocessed_groups_reasons() -> None:
     files = (
         InputFile(1, "a.txt", "text", 1, text="x"),
         InputFile(2, "b.png", "image", 1, note=IMAGE_PENDING),  # 圖片 image_edit 用得到
-        InputFile(3, "c.pdf", "pdf", 1, note=PDF_PENDING),
+        InputFile(3, "c.pdf", "unsupported", 1, note=PDF_NO_TEXT),
         InputFile(4, "d.zip", "unsupported", 1, note=ARCHIVE),
         InputFile(5, "e", "unsupported", 1, note=UNKNOWN),
         InputFile(6, "f", "unsupported", 1, note=TOO_MANY),
         InputFile(7, "g", "unsupported", 1, note=TOO_MANY),
     )
-    assert unprocessed(files[:4]) == (f"附件 3 未處理：{PDF_PENDING}", f"附件 4 未處理：{ARCHIVE}")
+    assert unprocessed(files[:4]) == (f"附件 3 未處理：{PDF_NO_TEXT}", f"附件 4 未處理：{ARCHIVE}")
     assert unprocessed(files[5:]) == (f"附件 6、7 未處理：{TOO_MANY}",)
     assert unprocessed(files) == (
-        f"附件 3 未處理：{PDF_PENDING}",
+        f"附件 3 未處理：{PDF_NO_TEXT}",
         f"附件 4 未處理：{ARCHIVE}",
         "還有 2 種原因的附件未處理",
     )
+
+
+def test_unprocessed_lists_truncated() -> None:
+    files = (
+        InputFile(1, "a.txt", "text", 1, text="x", note=TRUNCATED),
+        InputFile(2, "b.csv", "text", 1, text="x", note="只讀得到第一個工作表"),
+    )
+    assert unprocessed(files) == (f"附件 1 只讀了一部分：{TRUNCATED}",)
+
+
+def test_pdf_text_by_page(make_pdf: Callable[..., bytes]) -> None:
+    file = to_input_file(1, "x.bin", make_pdf("Hello one", "", "Third page"))
+    assert (file.kind, file.note) == ("pdf", "")
+    assert file.text == "〔第 1 頁〕\nHello one\n\n〔第 2 頁〕\n\n\n〔第 3 頁〕\nThird page\n\n"
+    assert [file.text[start:].split("\n", 1)[0] for start in file.pages] == [
+        "〔第 1 頁〕",
+        "〔第 2 頁〕",
+        "〔第 3 頁〕",
+    ]
+    assert file.describe().startswith(f"[附件 1] x.bin（PDF，3 頁，{len(file.text)} 字，")
+
+
+def test_pdf_owner_password_only_is_readable(make_pdf: Callable[..., bytes]) -> None:
+    file = to_input_file(1, "a.pdf", make_pdf("Locked copy", owner="owner"))
+    assert file.kind == "pdf" and "Locked copy" in file.text
+
+
+@pytest.mark.parametrize(
+    ("pages", "password", "note"),
+    [
+        (("Secret",), "pw", PDF_ENCRYPTED),
+        (("", ""), "", PDF_NO_TEXT),  # 掃描檔：每頁都沒有文字
+    ],
+)
+def test_pdf_unreadable(
+    make_pdf: Callable[..., bytes], pages: tuple[str, ...], password: str, note: str
+) -> None:
+    file = to_input_file(1, "a.pdf", make_pdf(*pages, password=password))
+    assert (file.kind, file.note, file.text) == ("unsupported", note, "")
+    assert unprocessed((file,)) == (f"附件 1 未處理：{note}",)
+
+
+def test_pdf_stops_at_text_limit(
+    make_pdf: Callable[..., bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_TEXT_CHARS", 30)
+    file = to_input_file(1, "a.pdf", make_pdf("Page one text", "Page two text", "Page three"))
+    assert len(file.text) == 30 and len(file.pages) == 2
+    assert file.note.endswith("只讀取到第 2 頁（共 3 頁）")

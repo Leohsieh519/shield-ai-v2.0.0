@@ -21,7 +21,7 @@ from shield_ai.inputs.drive import (
     Drive,
     file_id,
 )
-from shield_ai.inputs.files import CSV, MAX_BYTES, PDF_PENDING, TOO_BIG, InputFile
+from shield_ai.inputs.files import CSV, MAX_BYTES, PDF_BROKEN, TOO_BIG, InputFile
 from shield_ai.safety import netguard
 
 KEY = "test-google-key"
@@ -126,7 +126,7 @@ async def test_google_formats_are_exported(base: str, session: aiohttp.ClientSes
 @pytest.mark.parametrize(
     ("drive_id", "kind", "note"),
     [
-        (PDF, "pdf", PDF_PENDING),
+        (PDF, "unsupported", PDF_BROKEN),  # 檔頭是 PDF、內容壞掉
         (PRIVATE, "unsupported", NOT_SHARED),
         (FORM, "unsupported", UNSUPPORTED),
         (BIG, "unsupported", TOO_BIG),
