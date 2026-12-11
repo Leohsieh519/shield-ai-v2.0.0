@@ -1,11 +1,16 @@
 """read_attachment：分段讀、標記為不可信、讀出的文字要審查。"""
 
+import os
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.agent.inbound import Scope, UserRef
+from shield_ai.control.access import Role
+from shield_ai.control.moderation import ViolationRecorder, hash_key
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.files import CSV, InputFile
 from shield_ai.memory.incognito import Incognito
@@ -13,6 +18,9 @@ from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailabl
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
+from shield_ai.storage.models import Blacklist
+from shield_ai.storage.models import ModerationEvent as Row
+from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
 from shield_ai.tools.builtin.read_attachment import (
     CSV_PREVIEW_ROWS,
@@ -27,9 +35,12 @@ CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=S
 class Guard:
     name = "stub"
 
-    def __init__(self, needle: str = "", *, broken: bool = False) -> None:
+    def __init__(
+        self, needle: str = "", *, broken: bool = False, category: Category = Category.MINORS
+    ) -> None:
         self.needle = needle
         self.broken = broken
+        self.category = category
         self.seen: list[str] = []
 
     async def classify(self, text: str, *, response: str | None = None) -> tuple[Any, ...]:
@@ -37,7 +48,7 @@ class Guard:
         if self.broken:
             raise ModerationUnavailable("x")
         if self.needle and self.needle in text:
-            return (CategoryScore(Category.MINORS, 1.0),)
+            return (CategoryScore(self.category, 1.0),)
         return ()
 
 
@@ -95,7 +106,8 @@ async def test_page_is_moderated() -> None:
     blocked = await _read(inputs, guard, id=1)
     assert blocked.is_error and "壞東西" not in blocked.content
     assert guard.seen == ["一般內容 壞東西"]
-    assert not (await _read(inputs, Guard(), id=1)).is_error
+    fresh = _inputs(InputFile(1, "a.txt", "text", 10, text="一般內容 壞東西"))
+    assert not (await _read(fresh, Guard(), id=1)).is_error
 
 
 async def test_blocked_page_is_recorded_as_input() -> None:
@@ -108,11 +120,37 @@ async def test_blocked_page_is_recorded_as_input() -> None:
     assert (event.target, event.content) == ("input", "一般內容 壞東西")
 
     penalty = Penalty(datetime(2026, 12, 11, tzinfo=UTC))
+    inputs = _inputs(InputFile(1, "a.txt", "text", 10, text="一般內容 壞東西"))
     cooled = await _read(inputs, Guard("壞東西"), violations=Violations(penalty), id=1)
     assert cooled.is_error and penalty_reply(penalty) in cooled.content
     allowed = Violations()
+    inputs = _inputs(InputFile(1, "a.txt", "text", 10, text="一般內容 壞東西"))
     await _read(inputs, Guard(), violations=allowed, id=1)
     assert allowed.events == []
+
+
+async def test_blocked_attachment_stops_for_this_turn() -> None:
+    """同一回合某個附件有一頁被擋下後不再讀它：每個附件每回合最多一筆事件、算一次（#138）。"""
+    text = "壞" * PAGE_CHARS * 3
+    inputs = _inputs(
+        InputFile(1, "a.txt", "text", 10, text=text),
+        InputFile(2, "b.txt", "text", 10, text=text),
+    )
+    guard, log = Guard("壞"), Violations()
+    await _read(inputs, guard, violations=log, id=1)
+    for offset in (PAGE_CHARS, PAGE_CHARS * 2):
+        again = await _read(inputs, guard, violations=log, id=1, offset=offset)
+        assert again == ToolResult("附件 1 的內容不符合使用規範，已停止讀取。", is_error=True)
+    assert len(guard.seen) == 1 and len(log.events) == 1  # 不再審查、不再寫事件
+
+    # 同一回合的其他附件照樣審查與記錄
+    await _read(inputs, guard, violations=log, id=2)
+    assert len(guard.seen) == 2 and [e.content[:1] for e in log.events] == ["壞", "壞"]
+
+    # 新回合同一個編號可以再讀（回合結束時跟著附件一起丟掉）
+    inputs.drop("s1")
+    inputs._files["s1"] = (InputFile(1, "a.txt", "text", 10, text="正常"),)
+    assert not (await _read(inputs, guard, violations=log, id=1)).is_error
 
 
 async def test_moderation_unavailable_fails_closed() -> None:
@@ -174,3 +212,26 @@ async def test_pdf_reads_from_page() -> None:
     assert beyond.is_error and "只讀得到 2 頁" in beyond.content
     not_pdf = await _read(inputs, id=2, page=1)
     assert not_pdf.is_error and "不是 PDF" in not_pdf.content
+
+
+async def test_rereading_blocked_attachment_does_not_cool_down(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """連讀同一個附件 3 頁：只有第 1 頁送審、寫 1 筆事件，不會湊滿 3 次被自動冷卻。"""
+
+    async def user(user_id: int) -> Role:
+        return Role.USER
+
+    key = os.urandom(32)
+    recorder = ViolationRecorder(
+        ModerationRepo(db_sessions, master_key=key), hash_key=hash_key(key), role=user
+    )
+    inputs = _inputs(InputFile(1, "a.txt", "text", 10, text="壞" * PAGE_CHARS * 3))
+    # 用 hate：minors 一次就會冷卻，測不出次數
+    guard = Guard("壞", category=Category.HATE)
+    tool = make_read_attachment(inputs, Moderator([guard]), None, recorder)
+    for offset in (0, PAGE_CHARS, PAGE_CHARS * 2):
+        assert (await tool.func(ReadAttachmentArgs(id=1, offset=offset), CTX)).is_error
+    async with db_sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Row)) == 1
+        assert await session.scalar(select(func.count()).select_from(Blacklist)) == 0

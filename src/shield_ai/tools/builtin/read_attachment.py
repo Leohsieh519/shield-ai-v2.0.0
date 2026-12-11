@@ -3,7 +3,8 @@
 - Agent 先看到附件清單，需要時才讀；每次只回傳一段，省 token 也不撐爆 context。
 - 附件是不可信內容，一律包成 `untrusted`（01 §6.3）。
 - 讀出的文字和一般訊息一樣要經過輸入審查，審查無法使用時不回傳內容（fail-closed，12 §3.1）。
-  擋下與警告都寫入審查事件（`target=input`，#138）。
+  擋下與警告都寫入審查事件（`target=input`，#138）。同一回合裡某個附件有一段被擋下後，
+  這回合不再讀這個附件（不再審查、不再寫事件），每個附件每回合最多算一次違規。
 """
 
 from pydantic import BaseModel, Field
@@ -51,6 +52,8 @@ async def _read(
     args: ReadAttachmentArgs,
     ctx: ToolContext,
 ) -> ToolResult:
+    if inputs.blocked(ctx.session_id, args.id):
+        return _error(f"附件 {args.id} 的內容不符合使用規範，已停止讀取。")
     file = inputs.get(ctx.session_id, args.id)
     if file is None and not (incognito is not None and ctx.user.id in incognito):
         # 之前回合的附件跟著對話保存（12 §3.1）；無痕期間不讀對話紀錄
@@ -92,7 +95,8 @@ async def _read(
             )
             penalty = await report(violations, event)
         if verdict.action is Action.BLOCK:
-            blocked = "這段附件內容不符合使用規範，無法讀取。"
+            inputs.block(ctx.session_id, args.id)
+            blocked = "這段附件內容不符合使用規範，已停止讀取這個附件。"
             if penalty is not None:
                 blocked += f"請轉告使用者：{penalty_reply(penalty)}"
             return _error(blocked)
