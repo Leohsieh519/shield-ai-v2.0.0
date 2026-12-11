@@ -15,12 +15,15 @@ from structlog.testing import capture_logs
 
 from shield_ai.adapters.discord.admin import (
     ADMIN,
+    BETA_KINDS,
     BLOCK_KINDS,
     DENIED,
     DEVELOPER_OWNER_ONLY,
     OWNER_ONLY,
     AccessLists,
     AdminPanel,
+    BetaAddModal,
+    BetaRemoveModal,
     BlockConfirm,
     BlockModal,
     DeveloperModal,
@@ -59,7 +62,7 @@ from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
-from shield_ai.storage.access import AccessRepo, Block
+from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.quotas import QuotaRepo
@@ -1049,6 +1052,8 @@ def test_access_page_within_limits(catalog: Catalog, home: Home) -> None:
     panel.lists = AccessLists(
         [big + i for i in range(50)],
         [Block("user", big + i, "字" * 200, None if i % 2 else until) for i in range(100)],
+        [Beta("user" if i % 2 else "guild", big + i, "字" * 200) for i in range(100)],
+        beta_mode=True,
     )
     panel.render()
     assert within_limits(panel)
@@ -1061,6 +1066,9 @@ async def test_switch_to_access_reads_lists(catalog: Catalog, home: Home) -> Non
     await home.access.add_blacklist(
         "user", 3, actor_id=OWNER, reason="洗版", until=NOW + timedelta(hours=2)
     )
+    await home.access.add_beta("user", 5, actor_id=OWNER, note="朋友")
+    await home.access.add_beta("guild", 100, actor_id=OWNER, note=None)
+    await home.access.set_runtime(BETA_MODE, True, actor_id=OWNER, reason=None)
     panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     assert panel.lists is None
     switch = FakeInteraction(values=["access"])
@@ -1068,6 +1076,8 @@ async def test_switch_to_access_reads_lists(catalog: Catalog, home: Home) -> Non
     assert panel.page.key == "access" and switch.response.edited == [panel]
     text = _text(panel)
     assert "<@8> `8`" in text and f"到 {NOW_TW} · 洗版" in text
+    assert "內測模式：**開啟中**" in text and "內測使用者（1）\n- <@5> `5` · 朋友" in text
+    assert "內測伺服器（1）\n- `100`\n" in text
     _snapshot(panel, "admin_access.json")
 
     await home.access.remove_blacklist("user", 3, actor_id=OWNER, reason=None)
@@ -1270,3 +1280,170 @@ async def test_block_buttons_open_modals(catalog: Catalog, home: Home) -> None:
     assert isinstance(block.response.modals[0], BlockModal)
     assert isinstance(unblock.response.modals[0], UnblockModal)
     assert isinstance(Pending("user", 1, "r", None), Pending)
+
+
+# ── 🔑 存取：內測模式與內測名單（#132）──
+
+
+def test_access_text_beta() -> None:
+    lists = AccessLists(
+        [],
+        [],
+        [
+            Beta("user", 5, "朋友\n第一批" + "字" * 40),
+            Beta("guild", 100, None),
+            Beta("user", 6, None),
+        ],
+    )
+    text = access_text(lists)
+    assert "### 🔒 內測模式：關閉" in text and "名單是空的" not in text
+    assert "### 🧪 內測使用者（2）\n- <@5> `5` · 朋友 第一批字" in text
+    assert "…\n- <@6> `6`\n" in text
+    assert "### 🧪 內測伺服器（1）\n- `100`\n" in text
+
+    # 開著卻沒有名單：沒有一般使用者能用，要提醒
+    empty = access_text(AccessLists([], [], [], beta_mode=True))
+    assert "內測模式：**開啟中**" in empty and "名單是空的，現在沒有一般使用者能用" in empty
+    assert "名單是空的" not in access_text(AccessLists([], [], [Beta("user", 5, None)], True))
+
+    many = AccessLists([], [], [Beta("guild", 100 + i, "r") for i in range(30)])
+    assert access_text(many).count("還有 22 筆沒有列出") == 1
+
+
+@pytest.mark.parametrize("role", ["owner", "developer"])
+async def test_beta_mode_toggle(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession], role: Any
+) -> None:
+    user = OWNER if role == "owner" else DEV
+    await make_developer(home)
+    panel = _access_panel(catalog, home, role)
+    panel.render()
+    assert not _buttons(panel)["🔒 開啟內測模式"].disabled
+    # 不是二次確認：按一下就寫入，首頁的狀態也一起更新
+    on = FakeInteraction(user_id=user)
+    await panel._beta_mode(on)  # type: ignore[arg-type]
+    assert (await home.access.modes())[BETA_MODE] and on.response.edited == [panel]
+    assert panel.status.modes[BETA_MODE] and panel.lists and panel.lists.beta_mode
+    assert "內測模式：**開啟中**" in _text(panel) and "🔒 關閉內測模式" in _buttons(panel)
+    # 開著而且名單是空的：一般使用者進不來，Owner / Developer 不受限
+    assert not (await home.access.check(3, None, 1)).allowed
+    assert (await home.access.check(DEV, None, 1)).allowed
+
+    await panel._beta_mode(FakeInteraction(user_id=user))  # type: ignore[arg-type]
+    assert not (await home.access.modes())[BETA_MODE] and not panel.status.modes[BETA_MODE]
+    assert await _runtime_audit(db_sessions) == [
+        (OWNER, "role.set", f"user:{DEV}", None, "developer", None),
+        (user, "runtime.set", "runtime:beta_mode", None, True, None),
+        (user, "runtime.set", "runtime:beta_mode", True, False, None),
+    ]
+
+
+async def test_beta_buttons_are_staff_only(catalog: Catalog, home: Home) -> None:
+    # 面板被別人拿到、或 Developer 被取消之後：每一次互動都重新查角色，伺服器端拒絕
+    panel = _access_panel(catalog, home)
+    for user in (3, DEV):  # 一般使用者、已經不是 Developer 的人
+        stranger = FakeInteraction(user_id=user)
+        assert not await panel.interaction_check(stranger)  # type: ignore[arg-type]
+        assert stranger.response.sent == [(DENIED, None)]
+        assert not await BetaAddModal(panel).interaction_check(FakeInteraction(user_id=user))  # type: ignore[arg-type]
+        assert not await BetaRemoveModal(panel).interaction_check(FakeInteraction(user_id=user))  # type: ignore[arg-type]
+    await make_developer(home)
+    assert await BetaAddModal(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert await BetaRemoveModal(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+
+
+async def test_beta_buttons_open_modals(catalog: Catalog, home: Home) -> None:
+    panel = _access_panel(catalog, home, "developer")
+    add, remove = FakeInteraction(), FakeInteraction()
+    await panel._beta_add(add)  # type: ignore[arg-type]
+    await panel._beta_remove(remove)  # type: ignore[arg-type]
+    assert isinstance(add.response.modals[0], BetaAddModal)
+    assert isinstance(remove.response.modals[0], BetaRemoveModal)
+    # 內測名單只有使用者與伺服器，沒有頻道
+    assert BETA_KINDS == {"user": "使用者", "guild": "伺服器"}
+    assert [o.value for o in add.response.modals[0].kind.options] == ["user", "guild"]
+
+
+async def test_add_beta(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = _access_panel(catalog, home, "developer")
+    modal = BetaAddModal(panel)
+    assert modal.reason.required
+
+    # ID 不對 / 沒填原因：不變更
+    for target, reason in (("abc", "朋友"), ("5", "  ")):
+        fill(modal, target_id=target, reason=reason)
+        bad = FakeInteraction(user_id=DEV)
+        await modal.on_submit(bad)  # type: ignore[arg-type]
+        assert bad.response.sent and not bad.response.edited
+    assert await home.access.beta_list() == []
+
+    fill(modal, target_id="<@5>", reason=" 第一批朋友 ")
+    done = FakeInteraction(user_id=DEV)
+    await modal.on_submit(done)  # type: ignore[arg-type]
+    assert done.response.edited == [panel]
+    assert panel.lists and panel.lists.beta == [Beta("user", 5, "第一批朋友")]
+    assert "內測使用者（1）\n- <@5> `5` · 第一批朋友" in _text(panel)
+
+    modal.kind._values = ["guild"]
+    fill(modal, target_id="100", reason="測試伺服器")
+    await modal.on_submit(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert [(e.kind, e.target_id) for e in await home.access.beta_list()] == [
+        ("guild", 100),
+        ("user", 5),
+    ]
+
+    # 已經在名單上：只回訊息，不寫稽核、不改原本的備註
+    modal.kind._values = ["user"]
+    fill(modal, target_id="5", reason="再加一次")
+    again = FakeInteraction(user_id=DEV)
+    await modal.on_submit(again)  # type: ignore[arg-type]
+    assert "已經在內測名單上" in again.response.sent[0][0]  # type: ignore[operator]
+    assert not again.response.edited
+    assert (await home.access.beta_list())[1].note == "第一批朋友"
+    assert await _runtime_audit(db_sessions) == [
+        (DEV, "beta.add", "user:5", None, True, "第一批朋友"),
+        (DEV, "beta.add", "guild:100", None, True, "測試伺服器"),
+    ]
+
+    # 內測模式開著時，名單上的人（或名單上伺服器裡的人）能用，其他人不行
+    await home.access.set_runtime(BETA_MODE, True, actor_id=OWNER, reason=None)
+    assert (await home.access.check(5, None, 1)).allowed
+    assert (await home.access.check(6, 100, 1)).allowed
+    assert not (await home.access.check(6, 200, 1)).allowed
+
+
+async def test_remove_beta(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await home.access.add_beta("user", 5, actor_id=OWNER, note="朋友")
+    await home.access.set_runtime(BETA_MODE, True, actor_id=OWNER, reason=None)
+    panel = _access_panel(catalog, home)
+    modal = BetaRemoveModal(panel)
+    assert not modal.reason.required
+
+    bad = FakeInteraction()
+    fill(modal, target_id="abc", reason="")
+    await modal.on_submit(bad)  # type: ignore[arg-type]
+    assert "請填 ID" in bad.response.sent[0][0]  # type: ignore[operator]
+
+    # 不在名單上（類型不同也算）：只回訊息，不寫稽核
+    modal.kind._values = ["guild"]
+    fill(modal, target_id="5", reason="")
+    wrong = FakeInteraction()
+    await modal.on_submit(wrong)  # type: ignore[arg-type]
+    assert "不在內測名單上" in wrong.response.sent[0][0]  # type: ignore[operator]
+    assert len(await home.access.beta_list()) == 1
+
+    modal.kind._values = ["user"]
+    fill(modal, target_id="5", reason="內測結束")
+    done = FakeInteraction(user_id=DEV)
+    await modal.on_submit(done)  # type: ignore[arg-type]
+    assert await home.access.beta_list() == [] and done.response.edited == [panel]
+    assert not (await home.access.check(5, None, 1)).allowed
+    assert await _runtime_audit(db_sessions) == [
+        (OWNER, "beta.add", "user:5", None, True, "朋友"),
+        (OWNER, "runtime.set", "runtime:beta_mode", None, True, None),
+        (DEV, "beta.remove", "user:5", True, None, "內測結束"),
+    ]
