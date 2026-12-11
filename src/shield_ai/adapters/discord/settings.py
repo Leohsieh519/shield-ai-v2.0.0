@@ -1,8 +1,8 @@
 """`/設定` 個人化設定面板與「⚙️ 快速設定」（docs/10-memory-personalization.md §3，D21，#135）。
 
 - `/設定`：ephemeral 多頁面板（`ui/panel.py`），變更立即寫進 Profile，下一回合就套用。
-  每一頁都有「↺ 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧠 記憶；
-  功能、通知、隱私分頁在 #135 的後續 PR 加上。
+  每一頁都有「↺ 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧰 功能、
+  🧠 記憶；通知、隱私分頁在 #135 的後續 PR 加上。
 - 自訂指令會帶進每一回合的 context，存之前先經過內容審查；審查無法使用時不存（fail-closed）。
 - `&設定`：前綴指令不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
 - 第一次使用的引導區塊上的「⚙️ 快速設定」：只問稱呼、城市、回答長度三項（10 §3、11 §3.1）。
@@ -20,7 +20,15 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
+from shield_ai.adapters.discord.features import (
+    FEATURES,
+    Feature,
+    FeatureState,
+    load_features,
+    set_feature,
+)
 from shield_ai.adapters.discord.ui import ids, panel, theme
+from shield_ai.control.flags import LayeredFlags
 from shield_ai.memory.profile import (
     ANSWER,
     BASIC,
@@ -286,6 +294,26 @@ def _model(view: "SettingsPanel") -> list[ui.Item[Any]]:
     return items
 
 
+def _features(view: "SettingsPanel") -> list[ui.Item[Any]]:
+    lines = ["## 🧰 功能", "關掉的功能，AI 回答你的時候就不會用。"]
+    buttons: list[ui.Item[Any]] = []
+    for state in view.features:
+        f = state.feature
+        if state.blocked is not None:
+            lines.append(f"・{f.emoji} {f.label}：{state.blocked}")
+        else:
+            lines.append(f"・{f.emoji} {f.label}：{'開' if state.on else '關'}")
+        buttons.append(view.feature_button(state))
+    lines.append("-# 灰色的是伺服器或系統關掉的，這裡不能打開。設定套用到所有地方。")
+    rows: list[ui.Item[Any]] = [ui.TextDisplay("\n".join(lines))]
+    # 一列最多 5 顆按鈕
+    for i in range(0, len(buttons), 4):
+        rows.append(ui.ActionRow(*buttons[i : i + 4]))
+    if view.features:
+        rows.append(ui.ActionRow(view.feature_reset_button()))
+    return rows
+
+
 MEMORY_TOGGLES = (
     ("memory_enabled", "記憶", "關掉後不讀取也不寫入記憶"),
     ("auto_learn", "自動學習", "回答後自動記住對你有用的事"),
@@ -319,6 +347,7 @@ SETTINGS_PANEL: panel.Panel["SettingsPanel"] = panel.Panel(
         panel.Page("basic", "基本", "👤", _everyone, _basic),
         panel.Page("answer", "回答", "💬", _everyone, _answer),
         panel.Page("model", "模型與助理", "🤖", _everyone, _model),
+        panel.Page("features", "功能", "🧰", _everyone, _features),
         panel.Page("memory", "記憶", "🧠", _everyone, _memory),
     ),
 )
@@ -336,12 +365,61 @@ class SettingsPanel(panel.PanelView):
         screen: Screen | None = None,
         models: Opener | None = None,
         memory: Opener | None = None,
+        flags: LayeredFlags | None = None,
+        place: tuple[int | None, int | None] = (None, None),
     ) -> None:
+        """`flags` 是 None 時「🧰 功能」頁沒有按鈕；`place` 是 `(guild_id, channel_id)`。"""
         super().__init__(SETTINGS_PANEL, "user")
         self._profiles, self._user_id = profiles, user_id
         self.profile = profile
         self._screen = screen or make_screen(None)
         self.models, self.memory = models, memory
+        self._flags, self._place = flags, place
+        self.features: list[FeatureState] = []
+
+    async def load_features(self) -> None:
+        if self._flags is None:
+            return
+        guild_id, channel_id = self._place
+        self.features = await load_features(
+            self._flags, self._user_id, guild_id=guild_id, channel_id=channel_id
+        )
+
+    async def _set_features(self, features: tuple[Feature, ...], on: bool) -> None:
+        assert self._flags is not None  # 沒有 flags 時不會有按鈕
+        for feature in features:
+            await set_feature(self._flags, self._user_id, feature, on)
+        await self.load_features()
+
+    def feature_button(self, state: FeatureState) -> ui.Button[Any]:
+        f = state.feature
+        button = ui.Button[SettingsPanel](
+            label=f.label,
+            emoji=f.emoji,
+            custom_id=self.custom_id(f.key),
+            style=discord.ButtonStyle.success if state.on else discord.ButtonStyle.secondary,
+            disabled=state.blocked is not None,
+        )
+
+        async def toggle(interaction: discord.Interaction) -> None:
+            if state.blocked is None:
+                await self._set_features((f,), not state.on)
+            await interaction.response.edit_message(view=self.render())
+
+        button.callback = toggle  # type: ignore[method-assign]
+        return button
+
+    def feature_reset_button(self) -> ui.Button[Any]:
+        button = ui.Button[SettingsPanel](
+            label="恢復預設", emoji="↺", custom_id=self.custom_id("reset")
+        )
+
+        async def reset(interaction: discord.Interaction) -> None:
+            await self._set_features(FEATURES, True)
+            await interaction.response.edit_message(view=self.render())
+
+        button.callback = reset  # type: ignore[method-assign]
+        return button
 
     async def screen(self, text: str) -> str | None:
         return await self._screen(text)
@@ -405,15 +483,25 @@ def make_settings_opener(
     screen: Screen | None = None,
     models: Opener | None = None,
     memory: Opener | None = None,
+    flags: LayeredFlags | None = None,
 ) -> SettingsOpener:
-    """`screen` 審查自訂指令；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）。"""
+    """`screen` 審查自訂指令；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）；
+    `flags` 是「🧰 功能」頁讀寫的分層旗標。"""
 
     async def open_settings(interaction: discord.Interaction) -> None:
         user_id = interaction.user.id
         profile = await profiles.get(user_id)
         view = SettingsPanel(
-            profiles, user_id, profile, screen=screen, models=models, memory=memory
+            profiles,
+            user_id,
+            profile,
+            screen=screen,
+            models=models,
+            memory=memory,
+            flags=flags,
+            place=(interaction.guild_id, interaction.channel_id),
         )
+        await view.load_features()
         view.origin = interaction
         await interaction.response.send_message(view=view.render(), ephemeral=True)
 

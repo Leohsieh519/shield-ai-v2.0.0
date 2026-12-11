@@ -63,6 +63,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         screen=make_screen(services.moderator),
         models=make_model_opener(services.catalog, services.quota.turns_today),
         memory=memory_panel,
+        flags=services.flags,
     )
     handler = make_inbound_handler(
         services.agent,
