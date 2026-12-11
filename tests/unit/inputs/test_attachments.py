@@ -10,8 +10,19 @@ from aiohttp.test_utils import TestServer
 
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
 from shield_ai.inputs.attachments import CLEARED, DOWNLOAD_FAILED, Inputs
-from shield_ai.inputs.files import IMAGE_TOO_BIG, MAX_BYTES, MAX_FILES, TOO_BIG, TOO_MANY
+from shield_ai.inputs.files import (
+    IMAGE_READY,
+    IMAGE_TOO_BIG,
+    MAX_BYTES,
+    MAX_FILES,
+    TOO_BIG,
+    TOO_MANY,
+)
+from shield_ai.providers.base import ImagePart
 from shield_ai.safety import netguard
+from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.categories import Action, Category
+from shield_ai.safety.moderation.moderator import IMAGE_BLOCKED, IMAGE_UNAVAILABLE, Moderator
 from shield_ai.storage.conversations import StoredAttachment
 
 FILES = {
@@ -109,7 +120,57 @@ async def test_image_keeps_url_not_bytes(base: str, session: aiohttp.ClientSessi
     await inputs.prepare("s1", _inbound("", _ref(f"{base}/p.png"), _ref(f"{base}/a.txt")))
     image, text = inputs.get("s1", 1), inputs.get("s1", 2)
     assert image is not None and image.kind == "image" and image.url == f"{base}/p.png"
+    assert image.data == b""
     assert text is not None and text.url == ""
+
+
+class ImageGuard:
+    name = "guard"
+
+    def __init__(self, scores: tuple[CategoryScore, ...] | Exception) -> None:
+        self.scores = scores
+
+    async def classify(self, text: str, *, response: str | None = None) -> Any:
+        return ()
+
+    async def classify_image(self, media_type: str, data: bytes) -> tuple[CategoryScore, ...]:
+        if isinstance(self.scores, Exception):
+            raise self.scores
+        return self.scores
+
+
+async def test_allowed_image_is_kept_for_this_turn(
+    base: str, session: aiohttp.ClientSession
+) -> None:
+    moderator = Moderator([ImageGuard(())], [ImageGuard(())])
+    inputs = Inputs(session, moderator=moderator)
+    inbound = await inputs.prepare("s1", _inbound("看圖", _ref(f"{base}/p.png")))
+    assert f"；{IMAGE_READY}）" in inbound.text and inputs.unprocessed("s1") == ()
+    assert inputs.take_images("s1") == ((1, ImagePart("image/png", FILES["/p.png"])),)
+    # 取走後就不在了（不留到之後的回合）
+    assert inputs.take_images("s1") == ()
+
+
+async def test_blocked_or_unchecked_image_is_withheld(
+    base: str, session: aiohttp.ClientSession
+) -> None:
+    blocked = (CategoryScore(Category.MINORS, 1.0),)
+    for guard, kind, note in (
+        (ImageGuard(blocked), "unsupported", IMAGE_BLOCKED),
+        (ImageGuard(ModerationUnavailable("down")), "image", IMAGE_UNAVAILABLE),
+    ):
+        inputs = Inputs(session, moderator=Moderator([guard], [guard]))
+        await inputs.prepare("s1", _inbound("", _ref(f"{base}/p.png")))
+        file = inputs.get("s1", 1)
+        assert file is not None and (file.kind, file.note) == (kind, note)
+        assert inputs.take_images("s1") == ()
+        assert inputs.unprocessed("s1") == (f"附件 1 未處理：{note}",)
+        # 只有判定 block 的交給 Agent 寫審查事件；審查失敗不是違規
+        rejected = inputs.take_blocked("s1")
+        assert [(i, v.action) for i, v in rejected] == (
+            [(1, Action.BLOCK)] if kind == "unsupported" else []
+        )
+        assert inputs.take_blocked("s1") == ()
 
 
 async def test_limits_and_failures(base: str, session: aiohttp.ClientSession) -> None:

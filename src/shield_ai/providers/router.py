@@ -126,9 +126,16 @@ class Router:
         return tuple(await self._source(user_id))
 
     async def stream(
-        self, choices: Sequence[Choice], request: ChatRequest
+        self,
+        choices: Sequence[Choice],
+        request: ChatRequest,
+        *,
+        blind: Callable[[ChatRequest], Awaitable[ChatRequest]] | None = None,
     ) -> AsyncIterator[tuple[Choice, ChatChunk]]:
-        """依序嘗試，吐出 `(實際使用的模型, chunk)`。`request.model` 會換成各模型的 ID。"""
+        """依序嘗試，吐出 `(實際使用的模型, chunk)`。`request.model` 會換成各模型的 ID。
+
+        請求帶圖片、但這個模型沒有 vision 時改送 `blind(request)`（圖片換成文字描述，#127）。
+        """
         if not choices:
             raise NoModelAvailable
         # 熔斷中的先跳過；全部都在熔斷中時照樣全部嘗試（總比直接失敗好）
@@ -138,13 +145,17 @@ class Router:
             started = False
             begin = self._clock()
             latency: float | None = None
+            sent = request
+            if blind is not None and not choice.vision and any(m.images for m in request.messages):
+                sent = await blind(request)
             try:
                 params = replace(
-                    request.params,
-                    reasoning_effort=effort_for(choice, request.params.reasoning_effort),
+                    sent.params,
+                    reasoning_effort=effort_for(choice, sent.params.reasoning_effort),
                 )
-                sent = replace(request, model=choice.model_id, params=params)
-                async for chunk in choice.provider.stream(sent):
+                async for chunk in choice.provider.stream(
+                    replace(sent, model=choice.model_id, params=params)
+                ):
                     if latency is None:
                         latency = self._clock() - begin
                     started = True

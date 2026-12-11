@@ -240,9 +240,12 @@ def key_env(env_file: str = ".env") -> dict[str, str]:
 
 
 def _guards(
-    catalog: Catalog, http: aiohttp.ClientSession, limits: dict[int, asyncio.Semaphore]
+    catalog: Catalog,
+    http: aiohttp.ClientSession,
+    limits: dict[int, asyncio.Semaphore],
+    role: str = "moderation",
 ) -> list[ChatGuard]:
-    """`moderation` 角色目前的主要模型與備援；每次審查都重讀（#90）。
+    """`role`（`moderation` / `moderation_image`）目前的主要模型與備援；每次審查都重讀（#90）。
 
     金鑰由 `ChatGuard` 每個請求向 `KeyPool` 拿：輪替、每分鐘限速、429 冷卻都算在一起（#116）。
 
@@ -250,7 +253,7 @@ def _guards(
     上限也不會變成各算各的（#102）。
     """
     guards = []
-    for model in catalog.role("moderation"):
+    for model in catalog.role(role):
         provider = catalog.provider(model.provider_id)
         pool = catalog.key_pool(model.provider_id)
         if provider is None or not pool:
@@ -276,6 +279,7 @@ def _moderator(
 
     `required`（APP_ENV=production）時一律建立：沒有審查模型就 fail-closed、拒絕回答，
     不會悄悄沒有審查（02 §4.3）；bot 照常上線，Owner 可以在 `/admin` 補上（#104）。
+    圖片審查用 `moderation_image` 角色；沒有設定時圖片一律不交給模型（#127）。
     """
     limits: dict[int, asyncio.Semaphore] = {}
     if not _guards(catalog, http, limits):
@@ -285,7 +289,10 @@ def _moderator(
             # 啟動時就關閉的話，之後在 /admin 設定 moderation 角色要重啟才會開啟。
             log.warning("沒有可用的審查模型或金鑰，內容審查關閉（只限本機開發）")
             return None
-    return Moderator(lambda: _guards(catalog, http, limits))
+    return Moderator(
+        lambda: _guards(catalog, http, limits),
+        lambda: _guards(catalog, http, limits, "moderation_image"),
+    )
 
 
 def catalog_seed(
@@ -374,8 +381,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 drive = None
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
-            inputs = Inputs(web, drive=drive, memory=memory)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
+            inputs = Inputs(web, drive=drive, memory=memory, moderator=moderator)
             master_key = decode_key(settings.master_key)
             access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             moderation_repo = ModerationRepo(sessions, master_key=master_key)
@@ -413,6 +420,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
                 attachments=inputs.to_store,
+                images=inputs.take_images,
+                blocked_images=inputs.take_blocked,
+                # 使用者的模型沒有 vision 時，用 `vision` 角色把圖片轉成文字描述（#127）
+                vision=Router(catalog_source(catalog, role="vision"), stats=stats),
                 long_term=MemoryRetriever(store),
                 profiles=profiles,
                 incognito=incognito,

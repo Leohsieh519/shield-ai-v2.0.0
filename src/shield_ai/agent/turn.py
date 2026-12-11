@@ -2,10 +2,11 @@
 
 只在 `agent/` 內部使用；存進 DB 的是這裡的 JSON，storage 不解析。
 訊息的 `provider_meta`（思考簽章等）也存進來：恢復後同一回合的工具迴圈照樣送回（#149）。
+圖片不存進 DB（#127）：恢復後的請求不帶原圖，模型只看得到之前步驟自己寫的內容。
 """
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from shield_ai.agent.events import Option, PlanItem, Question
@@ -17,7 +18,7 @@ from shield_ai.agent.inbound import (
     UserRef,
 )
 from shield_ai.memory.session import LoadedConversation
-from shield_ai.providers.base import Message, ProviderMeta, ToolCall, Usage
+from shield_ai.providers.base import ImagePart, Message, ProviderMeta, ToolCall, Usage
 
 VERSION = 1
 """格式版本：之後改格式時，讀到舊版可以回覆「已過期」而不是讀錯。"""
@@ -36,6 +37,11 @@ class Turn:
     ask_call_id: str | None = None
     questions: tuple[Question, ...] = ()
     plan: tuple[PlanItem, ...] = ()
+    # 以下只在記憶體（不存進 DB，#127）
+    images: tuple[tuple[int, ImagePart], ...] = ()
+    """這回合審查通過的圖片（附件編號, 圖片）。"""
+    described: str | None = None
+    """圖片轉成的文字描述；備援模型沒有 vision 時用，做過一次就重複用。"""
 
 
 def dump(turn: Turn) -> str:
@@ -43,7 +49,7 @@ def dump(turn: Turn) -> str:
     data = {
         "v": VERSION,
         "inbound": asdict(turn.inbound),
-        "messages": [asdict(m) for m in turn.messages],
+        "messages": [asdict(replace(m, images=())) for m in turn.messages],
         "loaded": None
         if loaded is None
         else {
