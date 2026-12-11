@@ -17,6 +17,7 @@ ASK = "問"
 NEW_CHAT = "新對話"
 INCOGNITO = "無痕"
 MEMORY = "記憶"
+HELP = "說明"
 
 _OPTIONS = {"-m": "model", "-a": "assistant"}
 

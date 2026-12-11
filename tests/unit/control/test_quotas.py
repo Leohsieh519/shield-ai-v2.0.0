@@ -1,63 +1,275 @@
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
-from shield_ai.control.quotas import TrialQuota
+import pytest
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.control.quotas import (
+    DAILY_BUDGET,
+    DAILY_TURNS,
+    MONTHLY_BUDGET,
+    RATE_KEYS,
+    BudgetAlert,
+    TrialQuota,
+)
+from shield_ai.storage import quotas as quotas_storage
+from shield_ai.storage.audit import AuditRepo, Change
+from shield_ai.storage.models import AuditLog
+from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
 # 台灣時間 2026-12-06 10:00
 NOW = datetime(2026, 12, 6, 2, tzinfo=UTC)
+DEV = 9
+GUILD, OTHER_GUILD, CHANNEL, OTHER_CHANNEL = 100, 200, 300, 400
+
+MakeQuota = Callable[..., TrialQuota]
 
 
-def event(user: int, session: str, cost: float, at: datetime = NOW) -> UsageRecord:
-    return UsageRecord(user, None, session, "m", "chat", 1, 1, 0, 0, cost, at)
+def event(
+    user: int, session: str, cost: float, at: datetime = NOW, guild: int | None = None
+) -> UsageRecord:
+    return UsageRecord(user, guild, session, "m", "chat", 1, 1, 0, 0, cost, at)
 
 
-def quota(repo: UsageRepo, now: datetime = NOW, **kwargs: float) -> TrialQuota:
-    limits = {"daily_turns_per_user": 2, "daily_budget_usd": 1.0, "monthly_budget_usd": 5.0}
-    limits.update(kwargs)
-    return TrialQuota(repo, clock=lambda: now, **limits)  # type: ignore[arg-type]
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
 
 
-async def test_allows_within_limits(usage_repo: UsageRepo) -> None:
+@pytest.fixture
+def make(usage_repo: UsageRepo, quota_repo: QuotaRepo) -> MakeQuota:
+    def build(
+        now: datetime = NOW,
+        alerts: list[BudgetAlert] | None = None,
+        monotonic: Clock | None = None,
+        **kwargs: Any,
+    ) -> TrialQuota:
+        limits: dict[str, Any] = {
+            "daily_turns_per_user": 2,
+            "daily_budget_usd": 1.0,
+            "monthly_budget_usd": 5.0,
+            "rate_per_minute": {"user": 100, "channel": 100, "guild": 100},
+        }
+        limits.update(kwargs)
+        return TrialQuota(
+            usage_repo,
+            quota_repo,
+            clock=lambda: now,
+            on_budget_warning=(alerts if alerts is not None else []).append,
+            monotonic=monotonic or Clock(),
+            **limits,
+        )
+
+    return build
+
+
+async def test_allows_within_limits(usage_repo: UsageRepo, make: MakeQuota) -> None:
     await usage_repo.add(event(1, "a", 0.1))
-    assert await quota(usage_repo).check(1) is None
+    assert await make().check(1, GUILD, CHANNEL) is None
 
 
-async def test_daily_turns_per_user(usage_repo: UsageRepo) -> None:
+async def test_daily_turns_per_user(usage_repo: UsageRepo, make: MakeQuota) -> None:
     for session in ["a", "a", "b"]:  # 同一回合的多次呼叫只算一次
         await usage_repo.add(event(1, session, 0.01))
-    refusal = await quota(usage_repo).check(1)
+    refusal = await make().check(1, GUILD, CHANNEL)
     assert refusal is not None and "每日上限 2 次" in refusal
-    assert await quota(usage_repo).check(2) is None  # 別人不受影響
+    assert await make().check(2, GUILD, CHANNEL) is None  # 別人不受影響
 
 
-async def test_day_resets_at_taipei_midnight(usage_repo: UsageRepo) -> None:
+async def test_day_resets_at_taipei_midnight(usage_repo: UsageRepo, make: MakeQuota) -> None:
     # 台灣時間 12-05 23:30（UTC 15:30）用掉的，不算在 12-06
     yesterday = datetime(2026, 12, 5, 15, 30, tzinfo=UTC)
     for session in ["a", "b"]:
         await usage_repo.add(event(1, session, 0.6, at=yesterday))
-    assert await quota(usage_repo).check(1) is None
+    assert await make().check(1, GUILD, CHANNEL) is None
     # 台灣時間 12-06 00:10（UTC 12-05 16:10）就算今天
     await usage_repo.add(event(1, "c", 0.01, at=yesterday + timedelta(minutes=40)))
     await usage_repo.add(event(1, "d", 0.01, at=yesterday + timedelta(minutes=40)))
-    assert await quota(usage_repo).check(1) is not None
+    assert await make().check(1, GUILD, CHANNEL) is not None
 
 
-async def test_daily_budget(usage_repo: UsageRepo) -> None:
+async def test_daily_budget(usage_repo: UsageRepo, make: MakeQuota) -> None:
     await usage_repo.add(event(2, "x", 1.0))
-    refusal = await quota(usage_repo).check(1)
+    refusal = await make().check(1, GUILD, CHANNEL)
     assert refusal is not None and "今天的服務額度" in refusal
 
 
-async def test_monthly_budget(usage_repo: UsageRepo) -> None:
+async def test_monthly_budget(usage_repo: UsageRepo, make: MakeQuota) -> None:
     await usage_repo.add(event(2, "x", 5.0, at=NOW - timedelta(days=3)))
-    refusal = await quota(usage_repo).check(1)
+    refusal = await make().check(1, GUILD, CHANNEL)
     assert refusal is not None and "這個月" in refusal
     # 上個月的不算
-    assert await quota(usage_repo, now=NOW + timedelta(days=26)).check(1) is None
+    assert await make(now=NOW + timedelta(days=26)).check(1, GUILD, CHANNEL) is None
 
 
-async def test_turns_today(usage_repo: UsageRepo) -> None:
+async def test_turns_today(usage_repo: UsageRepo, make: MakeQuota) -> None:
     await usage_repo.add(event(1, "old", 0.01, at=datetime(2026, 12, 5, 15, 30, tzinfo=UTC)))
     for session in ["a", "a", "b"]:
         await usage_repo.add(event(1, session, 0.01))
-    assert await quota(usage_repo).turns_today(1) == (2, 2)
+    assert await make().turns_today(1) == (2, 2)
+
+
+# ── 執行期覆寫（quotas 資料表）──
+
+
+async def test_user_override_of_daily_turns(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    quota = make()
+    for session in ["a", "b"]:
+        await usage_repo.add(event(1, session, 0.01))
+        await usage_repo.add(event(2, session, 0.01))
+    await quota.set("user", 1, DAILY_TURNS, 5, actor_id=DEV, reason="測試人員")
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    assert await quota.check(2, GUILD, CHANNEL) is not None  # 別人照預設
+    assert await quota.turns_today(1) == (2, 5)
+    # 全域覆寫改所有人的預設，個別覆寫優先
+    await quota.set("global", 0, DAILY_TURNS, 1, actor_id=DEV, reason=None)
+    assert await quota.turns_today(2) == (2, 1)
+    assert await quota.turns_today(1) == (2, 5)
+    await quota.set("user", 1, DAILY_TURNS, None, actor_id=DEV, reason="結束")
+    assert await quota.turns_today(1) == (2, 1)
+
+
+async def test_global_budget_override(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    quota = make()
+    await usage_repo.add(event(2, "x", 1.0))
+    await quota.set("global", 0, DAILY_BUDGET, 2.0, actor_id=DEV, reason="活動")
+    assert await quota.check(1, GUILD, CHANNEL) is None
+
+
+async def test_guild_budget(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    quota = make(daily_budget_usd=100.0, monthly_budget_usd=100.0)
+    await usage_repo.add(event(2, "x", 0.5, guild=GUILD))
+    await usage_repo.add(event(2, "y", 3.0, guild=OTHER_GUILD))
+    # 沒設定伺服器預算就不限
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    await quota.set("guild", GUILD, DAILY_BUDGET, 0.5, actor_id=DEV, reason=None)
+    refusal = await quota.check(1, GUILD, CHANNEL)
+    assert refusal is not None and "這個伺服器今天的額度" in refusal
+    # 別的伺服器、私訊不受影響
+    assert await quota.check(1, OTHER_GUILD, OTHER_CHANNEL) is None
+    assert await quota.check(1, None, OTHER_CHANNEL) is None
+    await quota.set("guild", GUILD, DAILY_BUDGET, None, actor_id=DEV, reason=None)
+    await quota.set("guild", GUILD, MONTHLY_BUDGET, 0.5, actor_id=DEV, reason=None)
+    refusal = await quota.check(1, GUILD, CHANNEL)
+    assert refusal is not None and "這個伺服器這個月" in refusal
+
+
+# ── 預算警示（80%）──
+
+
+async def test_budget_warning_once_per_period(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    alerts: list[BudgetAlert] = []
+    quota = make(alerts=alerts)
+    await usage_repo.add(event(2, "x", 0.79))
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    assert alerts == []
+    await usage_repo.add(event(2, "y", 0.01))
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    assert alerts == [BudgetAlert("global", 0, "daily", pytest.approx(0.8), 1.0)]  # type: ignore[arg-type]
+    # 隔天重新計算：再到 80% 時再通知一次
+    tomorrow = make(now=NOW + timedelta(days=1), alerts=alerts)
+    await usage_repo.add(event(2, "z", 0.8, at=NOW + timedelta(days=1)))
+    await tomorrow.check(1, GUILD, CHANNEL)
+    assert [a.period for a in alerts] == ["daily", "daily"]
+
+
+async def test_guild_budget_warning(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    alerts: list[BudgetAlert] = []
+    quota = make(alerts=alerts, daily_budget_usd=100.0, monthly_budget_usd=100.0)
+    await quota.set("guild", GUILD, MONTHLY_BUDGET, 1.0, actor_id=DEV, reason=None)
+    await usage_repo.add(event(2, "x", 0.9, guild=GUILD))
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    assert alerts == [BudgetAlert("guild", GUILD, "monthly", pytest.approx(0.9), 1.0)]  # type: ignore[arg-type]
+
+
+async def test_no_warning_when_exhausted(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    # 100% 直接停止，不用再發 80% 的通知
+    alerts: list[BudgetAlert] = []
+    await usage_repo.add(event(2, "x", 1.0))
+    assert await make(alerts=alerts).check(1, GUILD, CHANNEL) is not None
+    assert alerts == []
+
+
+# ── 速率限制（請求數 / 分鐘）──
+
+
+async def test_user_rate_limit(make: MakeQuota) -> None:
+    clock = Clock()
+    quota = make(monotonic=clock, rate_per_minute={"user": 2, "channel": 100, "guild": 100})
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    clock.now += 10
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    clock.now += 10
+    refusal = await quota.check(1, GUILD, CHANNEL)
+    assert refusal == "你的請求太頻繁了，請 40 秒後再試。"
+    assert await quota.check(2, GUILD, CHANNEL) is None  # 別人不受影響
+    clock.now += 40  # 第一個請求滿 60 秒
+    assert await quota.check(1, GUILD, CHANNEL) is None
+
+
+async def test_channel_and_guild_rate_limit(make: MakeQuota) -> None:
+    quota = make(rate_per_minute={"user": 100, "channel": 2, "guild": 3})
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    assert await quota.check(2, GUILD, CHANNEL) is None
+    refusal = await quota.check(3, GUILD, CHANNEL)
+    assert refusal is not None and refusal.startswith("這個頻道")
+    # 被擋下的不算：伺服器目前只用了 2 次
+    assert await quota.check(3, GUILD, OTHER_CHANNEL) is None
+    refusal = await quota.check(4, GUILD, OTHER_CHANNEL)
+    assert refusal is not None and refusal.startswith("這個伺服器")
+    # 私訊沒有伺服器層
+    assert await quota.check(4, None, 999) is None
+
+
+async def test_rate_limit_override(make: MakeQuota) -> None:
+    quota = make(rate_per_minute={"user": 1, "channel": 100, "guild": 100})
+    await quota.set("user", 1, RATE_KEYS["user"], 3, actor_id=DEV, reason=None)
+    for _ in range(3):
+        assert await quota.check(1, GUILD, CHANNEL) is None
+    assert await quota.check(1, GUILD, CHANNEL) is not None
+    assert await quota.check(2, GUILD, CHANNEL) is None
+    assert await quota.check(2, GUILD, CHANNEL) is not None
+
+
+# ── 寫入與稽核 ──
+
+
+async def test_every_change_is_audited(
+    make: MakeQuota, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    quota = make()
+    await quota.set("guild", GUILD, DAILY_BUDGET, 2.0, actor_id=DEV, reason="上限")
+    await quota.set("guild", GUILD, DAILY_BUDGET, 2.0, actor_id=DEV, reason="重複")  # 不寫
+    await quota.set("guild", GUILD, DAILY_BUDGET, 3.0, actor_id=DEV, reason="調高")
+    await quota.set("guild", GUILD, DAILY_BUDGET, None, actor_id=DEV, reason="取消")
+    await quota.set("guild", GUILD, DAILY_BUDGET, None, actor_id=DEV, reason="重複")  # 不寫
+
+    rows = await AuditRepo(db_sessions).recent(20)
+    got = [(r.actor_id, r.action, r.target, r.old, r.new, r.reason) for r in reversed(rows)]
+    target = f"guild:{GUILD}:{DAILY_BUDGET}"
+    assert got == [
+        (DEV, "quota.set", target, None, 2.0, "上限"),
+        (DEV, "quota.set", target, 2.0, 3.0, "調高"),
+        (DEV, "quota.set", target, 3.0, None, "取消"),
+    ]
+
+
+async def test_change_rolls_back_when_audit_fails(
+    usage_repo: UsageRepo, make: MakeQuota, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 02 §2：稽核寫不進去時，變更也不能生效
+    def broken_audit(session: AsyncSession, change: Change, old: Any, new: Any, at: Any) -> None:
+        session.add(AuditLog(actor_id=None, action=change.action, target=change.target, at=at))
+
+    quota = make()
+    monkeypatch.setattr(quotas_storage, "add_audit", broken_audit)
+    with pytest.raises(IntegrityError):
+        await quota.set("global", 0, DAILY_TURNS, 0, actor_id=DEV, reason=None)
+    assert await quota.check(1, GUILD, CHANNEL) is None

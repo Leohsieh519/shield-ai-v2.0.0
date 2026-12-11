@@ -43,6 +43,7 @@ from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailabl
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
@@ -438,15 +439,31 @@ async def test_records_usage_for_every_model_call(usage_repo: UsageRepo) -> None
     assert await usage_repo.cost_since(since) == pytest.approx(15 / 1e6)  # Usage(10, 5)
 
 
+def trial(usage: UsageRepo, overrides: QuotaRepo, *, turns: int = 1) -> TrialQuota:
+    return TrialQuota(
+        usage,
+        overrides,
+        daily_turns_per_user=turns,
+        daily_budget_usd=1,
+        monthly_budget_usd=1,
+        rate_per_minute={"user": 100, "channel": 100, "guild": 100},
+    )
+
+
 class UnreadableQuota(TrialQuota):
-    async def check(self, user_id: int) -> str | None:
+    async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> str | None:
         raise OSError("database is locked")
 
 
-async def test_quota_check_failure_refuses(usage_repo: UsageRepo) -> None:
+async def test_quota_check_failure_refuses(usage_repo: UsageRepo, quota_repo: QuotaRepo) -> None:
     # #63：讀不到用量時拒絕（fail-closed），不呼叫模型
     quota = UnreadableQuota(
-        usage_repo, daily_turns_per_user=1, daily_budget_usd=1, monthly_budget_usd=1
+        usage_repo,
+        quota_repo,
+        daily_turns_per_user=1,
+        daily_budget_usd=1,
+        monthly_budget_usd=1,
+        rate_per_minute={},
     )
     provider = FakeProvider(text("不該呼叫"))
     events = await run(provider, quota=quota)
@@ -455,12 +472,24 @@ async def test_quota_check_failure_refuses(usage_repo: UsageRepo) -> None:
     assert provider.requests == []
 
 
-async def test_quota_refusal_skips_model(usage_repo: UsageRepo) -> None:
-    quota = TrialQuota(usage_repo, daily_turns_per_user=0, daily_budget_usd=1, monthly_budget_usd=1)
+async def test_quota_refusal_skips_model(usage_repo: UsageRepo, quota_repo: QuotaRepo) -> None:
+    quota = trial(usage_repo, quota_repo, turns=0)
     provider = FakeProvider(text("不該呼叫"))
     events = await run(provider, quota=quota)
     assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message
     assert provider.requests == []
+
+
+async def test_quota_is_checked_for_the_inbound_scope(
+    usage_repo: UsageRepo, quota_repo: QuotaRepo
+) -> None:
+    # 伺服器預算、頻道 / 伺服器速率限制要知道是哪個地方
+    quota = trial(usage_repo, quota_repo)
+    await quota.set("guild", 9, "daily_budget_usd", 0, actor_id=1, reason=None)
+    message = InboundMessage("discord", UserRef(7, "Leo"), Scope(channel_id=2, guild_id=9), "hi")
+    loop = AgentLoop(FakeProvider(), model="m", tools=[], system_prompt="", quota=quota)
+    events = [e async for e in loop.run_turn(message, session_id="s1")]
+    assert isinstance(events[-1], TurnFailed) and "這個伺服器" in events[-1].message
 
 
 # ── 功能旗標（02 §2、§3.3）──
@@ -874,8 +903,10 @@ async def test_session_load_failure_is_retryable(session_repo: SessionRepo) -> N
     assert events == [TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)]
 
 
-async def test_quota_is_checked_before_moderation(usage_repo: UsageRepo) -> None:
-    quota = TrialQuota(usage_repo, daily_turns_per_user=0, daily_budget_usd=1, monthly_budget_usd=1)
+async def test_quota_is_checked_before_moderation(
+    usage_repo: UsageRepo, quota_repo: QuotaRepo
+) -> None:
+    quota = trial(usage_repo, quota_repo, turns=0)
     guard = GuardStub()
     events = await run(FakeProvider(), quota=quota, moderator=Moderator([guard]))
     assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message

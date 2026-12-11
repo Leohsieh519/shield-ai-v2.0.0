@@ -123,8 +123,8 @@ async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> N
     ask = object()  # 註冊時不會呼叫
     cases: list[tuple[Any, Any, Any, Any, set[str], int]] = [
         (None, None, None, None, {"ping"}, 0),
-        # 接著問、停止鈕、提問按鈕、下拉選單
-        (handler, reset, stop, ask, {"ping", "ask", "newchat"}, 4),
+        # 接著問、📖 完整說明、👌 知道了、停止鈕、提問按鈕、下拉選單
+        (handler, reset, stop, ask, {"ping", "ask", "help", "newchat"}, 6),
     ]
     for on_inbound, on_new_chat, on_stop, on_ask, expected, dynamic_items in cases:
         bot = ShieldBot(

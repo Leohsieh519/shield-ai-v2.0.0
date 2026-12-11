@@ -14,7 +14,12 @@ agent_max_input_chars: 50000
 memory_max_turns: 10
 memory_max_chars: 30000
 memory_idle_hours: 12
+# 速率限制：每分鐘最多幾個請求（使用者 / 頻道 / 伺服器）；可以在 /admin 針對個別對象覆寫
+quota_user_rate_per_minute: 5
+quota_channel_rate_per_minute: 20
+quota_guild_rate_per_minute: 60
 # 試用期總量上限；「一天」「一個月」以台灣時間計算
+# 執行期在 /admin 的覆寫存在 DB 的 quotas（全域、個別使用者、伺服器預算）
 quota_daily_turns_per_user: 50
 quota_daily_budget_usd: 3.0
 quota_monthly_budget_usd: 50.0
