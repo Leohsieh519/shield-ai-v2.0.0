@@ -18,7 +18,7 @@ from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.flags import LayeredFlags
-from shield_ai.control.moderation import ViolationRecorder, hash_key
+from shield_ai.control.moderation import StrikeRules, ViolationRecorder, hash_key
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
@@ -377,8 +377,18 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             inputs = Inputs(web, drive=drive, memory=memory)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
             master_key = decode_key(settings.master_key)
+            access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             violations = ViolationRecorder(
-                ModerationRepo(sessions, master_key=master_key), hash_key=hash_key(master_key)
+                ModerationRepo(sessions, master_key=master_key),
+                hash_key=hash_key(master_key),
+                role=access.role,
+                rules=StrikeRules(
+                    limit_24h=settings.moderation_strike_limit_24h,
+                    cooldown=timedelta(minutes=settings.moderation_cooldown_minutes),
+                    limit_7d=settings.moderation_strike_limit_7d,
+                    long_cooldown=timedelta(hours=settings.moderation_long_cooldown_hours),
+                ),
+                excerpt_days=settings.moderation_excerpt_days,
             )
             flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
@@ -422,7 +432,6 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     return await list_gemini_models(http, base_url=provider.base_url, api_key=key)
                 return await list_models(http, base_url=provider.base_url, api_key=key)
 
-            access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             yield AgentServices(
                 agent,
                 memory,

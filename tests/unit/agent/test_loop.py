@@ -45,7 +45,7 @@ from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator
-from shield_ai.safety.moderation.violations import ModerationEvent
+from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
@@ -1289,14 +1289,16 @@ async def test_tool_files_moderation_unavailable_fails_closed() -> None:
 
 
 class Violations:
-    def __init__(self, *, broken: bool = False) -> None:
+    def __init__(self, *, broken: bool = False, penalty: Penalty | None = None) -> None:
         self.events: list[ModerationEvent] = []
         self.broken = broken
+        self.penalty = penalty
 
-    async def record(self, event: ModerationEvent) -> None:
+    async def record(self, event: ModerationEvent) -> Penalty | None:
         if self.broken:
             raise OSError("database is locked")
         self.events.append(event)
+        return self.penalty
 
 
 def summary(log: Violations) -> list[tuple[Any, ...]]:
@@ -1338,6 +1340,17 @@ async def test_typed_answer_is_recorded_as_input(session_repo: SessionRepo) -> N
     await collect(agent.run_turn(INBOUND, session_id="s1"))
     await collect(agent.resume("s1", {"period": "壞話", "ok": True}))
     assert summary(log) == [(1, 2, "s1", "input", Action.BLOCK, "壞話", None)]
+
+
+async def test_penalty_replaces_blocked_reply() -> None:
+    """這一則觸發自動冷卻時，回覆改成暫停到什麼時候（不顯示原文與分類，#138）。"""
+    penalty = Penalty(datetime(2026, 12, 11, 4, 30, tzinfo=UTC))
+    log = Violations(penalty=penalty)
+    events = await run(FakeProvider(), moderator=Moderator([GuardStub("台中")]), violations=log)
+    assert events == [TurnFailed(penalty_reply(penalty))]
+    assert penalty_reply(penalty) == (
+        "⚠️ 這則內容不符合使用規範。多次違規，暫停使用到 2026-12-11 12:30（台灣時間）。"
+    )
 
 
 async def test_record_failure_keeps_moderation_result() -> None:
