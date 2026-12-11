@@ -103,7 +103,8 @@ class ShieldBot(commands.Bot):
         reply_channels: ReplyChannels = no_reply_channels,
         mention_hint: MentionHint = hint_on,
     ) -> None:
-        """`admin` 只註冊在 `dev_guild_id`（D19）；沒有設定測試伺服器時不註冊。
+        """`admin` 是全域指令（D19，2026-12-12 修改）：誰都看得到，不是 Owner / Developer
+        的人用了會收到拒絕訊息。
 
         `owner_ids` 是 `OWNER_IDS`（02 §1），`is_owner()` 依它判斷；
         空的時候 discord.py 改看 Discord App 的擁有者或 Team 成員。
@@ -189,8 +190,8 @@ class ShieldBot(commands.Bot):
             self.tree.add_command(self._model)
         if self._server is not None:
             self.tree.add_command(self._server)
-        if self._admin is not None and self._dev_guild_id is not None:
-            self.tree.add_command(self._admin, guild=discord.Object(id=self._dev_guild_id))
+        if self._admin is not None:
+            self.tree.add_command(self._admin)
         await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
 
     async def on_message(self, message: discord.Message) -> None:
