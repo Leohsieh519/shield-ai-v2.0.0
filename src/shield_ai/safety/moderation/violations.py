@@ -4,7 +4,7 @@
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Protocol
 
 import structlog
@@ -12,6 +12,8 @@ import structlog
 from shield_ai.safety.moderation.moderator import Verdict
 
 log = structlog.get_logger(__name__)
+
+TAIPEI = timezone(timedelta(hours=8))
 
 Target = Literal["input", "response", "image_prompt"]
 """`input`：使用者輸入、提問的自由輸入回答；`response`：bot 的回答、計畫項目、提問卡題目、
@@ -36,9 +38,15 @@ class ModerationEvent:
 
 @dataclass(frozen=True, slots=True)
 class Penalty:
-    """寫入事件後觸發的自動冷卻（分級規則是 #138 的下一個 PR）。"""
+    """寫入事件後觸發的自動冷卻（分級規則在 `control/moderation.py`）。"""
 
     until: datetime
+
+
+def penalty_reply(penalty: Penalty) -> str:
+    """被自動冷卻的那一則的回覆：不顯示原文與分類（#138）。"""
+    until = penalty.until.astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M")
+    return f"⚠️ 這則內容不符合使用規範。多次違規，暫停使用到 {until}（台灣時間）。"
 
 
 class ViolationLog(Protocol):
@@ -46,11 +54,12 @@ class ViolationLog(Protocol):
 
 
 async def report(violations: ViolationLog | None, event: ModerationEvent) -> Penalty | None:
-    """寫入事件；失敗只記 warning。擋不擋只看審查結果，記錄失敗不影響回答。"""
+    """寫入事件並回傳觸發的自動冷卻。擋不擋只看審查結果：寫入或算次數失敗（例如 DB 被鎖住）
+    只記 error log、不自動冷卻。"""
     if violations is None:
         return None
     try:
         return await violations.record(event)
     except Exception as exc:
-        log.warning("moderation_event_record_failed", error=type(exc).__name__)
+        log.error("moderation_event_record_failed", error=type(exc).__name__)
         return None

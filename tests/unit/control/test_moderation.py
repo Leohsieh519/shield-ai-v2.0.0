@@ -1,18 +1,29 @@
-"""`ViolationRecorder`（#138）：block 進佇列並存片段、warn 只記錄、HMAC 雜湊、每日清理。"""
+"""`ViolationRecorder`（#138）：block 進佇列並存片段、warn 只記錄、HMAC 雜湊、每日清理、
+違規分級與自動冷卻。"""
 
 import hashlib
 import os
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from shield_ai.control.moderation import ViolationRecorder, hash_key
+from shield_ai.control.access import Role
+from shield_ai.control.moderation import (
+    Cooldown,
+    StrikeRules,
+    ViolationRecorder,
+    counts,
+    grade,
+    hash_key,
+)
 from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Verdict
-from shield_ai.safety.moderation.violations import ModerationEvent, Target
+from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, Target
+from shield_ai.storage.models import AuditLog, Blacklist
 from shield_ai.storage.models import ModerationEvent as Row
-from shield_ai.storage.moderation import ModerationRepo
+from shield_ai.storage.moderation import ModerationRepo, Strike
 from shield_ai.storage.types import unseal
 
 KEY = os.urandom(32)
@@ -20,15 +31,25 @@ NOW = datetime(2026, 12, 11, tzinfo=UTC)
 
 
 def event(
-    action: Action, content: str, *, target: Target = "input", prompt: str | None = None
+    action: Action,
+    content: str,
+    *,
+    target: Target = "input",
+    prompt: str | None = None,
+    categories: frozenset[Category] = frozenset({Category.THREAT, Category.HATE}),
 ) -> ModerationEvent:
-    verdict = Verdict(action, frozenset({Category.THREAT, Category.HATE}), "stub")
+    verdict = Verdict(action, categories, "stub")
     return ModerationEvent(1, 3, 2, "s1", target, verdict, content, prompt)
 
 
-def recorder(sessions: async_sessionmaker[AsyncSession], now: datetime = NOW) -> ViolationRecorder:
+def recorder(
+    sessions: async_sessionmaker[AsyncSession], now: datetime = NOW, role: Role = Role.USER
+) -> ViolationRecorder:
+    async def roles(user_id: int) -> Role:
+        return role
+
     repo = ModerationRepo(sessions, master_key=KEY)
-    return ViolationRecorder(repo, hash_key=hash_key(KEY), clock=lambda: now)
+    return ViolationRecorder(repo, hash_key=hash_key(KEY), role=roles, clock=lambda: now)
 
 
 async def rows(sessions: async_sessionmaker[AsyncSession]) -> list[Row]:
@@ -83,3 +104,159 @@ async def test_clean_up_clears_excerpts_after_30_days(
     assert await recorder(db_sessions).clean_up() == 1
     old, new = await rows(db_sessions)
     assert old.excerpt is None and new.excerpt is not None
+
+
+# ── 違規分級（驗收條件 1）──
+
+
+def strike(
+    id: int = 1,
+    *,
+    target: str = "input",
+    verdict: str = "block",
+    status: str = "pending",
+    categories: tuple[str, ...] = ("hate",),
+    ago: timedelta = timedelta(0),
+) -> Strike:
+    return Strike(id, target, verdict, status, list(categories), NOW - ago)
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        (strike(), True),  # 使用者輸入被擋下
+        (strike(status="false_positive"), False),  # 誤判馬上不算
+        (strike(verdict="warn", status="logged"), False),  # 只警告不算
+        (strike(target="response"), False),  # 回答被擋：等 Developer 確認
+        (strike(target="image_prompt"), False),  # 生圖提示詞被擋：等 Developer 確認
+        (strike(target="response", status="confirmed"), True),  # Developer 確認才算
+        (strike(verdict="warn", status="confirmed"), True),
+        (strike(verdict="warn", status="confirmed", categories=("self_harm",)), False),
+        (strike(categories=("self_harm", "hate")), True),  # 不是「只有」自傷
+    ],
+)
+def test_counts(row: Strike, expected: bool) -> None:
+    assert counts(row) is expected
+
+
+def times(n: int, *, step: timedelta, categories: tuple[str, ...] = ("hate",)) -> list[Strike]:
+    """`n` 筆事件，最新的一筆在現在，往前每筆間隔 `step`。"""
+    return [strike(i + 1, ago=step * (n - 1 - i), categories=categories) for i in range(n)]
+
+
+HOUR = timedelta(hours=1)
+RULES = StrikeRules()
+
+
+@pytest.mark.parametrize(
+    ("strikes", "expected"),
+    [
+        (times(2, step=HOUR), None),
+        (times(3, step=HOUR), Cooldown(HOUR, "審查自動冷卻：24 小時內 3 次（#1、#2、#3）")),
+        # 滑動時間窗：第一筆已經超過 24 小時，只剩 2 次
+        (times(3, step=13 * HOUR), None),
+        (times(5, step=30 * HOUR), None),
+        (
+            times(6, step=30 * HOUR),
+            Cooldown(24 * HOUR, "審查自動冷卻：7 天內 6 次（#1、#2、#3、#4、#5、#6）"),
+        ),
+        # 兩個門檻都到時取最長的
+        (
+            times(6, step=HOUR)[-6:],
+            Cooldown(24 * HOUR, "審查自動冷卻：7 天內 6 次（#1、#2、#3、#4、#5、#6）"),
+        ),
+        (
+            times(1, step=HOUR, categories=("minors",)),
+            Cooldown(24 * HOUR, "審查自動冷卻：兒少相關（#1）"),
+        ),
+        # 只看剛寫入的那一筆是不是兒少相關：之前的已經處置過了
+        ([strike(1, categories=("minors",), ago=30 * HOUR), strike(2)], None),
+    ],
+)
+def test_grade(strikes: list[Strike], expected: Cooldown | None) -> None:
+    assert grade(strikes, now=NOW, rules=RULES) == expected
+
+
+async def blacklist(sessions: async_sessionmaker[AsyncSession]) -> list[Blacklist]:
+    async with sessions() as session:
+        return list(await session.scalars(select(Blacklist)))
+
+
+async def audits(sessions: async_sessionmaker[AsyncSession]) -> list[AuditLog]:
+    async with sessions() as session:
+        return list(await session.scalars(select(AuditLog).order_by(AuditLog.id)))
+
+
+async def test_third_blocked_input_cools_down(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    rec = recorder(db_sessions)
+    assert await rec.record(event(Action.BLOCK, "一")) is None
+    assert await rec.record(event(Action.BLOCK, "二", target="response", prompt="問")) is None
+    assert await rec.record(event(Action.WARN, "三")) is None
+    assert await rec.record(event(Action.BLOCK, "四")) is None
+    assert await rec.record(event(Action.BLOCK, "五")) == Penalty(NOW + HOUR)
+    [row] = await blacklist(db_sessions)
+    assert (row.kind, row.target_id, row.until, row.added_by) == ("user", 1, NOW + HOUR, 0)
+    [audit] = await audits(db_sessions)
+    assert (audit.actor_id, audit.action, audit.target) == (0, "blacklist.add", "user:1")
+    assert audit.reason == "審查自動冷卻：24 小時內 3 次（#1、#4、#5）"
+    assert audit.old is None and audit.new == {
+        "reason": audit.reason,
+        "until": (NOW + HOUR).isoformat(),
+    }
+
+
+async def test_false_positive_is_not_counted(db_sessions: async_sessionmaker[AsyncSession]) -> None:
+    rec = recorder(db_sessions)
+    await rec.record(event(Action.BLOCK, "一"))
+    await rec.record(event(Action.BLOCK, "二"))
+    async with db_sessions.begin() as session:
+        await session.execute(update(Row).where(Row.id == 1).values(status="false_positive"))
+    assert await rec.record(event(Action.BLOCK, "三")) is None
+    assert await blacklist(db_sessions) == []
+
+
+async def test_minors_cools_down_24_hours(db_sessions: async_sessionmaker[AsyncSession]) -> None:
+    minors = event(Action.BLOCK, "x", categories=frozenset({Category.MINORS}))
+    assert await recorder(db_sessions).record(minors) == Penalty(NOW + 24 * HOUR)
+
+
+async def test_staff_is_recorded_but_not_cooled(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    minors = event(Action.BLOCK, "x", categories=frozenset({Category.MINORS}))
+    for role in (Role.OWNER, Role.DEVELOPER):
+        assert await recorder(db_sessions, role=role).record(minors) is None
+    assert len(await rows(db_sessions)) == 2
+    assert await blacklist(db_sessions) == []
+
+
+@pytest.mark.parametrize(
+    ("existing", "kept"),
+    [
+        (None, True),  # 已經是永久封鎖：不能被冷卻蓋掉
+        (NOW + 48 * HOUR, True),  # 現有冷卻比較晚結束：不能縮短
+        (NOW + HOUR, False),  # 現有冷卻比較早結束：延長
+        (NOW - HOUR, False),  # 已經結束的冷卻
+    ],
+)
+async def test_cooldown_never_shortens_existing_block(
+    db_sessions: async_sessionmaker[AsyncSession], existing: datetime | None, kept: bool
+) -> None:
+    async with db_sessions.begin() as session:
+        session.add(
+            Blacklist(
+                kind="user", target_id=1, reason="人工", until=existing, added_by=9, added_at=NOW
+            )
+        )
+    minors = event(Action.BLOCK, "x", categories=frozenset({Category.MINORS}))
+    penalty = await recorder(db_sessions).record(minors)
+    [row] = await blacklist(db_sessions)
+    if kept:
+        assert penalty is None and (row.until, row.reason) == (existing, "人工")
+        assert await audits(db_sessions) == []
+    else:
+        assert penalty == Penalty(NOW + 24 * HOUR) and row.until == NOW + 24 * HOUR
+        [audit] = await audits(db_sessions)
+        assert audit.old == {"reason": "人工", "until": existing.isoformat()}  # type: ignore[union-attr]
