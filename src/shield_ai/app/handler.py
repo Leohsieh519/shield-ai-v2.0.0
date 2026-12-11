@@ -262,7 +262,7 @@ def make_inbound_handler(
                 writes.mark_external(session_id)
         if inputs is not None:
             linked = bool(find_links(inbound.text))
-            inbound = await inputs.prepare(session_id, inbound)
+            inbound = await inputs.prepare(session_id, inbound, incognito=hidden)
             if linked and writes is not None:
                 # 附件清單裡有第三方控制的文字（例如雲端檔名），沒有不可信標記：
                 # 有連結的回合一律當成讀過外部內容，不悄悄寫入記憶（#162）

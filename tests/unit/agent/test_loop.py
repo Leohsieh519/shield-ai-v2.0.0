@@ -42,7 +42,7 @@ from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
-from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
@@ -301,7 +301,7 @@ def ask(text_: str, *, user: int = 1, channel: int = 2) -> InboundMessage:
 
 
 async def run_with(
-    provider: FakeProvider, memory: ConversationMemory, inbound: InboundMessage
+    provider: FakeProvider, memory: ConversationMemory, inbound: InboundMessage, **kwargs: Any
 ) -> list[AgentEvent]:
     loop = AgentLoop(
         provider,
@@ -310,6 +310,7 @@ async def run_with(
         tools=[make_tool("echo")],
         system_prompt="你是輝盾",
         memory=memory,
+        **kwargs,
     )
     return [e async for e in loop.run_turn(inbound, session_id="s")]
 
@@ -331,6 +332,25 @@ async def test_second_turn_carries_previous_qa(conversation_repo: ConversationRe
         Message("assistant", "台中晴天", reasoning="想一下"),
         Message("user", "那後天呢？"),
     )
+
+
+async def test_turn_attachments_saved_with_answer(conversation_repo: ConversationRepo) -> None:
+    # 附件文字和問答在同一個交易保存，之後的回合讀得到（12 §3.1，#126）
+    memory = ConversationMemory(conversation_repo)
+    file = StoredAttachment(1, "a.txt", "text", 3, "abc")
+    sessions: list[str] = []
+
+    def attachments(session_id: str) -> tuple[StoredAttachment, ...]:
+        sessions.append(session_id)
+        return (file,)
+
+    provider = FakeProvider(text("好"), ProviderError("x", retryable=True))
+    await run_with(provider, memory, ask("看附件"), attachments=attachments)
+    assert sessions == ["s"]
+    assert await memory.attachment(1, Scope(channel_id=2), 1) == file
+    # 失敗的回合不保存，也不取附件
+    await run_with(provider, memory, ask("再看"), attachments=attachments)
+    assert sessions == ["s"]
 
 
 async def test_other_user_does_not_see_history(conversation_repo: ConversationRepo) -> None:

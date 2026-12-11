@@ -80,6 +80,37 @@ class ConversationMessage(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class ConversationAttachment(Base):
+    """附件抽出的文字，跟著對話保存（12 §3.1，#126）。原始檔案不存，只存讀得到文字的附件。"""
+
+    __tablename__ = "conversation_attachments"
+    __table_args__ = (UniqueConstraint("conversation_id", "seq"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    message_id: Mapped[int] = mapped_column(
+        ForeignKey("conversation_messages.id", ondelete="CASCADE")
+    )
+    """帶來這個附件的那一則 `user` 訊息。"""
+    seq: Mapped[int] = mapped_column(Integer)
+    """「附件 N」的 N：整段對話連續編號，之後的回合也對得到同一個檔案。"""
+    name: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text)
+    """`text` 或 `pdf`。"""
+    label: Mapped[str | None] = mapped_column(Text)
+    media_type: Mapped[str | None] = mapped_column(Text)
+    size: Mapped[int] = mapped_column(Integer)
+    """原始檔案的位元組數（只顯示用）。"""
+    chars: Mapped[int] = mapped_column(Integer)
+    """`text` 的字數：`text` 壓縮過，SQL 算不出長度，每位使用者的總量上限要用。"""
+    note: Mapped[str | None] = mapped_column(Text)
+    pages: Mapped[list[int] | None] = mapped_column(JSON)
+    """PDF 每頁在 `text` 裡的開始位置。"""
+    text: Mapped[str | None] = mapped_column(CompressedText)
+    """NULL = 超過保存上限被清掉（列保留，讀取時請使用者重新上傳）。"""
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
 class UsageEvent(Base):
     """每次呼叫模型一筆（05 §4）。試用期用來算總量；正式計費時再填 `points`。"""
 

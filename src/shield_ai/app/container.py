@@ -133,6 +133,7 @@ def _tools(
     inputs: Inputs,
     moderator: Moderator | None,
     catalog: Catalog,
+    incognito: Incognito,
 ) -> list[ToolSpec]:
     # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
     tools = [
@@ -140,7 +141,7 @@ def _tools(
         make_calculate(),
         make_current_time(),
         make_create_file(),
-        make_read_attachment(inputs, moderator),
+        make_read_attachment(inputs, moderator, incognito),
     ]
     if settings.ncdr_proxy_url is None:
         log.warning("未設定 NCDR_PROXY_URL，不提供 ncdr_alerts")
@@ -352,7 +353,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 drive = None
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
-            inputs = Inputs(web, drive=drive)
+            inputs = Inputs(web, drive=drive, memory=memory)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
             flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
@@ -363,13 +364,15 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137）
                 tools=[
                     *watch_external(
-                        _tools(settings, http, web, inputs, moderator, catalog), writes
+                        _tools(settings, http, web, inputs, moderator, catalog, incognito),
+                        writes,
                     ),
                     *make_memory_tools(store, incognito, writes),
                 ],
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
+                attachments=inputs.to_store,
                 long_term=MemoryRetriever(store),
                 incognito=incognito,
                 quota=quota,

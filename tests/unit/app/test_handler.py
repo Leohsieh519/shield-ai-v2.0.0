@@ -177,10 +177,14 @@ async def test_card_carries_stop_button_for_asker() -> None:
 class FakeInputs:
     def __init__(self) -> None:
         self.prepared: list[str] = []
+        self.incognito: list[bool] = []
         self.dropped: list[str] = []
 
-    async def prepare(self, session_id: str, inbound: InboundMessage) -> InboundMessage:
+    async def prepare(
+        self, session_id: str, inbound: InboundMessage, *, incognito: bool = False
+    ) -> InboundMessage:
         self.prepared.append(session_id)
+        self.incognito.append(incognito)
         return dataclasses.replace(inbound, text=f"{inbound.text}\n[附件 1] a.txt")
 
     def unprocessed(self, session_id: str) -> tuple[str, ...]:
@@ -221,6 +225,7 @@ async def test_attachments_are_listed_then_dropped_after_turn() -> None:
     await handle(dataclasses.replace(inbound(Scope(channel_id=10)), attachments=(ref,)))
     assert seen == ["台中天氣？\n[附件 1] a.txt"]
     assert inputs.prepared == inputs.dropped == agent.sessions
+    assert inputs.incognito == [False]
     # 沒處理的附件列在回答卡頁尾（12 §2.1）
     final = json.dumps(views[-1].to_components(), ensure_ascii=False)
     assert "-# ⚠ 附件 2 未處理：無法辨識的檔案格式" in final

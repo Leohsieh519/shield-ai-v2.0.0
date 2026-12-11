@@ -1,6 +1,7 @@
 """收到訊息時下載附件：用本機測試伺服器代替 Discord CDN，不打外部網路。"""
 
 from collections.abc import AsyncIterator
+from typing import Any
 
 import aiohttp
 import pytest
@@ -8,9 +9,10 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
-from shield_ai.inputs.attachments import DOWNLOAD_FAILED, Inputs
+from shield_ai.inputs.attachments import CLEARED, DOWNLOAD_FAILED, Inputs
 from shield_ai.inputs.files import IMAGE_TOO_BIG, MAX_BYTES, MAX_FILES, TOO_BIG, TOO_MANY
 from shield_ai.safety import netguard
+from shield_ai.storage.conversations import StoredAttachment
 
 FILES = {
     "/a.txt": "第一行\n第二行".encode(),
@@ -103,3 +105,42 @@ async def test_keeps_only_recent_sessions(base: str, session: aiohttp.ClientSess
         await inputs.prepare(sid, _inbound("", _ref(f"{base}/a.txt")))
     assert inputs.get("s1", 1) is None
     assert inputs.get("s3", 1) is not None
+
+
+class FakeMemory:
+    """目前對話已經有 3 個附件：附件 1 還在、附件 2 超過上限被清掉。"""
+
+    async def next_attachment_seq(self, user_id: int, scope: Scope) -> int:
+        return 4
+
+    async def attachment(self, user_id: int, scope: Scope, seq: int) -> StoredAttachment | None:
+        stored = {
+            1: StoredAttachment(1, "舊.csv", "text", 9, "a,b\n", media_type="text/csv"),
+            2: StoredAttachment(2, "大.txt", "text", 9, None),
+        }
+        return stored.get(seq)
+
+
+async def test_numbering_continues_from_conversation(
+    base: str, session: aiohttp.ClientSession
+) -> None:
+    memory: Any = FakeMemory()
+    inputs = Inputs(session, memory=memory)
+    refs = (_ref(f"{base}/a.txt"), _ref(f"{base}/p.png"))
+    inbound = await inputs.prepare("s1", _inbound("", *refs))
+    assert "[附件 4] 報告.txt（文字" in inbound.text and "[附件 5] 報告.txt（圖片" in inbound.text
+    text, image = inputs.get("s1", 4), inputs.get("s1", 5)
+    assert text is not None and image is not None and inputs.get("s1", 1) is None
+    # 只存讀得到文字的附件
+    assert inputs.to_store("s1") == (
+        StoredAttachment(4, "報告.txt", "text", text.size, "第一行\n第二行"),
+    )
+    old = await inputs.stored(1, Scope(channel_id=2), 1)
+    assert old is not None and (old.index, old.kind, old.text) == (1, "text", "a,b\n")
+    assert old.media_type == "text/csv"
+    cleared = await inputs.stored(1, Scope(channel_id=2), 2)
+    assert cleared is not None and (cleared.kind, cleared.note) == ("unsupported", CLEARED)
+    assert await inputs.stored(1, Scope(channel_id=2), 3) is None
+    # 無痕不讀對話紀錄：從 1 編號
+    hidden = await inputs.prepare("s2", _inbound("", _ref(f"{base}/a.txt")), incognito=True)
+    assert "[附件 1]" in hidden.text
