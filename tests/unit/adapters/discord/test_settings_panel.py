@@ -28,6 +28,7 @@ from shield_ai.adapters.discord.settings import (
 )
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.adapters.discord.ui.budget import within_limits
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
@@ -381,3 +382,21 @@ async def test_delete_needs_confirmation(profile_store: ProfileStore) -> None:
 
 async def test_privacy_page_without_data_has_no_buttons(profile_store: ProfileStore) -> None:
     assert "privacy.delete" not in dumped(await panel(profile_store, "privacy"))
+
+
+async def test_privacy_switches(profile_store: ProfileStore) -> None:
+    incognito = Incognito()
+    view = await panel(profile_store, "privacy", incognito=incognito)
+    await item(view, "privacy.retention").callback(FakeInteraction(values=["7"]))
+    assert (await profile_store.get(1)).retention_days == 7
+    await item(view, "privacy.retention").callback(FakeInteraction(values=["30"]))
+    assert (await profile_store.get(1)).retention_days is None  # 30 天是預設
+
+    # 預設無痕：馬上生效，不用等重啟
+    await item(view, "privacy.incognito_default").callback(FakeInteraction())
+    assert (await profile_store.get(1)).incognito_default is True and 1 in incognito
+    await item(view, "privacy.allow_quote").callback(FakeInteraction())
+    assert (await profile_store.get(1)).allow_quote is False
+
+    await item(view, "privacy.reset").callback(FakeInteraction())
+    assert await profile_store.get(1) == Profile() and 1 not in incognito

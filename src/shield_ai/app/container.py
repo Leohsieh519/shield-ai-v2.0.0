@@ -128,6 +128,8 @@ class AgentServices:
     """審查事件（#138）：每日清理過期的原文片段。"""
     status: StatusBoard
     """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
+    conversations: ConversationRepo
+    """每日清理超過保留期限的對話（09 §4、`/設定` 的保留天數）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -238,9 +240,12 @@ def key_env(env_file: str = ".env") -> dict[str, str]:
 
 
 def _guards(
-    catalog: Catalog, http: aiohttp.ClientSession, limits: dict[int, asyncio.Semaphore]
+    catalog: Catalog,
+    http: aiohttp.ClientSession,
+    limits: dict[int, asyncio.Semaphore],
+    role: str = "moderation",
 ) -> list[ChatGuard]:
-    """`moderation` 角色目前的主要模型與備援；每次審查都重讀（#90）。
+    """`role`（`moderation` / `moderation_image`）目前的主要模型與備援；每次審查都重讀（#90）。
 
     金鑰由 `ChatGuard` 每個請求向 `KeyPool` 拿：輪替、每分鐘限速、429 冷卻都算在一起（#116）。
 
@@ -248,7 +253,7 @@ def _guards(
     上限也不會變成各算各的（#102）。
     """
     guards = []
-    for model in catalog.role("moderation"):
+    for model in catalog.role(role):
         provider = catalog.provider(model.provider_id)
         pool = catalog.key_pool(model.provider_id)
         if provider is None or not pool:
@@ -274,6 +279,7 @@ def _moderator(
 
     `required`（APP_ENV=production）時一律建立：沒有審查模型就 fail-closed、拒絕回答，
     不會悄悄沒有審查（02 §4.3）；bot 照常上線，Owner 可以在 `/admin` 補上（#104）。
+    圖片審查用 `moderation_image` 角色；沒有設定時圖片一律不交給模型（#127）。
     """
     limits: dict[int, asyncio.Semaphore] = {}
     if not _guards(catalog, http, limits):
@@ -283,7 +289,10 @@ def _moderator(
             # 啟動時就關閉的話，之後在 /admin 設定 moderation 角色要重啟才會開啟。
             log.warning("沒有可用的審查模型或金鑰，內容審查關閉（只限本機開發）")
             return None
-    return Moderator(lambda: _guards(catalog, http, limits))
+    return Moderator(
+        lambda: _guards(catalog, http, limits),
+        lambda: _guards(catalog, http, limits, "moderation_image"),
+    )
 
 
 def catalog_seed(
@@ -339,15 +348,17 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             await catalog.reload()
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)
+            conversations = ConversationRepo(sessions)
             memory = ConversationMemory(
-                ConversationRepo(sessions),
+                conversations,
                 max_turns=settings.memory_max_turns,
                 max_chars=settings.memory_max_chars,
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
             store = MemoryStore(sessions)
             profiles = ProfileStore(sessions)
-            incognito = Incognito()
+            # 「預設開啟無痕」的使用者：重啟後也是無痕（10 §3）
+            incognito = Incognito(await profiles.incognito_defaults())
             writes = TurnWrites()
             quota = TrialQuota(
                 usage,
@@ -455,6 +466,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 GuildSettingsRepo(sessions),
                 violations,
                 StatusBoard(stats, usage),
+                conversations,
             )
     finally:
         await engine.dispose()

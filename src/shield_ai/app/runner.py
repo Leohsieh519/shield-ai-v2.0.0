@@ -24,6 +24,8 @@ from shield_ai.app.handler import (
 )
 from shield_ai.app.settings import Settings
 from shield_ai.control.moderation import ViolationRecorder
+from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
+from shield_ai.storage.conversations import ConversationRepo
 
 log = structlog.get_logger(__name__)
 
@@ -41,8 +43,13 @@ async def run(settings: Settings) -> None:
     log.info("已關閉")
 
 
-async def daily_cleanup(violations: ViolationRecorder) -> None:
-    """背景任務：每天清空超過保留期限的審查原文片段。不依賴 `backup_enabled`；失敗只記錄。"""
+async def daily_cleanup(
+    violations: ViolationRecorder, conversations: ConversationRepo, profiles: ProfileStore
+) -> None:
+    """背景任務：每天清空超過保留期限的審查原文片段與對話（09 §4）。
+
+    不依賴 `backup_enabled`；失敗只記錄，各自獨立。
+    """
     while True:
         now = datetime.now(UTC)
         await asyncio.sleep(seconds_until_next(now, CLEANUP_HOUR_UTC, CLEANUP_MINUTE))
@@ -51,6 +58,13 @@ async def daily_cleanup(violations: ViolationRecorder) -> None:
             log.info("moderation_excerpts_cleared", count=cleared)
         except Exception:
             log.exception("審查原文片段清理失敗")
+        try:
+            purged = await conversations.purge(
+                datetime.now(UTC), days=RETENTION_DAYS, shorter=await profiles.retention()
+            )
+            log.info("conversations_purged", count=purged)
+        except Exception:
+            log.exception("對話清理失敗")
 
 
 async def _run_bot(settings: Settings, services: AgentServices) -> None:
@@ -58,6 +72,13 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     running = RunningAnswers(services.agent)
     servers = ServerSettings(services.guilds)
     memory_panel = make_panel_opener(services.store)
+
+    async def first_time(user_id: int) -> bool:
+        # 選「不保存」或對話被清理掉的人不會有對話紀錄：存過設定就不算第一次
+        return await services.memory.first_time(user_id) and not await services.profiles.exists(
+            user_id
+        )
+
     open_settings = make_settings_opener(
         services.profiles,
         screen=make_screen(services.moderator, services.violations),
@@ -65,6 +86,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         memory=memory_panel,
         flags=services.flags,
         data=services.user_data,
+        incognito=services.incognito,
     )
     handler = make_inbound_handler(
         services.agent,
@@ -76,7 +98,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         fork=services.memory.branch,
         writes=services.writes,
         learner=services.learner,
-        first_time=services.memory.first_time,
+        first_time=first_time,
         prefixes=servers.prefixes,
     )
     handler = guard_inbound(
@@ -121,7 +143,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
 
     backup = asyncio.create_task(daily_backup(settings)) if settings.backup_enabled else None
-    cleanup = asyncio.create_task(daily_cleanup(services.violations))
+    cleanup = asyncio.create_task(
+        daily_cleanup(services.violations, services.conversations, services.profiles)
+    )
     try:
         async with bot:
             await bot.start(settings.discord_token.get_secret_value())

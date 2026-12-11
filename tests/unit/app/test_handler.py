@@ -18,7 +18,7 @@ from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_custom_id, undo_custom_id
 from shield_ai.adapters.discord.quote import MISSING as QUOTE_MISSING
-from shield_ai.adapters.discord.quote import NOT_FOUND, Quote
+from shield_ai.adapters.discord.quote import NOT_FOUND, REFUSED, REFUSED_QUOTE, Quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.settings import open_custom_id as settings_open_custom_id
 from shield_ai.adapters.discord.ui.cards.welcome import dismiss_custom_id
@@ -82,11 +82,13 @@ class FakeAgent:
         self.delay = delay
         self.sessions: list[str] = []
         self.cancelled: list[str] = []
+        self.inbounds: list[InboundMessage] = []
 
     async def run_turn(
         self, inbound: InboundMessage, *, session_id: str
     ) -> AsyncIterator[AgentEvent]:
         self.sessions.append(session_id)
+        self.inbounds.append(inbound)
         for event in self.events:
             await asyncio.sleep(self.delay)
             yield event
@@ -972,3 +974,9 @@ async def test_missing_quote_answers_with_footer_note() -> None:
     await handle(inbound(Scope(channel_id=10)), quote=NOT_FOUND)
     assert len(agent.sessions) == 1
     assert QUOTE_MISSING in json.dumps(views[-1].to_components(), ensure_ascii=False)
+
+    # 對方拒絕被引用：同樣只根據問題回答，頁尾說明原因（11 §2.3 第 6 點）
+    agent.events = [TurnCompleted(text="好", model="m")]
+    await handle(inbound(Scope(channel_id=10)), quote=REFUSED_QUOTE)
+    assert "<untrusted_content" not in agent.inbounds[-1].text
+    assert REFUSED in json.dumps(views[-1].to_components(), ensure_ascii=False)

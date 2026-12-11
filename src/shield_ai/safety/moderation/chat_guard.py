@@ -3,16 +3,18 @@
 API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只要把待審內容當成 user 訊息送出，
 回應是 `{"User Safety": "safe" | "unsafe", "Safety Categories": "Violence, ..."}`。
 審查 bot 的回答時送 user（提問）+ assistant（回答）兩則，回應會多一個 `Response Safety`（#84）。
+審查圖片時 user 訊息放 `image_url`（`data:` URI），模型本身要有 vision（`moderation_image`，#127）。
 
 - 待審內容是不可信的外部內容：只放在 user 訊息裡，不拼進任何指令。
 - 模型的 context 有限：長內容切段審查（同時最多 `MAX_CONCURRENT` 段），任何一段不安全就算不安全。
   審查回答時對回答切段，每段都附上提問的最後 `PROMPT_TAIL_CHARS` 字。
-- 金鑰只放在 header，不寫進日誌或錯誤訊息；日誌不記原文。
+- 金鑰只放在 header，不寫進日誌或錯誤訊息；日誌不記原文，也不記圖片內容。
 - 每個 HTTP 請求都向 `KeySource` 拿一把金鑰：長內容切成好幾段時每段都算一次，
   供應商的每分鐘上限（NIM 每把 40 RPM）才算得準；429 / 401 回報給它（#116）。
 """
 
 import asyncio
+import base64
 import json
 from typing import Any, Protocol
 
@@ -147,13 +149,18 @@ class ChatGuard:
         categories = {s.category for result in results for s in result}
         return tuple(CategoryScore(c, 1.0) for c in sorted(categories))
 
+    async def classify_image(self, media_type: str, data: bytes) -> tuple[CategoryScore, ...]:
+        url = f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+        content = [{"type": "image_url", "image_url": {"url": url}}]
+        return await self._classify([{"role": "user", "content": content}], USER_SAFETY)
+
     async def _classify(
-        self, messages: list[dict[str, str]], key: str
+        self, messages: list[dict[str, Any]], key: str
     ) -> tuple[CategoryScore, ...]:
         async with self._limit:
             return await self._request(messages, key)
 
-    async def _request(self, messages: list[dict[str, str]], key: str) -> tuple[CategoryScore, ...]:
+    async def _request(self, messages: list[dict[str, Any]], key: str) -> tuple[CategoryScore, ...]:
         body = {
             "model": self._model,
             "messages": messages,
