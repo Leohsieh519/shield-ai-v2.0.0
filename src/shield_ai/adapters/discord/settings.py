@@ -2,7 +2,8 @@
 
 - `/設定`：ephemeral 多頁面板（`ui/panel.py`），變更立即寫進 Profile，下一回合就套用。
   每一頁都有「↺ 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧰 功能、
-  🧠 記憶；通知、隱私分頁在 #135 的後續 PR 加上。
+  🧠 記憶、🔒 隱私；通知分頁在 #135 的後續 PR 加上。
+- 🔒 隱私的「刪除我的所有資料」要再按一次確認（二次確認，10 §3）。
 - 自訂指令會帶進每一回合的 context，存之前先經過內容審查；審查無法使用時不存（fail-closed）。
 - `&設定`：前綴指令不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
 - 第一次使用的引導區塊上的「⚙️ 快速設定」：只問稱呼、城市、回答長度三項（10 §3、11 §3.1）。
@@ -11,6 +12,8 @@
 按鈕用 `DynamicItem` 依 `custom_id` 樣式比對註冊，bot 重啟後舊訊息上的按鈕也能按（07 §8）。
 """
 
+import io
+import json
 import re
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -29,6 +32,7 @@ from shield_ai.adapters.discord.features import (
 )
 from shield_ai.adapters.discord.ui import ids, panel, theme
 from shield_ai.control.flags import LayeredFlags
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import (
     ANSWER,
     BASIC,
@@ -36,15 +40,21 @@ from shield_ai.memory.profile import (
     LANGUAGES,
     LENGTHS,
     MAX_CUSTOM,
+    MAX_RETENTION_DAYS,
     MAX_TEXT,
     MEMORY,
+    PRIVACY,
+    RETENTION,
     TONES,
     Profile,
     ProfileStore,
+    retention_days,
+    starts_incognito,
 )
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.storage.userdata import UserDataRepo
 
 PANEL = "settings"
 OPEN = "settings"
@@ -69,6 +79,12 @@ CUSTOM_BLOCKED = "⚠️ 自訂指令不符合使用規範，沒有儲存。"
 CUSTOM_UNAVAILABLE = "內容審查暫時無法使用，自訂指令沒有儲存，請稍後再試。"
 EMOJI = {"on": "可以使用", "off": "不要使用"}
 CITE = {"on": "附上", "off": "不用附"}
+EXPORT_NAME = "shield-ai-my-data.json"
+DELETE_CONFIRM = (
+    "⚠️ **確定要刪除你的所有資料嗎？** 記憶、對話紀錄、設定都會刪除，不能復原。\n"
+    "-# 用量與審查紀錄不含你寫的內容，為了配額與防濫用會保留。"
+)
+DELETED = "✅ 已刪除你的所有資料。"
 
 
 def _show(value: str | None) -> str:
@@ -337,6 +353,51 @@ def _memory(view: "SettingsPanel") -> list[ui.Item[Any]]:
     return [ui.TextDisplay("\n".join(lines)), ui.ActionRow(*buttons), ui.ActionRow(*actions)]
 
 
+PRIVACY_TOGGLES = (
+    ("incognito_default", "預設無痕", "開啟後每次都是無痕，`/無痕` 可以暫時關掉", False),
+    ("allow_quote", "允許被引用", "別人回覆我的訊息並下指令時，可以帶入我那則訊息（D16）", True),
+)
+
+
+def _privacy(view: "SettingsPanel") -> list[ui.Item[Any]]:
+    if view.confirming:
+        return [
+            ui.TextDisplay(DELETE_CONFIRM),
+            ui.ActionRow(view.delete_button(confirm=True), view.cancel_button()),
+        ]
+    p = view.profile
+    days = retention_days(p)
+    lines = ["## 🔒 隱私", f"・對話保留：{RETENTION.get(days, f'{days} 天')}"]
+    buttons: list[ui.Item[Any]] = []
+    for name, label, hint, default in PRIVACY_TOGGLES:
+        value = getattr(p, name)
+        on = default if value is None else value
+        lines.append(f"・{label}：{'開' if on else '關'}\n-# {hint}")
+        buttons.append(view.toggle_button(name, label, on))
+    if view.notice:
+        lines.append(view.notice)
+    actions: list[ui.Item[Any]] = [view.reset_button(PRIVACY)]
+    if view.userdata is not None:
+        actions[:0] = [view.export_button(), view.delete_button(confirm=False)]
+    return [
+        ui.TextDisplay("\n".join(lines)),
+        _select(
+            view,
+            "retention",
+            "對話保留天數",
+            {
+                str(d): f"對話保留：{label}"
+                for d, label in RETENTION.items()
+                if d <= MAX_RETENTION_DAYS
+            },
+            str(days),
+            lambda v: view.save(retention_days=int(v)),
+        ),
+        ui.ActionRow(*buttons),
+        ui.ActionRow(*actions),
+    ]
+
+
 def _everyone(role: panel.Role) -> bool:
     return True
 
@@ -349,6 +410,7 @@ SETTINGS_PANEL: panel.Panel["SettingsPanel"] = panel.Panel(
         panel.Page("model", "模型與助理", "🤖", _everyone, _model),
         panel.Page("features", "功能", "🧰", _everyone, _features),
         panel.Page("memory", "記憶", "🧠", _everyone, _memory),
+        panel.Page("privacy", "隱私", "🔒", _everyone, _privacy),
     ),
 )
 
@@ -367,8 +429,11 @@ class SettingsPanel(panel.PanelView):
         memory: Opener | None = None,
         flags: LayeredFlags | None = None,
         place: tuple[int | None, int | None] = (None, None),
+        userdata: UserDataRepo | None = None,
+        incognito: Incognito | None = None,
     ) -> None:
-        """`flags` 是 None 時「🧰 功能」頁沒有按鈕；`place` 是 `(guild_id, channel_id)`。"""
+        """`flags` 是 None 時「🧰 功能」頁沒有按鈕；`place` 是 `(guild_id, channel_id)`；
+        `userdata` 是 None 時「🔒 隱私」頁沒有匯出 / 刪除；改了預設無痕時同步到 `incognito`。"""
         super().__init__(SETTINGS_PANEL, "user")
         self._profiles, self._user_id = profiles, user_id
         self.profile = profile
@@ -376,6 +441,9 @@ class SettingsPanel(panel.PanelView):
         self.models, self.memory = models, memory
         self._flags, self._place = flags, place
         self.features: list[FeatureState] = []
+        self.userdata, self._incognito = userdata, incognito
+        self.confirming = False
+        self.notice = ""
 
     async def load_features(self) -> None:
         if self._flags is None:
@@ -463,6 +531,58 @@ class SettingsPanel(panel.PanelView):
 
     async def save(self, **values: Any) -> None:
         self.profile = await self._profiles.update(self._user_id, **values)
+        self._sync_incognito(values)
+
+    def _sync_incognito(self, names: Any) -> None:
+        if self._incognito is not None and {"incognito_default", "retention_days"} & set(names):
+            self._incognito.set_default(self._user_id, starts_incognito(self.profile))
+
+    def export_button(self) -> ui.Button[Any]:
+        button = ui.Button[SettingsPanel](
+            label="匯出我的所有資料", emoji="📤", custom_id=self.custom_id("export")
+        )
+
+        async def export(interaction: discord.Interaction) -> None:
+            assert self.userdata is not None  # 沒有 userdata 時不會有按鈕
+            data = await self.userdata.export(self._user_id)
+            raw = json.dumps(data, ensure_ascii=False, indent=2).encode()
+            await interaction.response.send_message(
+                file=discord.File(io.BytesIO(raw), EXPORT_NAME), ephemeral=True
+            )
+
+        button.callback = export  # type: ignore[method-assign]
+        return button
+
+    def delete_button(self, *, confirm: bool) -> ui.Button[Any]:
+        button = ui.Button[SettingsPanel](
+            label="確定刪除" if confirm else "刪除我的所有資料",
+            emoji="🗑",
+            custom_id=self.custom_id("delete-yes" if confirm else "delete"),
+            style=discord.ButtonStyle.danger,
+        )
+
+        async def delete(interaction: discord.Interaction) -> None:
+            if confirm:
+                assert self.userdata is not None
+                await self.userdata.delete(self._user_id)
+                self.profile = Profile()
+                self._sync_incognito(PRIVACY)
+                self.notice = DELETED
+            self.confirming = not confirm
+            await interaction.response.edit_message(view=self.render())
+
+        button.callback = delete  # type: ignore[method-assign]
+        return button
+
+    def cancel_button(self) -> ui.Button[Any]:
+        button = ui.Button[SettingsPanel](label="取消", custom_id=self.custom_id("cancel"))
+
+        async def cancel(interaction: discord.Interaction) -> None:
+            self.confirming = False
+            await interaction.response.edit_message(view=self.render())
+
+        button.callback = cancel  # type: ignore[method-assign]
+        return button
 
     def reset_button(self, names: tuple[str, ...]) -> ui.Button[Any]:
         button = ui.Button[SettingsPanel](
@@ -471,6 +591,7 @@ class SettingsPanel(panel.PanelView):
 
         async def reset(interaction: discord.Interaction) -> None:
             self.profile = await self._profiles.reset(self._user_id, names)
+            self._sync_incognito(names)
             await interaction.response.edit_message(view=self.render())
 
         button.callback = reset  # type: ignore[method-assign]
@@ -484,9 +605,11 @@ def make_settings_opener(
     models: Opener | None = None,
     memory: Opener | None = None,
     flags: LayeredFlags | None = None,
+    userdata: UserDataRepo | None = None,
+    incognito: Incognito | None = None,
 ) -> SettingsOpener:
     """`screen` 審查自訂指令；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）；
-    `flags` 是「🧰 功能」頁讀寫的分層旗標。"""
+    `flags` 是「🧰 功能」頁讀寫的分層旗標；`userdata`、`incognito` 給「🔒 隱私」頁。"""
 
     async def open_settings(interaction: discord.Interaction) -> None:
         user_id = interaction.user.id
@@ -500,6 +623,8 @@ def make_settings_opener(
             memory=memory,
             flags=flags,
             place=(interaction.guild_id, interaction.channel_id),
+            userdata=userdata,
+            incognito=incognito,
         )
         await view.load_features()
         view.origin = interaction

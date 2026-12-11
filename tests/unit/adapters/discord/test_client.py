@@ -4,12 +4,15 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import discord
+import pytest
 from discord.components import _component_factory
 
 from shield_ai.adapters.discord.branch import follow_custom_id
 from shield_ai.adapters.discord.client import ShieldBot, ping
+from shield_ai.adapters.discord.quote import REFUSED
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
 from shield_ai.agent.inbound import InboundMessage
+from shield_ai.memory.profile import ProfileStore
 
 
 class FakeResponse:
@@ -191,3 +194,36 @@ async def test_reply_to_ordinary_message_passes_quote(tmp_path: Path) -> None:
     [(branch, quote)] = calls
     assert branch is None
     assert (quote.author, quote.text) == ("sangege", "羨慕了都用 Modded Mobile Discord")
+
+
+@pytest.mark.parametrize(("author_id", "refused"), [(5, True), (1, False)])
+async def test_quote_refused_by_author_setting(
+    tmp_path: Path, profile_store: ProfileStore, author_id: int, refused: bool
+) -> None:
+    # 11 §2.3 第 6 點：對方關閉「允許被引用」就不帶入；引用自己的訊息不受影響
+    await profile_store.update(author_id, allow_quote=False)
+    other = SimpleNamespace(
+        author=SimpleNamespace(id=author_id, bot=False, display_name="sangege"),
+        content="秘密",
+        embeds=[],
+        attachments=[],
+        message_snapshots=[],
+    )
+    message = FakeMessage("&這是什麼")
+    message.reference = discord.MessageReference(message_id=3, channel_id=2)  # type: ignore[assignment]
+    message.channel.fetch_message = AsyncMock(return_value=other)  # type: ignore[attr-defined]
+    quotes: list[Any] = []
+
+    async def handler(inbound: InboundMessage, *, quote: Any = None, **_: Any) -> None:
+        quotes.append(quote)
+
+    bot = ShieldBot(
+        dev_guild_id=None,
+        sync_state_path=tmp_path / "s",
+        on_inbound=handler,
+        profiles=profile_store,
+    )
+    await bot.on_message(message)  # type: ignore[arg-type]
+    await bot.close()
+    assert (quotes[0] is REFUSED) is refused
+    assert (quotes[0].text == "秘密") is not refused

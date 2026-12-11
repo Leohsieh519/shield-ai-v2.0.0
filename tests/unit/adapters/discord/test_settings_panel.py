@@ -24,6 +24,7 @@ from shield_ai.adapters.discord.settings import (
 )
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.adapters.discord.ui.budget import within_limits
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
@@ -37,9 +38,14 @@ class FakeResponse:
         self.modals: list[ui.Modal] = []
 
     async def send_message(
-        self, content: str | None = None, *, view: Any = None, ephemeral: bool = False
+        self,
+        content: str | None = None,
+        *,
+        view: Any = None,
+        ephemeral: bool = False,
+        file: Any = None,
     ) -> None:
-        self.sent.append((content if view is None else view, ephemeral))
+        self.sent.append((file or (content if view is None else view), ephemeral))
 
     async def edit_message(self, *, view: Any) -> None:
         self.edited.append(view)
@@ -104,8 +110,8 @@ async def test_all_pages_render_within_limits(profile_store: ProfileStore) -> No
     async def opener(interaction: Any) -> None:
         pass
 
-    for page in ("basic", "answer", "model", "memory"):
-        view = await panel(profile_store, page, models=opener, memory=opener)
+    for page in ("basic", "answer", "model", "memory", "privacy"):
+        view = await panel(profile_store, page, models=opener, memory=opener, userdata=FakeData())
         assert within_limits(view), page
 
 
@@ -297,3 +303,47 @@ async def test_memory_toggles_and_openers(profile_store: ProfileStore) -> None:
 async def test_model_page_without_opener_has_no_button(profile_store: ProfileStore) -> None:
     view = await panel(profile_store, "model")
     assert "model.models" not in dumped(view)
+
+
+class FakeData:
+    def __init__(self) -> None:
+        self.deleted: list[int] = []
+
+    async def export(self, user_id: int) -> dict[str, Any]:
+        return {"memories": [{"content": "不吃辣"}]}
+
+    async def delete(self, user_id: int) -> None:
+        self.deleted.append(user_id)
+
+
+async def test_privacy_settings_take_effect(profile_store: ProfileStore) -> None:
+    incognito = Incognito()
+    view = await panel(profile_store, "privacy", incognito=incognito)
+    text = dumped(view)
+    assert "30 天" in text and "允許被引用：開" in text and "預設無痕：關" in text
+    await item(view, "privacy.allow_quote").callback(FakeInteraction())
+    await item(view, "privacy.incognito_default").callback(FakeInteraction())
+    assert (await profile_store.get(1)).allow_quote is False
+    assert 1 in incognito  # 預設無痕立即生效
+    assert not incognito.toggle(1)  # `/無痕` 可以暫時關掉
+    await item(view, "privacy.retention").callback(FakeInteraction(values=["0"]))
+    assert (await profile_store.get(1)).retention_days == 0 and 1 in incognito  # 不保存 = 無痕
+    await item(view, "privacy.reset").callback(FakeInteraction())
+    assert await profile_store.get(1) == Profile() and 1 not in incognito
+
+
+async def test_export_and_confirmed_delete(profile_store: ProfileStore) -> None:
+    data = FakeData()
+    await profile_store.update(1, display_name="小明")
+    view = await panel(profile_store, "privacy", userdata=data)
+    interaction = FakeInteraction()
+    await item(view, "privacy.export").callback(interaction)
+    [(file, ephemeral)] = interaction.response.sent
+    assert ephemeral and json.loads(file.fp.read()) == await data.export(1)
+
+    await item(view, "privacy.delete").callback(FakeInteraction())
+    assert data.deleted == [] and "確定要刪除" in dumped(view)  # 二次確認
+    await item(view, "privacy.cancel").callback(FakeInteraction())
+    await item(view, "privacy.delete").callback(FakeInteraction())
+    await item(view, "privacy.delete-yes").callback(FakeInteraction())
+    assert data.deleted == [1] and "已刪除" in dumped(view) and view.profile == Profile()

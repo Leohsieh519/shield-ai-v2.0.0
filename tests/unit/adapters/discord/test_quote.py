@@ -24,7 +24,7 @@ def attachment(name: str) -> Any:
 
 def message(content: str = "", **kwargs: Any) -> Any:
     values: dict[str, Any] = {
-        "author": SimpleNamespace(display_name="sangege"),
+        "author": SimpleNamespace(display_name="sangege", id=7),
         "content": content,
         "embeds": [],
         "attachments": [],

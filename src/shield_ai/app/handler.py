@@ -38,7 +38,6 @@ from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice,
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
 from shield_ai.adapters.discord.prefix import ASK, HELP, INCOGNITO, MEMORY, NEW_CHAT, SETTINGS
-from shield_ai.adapters.discord.quote import MISSING as QUOTE_MISSING
 from shield_ai.adapters.discord.quote import Quote, with_quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.settings import open_prompt as settings_prompt
@@ -285,7 +284,7 @@ def make_inbound_handler(
         if inputs is not None:
             renderer.state.unprocessed = inputs.unprocessed(session_id)
         if quote is not None and quote.missing:
-            renderer.state.unprocessed = (QUOTE_MISSING, *renderer.state.unprocessed)
+            renderer.state.unprocessed = (quote.note, *renderer.state.unprocessed)
         if learner is not None and (learned := learner.take(inbound.user.id, inbound.scope)):
             renderer.state.learned = len(learned)
             renderer.state.forget_id = undo_custom_id(inbound.user.id, learned)

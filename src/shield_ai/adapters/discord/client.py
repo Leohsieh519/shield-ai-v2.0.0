@@ -44,7 +44,7 @@ from shield_ai.adapters.discord.mention import (
     mention_text,
     send_hint,
 )
-from shield_ai.adapters.discord.quote import fetch_quote
+from shield_ai.adapters.discord.quote import REFUSED, Quote, fetch_quote
 from shield_ai.adapters.discord.settings import (
     SettingsOpener,
     make_settings_command,
@@ -201,8 +201,16 @@ class ShieldBot(commands.Bot):
         )
         # 回覆其他訊息：引用那則訊息（11 §2.3、D16）
         quote = await fetch_quote(message) if branch is None else None
+        if quote is not None and await self._refuses_quote(quote, message.author.id):
+            quote = REFUSED
         # 回答卡回覆使用者這則訊息並提及，頻道熱鬧時才看得出在回答誰（#113）
         await self._on_inbound(inbound, anchor=message.id, branch=branch, quote=quote)
+
+    async def _refuses_quote(self, quote: Quote, asker_id: int) -> bool:
+        """被回覆的人關閉了「允許被引用」（11 §2.3 第 6 點）；引用自己的訊息不受影響。"""
+        if quote.missing or quote.author_id == asker_id or self._profiles is None:
+            return False
+        return (await self._profiles.get(quote.author_id)).allow_quote is False
 
     async def _mention(
         self, message: discord.Message, prefixes: Sequence[str]

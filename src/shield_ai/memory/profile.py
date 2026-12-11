@@ -4,7 +4,8 @@
 用預設值，也不寫進 context。
 
 記憶的三個開關在讀寫記憶的地方各自檢查（`reads_memory`、`writes_memory`、`learns`）。
-目前只有全域設定；「只套用在這個伺服器」、通知與隱私分頁要另外加欄位（#135）。
+目前只有全域設定；「只套用在這個伺服器」（`user_guild_profiles`）、通知、思考強度的欄位
+已在 migration 0009，介面在 #135 的後續 PR。
 """
 
 import re
@@ -13,6 +14,7 @@ from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.models import UserProfile
@@ -33,6 +35,12 @@ ANSWER = ("tone", "length", "emoji", "cite_sources", "custom_about", "custom_sty
 """💬 回答分頁的欄位。"""
 MEMORY = ("memory_enabled", "auto_learn", "use_in_public")
 """🧠 記憶分頁的欄位。"""
+PRIVACY = ("retention_days", "incognito_default", "allow_quote")
+"""🔒 隱私分頁的欄位。"""
+
+MAX_RETENTION_DAYS = 30
+"""對話保留天數的系統上限（10 §8）；使用者只能選更短的。"""
+RETENTION = {30: "30 天", 7: "7 天", 0: "不保存（等於永遠無痕）"}
 
 _TAG_RE = re.compile(r"<(\s*/?\s*user_settings)", re.IGNORECASE)
 
@@ -54,6 +62,12 @@ class Profile:
     memory_enabled: bool | None = None
     auto_learn: bool | None = None
     use_in_public: bool | None = None
+    reasoning_effort: str | None = None
+    notify_mode: str | None = None
+    allow_dm: bool | None = None
+    retention_days: int | None = None
+    incognito_default: bool | None = None
+    allow_quote: bool | None = None
 
 
 FIELDS = tuple(f.name for f in fields(Profile))
@@ -84,6 +98,18 @@ def writes_memory(profile: Profile) -> bool:
 def learns(profile: Profile) -> bool:
     """回答後要不要自動擷取記憶（10 §4.2）。"""
     return profile.memory_enabled is not False and profile.auto_learn is not False
+
+
+def retention_days(profile: Profile) -> int:
+    """對話保留天數：沒設定用系統上限，設定了也不能超過（10 §3）。"""
+    if profile.retention_days is None:
+        return MAX_RETENTION_DAYS
+    return min(profile.retention_days, MAX_RETENTION_DAYS)
+
+
+def starts_incognito(profile: Profile) -> bool:
+    """預設開啟無痕；保留天數選「不保存」也一樣（10 §3）。"""
+    return profile.incognito_default is True or retention_days(profile) == 0
 
 
 def profile_block(profile: Profile) -> str | None:
@@ -145,6 +171,15 @@ class ProfileStore:
                 setattr(row, name, value)
             row.updated_at = self._clock()
         return await self.get(user_id)
+
+    async def with_privacy(self) -> dict[int, Profile]:
+        """改過保留天數或預設無痕的使用者（啟動時載入預設無痕、每日清理用）。"""
+        stmt = select(UserProfile).where(
+            or_(UserProfile.retention_days.is_not(None), UserProfile.incognito_default.is_(True))
+        )
+        async with self._sessions() as session:
+            rows = (await session.scalars(stmt)).all()
+        return {r.user_id: Profile(**{name: getattr(r, name) for name in FIELDS}) for r in rows}
 
     async def reset(self, user_id: int, names: tuple[str, ...]) -> Profile:
         """↺ 恢復預設：這一頁的欄位都清成 None。"""

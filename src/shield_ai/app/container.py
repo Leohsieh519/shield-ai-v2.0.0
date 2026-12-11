@@ -24,7 +24,7 @@ from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
-from shield_ai.memory.profile import ProfileStore
+from shield_ai.memory.profile import ProfileStore, starts_incognito
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
@@ -62,6 +62,7 @@ from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
+from shield_ai.storage.userdata import UserDataRepo
 from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin.calculate import make_calculate
 from shield_ai.tools.builtin.create_file import make_create_file
@@ -125,6 +126,8 @@ class AgentServices:
     """審查事件（#138）：每日清理過期的原文片段。"""
     status: StatusBoard
     """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
+    userdata: UserDataRepo
+    """`/設定`「隱私」的匯出 / 刪除我的所有資料，與每日清理過期的對話內容。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -344,7 +347,11 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             )
             store = MemoryStore(sessions)
             profiles = ProfileStore(sessions)
-            incognito = Incognito()
+            incognito = Incognito(
+                user_id
+                for user_id, profile in (await profiles.with_privacy()).items()
+                if starts_incognito(profile)
+            )
             writes = TurnWrites()
             quota = TrialQuota(
                 usage,
@@ -441,6 +448,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 GuildSettingsRepo(sessions),
                 violations,
                 StatusBoard(stats, usage),
+                UserDataRepo(sessions),
             )
     finally:
         await engine.dispose()

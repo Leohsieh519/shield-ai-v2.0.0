@@ -3,7 +3,7 @@
 import asyncio
 import signal
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import structlog
@@ -23,7 +23,8 @@ from shield_ai.app.handler import (
     make_inbound_handler,
 )
 from shield_ai.app.settings import Settings
-from shield_ai.control.moderation import ViolationRecorder
+from shield_ai.memory.profile import MAX_RETENTION_DAYS, ProfileStore, retention_days
+from shield_ai.storage.userdata import UserDataRepo
 
 log = structlog.get_logger(__name__)
 
@@ -41,16 +42,36 @@ async def run(settings: Settings) -> None:
     log.info("已關閉")
 
 
-async def daily_cleanup(violations: ViolationRecorder) -> None:
-    """背景任務：每天清空超過保留期限的審查原文片段。不依賴 `backup_enabled`；失敗只記錄。"""
+async def prune_conversations(profiles: ProfileStore, userdata: UserDataRepo, now: datetime) -> int:
+    """刪掉超過保留天數的對話內容：系統上限套用到所有人，選了更短的人再照自己的天數刪。"""
+    count = await userdata.prune_messages(now - timedelta(days=MAX_RETENTION_DAYS))
+    shorter: dict[int, list[int]] = {}
+    for user_id, profile in (await profiles.with_privacy()).items():
+        days = retention_days(profile)
+        if days < MAX_RETENTION_DAYS:
+            shorter.setdefault(days, []).append(user_id)
+    for days, user_ids in shorter.items():
+        count += await userdata.prune_messages(now - timedelta(days=days), user_ids)
+    return count
+
+
+async def daily_cleanup(services: AgentServices) -> None:
+    """背景任務：每天清空過期的審查原文片段與對話內容。不依賴 `backup_enabled`；失敗只記錄。"""
     while True:
         now = datetime.now(UTC)
         await asyncio.sleep(seconds_until_next(now, CLEANUP_HOUR_UTC, CLEANUP_MINUTE))
         try:
-            cleared = await violations.clean_up()
+            cleared = await services.violations.clean_up()
             log.info("moderation_excerpts_cleared", count=cleared)
         except Exception:
             log.exception("審查原文片段清理失敗")
+        try:
+            pruned = await prune_conversations(
+                services.profiles, services.userdata, datetime.now(UTC)
+            )
+            log.info("conversation_messages_pruned", count=pruned)
+        except Exception:
+            log.exception("對話保留天數清理失敗")
 
 
 async def _run_bot(settings: Settings, services: AgentServices) -> None:
@@ -64,6 +85,8 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         models=make_model_opener(services.catalog, services.quota.turns_today),
         memory=memory_panel,
         flags=services.flags,
+        userdata=services.userdata,
+        incognito=services.incognito,
     )
     handler = make_inbound_handler(
         services.agent,
@@ -120,7 +143,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
 
     backup = asyncio.create_task(daily_backup(settings)) if settings.backup_enabled else None
-    cleanup = asyncio.create_task(daily_cleanup(services.violations))
+    cleanup = asyncio.create_task(daily_cleanup(services))
     try:
         async with bot:
             await bot.start(settings.discord_token.get_secret_value())

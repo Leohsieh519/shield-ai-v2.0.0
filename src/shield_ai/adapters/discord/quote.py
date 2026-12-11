@@ -6,7 +6,8 @@
 - 轉發訊息帶入轉發內容（message snapshot）的文字與附件。
 - 帶入的內容一律包成 `<untrusted_content>`（01 §6.3），附件接在自己的附件後面
   （合計算在每回合 5 個的上限內，自己的優先，12 §2.1）。訊息裡的連結和自己貼的一樣會被抓取。
-- 對方在 `/設定` →「隱私」拒絕被引用（11 §2.3 第 6 點）要等 #135 的設定。
+- 對方在 `/設定` →「隱私」拒絕被引用時，文字和附件都不帶入（11 §2.3 第 6 點）；
+  引用自己的訊息不受影響。
 """
 
 import dataclasses
@@ -20,6 +21,8 @@ from shield_ai.tools.base import wrap_untrusted
 
 MISSING = "找不到被回覆的訊息，只根據你的問題回答"
 """被回覆的訊息已被刪除、bot 沒有讀取訊息歷史的權限，或 Discord 暫時出錯（11 §2.3 第 5 點）。"""
+REFUSED_NOTE = "對方設定為不提供引用，只根據你的問題回答"
+"""被回覆的人在 `/設定` →「隱私」關閉了「允許被引用」（11 §2.3 第 6 點）。"""
 SOURCE = "quote"
 
 
@@ -31,10 +34,13 @@ class Quote:
     attachments: tuple[AttachmentRef, ...] = ()
     forwarded: bool = False
     missing: bool = False
-    """讀不到被回覆的訊息；回答卡頁尾提示 `MISSING`。"""
+    """沒有帶入被回覆的訊息；回答卡頁尾提示 `note`。"""
+    author_id: int = 0
+    note: str = MISSING
 
 
 NOT_FOUND = Quote("", "", missing=True)
+REFUSED = Quote("", "", missing=True, note=REFUSED_NOTE)
 
 
 def _embed_text(embeds: list[discord.Embed]) -> list[str]:
@@ -58,6 +64,7 @@ def quote_of(message: discord.Message) -> Quote:
         text=text,
         attachments=tuple(attachment_ref(a) for a in attachments),
         forwarded=bool(snapshots),
+        author_id=message.author.id,
     )
 
 

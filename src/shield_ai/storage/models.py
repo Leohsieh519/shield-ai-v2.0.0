@@ -364,6 +364,32 @@ class UserProfile(Base):
     memory_enabled: Mapped[bool | None] = mapped_column(Boolean)
     auto_learn: Mapped[bool | None] = mapped_column(Boolean)
     use_in_public: Mapped[bool | None] = mapped_column(Boolean)
+    reasoning_effort: Mapped[str | None] = mapped_column(Text)
+    """`off`、`low`、`medium` 或 `high`；NULL = high（#115）。"""
+    notify_mode: Mapped[str | None] = mapped_column(Text)
+    """長任務完成時：`card`（預設）、`mention` 或 `dm`。"""
+    allow_dm: Mapped[bool | None] = mapped_column(Boolean)
+    retention_days: Mapped[int | None] = mapped_column(Integer)
+    """對話保留天數：7、30（預設）或 0（不保存）；不能超過系統上限。"""
+    incognito_default: Mapped[bool | None] = mapped_column(Boolean)
+    allow_quote: Mapped[bool | None] = mapped_column(Boolean)
+    """別人回覆我的訊息時可以帶入（預設開，D16）。"""
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class UserGuildProfile(Base):
+    """只套用在某個伺服器的稱呼與回答風格（D21）。非 NULL 的欄位蓋過 `user_profiles`；私訊不用。"""
+
+    __tablename__ = "user_guild_profiles"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    guild_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    display_name: Mapped[str | None] = mapped_column(Text)
+    tone: Mapped[str | None] = mapped_column(Text)
+    length: Mapped[str | None] = mapped_column(Text)
+    emoji: Mapped[bool | None] = mapped_column(Boolean)
+    cite_sources: Mapped[bool | None] = mapped_column(Boolean)
+    custom_style: Mapped[str | None] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
