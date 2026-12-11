@@ -28,6 +28,7 @@ from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.observability.cost import Price, UsageRecorder
+from shield_ai.observability.status import ModelStats, StatusBoard
 from shield_ai.providers.base import (
     ChatRequest,
     GenParams,
@@ -113,6 +114,8 @@ class AgentServices:
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
     guilds: GuildSettingsRepo
     """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
+    status: StatusBoard
+    """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -169,7 +172,7 @@ def _tools(
     return tools
 
 
-def _extraction(catalog: Catalog, recorder: UsageRecorder) -> Complete:
+def _extraction(catalog: Catalog, recorder: UsageRecorder, stats: ModelStats) -> Complete:
     """自動擷取用 `fast` 角色（10 §8）。還沒設定 `fast` 時用 `default` 角色：
     F5 要求自動擷取從上線第一天就開啟，而第一次啟動只會建 `default`（DeepSeek Flash，
     就是文件指定的擷取模型）。不用使用者自己選的模型，費用記成 `memory`。
@@ -180,7 +183,7 @@ def _extraction(catalog: Catalog, recorder: UsageRecorder) -> Complete:
     async def source(user_id: int) -> Sequence[Choice]:
         return await fast(user_id) or await default(user_id)
 
-    router = Router(source)
+    router = Router(source, stats=stats)
 
     async def complete(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
         request = ChatRequest(model="", messages=tuple(messages), params=GenParams(temperature=0))
@@ -357,8 +360,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
+            # 回答與記憶擷取的 Router 共用統計：狀態頁看的是所有模型呼叫
+            stats = ModelStats()
             agent = AgentLoop(
-                Router(catalog_source(catalog, preference=catalog.user_pref)),
+                Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
                 # 記憶工具排在最後：既有工具的順序不變（05 §7）。
                 # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137）
                 tools=[
@@ -404,11 +409,12 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 writes,
                 AutoLearner(
                     store,
-                    _extraction(catalog, recorder),
+                    _extraction(catalog, recorder, stats),
                     incognito=incognito,
                     writes=writes,
                 ),
                 GuildSettingsRepo(sessions),
+                StatusBoard(stats, usage),
             )
     finally:
         await engine.dispose()

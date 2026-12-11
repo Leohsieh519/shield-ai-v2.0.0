@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 
 from shield_ai.app.container import _extraction
 from shield_ai.observability.cost import Price, UsageRecorder
+from shield_ai.observability.status import ModelStats
 from shield_ai.providers.base import ChatChunk, ChatRequest, Message, Usage
 from shield_ai.providers.catalog import Catalog
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
@@ -36,7 +37,7 @@ async def test_fast_role_then_default(catalog_repo: CatalogRepo) -> None:
     catalog = Catalog(catalog_repo, {"openai_chat": Echo}, environ={"DS": "sk"})
     await catalog.reload()
     repo = Recorded()
-    complete = _extraction(catalog, UsageRecorder(repo, price=Price(0, 0, 0)))
+    complete = _extraction(catalog, UsageRecorder(repo, price=Price(0, 0, 0)), ModelStats())
     messages = (Message("user", "我在學 Rust"),)
 
     # 還沒設定 fast：用 default（第一次啟動只會建 default）

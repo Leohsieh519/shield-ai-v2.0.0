@@ -4,6 +4,8 @@
 429 / 5xx / 逾時（可重試）→ 換下一個模型；400 / 401 / 內容被拒 → 不重試。
 換金鑰在更下層（`PooledProvider`）。**已經收到內容就不換模型**：串流到一半才失敗，
 換模型重來會讓使用者看到兩份不同的開頭。
+
+每次嘗試的結果與延遲（到第一個 chunk）寫進 `ModelStats`，給 `/admin` 狀態頁（#139）。
 """
 
 import time
@@ -15,6 +17,7 @@ from datetime import datetime
 import structlog
 
 from shield_ai.observability.cost import Price, always_peak, is_deepseek_peak
+from shield_ai.observability.status import ModelStats
 from shield_ai.providers.base import (
     ChatChunk,
     ChatProvider,
@@ -77,9 +80,19 @@ Source = Callable[[int], Awaitable[Sequence[Choice]]]
 
 
 class Router:
-    def __init__(self, source: Source, *, breaker: CircuitBreaker | None = None) -> None:
+    def __init__(
+        self,
+        source: Source,
+        *,
+        breaker: CircuitBreaker | None = None,
+        stats: ModelStats | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """`stats` 可以給多個 Router 共用（狀態頁看的是全部的呼叫）；`clock` 量延遲用。"""
         self._source = source
         self._breaker = breaker or CircuitBreaker()
+        self._stats = stats or ModelStats()
+        self._clock = clock
 
     @classmethod
     def fixed(cls, provider: ChatProvider, model: str, name: str) -> "Router":
@@ -106,11 +119,16 @@ class Router:
         error: ProviderError | None = None
         for choice in healthy:
             started = False
+            begin = self._clock()
+            latency: float | None = None
             try:
                 async for chunk in choice.provider.stream(replace(request, model=choice.model_id)):
+                    if latency is None:
+                        latency = self._clock() - begin
                     started = True
                     yield choice, chunk
             except ProviderError as exc:
+                self._stats.record(choice.key, choice.name, ok=False)
                 if exc.retryable:
                     # 400 / 401 是請求或設定的問題，不算模型不健康
                     self._breaker.record(choice.key, ok=False)
@@ -120,6 +138,7 @@ class Router:
                 error = exc
                 continue
             self._breaker.record(choice.key, ok=True)
+            self._stats.record(choice.key, choice.name, ok=True, latency_s=latency)
             return
         assert error is not None
         raise error
