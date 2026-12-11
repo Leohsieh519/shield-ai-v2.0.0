@@ -1,23 +1,29 @@
-"""開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）
-與「🤖 模型」頁（05 §2、#90）。
+"""開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）、
+「🔑 存取」（#132）與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
+- Owner 與 Developer 都能開；只限 Owner 的操作（緊急停止、指派 / 取消 Developer）在按鈕停用，
+  送出時也在伺服器端再檢查一次。
 - 首頁：緊急停止 / 維護模式的狀態與開關、全域今天與本月的費用 vs 預算。模式的寫入走
   `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止只限 Owner、要二次確認。
+- 存取頁：Developer 指派（只限 Owner）、黑名單與冷卻；封鎖要二次確認。寫入都走
+  `AccessControl`，和稽核日誌在同一個交易裡。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
-- 只註冊在 `DEV_GUILD_ID`（D19），只有 Discord 應用程式的擁有者能用（#65 決定 4），
-  回覆都是 ephemeral。
+- 全域指令（D19，2026-12-12 修改）：誰都看得到，權限由程式判斷，只有 Owner / Developer 能用
+  （02 §1），其他人用了回拒絕訊息；回覆都是 ephemeral。
 - 修改都經過 `Catalog`：寫進 DB 後重新載入，不用重啟就生效。
 - 每次變更寫結構化日誌（誰、什麼動作、哪個項目），不含金鑰；稽核表是 P2。
 - 面板是一般的（非持久）view：bot 重啟後舊面板的按鈕失效，重新 `/admin` 即可。
 """
 
 import functools
+import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Literal
 
 import discord
@@ -28,7 +34,15 @@ from sqlalchemy.exc import IntegrityError
 
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S, Page, Panel, PanelView, Role
-from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl
+from shield_ai.control.access import (
+    BETA_MODE,
+    KILL_SWITCH,
+    MAINTENANCE,
+    TAIPEI,
+    AccessControl,
+    BlockKind,
+)
+from shield_ai.control.access import Role as AccessRole
 from shield_ai.control.quotas import Period, TrialQuota
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
@@ -36,6 +50,7 @@ from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import VENDORS
+from shield_ai.storage.access import Block
 from shield_ai.storage.catalog import ModelRecord, NewModel, NewProvider, ProviderRecord
 
 log = structlog.get_logger(__name__)
@@ -61,8 +76,9 @@ PROBE_PROMPT = "一顆紅色的蘋果放在白色桌面上"
 """🧪 測試生圖模型用的提示詞。"""
 PAGE_CHARS = 3500
 MAX_OPTIONS = 25
-DENIED = "⛔ 只有 bot 的擁有者可以使用 /admin。"
+DENIED = "⛔ 只有 Owner 和 Developer 可以使用 /admin。"
 OWNER_ONLY = "⛔ 緊急停止只有 Owner 可以操作。"
+DEVELOPER_OWNER_ONLY = "⛔ 指派或取消 Developer 只有 Owner 可以操作。"
 KILL_WARNING = (
     "### 🛑 確定要緊急停止嗎？\n"
     "所有人（包含 Owner / Developer）都只會收到「維護中」，直到 Owner 在 /admin 首頁解除。\n"
@@ -71,11 +87,24 @@ KILL_WARNING = (
 REASON_CHARS = 200
 """緊急停止原因的長度上限。"""
 _PERIOD: dict[Period, str] = {"daily": "今天", "monthly": "本月"}
+LIST_LIMIT = 8
+"""存取頁每一份清單最多列幾筆，其餘寫「還有 N 筆」（Components V2 一則訊息 4000 字）。"""
+NOTE_CHARS = 24
+"""清單裡每一筆的原因最多顯示幾個字。"""
+MAX_COOLDOWN_MINUTES = 365 * 24 * 60
+BLOCK_KINDS: dict[BlockKind, str] = {"user": "使用者", "guild": "伺服器", "channel": "頻道"}
 
 
 async def is_owner(interaction: discord.Interaction) -> bool:
     client = interaction.client
     return isinstance(client, commands.Bot) and await client.is_owner(interaction.user)
+
+
+async def role_of(interaction: discord.Interaction, access: AccessControl) -> Role:
+    """這個人現在的角色：Owner 看 bot 的 owner（`OWNER_IDS`），Developer 看資料庫。"""
+    if await is_owner(interaction):
+        return "owner"
+    return "developer" if await access.role(interaction.user.id) == AccessRole.DEVELOPER else "user"
 
 
 def _audit(interaction: discord.Interaction, action: str, **target: Any) -> None:
@@ -203,6 +232,71 @@ def status_text(report: StatusReport) -> str:
         "費用依模型 ID 加總，不含工具。"
     )
     return _clip("\n".join(lines), PAGE_CHARS)
+
+
+@dataclass(frozen=True, slots=True)
+class AccessLists:
+    """🔑 存取頁的清單：開頁、每次變更、按 🔄 時重新讀。"""
+
+    developers: list[int]
+    blocks: list[Block]
+    """目前有效的黑名單（永久與冷卻）。"""
+
+
+def _ref(kind: str, target_id: int) -> str:
+    mention = {"user": f"<@{target_id}> ", "channel": f"<#{target_id}> "}.get(kind, "")
+    return f"{mention}`{target_id}`"
+
+
+def _bullets(items: Sequence[str], empty: str) -> list[str]:
+    """最多列 `LIST_LIMIT` 筆；其餘註明還有幾筆，頁面才不會超過 Components V2 的上限。"""
+    if not items:
+        return [f"- {empty}"]
+    lines = [f"- {item}" for item in items[:LIST_LIMIT]]
+    if len(items) > LIST_LIMIT:
+        lines.append(f"-# 還有 {len(items) - LIST_LIMIT} 筆沒有列出")
+    return lines
+
+
+def _block_line(block: Block) -> str:
+    parts = [f"{BLOCK_KINDS[block.kind]} {_ref(block.kind, block.target_id)}"]  # type: ignore[index]
+    if block.until is not None:
+        parts.append(f"到 {block.until.astimezone(TAIPEI):%Y-%m-%d %H:%M}")
+    if block.reason:
+        parts.append(_clip(" ".join(block.reason.split()), NOTE_CHARS))
+    return " · ".join(parts)
+
+
+def access_text(lists: AccessLists) -> str:
+    permanent = [b for b in lists.blocks if b.until is None]
+    cooldown = [b for b in lists.blocks if b.until is not None]
+    lines = ["## 🔑 存取", f"### 👥 Developer（{len(lists.developers)}）"]
+    lines += _bullets(
+        [_ref("user", i) for i in lists.developers], "還沒有指派（Owner 由 `OWNER_IDS` 決定）"
+    )
+    lines.append(f"### ⛔ 永久封鎖（{len(permanent)}）")
+    lines += _bullets([_block_line(b) for b in permanent], "沒有")
+    lines.append(f"### ⏳ 冷卻中（{len(cooldown)}）")
+    lines += _bullets([_block_line(b) for b in cooldown], "沒有")
+    lines.append("-# 時間是台灣時間；每個變更都寫進稽核日誌。黑名單優先於內測名單。")
+    return "\n".join(lines)
+
+
+def parse_id(text: str) -> int | None:
+    """Discord ID；也接受貼上的 `<@123>`、`<#123>`。不是 ID 時回傳 `None`。"""
+    match = re.fullmatch(r"<[@#][!&]?(\d+)>|(\d+)", text.strip())
+    value = int((match and (match[1] or match[2])) or 0)
+    return value if 0 < value < 2**63 else None
+
+
+def parse_minutes(text: str) -> int | None:
+    """冷卻分鐘數；空白 = `None`（永久）。不合法時拋出 `ValueError`。"""
+    text = text.strip()
+    if not text:
+        return None
+    if not text.isdecimal() or not 0 < int(text) <= MAX_COOLDOWN_MINUTES:
+        raise ValueError(f"冷卻分鐘數要填 1 到 {MAX_COOLDOWN_MINUTES}（365 天）的整數，永久請留空")
+    return int(text)
 
 
 def notice(text: str) -> ui.LayoutView:
@@ -345,8 +439,21 @@ def staff(role: Role) -> bool:
     return role in ("owner", "developer")
 
 
-class AdminPanel(_OwnerOnly, PanelView):
-    """`/admin` 面板（D20）。目前有「🏠 首頁」「📊 狀態」「🤖 模型」，其他頁之後加（#132）。"""
+class _StaffOnly:
+    """Owner / Developer 才能操作；每次都重新查角色，被取消 Developer 後立刻失效。"""
+
+    def _access(self) -> AccessControl:
+        return self._panel.home.access  # type: ignore[attr-defined, no-any-return]
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if staff(await role_of(interaction, self._access())):
+            return True
+        await interaction.response.send_message(DENIED, ephemeral=True)
+        return False
+
+
+class AdminPanel(_StaffOnly, PanelView):
+    """`/admin` 面板（D20）。目前有首頁、狀態、存取、模型四頁，其他頁之後加（#132）。"""
 
     def __init__(
         self, catalog: Catalog, discover: Discover, role: Role, home: Home, status: Status
@@ -358,7 +465,12 @@ class AdminPanel(_OwnerOnly, PanelView):
         self.status = status
         self.report: StatusReport | None = None
         """📊 狀態頁的資料：切換到狀態頁、按 🔄 時讀。"""
+        self.lists: AccessLists | None = None
+        """🔑 存取頁的資料：切換到存取頁、每次變更、按 🔄 時讀。"""
         self.render()
+
+    def _access(self) -> AccessControl:
+        return self.home.access
 
     def home_page(self) -> list[ui.Item["AdminPanel"]]:
         killed = self.status.modes[KILL_SWITCH]
@@ -416,8 +528,11 @@ class AdminPanel(_OwnerOnly, PanelView):
 
     async def _switch(self, interaction: discord.Interaction) -> None:
         # 頁面是同步畫的：切到狀態頁前先讀最新的統計
-        if _selected(interaction) == "status":
+        selected = _selected(interaction)
+        if selected == "status":
             self.report = await self.home.board.report()
+        elif selected == "access":
+            self.lists = await self.load_lists()
         await super()._switch(interaction)
 
     def status_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -432,6 +547,68 @@ class AdminPanel(_OwnerOnly, PanelView):
 
     async def _refresh_status(self, interaction: discord.Interaction) -> None:
         self.report = await self.home.board.report()
+        await interaction.response.edit_message(view=self.render())
+
+    async def load_lists(self) -> "AccessLists":
+        return AccessLists(await self.home.access.developers(), await self.home.access.blocks())
+
+    async def reload_lists(self) -> None:
+        self.lists = await self.load_lists()
+
+    def access_page(self) -> list[ui.Item["AdminPanel"]]:
+        assert self.lists is not None  # 切換到存取頁時一定先讀過（`_switch`）
+        owner_only = self.role != "owner"
+        rows: list[ui.ActionRow[AdminPanel]] = []
+        style = discord.ButtonStyle
+        for buttons in (
+            (
+                ("assign", "➕ 指派 Developer", style.primary, self._assign_developer),
+                ("unassign", "➖ 取消 Developer", style.secondary, self._unassign_developer),
+            ),
+            (
+                ("block", "⛔ 封鎖 / 冷卻", style.danger, self._block),
+                ("unblock", "解除封鎖", style.secondary, self._unblock),
+                ("reload_access", "🔄 重新整理", style.secondary, self._reload_access),
+            ),
+        ):
+            row = ui.ActionRow[AdminPanel]()
+            for action, label, color, callback in buttons:
+                # 指派 / 取消 Developer 只限 Owner（Developer 看得到但按鈕停用）
+                disabled = owner_only and action in ("assign", "unassign")
+                button = ui.Button[AdminPanel](
+                    label=label, style=color, custom_id=self.custom_id(action), disabled=disabled
+                )
+                button.callback = callback  # type: ignore[method-assign]
+                row.add_item(button)
+            rows.append(row)
+        return [ui.TextDisplay(access_text(self.lists)), *rows]
+
+    async def _assign_developer(self, interaction: discord.Interaction) -> None:
+        await self._developer_modal(interaction, assign=True)
+
+    async def _unassign_developer(self, interaction: discord.Interaction) -> None:
+        await self._developer_modal(interaction, assign=False)
+
+    async def _developer_modal(self, interaction: discord.Interaction, *, assign: bool) -> None:
+        # 只限 Owner（02 §1）：按鈕停用之外，伺服器端也要擋
+        if self.role != "owner":
+            await interaction.response.send_message(DEVELOPER_OWNER_ONLY, ephemeral=True)
+            return
+        await interaction.response.send_modal(DeveloperModal(self, assign=assign))
+
+    async def _block(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(BlockModal(self))
+
+    async def _unblock(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(UnblockModal(self))
+
+    async def _reload_access(self, interaction: discord.Interaction) -> None:
+        await self.reload_lists()
+        await interaction.response.edit_message(view=self.render())
+
+    async def done(self, interaction: discord.Interaction) -> None:
+        """從存取頁按鈕開的 Modal 送出之後：重新讀清單，直接更新面板那則訊息。"""
+        await self.reload_lists()
         await interaction.response.edit_message(view=self.render())
 
     def models_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -540,6 +717,7 @@ ADMIN = Panel[AdminPanel](
     (
         Page("home", "首頁", "🏠", staff, AdminPanel.home_page),
         Page("status", "狀態", "📊", staff, AdminPanel.status_page),
+        Page("access", "存取", "🔑", staff, AdminPanel.access_page),
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
     ),
 )
@@ -600,6 +778,181 @@ class KillReasonModal(_OwnerOnly, ui.Modal, title="緊急停止"):
         await self._panel.reload()
 
 
+class DeveloperModal(_OwnerOnly, ui.Modal, title="指派 Developer"):
+    """指派或取消 Developer（只限 Owner，02 §1）；原因寫進稽核日誌。"""
+
+    user_id: ui.TextInput["DeveloperModal"] = ui.TextInput(
+        label="使用者 ID", max_length=40, placeholder="123456789012345678"
+    )
+    reason: ui.TextInput["DeveloperModal"] = ui.TextInput(
+        label="原因（會寫進稽核日誌）", style=discord.TextStyle.paragraph, max_length=REASON_CHARS
+    )
+
+    def __init__(self, panel: AdminPanel, *, assign: bool) -> None:
+        super().__init__(title="指派 Developer" if assign else "取消 Developer")
+        self._panel, self._assign = panel, assign
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        target = parse_id(self.user_id.value)
+        reason = self.reason.value.strip()
+        if target is None or not reason:
+            await interaction.response.send_message("請填使用者 ID（數字）和原因。", ephemeral=True)
+            return
+        access = self._panel.home.access
+        current = await access.role(target)
+        if self._assign and current != AccessRole.USER:
+            note = "已經是 Owner" if current == AccessRole.OWNER else "已經是 Developer"
+        elif not self._assign and current != AccessRole.DEVELOPER:
+            note = "不是 Developer"
+        else:
+            role = AccessRole.DEVELOPER if self._assign else AccessRole.USER
+            await access.set_role(target, role, actor_id=interaction.user.id, reason=reason)  # type: ignore[arg-type]
+            await self._panel.done(interaction)
+            return
+        await interaction.response.send_message(f"<@{target}> {note}，沒有變更。", ephemeral=True)
+
+
+def _block_kind(select: ui.Select[Any]) -> BlockKind:
+    return (select.values or ["user"])[0]  # type: ignore[return-value]
+
+
+def _kind_select(custom_id: str) -> ui.Select[Any]:
+    return ui.Select(
+        custom_id=custom_id,
+        options=[
+            discord.SelectOption(label=label, value=kind, default=kind == "user")
+            for kind, label in BLOCK_KINDS.items()
+        ],
+    )
+
+
+class BlockModal(_StaffOnly, ui.Modal, title="封鎖 / 冷卻"):
+    """新增黑名單：冷卻分鐘數留空 = 永久封鎖。送出後還要再按一次確認（02 §3.0）。"""
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+        self.kind = _kind_select("admin:block_kind")
+        self.target_id: ui.TextInput[BlockModal] = ui.TextInput(label="ID", max_length=40)
+        self.reason: ui.TextInput[BlockModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌）",
+            style=discord.TextStyle.paragraph,
+            max_length=REASON_CHARS,
+        )
+        self.minutes: ui.TextInput[BlockModal] = ui.TextInput(
+            label="冷卻分鐘數（留空 = 永久封鎖）", required=False, max_length=7
+        )
+        self.add_item(ui.Label(text="類型", component=self.kind))
+        self.add_item(self.target_id)
+        self.add_item(self.reason)
+        self.add_item(self.minutes)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        kind, target = _block_kind(self.kind), parse_id(self.target_id.value)
+        reason = self.reason.value.strip()
+        try:
+            minutes = parse_minutes(self.minutes.value)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        if target is None or not reason:
+            await interaction.response.send_message("請填 ID（數字）和原因。", ephemeral=True)
+            return
+        # Developer 不能封鎖 Owner / Developer，免得被鎖在外面
+        if kind == "user" and await self._panel.home.access.role(target) != AccessRole.USER:
+            await interaction.response.send_message(
+                "不能封鎖 Owner 或 Developer；Developer 要先取消指派。", ephemeral=True
+            )
+            return
+        confirm = BlockConfirm(self._panel, Pending(kind, target, reason, minutes))
+        await interaction.response.send_message(view=confirm, ephemeral=True)
+
+
+class UnblockModal(_StaffOnly, ui.Modal, title="解除封鎖"):
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+        self.kind = _kind_select("admin:unblock_kind")
+        self.target_id: ui.TextInput[UnblockModal] = ui.TextInput(label="ID", max_length=40)
+        self.reason: ui.TextInput[UnblockModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌，可以不填）",
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=REASON_CHARS,
+        )
+        self.add_item(ui.Label(text="類型", component=self.kind))
+        self.add_item(self.target_id)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        kind, target = _block_kind(self.kind), parse_id(self.target_id.value)
+        if target is None:
+            await interaction.response.send_message("請填 ID（數字）。", ephemeral=True)
+            return
+        access = self._panel.home.access
+        if not any(b.kind == kind and b.target_id == target for b in await access.blocks()):
+            await interaction.response.send_message(
+                f"{BLOCK_KINDS[kind]} `{target}` 不在目前的黑名單上。", ephemeral=True
+            )
+            return
+        await access.remove_blacklist(
+            kind, target, actor_id=interaction.user.id, reason=self.reason.value.strip() or None
+        )
+        await self._panel.done(interaction)
+
+
+@dataclass(frozen=True, slots=True)
+class Pending:
+    """等二次確認的封鎖。"""
+
+    kind: BlockKind
+    target_id: int
+    reason: str
+    minutes: int | None
+    """None = 永久。"""
+
+
+class BlockConfirm(_StaffOnly, ui.LayoutView):
+    """封鎖是危險操作：確認之後才寫進黑名單（02 §3.0）。已經在黑名單上時會覆蓋。"""
+
+    def __init__(self, panel: AdminPanel, pending: Pending) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel, self._pending = panel, pending
+        how = "永久封鎖" if pending.minutes is None else f"冷卻 {pending.minutes} 分鐘"
+        confirm = ui.Button[BlockConfirm](
+            label="⛔ 確定封鎖", style=discord.ButtonStyle.danger, custom_id="admin:block:confirm"
+        )
+        confirm.callback = self._confirm  # type: ignore[method-assign]
+        cancel = ui.Button[BlockConfirm](
+            label="取消", style=discord.ButtonStyle.secondary, custom_id="admin:block:cancel"
+        )
+        cancel.callback = self._cancel  # type: ignore[method-assign]
+        text = (
+            f"### ⛔ 確定要封鎖嗎？\n"
+            f"{BLOCK_KINDS[pending.kind]} {_ref(pending.kind, pending.target_id)}：**{how}**\n"
+            f"原因：{_clip(pending.reason, REASON_CHARS)}\n"
+            "-# 他會立刻收到「已被停止使用」，直到冷卻結束或在 /admin 存取頁解除。"
+        )
+        self.add_item(
+            ui.Container(
+                ui.TextDisplay(text), ui.ActionRow(confirm, cancel), accent_color=theme.RED
+            )
+        )
+
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        p, access = self._pending, self._panel.home.access
+        until = None if p.minutes is None else access.now() + timedelta(minutes=p.minutes)
+        await access.add_blacklist(
+            p.kind, p.target_id, actor_id=interaction.user.id, reason=p.reason, until=until
+        )
+        await interaction.response.edit_message(view=notice("⛔ 已加入黑名單。"))
+        await self._panel.reload_lists()
+        await self._panel.refresh()
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=notice("已取消，沒有封鎖。"))
+
+
 def working(
     catalog: Catalog,
     chain: Sequence[int],
@@ -616,7 +969,7 @@ def working(
     )
 
 
-class RolesView(_OwnerOnly, ui.LayoutView):
+class RolesView(_StaffOnly, ui.LayoutView):
     """🎭 每個角色選主要模型與備援；改完立刻生效（Router 與審查器每次都讀目錄）。"""
 
     def __init__(self, panel: AdminPanel) -> None:
@@ -692,7 +1045,7 @@ class RolesView(_OwnerOnly, ui.LayoutView):
         await self._panel.refresh()
 
 
-class ProviderModal(_OwnerOnly, ui.Modal, title="新增供應商"):
+class ProviderModal(_StaffOnly, ui.Modal, title="新增供應商"):
     name: ui.TextInput["ProviderModal"] = ui.TextInput(label="名稱", max_length=50)
     base_url: ui.TextInput["ProviderModal"] = ui.TextInput(
         label="Base URL（OpenAI 相容）", placeholder="https://api.example.com/v1"
@@ -739,7 +1092,7 @@ class ProviderModal(_OwnerOnly, ui.Modal, title="新增供應商"):
         await self._panel.refresh()
 
 
-class ProviderPick(_OwnerOnly, ui.LayoutView):
+class ProviderPick(_StaffOnly, ui.LayoutView):
     """選供應商：🔍 新增模型的第一步，或 🧪 測試（結果顯示在選單上方，可以接著測下一個）。"""
 
     def __init__(
@@ -794,7 +1147,7 @@ async def explore_view(panel: AdminPanel, provider: ProviderRecord, done: str = 
     return ModelPick(panel, provider, found, done + note)
 
 
-class VendorPick(_OwnerOnly, ui.LayoutView):
+class VendorPick(_StaffOnly, ui.LayoutView):
     """➕ 新增供應商：選內建廠商（base URL 與金鑰名稱自動帶入），或「其他」自己填（#104）。"""
 
     def __init__(self, panel: AdminPanel) -> None:
@@ -855,7 +1208,7 @@ class VendorPick(_OwnerOnly, ui.LayoutView):
         )
 
 
-class ModelPick(_OwnerOnly, ui.LayoutView):
+class ModelPick(_StaffOnly, ui.LayoutView):
     """➕ 新增模型的第二步：從 `/models` 的清單選，或手動輸入。"""
 
     def __init__(
@@ -912,19 +1265,20 @@ class ModelPick(_OwnerOnly, ui.LayoutView):
         return ModelPick(self._panel, self._provider, self._found, note, keyword)
 
 
-class SearchModal(_OwnerOnly, ui.Modal, title="篩選模型"):
+class SearchModal(_StaffOnly, ui.Modal, title="篩選模型"):
     keyword: ui.TextInput["SearchModal"] = ui.TextInput(label="模型 ID 包含", max_length=100)
 
     def __init__(self, pick: ModelPick) -> None:
         super().__init__()
         self._pick = pick
+        self._panel = pick._panel
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await interaction.response.edit_message(view=self._pick.filtered(self.keyword.value))
 
 
-class KeysModal(_OwnerOnly, ui.Modal, title="貼上金鑰"):
-    """🔑 Owner 貼上供應商的金鑰：用 `MASTER_KEY` 加密存 DB，和 `.env` 的一起輪替（05 §2）。
+class KeysModal(_StaffOnly, ui.Modal, title="貼上金鑰"):
+    """🔑 貼上供應商的金鑰：用 `MASTER_KEY` 加密存 DB，和 `.env` 的一起輪替（05 §2）。
 
     金鑰只出現在這個 Modal；之後介面只顯示末四碼，日誌和稽核不記金鑰。
     """
@@ -957,7 +1311,7 @@ class KeysModal(_OwnerOnly, ui.Modal, title="貼上金鑰"):
         await self._panel.refresh()
 
 
-class ModelModal(_OwnerOnly, ui.Modal, title="新增模型"):
+class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
     def __init__(
         self, panel: AdminPanel, provider: ProviderRecord, found: Discovered | None
     ) -> None:
@@ -1028,15 +1382,14 @@ class ModelModal(_OwnerOnly, ui.Modal, title="新增模型"):
 def make_admin_command(
     catalog: Catalog, discover: Discover, home: Home
 ) -> app_commands.Command[Any, ..., None]:
-    @app_commands.command(name="admin", description="開發者面板：狀態、緊急停止、模型目錄")
-    @app_commands.default_permissions(administrator=True)
+    @app_commands.command(name="admin", description="開發者面板：狀態、緊急停止、存取、模型目錄")
     @app_commands.guild_only()
     async def admin(interaction: discord.Interaction) -> None:
-        if not await is_owner(interaction):
+        role = await role_of(interaction, home.access)
+        if not staff(role):
             await interaction.response.send_message(DENIED, ephemeral=True)
             return
-        # 目前只有 Owner 能用；Developer 指派在 Phase 2 的「存取」頁（02 §1）
-        panel = AdminPanel(catalog, discover, "owner", home, await home.status())
+        panel = AdminPanel(catalog, discover, role, home, await home.status())
         panel.origin = interaction
         await interaction.response.send_message(view=panel, ephemeral=True)
 

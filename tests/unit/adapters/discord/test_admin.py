@@ -1,7 +1,7 @@
 import json
 import os
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,23 +15,34 @@ from structlog.testing import capture_logs
 
 from shield_ai.adapters.discord.admin import (
     ADMIN,
+    BLOCK_KINDS,
     DENIED,
+    DEVELOPER_OWNER_ONLY,
     OWNER_ONLY,
+    AccessLists,
     AdminPanel,
+    BlockConfirm,
+    BlockModal,
+    DeveloperModal,
     Home,
     KeysModal,
     KillConfirm,
     KillReasonModal,
     ModelModal,
     ModelPick,
+    Pending,
     ProviderModal,
     ProviderPick,
     RolesView,
     Status,
+    UnblockModal,
     VendorPick,
+    access_text,
     home_text,
     make_admin_command,
     page_text,
+    parse_id,
+    parse_minutes,
     parse_prices,
     pick_options,
     probe,
@@ -41,14 +52,14 @@ from shield_ai.adapters.discord.admin import (
 )
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.ui.budget import within_limits
-from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl
+from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl, Role
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.observability.status import ModelHealth, ModelStats, Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
-from shield_ai.storage.access import AccessRepo
+from shield_ai.storage.access import AccessRepo, Block
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.quotas import QuotaRepo
@@ -400,20 +411,15 @@ async def test_vendor_custom_opens_modal(catalog: Catalog, home: Home) -> None:
     assert len(catalog.providers()) == 1
 
 
-async def test_admin_registered_only_in_dev_guild(
-    catalog: Catalog, tmp_path: Path, home: Home
-) -> None:
+async def test_admin_registered_globally(catalog: Catalog, tmp_path: Path, home: Home) -> None:
+    # D19（2026-12-12 修改）：全域、不限伺服器管理員；權限由程式判斷（test_non_owner_is_denied）
     for dev_guild_id in (123, None):
-        bot = ShieldBot(
-            dev_guild_id=dev_guild_id,
-            sync_state_path=tmp_path / "s",
-            admin=make_admin_command(catalog, no_discover, home),
-        )
+        command = make_admin_command(catalog, no_discover, home)
+        bot = ShieldBot(dev_guild_id=dev_guild_id, sync_state_path=tmp_path / "s", admin=command)
         bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
         await bot.setup_hook()
-        assert "admin" not in {c.name for c in bot.tree.get_commands()}  # 不是全域指令
-        guild_commands = bot.tree.get_commands(guild=discord.Object(id=123))
-        assert ("admin" in {c.name for c in guild_commands}) is (dev_guild_id is not None)
+        assert "admin" in {c.name for c in bot.tree.get_commands()}
+        assert command.default_permissions is None
         await bot.close()
         (tmp_path / "s").unlink()
 
@@ -856,6 +862,7 @@ def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
     # 每一頁：一列最多 5 個按鈕、字數與元件數在上限內
     panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     panel.report = REPORT
+    panel.lists = AccessLists([], [])
     for page in ADMIN.pages_for("owner"):
         panel.page = page
         panel.render()
@@ -900,3 +907,366 @@ async def test_switch_to_status_and_refresh(
     back = FakeInteraction(values=["home"])
     await panel._switch(back)  # type: ignore[arg-type]
     assert panel.page.key == "home" and "## 🏠 首頁" in _text(panel)
+
+
+# ── 開放 Developer 使用 /admin（#132）──
+
+
+async def make_developer(home: Home, user_id: int = DEV) -> None:
+    await home.access.set_role(user_id, Role.DEVELOPER, actor_id=OWNER, reason=None)
+
+
+async def test_developer_can_open_admin(catalog: Catalog, home: Home) -> None:
+    await make_developer(home)
+    command = make_admin_command(catalog, no_discover, home)
+    dev = FakeInteraction(user_id=DEV)
+    dev.response.send_message = AsyncMock()  # type: ignore[method-assign]
+    await command.callback(dev)  # type: ignore[arg-type, call-arg]
+    panel = dev.response.send_message.call_args.kwargs["view"]
+    assert isinstance(panel, AdminPanel) and panel.role == "developer"
+
+    # 一般使用者、沒被指派的人不行
+    stranger = FakeInteraction(user_id=99)
+    await command.callback(stranger)  # type: ignore[arg-type, call-arg]
+    assert stranger.response.sent == [(DENIED, None)]
+
+
+async def test_developer_can_use_model_page_views(catalog: Catalog, home: Home) -> None:
+    await make_developer(home)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    provider = catalog.providers()[0]
+    views = [
+        panel,
+        ProviderPick(panel, [provider]),
+        VendorPick(panel),
+        RolesView(panel),
+        KeysModal(panel, provider),
+        ModelModal(panel, provider, None),
+        ProviderModal(panel),
+    ]
+    for view in views:
+        assert await view.interaction_check(FakeInteraction(user_id=DEV)), view  # type: ignore[arg-type]
+        assert await view.interaction_check(FakeInteraction(user_id=OWNER))  # type: ignore[arg-type]
+        denied = FakeInteraction(user_id=99)
+        assert not await view.interaction_check(denied)  # type: ignore[arg-type]
+        assert denied.response.sent == [(DENIED, None)]
+    # 被取消 Developer 之後，開著的面板立刻失效
+    await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
+    assert not await panel.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+
+
+async def test_owner_only_actions_stay_owner_only(catalog: Catalog, home: Home) -> None:
+    await make_developer(home)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    # 緊急停止的確認與原因 Modal，Developer 都不能按 / 送出
+    assert not await KillConfirm(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert not await KillReasonModal(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert not await DeveloperModal(panel, assign=True).interaction_check(
+        FakeInteraction(user_id=DEV)  # type: ignore[arg-type]
+    )
+
+
+# ── 🔑 存取（#132）──
+
+NOW_TW = "2026-12-11 14:00"  # NOW 的台灣時間 12:00 之後兩小時
+
+
+def _access_panel(catalog: Catalog, home: Home, role: Any = "owner") -> AdminPanel:
+    panel = AdminPanel(catalog, no_discover, role, home, IDLE)
+    panel.origin = FakeInteraction()  # type: ignore[assignment]
+    panel.lists = AccessLists([], [])
+    panel.page = ADMIN.page("access", "owner")  # type: ignore[assignment]
+    return panel
+
+
+def _buttons(view: Any) -> dict[str, Any]:
+    return {c.label: c for c in view.walk_children() if isinstance(c, discord.ui.Button)}
+
+
+def test_access_page_visible_to_staff_only() -> None:
+    assert ADMIN.page("access", "owner") and ADMIN.page("access", "developer")
+    assert ADMIN.page("access", "guild_admin") is None and ADMIN.page("access", "user") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("123", 123),
+        (" 123 ", 123),
+        ("<@123>", 123),
+        ("<@!123>", 123),
+        ("<#123>", 123),
+        ("<@&123>", 123),
+        ("abc", None),
+        ("", None),
+        ("0", None),
+        ("-5", None),
+        ("9" * 30, None),
+    ],
+)
+def test_parse_id(text: str, expected: int | None) -> None:
+    assert parse_id(text) == expected
+
+
+def test_parse_minutes() -> None:
+    assert parse_minutes("") is None and parse_minutes(" 30 ") == 30
+    for bad in ("0", "-1", "1.5", "abc", "999999999"):
+        with pytest.raises(ValueError, match="冷卻分鐘數"):
+            parse_minutes(bad)
+
+
+def test_access_text_lists_and_truncates() -> None:
+    until = NOW + timedelta(hours=2)
+    lists = AccessLists(
+        [DEV],
+        [
+            Block("channel", 300, "垃圾\n訊息", None),
+            Block("user", 3, "洗版" * 30, until),
+            Block("guild", 100, None, until),
+        ],
+    )
+    text = access_text(lists)
+    assert "### 👥 Developer（1）\n- <@8> `8`" in text
+    assert "### ⛔ 永久封鎖（1）\n- 頻道 <#300> `300` · 垃圾 訊息" in text
+    assert "### ⏳ 冷卻中（2）" in text
+    assert f"- 使用者 <@3> `3` · 到 {NOW_TW} · " in text and "洗版洗…\n" in text
+    assert f"- 伺服器 `100` · 到 {NOW_TW}\n" in text
+
+    many = AccessLists(
+        list(range(20)), [Block("user", i, "r", None if i % 2 else until) for i in range(100, 160)]
+    )
+    text = access_text(many)
+    assert text.count("還有 12 筆沒有列出") == 1  # Developer：20 筆列 8 筆
+    assert text.count("還有 22 筆沒有列出") == 2  # 永久、冷卻各 30 筆列 8 筆
+    assert access_text(AccessLists([], [])).count("沒有") >= 2
+
+
+def test_access_page_within_limits(catalog: Catalog, home: Home) -> None:
+    # 清單很長、ID 與原因都最長時，也不超過 Components V2 的字數與元件數
+    until = NOW + timedelta(hours=2)
+    big = 2**62
+    panel = _access_panel(catalog, home)
+    panel.lists = AccessLists(
+        [big + i for i in range(50)],
+        [Block("user", big + i, "字" * 200, None if i % 2 else until) for i in range(100)],
+    )
+    panel.render()
+    assert within_limits(panel)
+    rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
+    assert all(len(r.children) <= 5 for r in rows)
+
+
+async def test_switch_to_access_reads_lists(catalog: Catalog, home: Home) -> None:
+    await make_developer(home)
+    await home.access.add_blacklist(
+        "user", 3, actor_id=OWNER, reason="洗版", until=NOW + timedelta(hours=2)
+    )
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    assert panel.lists is None
+    switch = FakeInteraction(values=["access"])
+    await panel._switch(switch)  # type: ignore[arg-type]
+    assert panel.page.key == "access" and switch.response.edited == [panel]
+    text = _text(panel)
+    assert "<@8> `8`" in text and f"到 {NOW_TW} · 洗版" in text
+    _snapshot(panel, "admin_access.json")
+
+    await home.access.remove_blacklist("user", 3, actor_id=OWNER, reason=None)
+    reload = FakeInteraction()
+    await panel._reload_access(reload)  # type: ignore[arg-type]
+    assert "冷卻中（0）" in _text(panel)
+
+
+async def test_developer_assignment_is_owner_only(catalog: Catalog, home: Home) -> None:
+    await make_developer(home)
+    panel = _access_panel(catalog, home, "developer")
+    panel.render()
+    buttons = _buttons(panel)
+    assert buttons["➕ 指派 Developer"].disabled and buttons["➖ 取消 Developer"].disabled
+    assert not buttons["⛔ 封鎖 / 冷卻"].disabled and not buttons["解除封鎖"].disabled
+    # 按鈕停用之外，伺服器端也擋（按鈕被偽造的 interaction 按下去）
+    for callback in (panel._assign_developer, panel._unassign_developer):
+        click = FakeInteraction(user_id=DEV)
+        await callback(click)  # type: ignore[arg-type]
+        assert click.response.sent == [(DEVELOPER_OWNER_ONLY, None)] and not click.response.modals
+    # Modal 本身也只有 Owner 能送出
+    modal = DeveloperModal(panel, assign=True)
+    assert not await modal.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert await home.access.developers() == [DEV]
+
+    owner = _access_panel(catalog, home)
+    owner.render()
+    assert not _buttons(owner)["➕ 指派 Developer"].disabled
+    click = FakeInteraction()
+    await owner._assign_developer(click)  # type: ignore[arg-type]
+    assert isinstance(click.response.modals[0], DeveloperModal)
+
+
+async def test_assign_and_unassign_developer(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = _access_panel(catalog, home)
+    modal = DeveloperModal(panel, assign=True)
+    assert modal.reason.required and modal.title == "指派 Developer"
+
+    # 沒填原因 / ID 不對：不變更
+    for user_id, reason in (("abc", "加入團隊"), ("8", "  ")):
+        fill(modal, user_id=user_id, reason=reason)
+        bad = FakeInteraction()
+        await modal.on_submit(bad)  # type: ignore[arg-type]
+        assert bad.response.sent and not bad.response.edited
+    assert await home.access.developers() == []
+
+    fill(modal, user_id="<@8>", reason=" 加入團隊 ")
+    done = FakeInteraction()
+    await modal.on_submit(done)  # type: ignore[arg-type]
+    assert await home.access.developers() == [DEV] and done.response.edited == [panel]
+    assert panel.lists and panel.lists.developers == [DEV] and "<@8> `8`" in _text(panel)
+
+    # 已經是 Developer / Owner：不重複寫稽核
+    for target, note in ((DEV, "已經是 Developer"), (OWNER, "已經是 Owner")):
+        fill(modal, user_id=str(target), reason="再指派一次")
+        again = FakeInteraction()
+        await modal.on_submit(again)  # type: ignore[arg-type]
+        assert note in again.response.sent[0][0]  # type: ignore[operator]
+
+    cancel = DeveloperModal(panel, assign=False)
+    assert cancel.title == "取消 Developer"
+    fill(cancel, user_id="99", reason="離開")
+    not_dev = FakeInteraction()
+    await cancel.on_submit(not_dev)  # type: ignore[arg-type]
+    assert "不是 Developer" in not_dev.response.sent[0][0]  # type: ignore[operator]
+    fill(cancel, user_id="8", reason="離開團隊")
+    await cancel.on_submit(FakeInteraction())  # type: ignore[arg-type]
+    assert await home.access.developers() == []
+    assert await _runtime_audit(db_sessions) == [
+        (OWNER, "role.set", "user:8", None, "developer", "加入團隊"),
+        (OWNER, "role.set", "user:8", "developer", "user", "離開團隊"),
+    ]
+
+
+async def test_block_needs_confirmation(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await make_developer(home)
+    panel = _access_panel(catalog, home, "developer")
+    modal = BlockModal(panel)
+    assert [o.value for o in modal.kind.options] == list(BLOCK_KINDS)
+    assert modal.reason.required and not modal.minutes.required
+    fill(modal, target_id="3", reason="洗版", minutes="120")
+    modal.kind._values = ["user"]
+    submit = FakeInteraction(user_id=DEV)
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    # 送出 Modal 只會跳確認，還沒封鎖
+    confirm = submit.response.sent[0][1]
+    assert isinstance(confirm, BlockConfirm) and await home.access.blocks() == []
+    assert "冷卻 120 分鐘" in _text(confirm) and "<@3> `3`" in _text(confirm)
+
+    cancel = FakeInteraction(user_id=DEV)
+    await confirm._cancel(cancel)  # type: ignore[arg-type]
+    assert await home.access.blocks() == []
+
+    press = FakeInteraction(user_id=DEV)
+    await confirm._confirm(press)  # type: ignore[arg-type]
+    assert [(b.kind, b.target_id, b.reason, b.until) for b in await home.access.blocks()] == [
+        ("user", 3, "洗版", NOW + timedelta(minutes=120))
+    ]
+    assert (await home.access.check(3, None, 1)).allowed is False
+    assert press.response.edited and panel.origin.original == [panel]  # type: ignore[attr-defined]
+    assert f"到 {NOW_TW} · 洗版" in _text(panel)
+    assert (await _runtime_audit(db_sessions))[1:] == [  # 第一筆是指派 Developer
+        (
+            DEV,
+            "blacklist.add",
+            "user:3",
+            None,
+            {"reason": "洗版", "until": (NOW + timedelta(minutes=120)).isoformat()},
+            "洗版",
+        )
+    ]
+    # 確認訊息只有 Owner / Developer 能按
+    assert not await confirm.interaction_check(FakeInteraction(user_id=99))  # type: ignore[arg-type]
+
+
+async def test_permanent_block_of_guild_and_channel(catalog: Catalog, home: Home) -> None:
+    panel = _access_panel(catalog, home)
+    for kind, target in (("guild", "100"), ("channel", "<#300>")):
+        modal = BlockModal(panel)
+        modal.kind._values = [kind]
+        fill(modal, target_id=target, reason="廣告", minutes="")
+        submit = FakeInteraction()
+        await modal.on_submit(submit)  # type: ignore[arg-type]
+        confirm = submit.response.sent[0][1]
+        assert "永久封鎖" in _text(confirm)
+        await confirm._confirm(FakeInteraction())  # type: ignore[arg-type]
+    blocks = await home.access.blocks()
+    assert [(b.kind, b.target_id, b.until) for b in blocks] == [
+        ("channel", 300, None),
+        ("guild", 100, None),
+    ]
+    assert not (await home.access.check(5, 100, 1)).allowed
+    assert not (await home.access.check(5, 1, 300)).allowed
+
+
+async def test_block_rejects_bad_input(catalog: Catalog, home: Home) -> None:
+    await make_developer(home)
+    panel = _access_panel(catalog, home)
+    cases = [
+        ({"target_id": "x", "reason": "r", "minutes": ""}, "ID"),
+        ({"target_id": "3", "reason": " ", "minutes": ""}, "原因"),
+        ({"target_id": "3", "reason": "r", "minutes": "0"}, "冷卻分鐘數"),
+        ({"target_id": "3", "reason": "r", "minutes": "abc"}, "冷卻分鐘數"),
+        ({"target_id": str(DEV), "reason": "r", "minutes": ""}, "不能封鎖 Owner 或 Developer"),
+        ({"target_id": str(OWNER), "reason": "r", "minutes": ""}, "不能封鎖 Owner 或 Developer"),
+    ]
+    for values, note in cases:
+        modal = BlockModal(panel)
+        modal.kind._values = ["user"]
+        fill(modal, **values)
+        submit = FakeInteraction()
+        await modal.on_submit(submit)  # type: ignore[arg-type]
+        text = submit.response.sent[0][0]
+        assert text and note in text and not isinstance(submit.response.sent[0][1], BlockConfirm)
+    assert await home.access.blocks() == []
+    # 伺服器 / 頻道 ID 不是使用者，不受「不能封鎖 Developer」影響
+    modal = BlockModal(panel)
+    modal.kind._values = ["guild"]
+    fill(modal, target_id=str(DEV), reason="r", minutes="")
+    submit = FakeInteraction()
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    assert isinstance(submit.response.sent[0][1], BlockConfirm)
+
+
+async def test_unblock(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await home.access.add_blacklist("user", 3, actor_id=OWNER, reason="洗版", until=None)
+    panel = _access_panel(catalog, home)
+    modal = UnblockModal(panel)
+    assert not modal.reason.required
+    modal.kind._values = ["guild"]
+    fill(modal, target_id="3", reason="")
+    wrong = FakeInteraction()
+    await modal.on_submit(wrong)  # type: ignore[arg-type]
+    assert "不在目前的黑名單上" in wrong.response.sent[0][0]  # type: ignore[operator]
+    assert len(await home.access.blocks()) == 1
+
+    modal.kind._values = ["user"]
+    fill(modal, target_id="3", reason="申訴成功")
+    done = FakeInteraction(user_id=DEV)
+    await modal.on_submit(done)  # type: ignore[arg-type]
+    assert await home.access.blocks() == [] and done.response.edited == [panel]
+    assert (await home.access.check(3, None, 1)).allowed
+    assert await _runtime_audit(db_sessions) == [
+        (OWNER, "blacklist.add", "user:3", None, {"reason": "洗版", "until": None}, "洗版"),
+        (DEV, "blacklist.remove", "user:3", {"reason": "洗版", "until": None}, None, "申訴成功"),
+    ]
+
+
+async def test_block_buttons_open_modals(catalog: Catalog, home: Home) -> None:
+    panel = _access_panel(catalog, home)
+    block, unblock = FakeInteraction(), FakeInteraction()
+    await panel._block(block)  # type: ignore[arg-type]
+    await panel._unblock(unblock)  # type: ignore[arg-type]
+    assert isinstance(block.response.modals[0], BlockModal)
+    assert isinstance(unblock.response.modals[0], UnblockModal)
+    assert isinstance(Pending("user", 1, "r", None), Pending)
