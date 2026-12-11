@@ -1,8 +1,11 @@
-"""開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）與「🤖 模型」頁（05 §2、#90）。
+"""開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）
+與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
 - 首頁：緊急停止 / 維護模式的狀態與開關、全域今天與本月的費用 vs 預算。模式的寫入走
   `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止只限 Owner、要二次確認。
+- 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
+  （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
 - 只註冊在 `DEV_GUILD_ID`（D19），只有 Discord 應用程式的擁有者能用（#65 決定 4），
   回覆都是 ephemeral。
@@ -27,6 +30,7 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S, Page, Panel, PanelView, Role
 from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl
 from shield_ai.control.quotas import Period, TrialQuota
+from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
@@ -125,6 +129,8 @@ class Home:
 
     access: AccessControl
     quota: TrialQuota
+    board: StatusBoard
+    """📊 狀態頁的統計。"""
 
     async def status(self) -> Status:
         return Status(await self.access.modes(), await self.quota.global_spend())
@@ -152,6 +158,44 @@ def home_text(status: Status) -> str:
         share = f"（{spent / budget:.0%}）" if budget > 0 else "（預算是 0，已停止服務）"
         lines.append(f"- {_PERIOD[period]}：${spent:.4f} / ${budget:g}{share}")
     return "\n".join(lines)
+
+
+def _size(n: int) -> str:
+    return f"{n / 2**30:.1f} GiB" if n >= 2**30 else f"{n / 2**20:.0f} MiB"
+
+
+def _space(space: Space | None) -> str:
+    if space is None:
+        return "讀不到"
+    share = space.used_bytes / space.total_bytes
+    return f"{_size(space.used_bytes)} / {_size(space.total_bytes)}（{share:.0%}）"
+
+
+def status_text(report: StatusReport) -> str:
+    lines = ["## 📊 狀態", "### 模型（最近 1 小時）"]
+    models = sorted(report.models.values(), key=lambda h: (-h.calls, h.name))
+    for h in models:
+        latency = f"{round(h.avg_latency_s * 1000)} ms" if h.avg_latency_s is not None else "—"
+        lines.append(
+            f"- **{h.name}**：{h.calls} 次 · 錯誤 {h.errors}（{h.error_rate:.0%}）"
+            f" · 平均延遲 {latency}"
+        )
+    if not models:
+        lines.append("- 最近 1 小時沒有呼叫模型。")
+    lines.append("### 今日費用（台灣時間）")
+    lines.append(f"合計 **${report.cost_today_usd:.4f}**")
+    for model_id, cost in sorted(report.cost_today_by_model.items(), key=lambda kv: -kv[1]):
+        lines.append(f"- `{model_id}`：${cost:.4f}")
+    if not report.cost_today_by_model:
+        lines.append("- 今天還沒有費用紀錄。")
+    lines.append("### 主機")
+    lines.append(f"- 記憶體：{_space(report.memory)}")
+    lines.append(f"- 磁碟：{_space(report.disk)}")
+    lines.append(
+        "-# 延遲是成功呼叫到第一個字的平均；模型統計只存在記憶體，重啟後歸零。"
+        "費用依模型 ID 加總，不含工具。"
+    )
+    return _clip("\n".join(lines), PAGE_CHARS)
 
 
 def notice(text: str) -> ui.LayoutView:
@@ -295,7 +339,7 @@ def staff(role: Role) -> bool:
 
 
 class AdminPanel(_OwnerOnly, PanelView):
-    """`/admin` 面板（D20）。目前有「🏠 首頁」「🤖 模型」，其他頁之後加（#132）。"""
+    """`/admin` 面板（D20）。目前有「🏠 首頁」「📊 狀態」「🤖 模型」，其他頁之後加（#132）。"""
 
     def __init__(
         self, catalog: Catalog, discover: Discover, role: Role, home: Home, status: Status
@@ -305,6 +349,8 @@ class AdminPanel(_OwnerOnly, PanelView):
         self.discover = discover
         self.home = home
         self.status = status
+        self.report: StatusReport | None = None
+        """📊 狀態頁的資料：切換到狀態頁、按 🔄 時讀。"""
         self.render()
 
     def home_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -360,6 +406,26 @@ class AdminPanel(_OwnerOnly, PanelView):
         """重新讀首頁的狀態，用開面板的 interaction 重畫（從另外開的確認訊息改完之後）。"""
         self.status = await self.home.status()
         await self.refresh()
+
+    async def _switch(self, interaction: discord.Interaction) -> None:
+        # 頁面是同步畫的：切到狀態頁前先讀最新的統計
+        if _selected(interaction) == "status":
+            self.report = await self.home.board.report()
+        await super()._switch(interaction)
+
+    def status_page(self) -> list[ui.Item["AdminPanel"]]:
+        assert self.report is not None  # 切換到狀態頁時一定先讀過（`_switch`）
+        refresh = ui.Button[AdminPanel](
+            label="🔄 重新整理",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("refresh"),
+        )
+        refresh.callback = self._refresh_status  # type: ignore[method-assign]
+        return [ui.TextDisplay(status_text(self.report)), ui.ActionRow(refresh)]
+
+    async def _refresh_status(self, interaction: discord.Interaction) -> None:
+        self.report = await self.home.board.report()
+        await interaction.response.edit_message(view=self.render())
 
     def models_page(self) -> list[ui.Item["AdminPanel"]]:
         add = ui.Button[AdminPanel](
@@ -466,6 +532,7 @@ ADMIN = Panel[AdminPanel](
     "admin",
     (
         Page("home", "首頁", "🏠", staff, AdminPanel.home_page),
+        Page("status", "狀態", "📊", staff, AdminPanel.status_page),
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
     ),
 )
