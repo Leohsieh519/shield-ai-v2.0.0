@@ -23,6 +23,9 @@ quota_guild_rate_per_minute: 60
 quota_daily_turns_per_user: 50
 quota_daily_budget_usd: 3.0
 quota_monthly_budget_usd: 50.0
+# 每日工具使用次數（依各工具的 cost_weight 加權）：使用者、伺服器各一個上限
+quota_daily_tool_uses_per_user: 100
+quota_daily_tool_uses_per_guild: 1000
 
 # ── 功能旗標 ──
 # 功能旗標與工具開關的預設（02 §2 最上層）；沒列出的 key 預設開啟。

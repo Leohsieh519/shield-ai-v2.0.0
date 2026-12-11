@@ -439,7 +439,9 @@ async def test_records_usage_for_every_model_call(usage_repo: UsageRepo) -> None
     assert await usage_repo.cost_since(since) == pytest.approx(15 / 1e6)  # Usage(10, 5)
 
 
-def trial(usage: UsageRepo, overrides: QuotaRepo, *, turns: int = 1) -> TrialQuota:
+def trial(
+    usage: UsageRepo, overrides: QuotaRepo, *, turns: int = 1, tools: int = 100
+) -> TrialQuota:
     return TrialQuota(
         usage,
         overrides,
@@ -447,6 +449,7 @@ def trial(usage: UsageRepo, overrides: QuotaRepo, *, turns: int = 1) -> TrialQuo
         daily_budget_usd=1,
         monthly_budget_usd=1,
         rate_per_minute={"user": 100, "channel": 100, "guild": 100},
+        daily_tool_uses={"user": tools, "guild": 100},
     )
 
 
@@ -464,6 +467,7 @@ async def test_quota_check_failure_refuses(usage_repo: UsageRepo, quota_repo: Qu
         daily_budget_usd=1,
         monthly_budget_usd=1,
         rate_per_minute={},
+        daily_tool_uses={},
     )
     provider = FakeProvider(text("不該呼叫"))
     events = await run(provider, quota=quota)
@@ -547,6 +551,76 @@ async def test_flags_check_failure_refuses() -> None:
     events = await run(provider, [flagged("a")], flags=FakeFlags(broken=True))
     assert isinstance(events[-1], TurnFailed) and events[-1].retryable
     assert provider.requests == []
+
+
+# ── 每日工具使用次數（02 §3.4）──
+
+SINCE = datetime(2000, 1, 1, tzinfo=UTC)
+
+
+async def test_tool_over_daily_limit_is_not_run(
+    usage_repo: UsageRepo, quota_repo: QuotaRepo
+) -> None:
+    # 超過的那個呼叫不執行、原因交回模型，回合照常結束
+    log: list[str] = []
+    provider = FakeProvider(
+        calls(("c1", "a", {"value": "1"}), ("c2", "a", {"value": "2"})), text("今天用完了")
+    )
+    quota = trial(usage_repo, quota_repo, tools=1)
+    events = await run(provider, [make_tool("a", log=log)], quota=quota)
+    assert log == ["start a", "end a"]
+    results = tool_messages(provider.requests[1])
+    assert results["c1"] == "a:1:s1"
+    assert "工具使用次數已達上限（每日 1 次）" in results["c2"]
+    assert isinstance(events[-1], TurnCompleted)
+    assert await usage_repo.tool_uses_since(SINCE, user_id=1) == {"a": 1}
+
+
+async def test_only_executed_tools_are_counted(
+    usage_repo: UsageRepo, quota_repo: QuotaRepo
+) -> None:
+    # 找不到的、被旗標關閉的、cost_weight 是 0 的都不算
+    free = dataclasses.replace(make_tool("free"), cost_weight=0)
+    provider = FakeProvider(
+        calls(
+            ("c1", "missing", {"value": "1"}),
+            ("c2", "a", {"value": "1"}),
+            ("c3", "free", {"value": "1"}),
+        ),
+        text("ok"),
+    )
+    quota = trial(usage_repo, quota_repo, tools=0)
+    await run(provider, [flagged("a"), free], quota=quota, flags=FakeFlags("tools.a"))
+    assert tool_messages(provider.requests[1])["c3"] == "free:1:s1"
+    assert await usage_repo.tool_uses_since(SINCE, user_id=1) == {}
+
+
+class UnreadableToolQuota(TrialQuota):
+    async def allow_tools(
+        self, user_id: int, guild_id: int | None, weights: Any, calls: list[str]
+    ) -> list[str | None]:
+        raise OSError("database is locked")
+
+
+async def test_tool_quota_failure_does_not_run_tool(
+    usage_repo: UsageRepo, quota_repo: QuotaRepo
+) -> None:
+    # 讀不到工具使用次數時不執行（fail-closed），回合不中斷
+    log: list[str] = []
+    quota = UnreadableToolQuota(
+        usage_repo,
+        quota_repo,
+        daily_turns_per_user=1,
+        daily_budget_usd=1,
+        monthly_budget_usd=1,
+        rate_per_minute={"user": 100, "channel": 100},
+        daily_tool_uses={},
+    )
+    provider = FakeProvider(calls(("c1", "a", {"value": "1"})), text("ok"))
+    events = await run(provider, [make_tool("a", log=log)], quota=quota)
+    assert log == []
+    assert "暫時無法確認工具使用次數" in tool_messages(provider.requests[1])["c1"]
+    assert isinstance(events[-1], TurnCompleted)
 
 
 # ── plan 工具（01 §5.5）──

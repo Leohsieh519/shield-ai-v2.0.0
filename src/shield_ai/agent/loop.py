@@ -18,6 +18,8 @@
 
 工具依功能旗標（`Flags`，02 §2）過濾：每回合（含 `resume`）依使用者與地方重新判斷，
 被關閉的工具不放進送給模型的工具清單；模型仍然呼叫時當成沒有這個工具。
+每日工具使用次數（`TrialQuota`，02 §3.4）在工具執行前檢查：超過的不執行，原因交回模型，
+回合繼續；實際執行的工具各記一筆（`cost_weight` 是 0 的不檢查也不記）。
 
 尚未包含（之後的 Issue）：歷史壓縮、ToolRegistry。
 """
@@ -208,6 +210,7 @@ class AgentLoop:
             provider if isinstance(provider, Router) else Router.fixed(provider, model, model_name)
         )
         self._tools = {t.name: t for t in tools}
+        self._weights = {t.name: t.cost_weight for t in tools}
         self._schemas = tuple(
             ToolSchema(t.name, t.description, t.args_model.model_json_schema()) for t in tools
         )
@@ -402,6 +405,7 @@ class AgentLoop:
             ask = self._pick_ask(prepared)
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask]
+            await self._limit_tools(runnable, inbound)
             plan_before = self._planner.get(session_id) if self._planner is not None else ()
             async for event in self._execute(runnable, ctx, results):
                 yield event
@@ -644,6 +648,28 @@ class AgentLoop:
             return _Prepared(call, spec, args, raw, "這個工具需要使用者核准，目前不能執行")
         return _Prepared(call, spec, args, raw, None)
 
+    async def _limit_tools(self, prepared: list[_Prepared], inbound: InboundMessage) -> None:
+        """超過每日工具使用次數的呼叫不執行，原因交回模型（02 §3.4）。"""
+        counted = [
+            p for p in prepared if p.error is None and p.spec is not None and p.spec.cost_weight > 0
+        ]
+        if self._quota is None or not counted:
+            return
+        try:
+            reasons = await self._quota.allow_tools(
+                inbound.user.id,
+                inbound.scope.guild_id,
+                self._weights,
+                [p.call.name for p in counted],
+            )
+        except Exception as exc:
+            # 讀不到用量時不執行（fail-closed）；回合不中斷，讓模型用文字回覆
+            log.error("tool_quota_check_failed", error=type(exc).__name__)
+            reasons = ["暫時無法確認工具使用次數，這次沒有執行"] * len(counted)
+        for p, reason in zip(counted, reasons, strict=True):
+            if reason is not None:
+                p.error = reason
+
     async def _execute(
         self, prepared: list[_Prepared], ctx: ToolContext, results: dict[str, ToolResult]
     ) -> AsyncIterator[AgentEvent]:
@@ -664,6 +690,9 @@ class AgentLoop:
     async def _run(self, p: _Prepared, ctx: ToolContext) -> ToolResult:
         if p.error is not None or p.spec is None or p.args is None:
             return ToolResult(p.error or "", is_error=True)
+        if self._quota is not None and p.spec.cost_weight > 0:
+            scope = ctx.scope
+            await self._quota.record_tool(ctx.user.id, scope.guild_id, ctx.session_id, p.spec.name)
         try:
             async with asyncio.timeout(p.spec.timeout_s):
                 return await p.spec.func(p.args, ctx)

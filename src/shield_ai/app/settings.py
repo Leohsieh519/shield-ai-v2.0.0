@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     quota_daily_turns_per_user: int = 50
     quota_daily_budget_usd: float = 3.0
     quota_monthly_budget_usd: float = 50.0
+    # 每日工具使用次數（依各工具的 cost_weight 加權，02 §3.4）
+    quota_daily_tool_uses_per_user: int = 100
+    quota_daily_tool_uses_per_guild: int = 1000
     # 功能旗標與工具開關的預設（02 §2 最上層）：`tools.image_gen: false` 這種格式；
     # 沒列出的 key 預設開啟。執行期的全域 / 伺服器 / 頻道 / 使用者設定存在 DB 的 `flags`
     flags: dict[str, bool] = {}

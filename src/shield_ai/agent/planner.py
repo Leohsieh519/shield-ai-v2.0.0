@@ -74,5 +74,6 @@ class Planner:
             args_model=PlanArgs,
             func=run,
             risk=Risk.NONE,
+            cost_weight=0,  # 只是更新進度卡，不算工具使用次數
             timeout_s=5,
         )

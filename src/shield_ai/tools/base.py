@@ -69,7 +69,7 @@ class ToolSpec:
     func: ToolFunc
     risk: Risk
     cost_weight: int = 1
-    """計入配額的權重。"""
+    """每日工具使用次數（02 §3.4）的權重：每執行一次算幾次；0 是不計。"""
     flag: str | None = None
     """對應的功能旗標，例如 `tools.web_search`。"""
     timeout_s: float = 20

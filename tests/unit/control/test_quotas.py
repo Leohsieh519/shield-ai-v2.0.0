@@ -11,6 +11,7 @@ from shield_ai.control.quotas import (
     DAILY_TURNS,
     MONTHLY_BUDGET,
     RATE_KEYS,
+    TOOL_KEYS,
     BudgetAlert,
     TrialQuota,
 )
@@ -55,6 +56,7 @@ def make(usage_repo: UsageRepo, quota_repo: QuotaRepo) -> MakeQuota:
             "daily_budget_usd": 1.0,
             "monthly_budget_usd": 5.0,
             "rate_per_minute": {"user": 100, "channel": 100, "guild": 100},
+            "daily_tool_uses": {"user": 100, "guild": 100},
         }
         limits.update(kwargs)
         return TrialQuota(
@@ -236,6 +238,74 @@ async def test_rate_limit_override(make: MakeQuota) -> None:
     assert await quota.check(1, GUILD, CHANNEL) is not None
     assert await quota.check(2, GUILD, CHANNEL) is None
     assert await quota.check(2, GUILD, CHANNEL) is not None
+
+
+# ── 每日工具使用次數 ──
+
+WEIGHTS = {"a": 1, "heavy": 3}
+
+
+async def use_tools(quota: TrialQuota, user: int, guild: int | None, *names: str) -> None:
+    for name in names:
+        await quota.record_tool(user, guild, "s", name)
+
+
+async def test_tool_uses_are_weighted(make: MakeQuota) -> None:
+    quota = make(daily_tool_uses={"user": 5, "guild": 100})
+    await use_tools(quota, 1, GUILD, "a", "heavy")  # 1 + 3 = 4
+    assert await quota.allow_tools(1, GUILD, WEIGHTS, ["a"]) == [None]
+    refused = await quota.allow_tools(1, GUILD, WEIGHTS, ["heavy"])
+    assert refused[0] is not None and refused[0].startswith("你今天的工具使用次數已達上限")
+    # 同一步的呼叫依序扣：第一個用掉剩下的 1 次，第二個就不行
+    first, second = await quota.allow_tools(1, GUILD, WEIGHTS, ["a", "a"])
+    assert first is None and second is not None
+    assert await quota.allow_tools(2, GUILD, WEIGHTS, ["heavy"]) == [None]  # 別人不受影響
+
+
+async def test_guild_tool_uses(make: MakeQuota) -> None:
+    quota = make(daily_tool_uses={"user": 100, "guild": 3})
+    await use_tools(quota, 2, GUILD, "a", "a", "a")
+    await use_tools(quota, 2, None, "heavy")  # 私訊不算進伺服器
+    refused = await quota.allow_tools(1, GUILD, WEIGHTS, ["a"])
+    assert refused[0] is not None and refused[0].startswith("這個伺服器")
+    assert await quota.allow_tools(1, OTHER_GUILD, WEIGHTS, ["a"]) == [None]
+    assert await quota.allow_tools(1, None, WEIGHTS, ["a"]) == [None]
+
+
+async def test_tool_uses_overrides(make: MakeQuota) -> None:
+    quota = make(daily_tool_uses={"user": 1, "guild": 100})
+    await use_tools(quota, 1, GUILD, "a")
+    await use_tools(quota, 2, GUILD, "a")
+    await quota.set("user", 1, TOOL_KEYS["user"], 2, actor_id=DEV, reason="測試人員")
+    assert await quota.allow_tools(1, GUILD, WEIGHTS, ["a"]) == [None]
+    assert await quota.allow_tools(2, GUILD, WEIGHTS, ["a"]) != [None]  # 別人照預設
+    await quota.set("global", 0, TOOL_KEYS["user"], 10, actor_id=DEV, reason=None)
+    assert await quota.allow_tools(2, GUILD, WEIGHTS, ["a"]) == [None]
+    await quota.set("guild", GUILD, TOOL_KEYS["guild"], 2, actor_id=DEV, reason=None)
+    assert await quota.allow_tools(2, GUILD, WEIGHTS, ["a"]) != [None]
+
+
+async def test_tool_uses_reset_at_taipei_midnight(make: MakeQuota) -> None:
+    # 台灣時間 12-05 23:30 用掉的，不算在 12-06
+    yesterday = make(now=datetime(2026, 12, 5, 15, 30, tzinfo=UTC))
+    await use_tools(yesterday, 1, GUILD, "heavy", "heavy")
+    quota = make(daily_tool_uses={"user": 3, "guild": 100})
+    assert await quota.allow_tools(1, GUILD, WEIGHTS, ["heavy"]) == [None]
+
+
+async def test_tool_uses_do_not_count_as_cost_or_turns(
+    usage_repo: UsageRepo, make: MakeQuota
+) -> None:
+    # 工具紀錄的 token 與費用都是 0：不影響預算，也不多算回合
+    quota = make(daily_budget_usd=0.5)
+    await usage_repo.add(event(1, "s", 0.4, guild=GUILD))
+    await use_tools(quota, 1, GUILD, *["heavy"] * 20)
+    assert await usage_repo.cost_since(NOW - timedelta(days=1)) == pytest.approx(0.4)
+    assert await usage_repo.cost_since(NOW - timedelta(days=1), guild_id=GUILD) == (
+        pytest.approx(0.4)
+    )
+    assert await quota.turns_today(1) == (1, 2)
+    assert await quota.check(1, GUILD, CHANNEL) is None
 
 
 # ── 寫入與稽核 ──
