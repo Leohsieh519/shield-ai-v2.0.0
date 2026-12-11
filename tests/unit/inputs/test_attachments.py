@@ -1,6 +1,6 @@
 """收到訊息時下載附件：用本機測試伺服器代替 Discord CDN，不打外部網路。"""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 import aiohttp
 import pytest
@@ -71,6 +71,21 @@ async def test_prepare_downloads_and_lists(base: str, session: aiohttp.ClientSes
     assert inputs.get("s1", 2) is None and inputs.get("other", 1) is None
     inputs.drop("s1")
     assert inputs.get("s1", 1) is None
+
+
+async def test_pdf_is_extracted(
+    base: str,
+    session: aiohttp.ClientSession,
+    make_pdf: Callable[..., bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(FILES, "/r.pdf", make_pdf("Quarterly report"))
+    inputs = Inputs(session)
+    inbound = await inputs.prepare("s1", _inbound("", _ref(f"{base}/r.pdf")))
+    assert "[附件 1] 報告.txt（PDF，1 頁，" in inbound.text
+    file = inputs.get("s1", 1)
+    assert file is not None and "Quarterly report" in file.text
+    assert inputs.unprocessed("s1") == ()
 
 
 async def test_image_keeps_url_not_bytes(base: str, session: aiohttp.ClientSession) -> None:

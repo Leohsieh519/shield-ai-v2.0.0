@@ -106,3 +106,17 @@ async def test_csv_starts_with_header_and_first_rows() -> None:
     assert "20,x" not in first.content and f"用 offset={end} 讀下一段" in first.content
     rest = await _read(inputs, id=1, offset=end)
     assert rest.content.split(">\n", 1)[1].startswith("20,x")
+
+
+async def test_pdf_reads_from_page() -> None:
+    text = "〔第 1 頁〕\n甲\n\n〔第 2 頁〕\n乙\n\n"
+    pdf = InputFile(1, "a.pdf", "pdf", 100, text=text, pages=(0, len(text) // 2))
+    inputs = _inputs(pdf, InputFile(2, "a.txt", "text", 10, text="內容"))
+    whole = await _read(inputs, id=1)
+    assert "〔第 1 頁〕\n甲" in whole.content and whole.content.startswith("<untrusted_content")
+    second = await _read(inputs, id=1, page=2, offset=1)  # page 優先於 offset
+    assert second.content.split(">\n", 1)[1].startswith("〔第 2 頁〕\n乙")
+    beyond = await _read(inputs, id=1, page=3)
+    assert beyond.is_error and "只讀得到 2 頁" in beyond.content
+    not_pdf = await _read(inputs, id=2, page=1)
+    assert not_pdf.is_error and "不是 PDF" in not_pdf.content

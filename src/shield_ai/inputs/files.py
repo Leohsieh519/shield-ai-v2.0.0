@@ -1,4 +1,4 @@
-"""檔案內容 → `InputFile`：看 magic bytes 辨識類型（不看副檔名），文字直接解碼（12 §2.2）。"""
+"""檔案內容 → `InputFile`：看 magic bytes 辨識類型（不看副檔名），文字解碼、PDF 抽字（12 §2.2）。"""
 
 import io
 import zipfile
@@ -15,8 +15,11 @@ MAX_TEXT_CHARS = 200_000
 TOO_MANY = f"每次最多處理 {MAX_FILES} 個附件，這個沒有處理"
 TOO_BIG = f"檔案超過 {MAX_BYTES // 1024 // 1024} MB 的上限"
 IMAGE_TOO_BIG = f"圖片超過 {MAX_IMAGE_BYTES // 1024 // 1024} MB 的上限"
-TRUNCATED = f"文字超過 {MAX_TEXT_CHARS:,} 字，只讀取前 {MAX_TEXT_CHARS:,} 字"
-PDF_PENDING = "PDF 抽字還沒有開放，目前讀不到內容"
+_OVER = f"文字超過 {MAX_TEXT_CHARS:,} 字"
+TRUNCATED = f"{_OVER}，只讀取前 {MAX_TEXT_CHARS:,} 字"
+PDF_ENCRYPTED = "PDF 有密碼保護，讀不到內容"
+PDF_BROKEN = "PDF 檔案損毀，讀不到內容"
+PDF_NO_TEXT = "PDF 沒有文字層（可能是掃描檔），目前還不支援文字辨識（OCR）"
 IMAGE_PENDING = "目前還不能把圖片交給模型看"
 OFFICE = "Word / Excel / PowerPoint 檔案之後才支援"
 ARCHIVE = "壓縮檔與執行檔不支援，不會解壓或執行"
@@ -55,6 +58,8 @@ class InputFile:
     """圖片的 Discord 附件網址：`image_edit` 要用時才重新下載，原圖不留在記憶體（#125）。"""
     label: str = ""
     """文字類的類型名稱，例如「網頁」「Google 文件」；空的 = 「文字」或「CSV」。"""
+    pages: tuple[int, ...] = ()
+    """PDF 每一頁在 `text` 裡的開始位置，`read_attachment` 依頁讀取用。"""
 
     def describe(self) -> str:
         """附件清單的一行，例如 `[附件 1] 報告.txt（文字，1,234 字，12 KB）`。"""
@@ -65,7 +70,7 @@ class InputFile:
         elif self.kind == "image":
             detail = f"圖片，{_size(self.size)}"
         elif self.kind == "pdf":
-            detail = f"PDF，{_size(self.size)}"
+            detail = f"PDF，{len(self.pages)} 頁，{len(self.text):,} 字，{_size(self.size)}"
         else:
             detail = "未處理"
         if self.note:
@@ -116,11 +121,48 @@ def _unsupported(data: bytes) -> str:
     return UNKNOWN
 
 
+def _pdf(index: int, name: str, data: bytes) -> InputFile:
+    """逐頁抽字，每頁前面標上頁碼；累積超過 `MAX_TEXT_CHARS` 就停在那一頁。"""
+    from pypdf import PdfReader  # 延遲載入：只有收到 PDF 才占記憶體（12 §4）
+
+    size = len(data)
+    try:
+        reader = PdfReader(io.BytesIO(data))
+        # 只設了「擁有者密碼」（限制列印、複製）的 PDF 用空密碼就能開
+        if reader.is_encrypted and not reader.decrypt(""):
+            return InputFile(index, name, "unsupported", size, note=PDF_ENCRYPTED)
+        total = len(reader.pages)
+        chunks: list[str] = []
+        starts: list[int] = []
+        length, found = 0, False
+        for number, page in enumerate(reader.pages, 1):
+            if length >= MAX_TEXT_CHARS:
+                break
+            page_text = page.extract_text().strip()
+            found = found or bool(page_text)
+            starts.append(length)
+            chunks.append(f"〔第 {number} 頁〕\n{page_text}\n\n")
+            length += len(chunks[-1])
+    except Exception:  # 壞掉的 PDF 會讓 pypdf 丟出各種例外，不只 PyPdfError
+        return InputFile(index, name, "unsupported", size, note=PDF_BROKEN)
+    if not found:
+        return InputFile(index, name, "unsupported", size, note=PDF_NO_TEXT)
+    text = "".join(chunks)
+    note = ""
+    if len(starts) < total or len(text) > MAX_TEXT_CHARS:
+        text = text[:MAX_TEXT_CHARS]
+        note = f"{_OVER}，只讀取到第 {len(starts)} 頁（共 {total} 頁）"
+    return InputFile(index, name, "pdf", size, text=text, note=note, pages=tuple(starts))
+
+
 def to_input_file(index: int, name: str, data: bytes) -> InputFile:
-    """依內容辨識類型；文字直接解碼，超過 `MAX_TEXT_CHARS` 截斷。"""
+    """依內容辨識類型；文字直接解碼、PDF 抽字，超過 `MAX_TEXT_CHARS` 截斷。
+
+    PDF 抽字會花幾秒 CPU，呼叫端要用 `asyncio.to_thread` 執行，不要卡住事件迴圈。
+    """
     size = len(data)
     if data.startswith(b"%PDF-"):
-        return InputFile(index, name, "pdf", size, note=PDF_PENDING)
+        return _pdf(index, name, data)
     media_type = next((t for magic, t in _IMAGES if data.startswith(magic)), "")
     if not media_type and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         media_type = "image/webp"
@@ -140,14 +182,16 @@ def to_input_file(index: int, name: str, data: bytes) -> InputFile:
 
 
 def unprocessed(files: tuple[InputFile, ...], *, max_lines: int = 3) -> tuple[str, ...]:
-    """回答卡頁尾的「未處理」（12 §2.1、§3）：讀不到內容的附件，同樣原因的併成一行。"""
+    """回答卡頁尾的「未處理」（12 §2.1、§3）：讀不到內容的附件，同樣原因的併成一行；
+    文字太長被截斷的也列出讀到哪裡。"""
     groups: dict[str, list[int]] = {}
     for file in files:
-        if file.kind in ("pdf", "unsupported"):
+        if file.kind == "unsupported":
             groups.setdefault(file.note, []).append(file.index)
     lines = [
         f"附件 {'、'.join(map(str, indexes))} 未處理：{note}" for note, indexes in groups.items()
     ]
+    lines += [f"附件 {f.index} 只讀了一部分：{f.note}" for f in files if _OVER in f.note]
     if len(lines) > max_lines:
         lines[max_lines - 1 :] = [f"還有 {len(lines) - max_lines + 1} 種原因的附件未處理"]
     return tuple(lines)

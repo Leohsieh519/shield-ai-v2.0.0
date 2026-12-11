@@ -1,7 +1,10 @@
-from collections.abc import AsyncIterator
+import io
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.memory.profile import ProfileStore
@@ -69,6 +72,39 @@ async def migrated_sessions(migrated_db: str) -> AsyncIterator[async_sessionmake
 @pytest.fixture
 def memory_store(migrated_sessions: async_sessionmaker[AsyncSession]) -> MemoryStore:
     return MemoryStore(migrated_sessions)
+
+
+def _pdf(*pages: str, password: str = "", owner: str = "") -> bytes:
+    """每頁一行英文字（Helvetica）的小 PDF；空字串 = 沒有文字的頁面（像掃描檔）。"""
+    writer = PdfWriter()
+    font = writer._add_object(
+        DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+    )
+    for text in pages:
+        page = writer.add_blank_page(200, 200)
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 10 100 Td ({text}) Tj ET".encode() if text else b"")
+        page[NameObject("/Contents")] = writer._add_object(stream)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+    if password or owner:
+        writer.encrypt(password, owner or None, algorithm="AES-128")
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
+
+
+@pytest.fixture
+def make_pdf() -> Callable[..., bytes]:
+    """在測試裡產生 PDF，不放二進位 fixture 檔。"""
+    return _pdf
 
 
 @pytest.fixture
