@@ -18,6 +18,7 @@ NEW_CHAT = "新對話"
 INCOGNITO = "無痕"
 MEMORY = "記憶"
 HELP = "說明"
+SETTINGS = "設定"
 
 _OPTIONS = {"-m": "model", "-a": "assistant"}
 

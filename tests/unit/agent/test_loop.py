@@ -27,6 +27,7 @@ from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.control.quotas import TrialQuota
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
@@ -147,6 +148,31 @@ async def test_plain_answer() -> None:
     assert "你是輝盾" in request.messages[0].content
     assert UNTRUSTED_NOTICE in request.messages[0].content
     assert request.messages[1].content == "台中天氣？"
+
+
+async def test_applies_user_settings(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, display_name="小明", length="short")
+    await profile_store.update(2, display_name="別人")
+    provider = FakeProvider(text("晴"))
+    await run(provider, profiles=profile_store)
+    settings = provider.requests[0].messages[1]
+    assert settings.role == "system" and "<user_settings>" in settings.content
+    assert "小明" in settings.content and "精簡" in settings.content
+    assert "別人" not in settings.content
+
+
+async def test_no_settings_block_when_unset_or_unreadable(profile_store: ProfileStore) -> None:
+    provider = FakeProvider(text("晴"))
+    await run(provider, profiles=profile_store)
+    assert [m.role for m in provider.requests[0].messages] == ["system", "user"]
+
+    class Broken(ProfileStore):
+        async def context(self, user_id: int) -> str | None:
+            raise RuntimeError("db locked")
+
+    provider = FakeProvider(text("晴"))
+    events = await run(provider, profiles=Broken(None))  # type: ignore[arg-type]
+    assert events[-1] == TurnCompleted("晴", model="Fake", usage=Usage(10, 5))
 
 
 async def test_runs_every_tool_call_and_feeds_results_back() -> None:
