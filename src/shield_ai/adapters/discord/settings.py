@@ -195,12 +195,14 @@ class CustomModal(ui.Modal, title="自訂指令"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         about = self.about.value.strip() or None
         style = self.style.value.strip() or None
+        # 審查鏈換備援時可能超過 Discord 的 3 秒回應期限：先回應，審查完再更新面板
+        await interaction.response.defer()
         refusal = await self._view.screen("\n\n".join(t for t in (about, style) if t))
         if refusal is not None:
-            await interaction.response.send_message(refusal, ephemeral=True)
+            await interaction.followup.send(refusal, ephemeral=True)
             return
         await self._view.save(custom_about=about, custom_style=style)
-        await interaction.response.edit_message(view=self._view.render())
+        await interaction.edit_original_response(view=self._view.render())
 
 
 def _basic(view: "SettingsPanel") -> list[ui.Item[Any]]:

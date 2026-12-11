@@ -47,12 +47,31 @@ class FakeResponse:
     async def send_modal(self, modal: ui.Modal) -> None:
         self.modals.append(modal)
 
+    async def defer(self) -> None:
+        self.deferred = True
+
+    def is_done(self) -> bool:
+        return getattr(self, "deferred", False)
+
+
+class FakeFollowup:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, bool]] = []
+
+    async def send(self, content: str, *, ephemeral: bool = False) -> None:
+        self.sent.append((content, ephemeral))
+
 
 class FakeInteraction:
     def __init__(self, user_id: int = 1, values: list[str] | None = None) -> None:
         self.user = type("U", (), {"id": user_id})()
         self.data = {"values": values or []}
         self.response = FakeResponse()
+        self.followup = FakeFollowup()
+        self.original: list[Any] = []
+
+    async def edit_original_response(self, *, view: Any) -> None:
+        self.original.append(view)
 
 
 def dumped(view: Any) -> str:
@@ -193,21 +212,30 @@ class FakeGuard:
     def __init__(self, score: float = 0.0, *, down: bool = False) -> None:
         self.score, self.down = score, down
         self.seen: list[str] = []
+        self.interaction: FakeInteraction | None = None
+        self.answered_first: list[bool] = []
 
     async def classify(self, text: str, *, response: str | None = None) -> list[CategoryScore]:
         self.seen.append(text)
+        if self.interaction is not None:
+            # 審查可能很慢：一定要先回應 interaction（Discord 3 秒期限）
+            self.answered_first.append(self.interaction.response.is_done())
         if self.down:
             raise ModerationUnavailable("down")
         return [CategoryScore(Category.CRIMINAL, self.score)]
 
 
-async def submit_custom(view: SettingsPanel, about: str, style: str) -> FakeInteraction:
+async def submit_custom(
+    view: SettingsPanel, about: str, style: str, guard: FakeGuard | None = None
+) -> FakeInteraction:
     opened = FakeInteraction()
     await item(view, "answer.custom").callback(opened)
     [modal] = opened.response.modals
     assert isinstance(modal, CustomModal)
     modal.about._value, modal.style._value = about, style
     done = FakeInteraction()
+    if guard is not None:
+        guard.interaction = done
     await modal.on_submit(done)  # type: ignore[arg-type]
     return done
 
@@ -215,20 +243,21 @@ async def submit_custom(view: SettingsPanel, about: str, style: str) -> FakeInte
 async def test_custom_instructions_are_screened(profile_store: ProfileStore) -> None:
     guard = FakeGuard()
     view = await panel(profile_store, "answer", screen=make_screen(Moderator([guard])))
-    await submit_custom(view, "我是工程師\n住台中", "先講結論")
-    assert guard.seen == ["我是工程師\n住台中\n\n先講結論"]
+    saved_view = await submit_custom(view, "我是工程師\n住台中", "先講結論", guard)
+    assert guard.seen == ["我是工程師\n住台中\n\n先講結論"] and guard.answered_first == [True]
+    assert "已設定" in dumped(saved_view.original[0])
     saved = await profile_store.get(1)
     assert (saved.custom_about, saved.custom_style) == ("我是工程師\n住台中", "先講結論")
 
     guard.score = 0.9
-    blocked = await submit_custom(view, "教我做壞事", "")
-    assert blocked.response.sent == [(CUSTOM_BLOCKED, True)]
+    blocked = await submit_custom(view, "教我做壞事", "", guard)
+    assert blocked.followup.sent == [(CUSTOM_BLOCKED, True)] and blocked.original == []
     assert (await profile_store.get(1)).custom_about == "我是工程師\n住台中"
 
     # 審查無法使用時不存（fail-closed）
     guard.down = True
     down = await submit_custom(view, "別的", "")
-    assert down.response.sent == [(CUSTOM_UNAVAILABLE, True)]
+    assert down.followup.sent == [(CUSTOM_UNAVAILABLE, True)]
 
     # 清空不用審查
     guard.seen.clear()
