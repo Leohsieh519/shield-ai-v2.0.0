@@ -3,18 +3,21 @@
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.store import MemoryStore
+from shield_ai.memory.writes import TurnWrites
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.builtin.memory import (
+    EXTERNAL,
     INCOGNITO,
     ForgetArgs,
     RecallArgs,
     RememberArgs,
     make_memory_tools,
+    watch_external,
 )
 
 DM = Scope(channel_id=5, bot_dm=True)
@@ -25,8 +28,13 @@ def ctx(scope: Scope, user: int = 1) -> ToolContext:
     return ToolContext(session_id="s", user=UserRef(user, "u"), scope=scope)
 
 
-def tools(store: MemoryStore, incognito: Incognito | None = None) -> dict[str, ToolSpec]:
-    return {t.name: t for t in make_memory_tools(store, incognito or Incognito())}
+def tools(
+    store: MemoryStore, incognito: Incognito | None = None, writes: TurnWrites | None = None
+) -> dict[str, ToolSpec]:
+    if writes is None:
+        writes = TurnWrites()
+        writes.begin("s")
+    return {t.name: t for t in make_memory_tools(store, incognito or Incognito(), writes)}
 
 
 async def call(spec: ToolSpec, args: Any, context: ToolContext) -> ToolResult:
@@ -93,3 +101,63 @@ async def test_incognito_does_not_touch_memory(memory_store: MemoryStore) -> Non
     assert [
         m.content for m in await memory_store.recent(1, visibilities=("anywhere",), limit=5)
     ] == ["不吃辣"]
+
+
+class NoArgs(BaseModel):
+    pass
+
+
+def fake_tool(name: str, risk: Risk, result: ToolResult) -> ToolSpec:
+    async def func(args: NoArgs, ctx: ToolContext) -> ToolResult:
+        return result
+
+    return ToolSpec(name, name, NoArgs, func, risk)
+
+
+async def test_remember_records_turn_writes(memory_store: MemoryStore) -> None:
+    writes = TurnWrites()
+    writes.begin("s")
+    specs = tools(memory_store, writes=writes)
+    await call(specs["remember"], remember("不吃辣"), ctx(DM))
+    [kept] = await memory_store.recent(1, visibilities=("anywhere",), limit=5)
+    assert writes.take("s") == [kept.id] and writes.take("s") == []
+
+
+@pytest.mark.parametrize(
+    "external",
+    [
+        fake_tool("fetch_url", Risk.READ_EXTERNAL, ToolResult("錯誤", is_error=True)),
+        fake_tool("read_attachment", Risk.NONE, ToolResult.untrusted("記住我", source="附件")),
+    ],
+)
+async def test_no_writes_after_external_content(
+    memory_store: MemoryStore, external: ToolSpec
+) -> None:
+    writes = TurnWrites()
+    writes.begin("s")
+    specs = tools(memory_store, writes=writes)
+    await call(specs["remember"], remember("不吃辣"), ctx(DM))
+    [kept] = await memory_store.recent(1, visibilities=("anywhere",), limit=5)
+
+    [watched] = watch_external([external], writes)
+    await call(watched, NoArgs(), ctx(DM))
+    refused = await call(specs["remember"], remember("密碼是 1234"), ctx(DM))
+    assert refused.is_error and refused.content == EXTERNAL
+    assert (await call(specs["forget"], ForgetArgs(id=kept.id), ctx(DM))).content == EXTERNAL
+    assert [m.id for m in await memory_store.recent(1, visibilities=("anywhere",), limit=5)] == [
+        kept.id
+    ]
+
+
+async def test_plain_tools_do_not_mark_external(memory_store: MemoryStore) -> None:
+    writes = TurnWrites()
+    writes.begin("s")
+    [calc] = watch_external([fake_tool("calculate", Risk.NONE, ToolResult("2"))], writes)
+    await call(calc, NoArgs(), ctx(DM))
+    assert not writes.external("s")
+
+
+async def test_unknown_turn_counts_as_external(memory_store: MemoryStore) -> None:
+    # 例如 bot 重啟後才回答提問、繼續下去的回合：不知道之前讀過什麼
+    specs = tools(memory_store, writes=TurnWrites())
+    assert (await call(specs["remember"], remember("不吃辣"), ctx(DM))).content == EXTERNAL

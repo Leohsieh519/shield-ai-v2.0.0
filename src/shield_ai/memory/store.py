@@ -23,6 +23,8 @@ MAX_FACTS = 200
 ANYWHERE = "anywhere"
 DM_ONLY = "dm_only"
 USER = "user"
+SYSTEM = "system"
+EXTRACTED = "extracted"
 ACTIVE = "active"
 SUPERSEDED = "superseded"
 
@@ -97,13 +99,16 @@ class MemoryStore:
         visibility: str,
         importance: float = 0.5,
         supersedes: int | None = None,
+        source: str = "explicit",
+        confidence: float = 1.0,
     ) -> int:
-        """使用者明確要求記住的事（`source='explicit'`）。
+        """新增一條記憶：使用者明確要求記住的事（`explicit`），或自動擷取的（`extracted`）。
 
         `supersedes` 是被取代的舊記憶（例如「住台中」→「搬到台北」）：只能是本人的、
         還在使用中的記憶，標成 `superseded`（10 §4.2；保留供復原，清理之後再做）。
         """
         now = self._clock()
+        actor = SYSTEM if source == EXTRACTED else USER
         async with self._sessions.begin() as session:
             count = await session.scalar(
                 select(func.count())
@@ -135,8 +140,8 @@ class MemoryStore:
                 category=category,
                 content=content,
                 visibility=visibility,
-                source="explicit",
-                confidence=1.0,
+                source=source,
+                confidence=confidence,
                 importance=importance,
                 status=ACTIVE,
                 supersedes_id=replaced,
@@ -145,9 +150,9 @@ class MemoryStore:
             )
             session.add(memory)
             await session.flush()
-            session.add(MemoryEvent(memory_id=memory.id, action="create", actor=USER, at=now))
+            session.add(MemoryEvent(memory_id=memory.id, action="create", actor=actor, at=now))
             if replaced is not None:
-                session.add(MemoryEvent(memory_id=replaced, action="update", actor=USER, at=now))
+                session.add(MemoryEvent(memory_id=replaced, action="update", actor=actor, at=now))
             return memory.id
 
     async def delete(self, user_id: int, memory_id: int, *, visibilities: Sequence[str]) -> bool:
@@ -164,6 +169,36 @@ class MemoryStore:
                 MemoryEvent(memory_id=memory_id, action="delete", actor=USER, at=self._clock())
             )
             return True
+
+    async def undo(self, user_id: int, memory_ids: Sequence[int]) -> int:
+        """回答卡的「復原」：刪掉本人剛記住的記憶，被它取代的舊記憶恢復成使用中（10 §4.2）。
+
+        事件記成 `reject`（10 §8.1 的「不要記 / 復原率」）。回傳實際復原的條數。
+        """
+        now = self._clock()
+        undone = 0
+        async with self._sessions.begin() as session:
+            for memory_id in memory_ids:
+                row = (
+                    await session.execute(
+                        delete(Memory)
+                        .where(Memory.id == memory_id, Memory.owner_type == USER)
+                        .where(Memory.owner_id == user_id, Memory.status == ACTIVE)
+                        .returning(Memory.supersedes_id)
+                    )
+                ).first()
+                if row is None:
+                    # 已經復原或刪掉了，或不是本人的記憶
+                    continue
+                if row.supersedes_id is not None:
+                    await session.execute(
+                        update(Memory)
+                        .where(Memory.id == row.supersedes_id, Memory.status == SUPERSEDED)
+                        .values(status=ACTIVE)
+                    )
+                session.add(MemoryEvent(memory_id=memory_id, action="reject", actor=USER, at=now))
+                undone += 1
+        return undone
 
     async def search(
         self, user_id: int, terms: Sequence[str], *, visibilities: Sequence[str], limit: int
@@ -202,6 +237,23 @@ class MemoryStore:
                 .limit(limit)
             )
             return [_stored(m) for m in rows]
+
+    async def page(
+        self, user_id: int, *, visibilities: Sequence[str], offset: int, limit: int
+    ) -> tuple[list[StoredMemory], int]:
+        """`/記憶` 面板的一頁（新的在前）與總條數。"""
+        async with self._sessions() as session:
+            total = await session.scalar(
+                select(func.count()).select_from(Memory).where(_visible(user_id, visibilities))
+            )
+            rows = await session.scalars(
+                select(Memory)
+                .where(_visible(user_id, visibilities))
+                .order_by(Memory.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+            return [_stored(m) for m in rows], total or 0
 
     async def mark_used(self, ids: Sequence[int]) -> None:
         """帶入 context 時更新使用次數（10 §8.1 的指標）。

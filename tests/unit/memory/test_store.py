@@ -127,3 +127,27 @@ async def test_mark_used(memory_store: MemoryStore) -> None:
     await memory_store.mark_used([memory_id])
     [m] = await memory_store.recent(1, visibilities=BOTH, limit=1)
     assert m.use_count == 1 and m.last_used_at is not None
+
+
+async def test_undo_restores_replaced_memory(memory_store: MemoryStore, tmp_path: Path) -> None:
+    old = await add(memory_store, "住台中")
+    new = await memory_store.add(1, "住台北", category="basic", visibility=ANYWHERE, supersedes=old)
+    assert await found(memory_store, "台中") == []
+
+    assert await memory_store.undo(2, [new]) == 0  # 不是本人的
+    assert await memory_store.undo(1, [new]) == 1
+    assert await memory_store.undo(1, [new]) == 0  # 已經復原過
+    assert await found(memory_store, "台北") == []
+    assert await found(memory_store, "台中") == ["住台中"]
+    assert rows(tmp_path, "SELECT memory_id FROM memory_events WHERE action = 'reject'") == [(new,)]
+
+
+async def test_page_newest_first_with_total(memory_store: MemoryStore) -> None:
+    ids = [await add(memory_store, f"第{i}條") for i in range(5)]
+    await add(memory_store, "私訊才用", dm_only=True)
+    await add(memory_store, "別人的", user=2)
+
+    first, total = await memory_store.page(1, visibilities=(ANYWHERE,), offset=0, limit=2)
+    assert total == 5 and [m.id for m in first] == ids[::-1][:2]
+    last, _ = await memory_store.page(1, visibilities=(ANYWHERE,), offset=4, limit=2)
+    assert [m.id for m in last] == [ids[0]]

@@ -81,6 +81,19 @@ CASES: dict[str, tuple[AnswerState, str]] = {
         "台中明天",
     ),
     "with_plan": (AnswerState(text="進行中", status=None, plan=PLAN), "進行中"),
+    "done_remembered": (
+        AnswerState(
+            text="好，記住了。",
+            status=None,
+            done=True,
+            model="deepseek-chat",
+            elapsed_s=1.0,
+            remembered=1,
+            undo_id="sa:1:undo:7:12",
+            follow_id="sa:1:follow:abc123:7",
+        ),
+        "好，記住了。",
+    ),
     "done_with_follow": (
         AnswerState(
             text="明天晴。",
@@ -202,3 +215,54 @@ def test_finished_card_with_follow_fits_budget() -> None:
         follow_id=FOLLOW_ID,
     )
     assert within_limits(render_answer(state, "字" * CHUNK_LIMIT))
+
+
+UNDO_ID = "sa:1:undo:" + "9" * 20 + ":12-13"
+
+
+@pytest.mark.parametrize(
+    ("state", "kwargs", "shown"),
+    [
+        (AnswerState(text="x", done=True, remembered=2, undo_id=UNDO_ID), {}, True),
+        (AnswerState(text="x", error="已停止", remembered=1, undo_id=UNDO_ID), {}, True),
+        (AnswerState(text="x", status=None, remembered=1, undo_id=UNDO_ID), {}, False),
+        (AnswerState(text="x", done=True, remembered=1, undo_id=UNDO_ID), {"last": False}, False),
+        (AnswerState(text="x", done=True), {}, False),
+    ],
+)
+def test_remembered_only_on_ended_last_part(
+    state: AnswerState, kwargs: dict[str, Any], shown: bool
+) -> None:
+    dumped = json.dumps(_components(state, "x", **kwargs), ensure_ascii=False)
+    assert (UNDO_ID in dumped) is shown
+    assert ("🧠 已記住" in dumped) is shown
+
+
+def test_remembered_count_without_content() -> None:
+    state = AnswerState(text="x", done=True, remembered=2, undo_id=UNDO_ID)
+    assert "-# 🧠 已記住 2 件事" in json.dumps(_components(state, "x"), ensure_ascii=False)
+
+
+def test_finished_card_with_remembered_fits_budget() -> None:
+    state = AnswerState(
+        text="字",
+        done=True,
+        model="m" * 200,
+        fallback_from="f" * 200,
+        elapsed_s=999.9,
+        new_conversation=True,
+        incognito=True,
+        plan=tuple(PlanItem("步驟" * 20, "done") for _ in range(MAX_PLAN_ITEMS + 5)),
+        follow_id=FOLLOW_ID,
+        remembered=3,
+        undo_id=UNDO_ID,
+    )
+    assert within_limits(render_answer(state, "字" * CHUNK_LIMIT))
+
+
+def test_learned_last_time_shows_dont_remember() -> None:
+    forget = "sa:1:undo:7:20"
+    state = AnswerState(text="x", done=True, learned=1, forget_id=forget)
+    dumped = json.dumps(_components(state, "x"), ensure_ascii=False)
+    assert "-# 🧠 我記住了" in dumped and forget in dumped and theme.FORGET_LABEL in dumped
+    assert "已記住" not in dumped

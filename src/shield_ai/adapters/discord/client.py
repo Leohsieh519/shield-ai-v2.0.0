@@ -1,4 +1,4 @@
-"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/admin`。
+"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/記憶`、`/admin`。
 
 也把前綴指令與私訊轉成 `InboundMessage`。
 """
@@ -25,6 +25,13 @@ from shield_ai.adapters.discord.commands import (
 )
 from shield_ai.adapters.discord.inbound import to_inbound
 from shield_ai.adapters.discord.interactions import StopHandler, make_stop_button
+from shield_ai.adapters.discord.memory import (
+    PanelOpener,
+    UndoHandler,
+    make_memory_command,
+    make_open_button,
+    make_undo_button,
+)
 from shield_ai.adapters.discord.sync import sync_if_changed
 
 
@@ -47,6 +54,8 @@ class ShieldBot(commands.Bot):
         admin: app_commands.Command[Any, ..., None] | None = None,
         model: app_commands.Command[Any, ..., None] | None = None,
         on_incognito: IncognitoToggle | None = None,
+        on_undo: UndoHandler | None = None,
+        memory_panel: PanelOpener | None = None,
     ) -> None:
         """`admin` 只註冊在 `dev_guild_id`（D19）；沒有設定測試伺服器時不註冊。
 
@@ -54,6 +63,8 @@ class ShieldBot(commands.Bot):
         空的時候 discord.py 改看 Discord App 的擁有者或 Team 成員。
 
         `model` 是 `/模型`（全域指令，和 `/問` 一樣只在啟用 Agent 時註冊）。
+        `on_undo` 是回答卡「🧠 已記住」旁的「↩️ 復原」（`MemoryStore.undo`）。
+        `memory_panel` 開 `/記憶` 面板（Slash 指令與 `&記憶` 的「🔒 開啟」按鈕共用）。
         """
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
@@ -81,6 +92,8 @@ class ShieldBot(commands.Bot):
         self._admin = admin
         self._model = model
         self._on_incognito = on_incognito
+        self._on_undo = on_undo
+        self._memory_panel = memory_panel
 
     async def setup_hook(self) -> None:
         await self.tree.set_translator(ZhTwTranslator())
@@ -95,6 +108,11 @@ class ShieldBot(commands.Bot):
             self.tree.add_command(make_incognito_command(self._on_incognito))
         if self._on_stop is not None:
             self.add_dynamic_items(make_stop_button(self._on_stop))
+        if self._on_undo is not None:
+            self.add_dynamic_items(make_undo_button(self._on_undo))
+        if self._memory_panel is not None:
+            self.tree.add_command(make_memory_command(self._memory_panel))
+            self.add_dynamic_items(make_open_button(self._memory_panel))
         if self._on_ask is not None:
             self.add_dynamic_items(*make_ask_items(self._on_ask))
         if self._model is not None:

@@ -3,7 +3,7 @@
 import asyncio
 import functools
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
@@ -19,12 +19,21 @@ from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
+from shield_ai.memory.writes import TurnWrites
 from shield_ai.observability.cost import Price, UsageRecorder
-from shield_ai.providers.base import ImageProvider, ProviderError
+from shield_ai.providers.base import (
+    ChatRequest,
+    GenParams,
+    ImageProvider,
+    Message,
+    ProviderError,
+    Usage,
+)
 from shield_ai.providers.catalog import (
     Catalog,
     UnknownAdapter,
@@ -33,7 +42,7 @@ from shield_ai.providers.catalog import (
 )
 from shield_ai.providers.discovery import Discovered, list_gemini_models, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
-from shield_ai.providers.router import Router, catalog_source
+from shield_ai.providers.router import Choice, Router, catalog_source
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
@@ -51,7 +60,7 @@ from shield_ai.tools.builtin.create_file import make_create_file
 from shield_ai.tools.builtin.current_time import make_current_time
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 from shield_ai.tools.builtin.image import make_image_edit, make_image_gen
-from shield_ai.tools.builtin.memory import make_memory_tools
+from shield_ai.tools.builtin.memory import make_memory_tools, watch_external
 from shield_ai.tools.builtin.read_attachment import make_read_attachment
 from shield_ai.tools.builtin.web_search import make_web_search
 from shield_ai.tools.taiwan.cwa_forecast import make_cwa_forecast
@@ -90,6 +99,12 @@ class AgentServices:
     """`/無痕` 的開關。"""
     inputs: Inputs
     """收到訊息時下載附件（12 §2）；`read_attachment` 從這裡讀。"""
+    store: MemoryStore
+    """長期記憶（回答卡的「復原」用）。"""
+    writes: TurnWrites
+    """每個回合記住的記憶與讀過的外部內容（#137）。"""
+    learner: AutoLearner
+    """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -144,6 +159,43 @@ def _tools(
             make_image_edit(images, inputs, web, moderator),
         ]
     return tools
+
+
+def _extraction(catalog: Catalog, recorder: UsageRecorder) -> Complete:
+    """自動擷取用 `fast` 角色（10 §8）。還沒設定 `fast` 時用 `default` 角色：
+    F5 要求自動擷取從上線第一天就開啟，而第一次啟動只會建 `default`（DeepSeek Flash，
+    就是文件指定的擷取模型）。不用使用者自己選的模型，費用記成 `memory`。
+    """
+    fast = catalog_source(catalog, role="fast")
+    default = catalog_source(catalog)
+
+    async def source(user_id: int) -> Sequence[Choice]:
+        return await fast(user_id) or await default(user_id)
+
+    router = Router(source)
+
+    async def complete(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
+        request = ChatRequest(model="", messages=tuple(messages), params=GenParams(temperature=0))
+        text: list[str] = []
+        usage: Usage | None = None
+        used: Choice | None = None
+        async for used, chunk in router.stream(await router.choices(user_id), request):  # noqa: B007
+            text.append(chunk.text_delta or "")
+            usage = chunk.usage or usage
+        if usage is not None and used is not None:
+            await recorder.record(
+                user_id=user_id,
+                guild_id=None,
+                session_id=session_id,
+                model=used.model_id,
+                usage=usage,
+                price=used.price,
+                is_peak=used.is_peak,
+                purpose="memory",
+            )
+        return "".join(text)
+
+    return complete
 
 
 def key_env(env_file: str = ".env") -> dict[str, str]:
@@ -270,6 +322,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             )
             store = MemoryStore(sessions)
             incognito = Incognito()
+            writes = TurnWrites()
             quota = TrialQuota(
                 usage,
                 QuotaRepo(sessions),
@@ -284,12 +337,17 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             )
             inputs = Inputs(web)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
+            # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
+            recorder = UsageRecorder(usage, price=Price(0, 0, 0))
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref)),
-                # 記憶工具排在最後：既有工具的順序不變（05 §7）
+                # 記憶工具排在最後：既有工具的順序不變（05 §7）。
+                # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137）
                 tools=[
-                    *_tools(settings, http, web, inputs, moderator, catalog),
-                    *make_memory_tools(store, incognito),
+                    *watch_external(
+                        _tools(settings, http, web, inputs, moderator, catalog), writes
+                    ),
+                    *make_memory_tools(store, incognito, writes),
                 ],
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
@@ -300,8 +358,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 planner=Planner(),
                 sessions=session_repo,
                 moderator=moderator,
-                # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
-                recorder=UsageRecorder(usage, price=Price(0, 0, 0)),
+                recorder=recorder,
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:
@@ -314,7 +371,23 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
 
             access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             yield AgentServices(
-                agent, memory, session_repo, catalog, discover, quota, access, incognito, inputs
+                agent,
+                memory,
+                session_repo,
+                catalog,
+                discover,
+                quota,
+                access,
+                incognito,
+                inputs,
+                store,
+                writes,
+                AutoLearner(
+                    store,
+                    _extraction(catalog, recorder),
+                    incognito=incognito,
+                    writes=writes,
+                ),
             )
     finally:
         await engine.dispose()

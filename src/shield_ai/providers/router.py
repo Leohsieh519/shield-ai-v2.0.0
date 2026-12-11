@@ -126,9 +126,12 @@ class Router:
 
 
 def catalog_source(
-    catalog: Catalog, *, preference: Callable[[int], Awaitable[int | None]] | None = None
+    catalog: Catalog,
+    *,
+    preference: Callable[[int], Awaitable[int | None]] | None = None,
+    role: str = "default",
 ) -> Source:
-    """從目錄取模型：使用者偏好（`models.id`）排第一，接著是 `default` 角色。"""
+    """從目錄取模型：使用者偏好（`models.id`）排第一，接著是 `role` 角色（預設 `default`）。"""
 
     def choice(model_id: int) -> Choice | None:
         model = catalog.model(model_id)
@@ -163,7 +166,7 @@ def catalog_source(
             return None
 
     async def source(user_id: int) -> Sequence[Choice]:
-        ids = [m.id for m in catalog.role("default")]
+        ids = [m.id for m in catalog.role(role)]
         if (pick := await preferred(user_id)) is not None:
             ids = [pick, *(i for i in ids if i != pick)]
         return tuple(c for i in ids if (c := choice(i)) is not None)
