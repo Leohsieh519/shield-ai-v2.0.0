@@ -62,6 +62,8 @@ class AnswerState:
     """提問者開著無痕模式；頁尾加上「🕶 無痕模式」（11 §3.9）。"""
     files: tuple[FileProduced, ...] = ()
     """工具產生的檔案與圖片；回答完成時才附上（07 §5.2）。"""
+    unprocessed: tuple[str, ...] = ()
+    """沒處理的附件與原因，例如「附件 6 未處理：每次最多處理 5 個附件…」；頁尾列出（12 §2.1）。"""
     remembered: int = 0
     """這回合記住了幾件事；有 `undo_id` 時，結束的卡片顯示「🧠 已記住 ・ [復原]」（10 §4.1）。"""
     undo_id: str | None = None
@@ -115,7 +117,9 @@ def _footer(state: AnswerState) -> str:
         parts.append("🆕 新對話")
     if state.incognito:
         parts.append("🕶 無痕模式")
-    return "-# " + " ・ ".join(parts) if parts else ""
+    lines = ["-# " + " ・ ".join(parts)] if parts else []
+    lines += [f"-# ⚠ {_clip(item, 90)}" for item in state.unprocessed]
+    return "\n".join(lines)
 
 
 def _memory_note(text: str, count: int, label: str, custom_id: str) -> ui.Section[ui.LayoutView]:
