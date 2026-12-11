@@ -157,7 +157,9 @@ async def test_send_button_original_deleted() -> None:
     assert press.response.sent == [GONE]
 
 
-async def _bot_with(tmp_path: Path, opened: tuple[int, ...]) -> tuple[ShieldBot, list[Any]]:
+async def _bot_with(
+    tmp_path: Path, opened: tuple[int, ...], *, hint: bool = True
+) -> tuple[ShieldBot, list[Any]]:
     received: list[Any] = []
 
     async def handler(inbound: InboundMessage, *, anchor: int | None = None, **_: Any) -> None:
@@ -166,11 +168,15 @@ async def _bot_with(tmp_path: Path, opened: tuple[int, ...]) -> tuple[ShieldBot,
     async def reply_channels(guild_id: int) -> tuple[int, ...]:
         return opened
 
+    async def mention_hint(guild_id: int) -> bool:
+        return hint
+
     bot = ShieldBot(
         dev_guild_id=None,
         sync_state_path=tmp_path / "s",
         on_inbound=handler,
         reply_channels=reply_channels,
+        mention_hint=mention_hint,
     )
     bot._connection.user = SimpleNamespace(id=BOT)  # type: ignore[assignment]
     return bot, received
@@ -198,3 +204,14 @@ async def test_mention_in_closed_channel_shows_hint(tmp_path: Path) -> None:
     message.reply.assert_awaited_once()
     [(inbound, anchor)] = received
     assert (inbound.command, inbound.text, anchor) == ("問", "你好", 42)
+
+
+async def test_mention_hint_off_does_not_reply(tmp_path: Path) -> None:
+    """`/伺服器設定` 關掉提示：沒開放的頻道 @bot 不回應（11 §1.2）。"""
+    bot, received = await _bot_with(tmp_path, (), hint=False)
+    message = _message()
+    await bot.on_message(message)
+    bot._connection.user = None
+    await bot.close()
+    message.reply.assert_not_awaited()
+    assert received == []
