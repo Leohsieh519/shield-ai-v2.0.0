@@ -47,6 +47,7 @@ from shield_ai.agent.events import AgentEvent, Question, TurnCompleted, TurnFail
 from shield_ai.agent.inbound import InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
+from shield_ai.app.notify import Notifier
 from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.links import find_links
@@ -184,6 +185,7 @@ def make_inbound_handler(
     learner: AutoLearner | None = None,
     first_time: FirstTime | None = None,
     prefixes: PrefixLookup = default_prefixes,
+    notifier: Notifier | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -196,6 +198,7 @@ def make_inbound_handler(
     `writes` 記錄每個回合記住的記憶與讀過的外部內容（`remember` 共用同一個）。
     `learner` 有值時，回答完成後在背景自動擷取記憶。
     `first_time` 是 `ConversationMemory.first_time`：第一次使用時回答卡附上引導區塊（11 §3.1）。
+    `notifier` 有值時遵守 `/設定` 的通知設定：長任務完成時 @ 或私訊、不允許私訊時不轉私訊。
     `prefixes` 是伺服器可用的前綴（`&說明` 顯示用，D10）。
     """
 
@@ -288,6 +291,8 @@ def make_inbound_handler(
         if learner is not None and (learned := learner.take(inbound.user.id, inbound.scope)):
             renderer.state.learned = len(learned)
             renderer.state.forget_id = undo_custom_id(inbound.user.id, learned)
+        if notifier is not None and isinstance(renderer.sink, InteractionSink):
+            renderer.sink.allow_dm = await notifier.allows_dm(inbound.user.id)
         events = agent.run_turn(inbound, session_id=session_id)
         with running.track(session_id):
             state = await run_card(
@@ -309,6 +314,8 @@ def make_inbound_handler(
                 inputs.drop(session_id)
             if writes is not None:
                 writes.end(session_id)
+            if notifier is not None and state.done and state.plan:
+                await notifier.task_done(inbound.user.id, place, renderer.card)
 
     return handle
 
@@ -351,11 +358,13 @@ class PendingQuestions:
         sessions: SessionRepo,
         running: RunningAnswers,
         writes: TurnWrites | None = None,
+        notifier: Notifier | None = None,
     ) -> None:
         self._agent = agent
         self._sessions = sessions
         self._running = running
         self._writes = writes
+        self._notifier = notifier
         self._answering: set[str] = set()
 
     async def waiting(self, session_id: str) -> Waiting | None:
@@ -391,6 +400,8 @@ class PendingQuestions:
                 handles=[message],
                 answered=summarize(questions, answers),
             )
+            if self._notifier is not None and isinstance(renderer.sink, InteractionSink):
+                renderer.sink.allow_dm = await self._notifier.allows_dm(owner_id)
             resumed = self._agent.resume(session_id, answers)
             events = note_memories(resumed, renderer, self._writes, session_id, owner_id)
             with self._running.track(session_id):
@@ -399,6 +410,8 @@ class PendingQuestions:
                 await self._agent.cancel(session_id)
             if self._writes is not None and state.asking is None:
                 self._writes.end(session_id)
+            if self._notifier is not None and state.done and state.plan:
+                await self._notifier.task_done(owner_id, message.channel.id, message)
         finally:
             self._answering.discard(session_id)
         return True

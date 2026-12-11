@@ -84,6 +84,11 @@ class AnswerRenderer:
         self._running_tools = 0
         self._lock = asyncio.Lock()
 
+    @property
+    def card(self) -> Any:
+        """卡片的第一則訊息（還沒送出時是 None）。"""
+        return self._handles[0] if self._handles else None
+
     async def run(self, events: AsyncIterator[AgentEvent]) -> AnswerState:
         """送出卡片並跟著事件更新，直到回合結束；回傳最終狀態。
 
