@@ -128,6 +128,8 @@ class AgentServices:
     """審查事件（#138）：每日清理過期的原文片段。"""
     status: StatusBoard
     """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
+    conversations: ConversationRepo
+    """每日清理超過保留期限的對話（09 §4、`/設定` 的保留天數）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -339,15 +341,17 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             await catalog.reload()
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)
+            conversations = ConversationRepo(sessions)
             memory = ConversationMemory(
-                ConversationRepo(sessions),
+                conversations,
                 max_turns=settings.memory_max_turns,
                 max_chars=settings.memory_max_chars,
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
             store = MemoryStore(sessions)
             profiles = ProfileStore(sessions)
-            incognito = Incognito()
+            # 「預設開啟無痕」的使用者：重啟後也是無痕（10 §3）
+            incognito = Incognito(await profiles.incognito_defaults())
             writes = TurnWrites()
             quota = TrialQuota(
                 usage,
@@ -445,6 +449,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 GuildSettingsRepo(sessions),
                 violations,
                 StatusBoard(stats, usage),
+                conversations,
             )
     finally:
         await engine.dispose()

@@ -60,7 +60,13 @@ from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.incognito import Incognito
-from shield_ai.memory.profile import Profile, ProfileStore, profile_block, reads_memory
+from shield_ai.memory.profile import (
+    Profile,
+    ProfileStore,
+    keeps_history,
+    profile_block,
+    reads_memory,
+)
 from shield_ai.memory.retrieval import MemoryRetriever, context_block
 from shield_ai.memory.session import ConversationMemory, LoadedConversation, place_id
 from shield_ai.observability.cost import UsageRecorder
@@ -203,7 +209,8 @@ class AgentLoop:
         `long_term` 是 None 時不帶長期記憶。`incognito` 裡的使用者兩者都不讀不寫。
         `attachments(session_id)` 是這回合讀得到文字的附件，和問答一起保存（12 §3.1）。
         `profiles` 有值時帶入使用者的 `/設定`（10 §3）；設定不是記憶，無痕時照樣套用。
-        `/設定` 關掉記憶（或公開頻道不使用記憶）時不帶長期記憶；對話歷史照常。
+        `/設定` 關掉記憶（或公開頻道不使用記憶）時不帶長期記憶；對話保留選「不保存」時
+        不讀也不寫對話歷史（和無痕一樣）。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
@@ -281,9 +288,8 @@ class AgentLoop:
             settings = Message("system", block) if block else None
             recalls = not incognito and reads_memory(profile, bot_dm=inbound.scope.bot_dm)
             remembered = await self._recall(inbound) if recalls else None
-            loaded = (
-                await self._load(self._memory, inbound) if self._memory and not incognito else None
-            )
+            keeps = not incognito and keeps_history(profile)
+            loaded = await self._load(self._memory, inbound) if self._memory and keeps else None
             history = loaded.history if loaded else ()
             messages = [
                 Message("system", self._system),

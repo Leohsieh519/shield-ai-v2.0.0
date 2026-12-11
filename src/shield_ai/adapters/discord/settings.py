@@ -32,6 +32,7 @@ from shield_ai.adapters.discord.features import (
 )
 from shield_ai.adapters.discord.ui import ids, panel, theme
 from shield_ai.control.flags import LayeredFlags
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import (
     ANSWER,
@@ -42,6 +43,8 @@ from shield_ai.memory.profile import (
     MAX_CUSTOM,
     MAX_TEXT,
     MEMORY,
+    PRIVACY,
+    RETENTION_CHOICES,
     TONES,
     Profile,
     ProfileStore,
@@ -330,13 +333,33 @@ CANCELLED = "已取消，沒有刪除任何資料。"
 
 
 def _privacy(view: "SettingsPanel") -> list[ui.Item[Any]]:
+    p = view.profile
+    days = "30" if p.retention_days is None else str(p.retention_days)
+    quote = p.allow_quote is not False
     items: list[ui.Item[Any]] = [
         ui.TextDisplay(
             "## 🔒 隱私\n"
+            f"・對話保留：{RETENTION_CHOICES.get(days, days)}\n"
+            f"・預設開啟無痕：{'開' if p.incognito_default else '關'}"
+            "（bot 重新啟動後也是無痕，可以用 `/無痕` 暫時關掉）\n"
+            f"・別人回覆我的訊息時可以帶入：{'開' if quote else '關'}\n"
             "・匯出：下載一份 JSON，包含記憶、對話、設定\n"
             "・刪除：刪掉以上所有資料（會再確認一次）\n"
-            "-# 用量與審查紀錄是營運需要的紀錄，不包含在內。"
-        )
+            "-# 用量與審查紀錄是營運需要的紀錄，不包含在匯出與刪除裡。"
+        ),
+        _select(
+            view,
+            "retention",
+            "對話保留",
+            {k: f"對話保留：{v}" for k, v in RETENTION_CHOICES.items()},
+            days,
+            lambda v: view.save(retention_days=None if v == "30" else int(v)),
+        ),
+        ui.ActionRow(
+            view.toggle_button("incognito_default", "預設無痕", bool(p.incognito_default)),
+            view.toggle_button("allow_quote", "可以被引用", quote),
+            view.reset_button(PRIVACY),
+        ),
     ]
     if view.data is not None:
         export = ui.Button[SettingsPanel](
@@ -448,6 +471,7 @@ class SettingsPanel(panel.PanelView):
         flags: LayeredFlags | None = None,
         place: tuple[int | None, int | None] = (None, None),
         data: UserData | None = None,
+        incognito: Incognito | None = None,
     ) -> None:
         """`flags` 是 None 時「🧰 功能」頁沒有按鈕；`place` 是 `(guild_id, channel_id)`。"""
         super().__init__(SETTINGS_PANEL, "user")
@@ -458,6 +482,7 @@ class SettingsPanel(panel.PanelView):
         self._flags, self._place = flags, place
         self.features: list[FeatureState] = []
         self.data = data
+        self._incognito = incognito
 
     async def export(self, interaction: discord.Interaction) -> None:
         assert self.data is not None  # 沒有 data 時不會有按鈕
@@ -561,6 +586,12 @@ class SettingsPanel(panel.PanelView):
 
     async def save(self, **values: Any) -> None:
         self.profile = await self._profiles.update(self._user_id, **values)
+        self._sync_incognito(values)
+
+    def _sync_incognito(self, values: dict[str, Any]) -> None:
+        # 預設無痕只在啟動時讀 DB：改了要同步到記憶體裡的 `Incognito`
+        if self._incognito is not None and "incognito_default" in values:
+            self._incognito.set_default(self._user_id, bool(values["incognito_default"]))
 
     def reset_button(self, names: tuple[str, ...]) -> ui.Button[Any]:
         button = ui.Button[SettingsPanel](
@@ -569,6 +600,7 @@ class SettingsPanel(panel.PanelView):
 
         async def reset(interaction: discord.Interaction) -> None:
             self.profile = await self._profiles.reset(self._user_id, names)
+            self._sync_incognito(dict.fromkeys(names))
             await interaction.response.edit_message(view=self.render())
 
         button.callback = reset  # type: ignore[method-assign]
@@ -583,6 +615,7 @@ def make_settings_opener(
     memory: Opener | None = None,
     flags: LayeredFlags | None = None,
     data: UserData | None = None,
+    incognito: Incognito | None = None,
 ) -> SettingsOpener:
     """`screen` 審查自訂指令；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）；
     `flags` 是「🧰 功能」頁讀寫的分層旗標；`data` 是「🔒 隱私」頁的匯出 / 刪除。"""
@@ -600,6 +633,7 @@ def make_settings_opener(
             flags=flags,
             place=(interaction.guild_id, interaction.channel_id),
             data=data,
+            incognito=incognito,
         )
         await view.load_features()
         view.origin = interaction
