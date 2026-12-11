@@ -8,10 +8,14 @@
 - 這是「輝盾 AI」（Shield AI）2.0.0：Agent 化的 Discord bot，由兩位開發者各自使用 AI Coding Agent 平行開發。
 - **repo 根目錄的 `core/`、`cogs/`、`utils/`、`api_params/`、`config/`、`data/`、`main.py`、`test.py` 是 v1 的程式碼，只當參考**。除非 Issue 明確要求，不要修改。v2 的程式會放在 `src/shield_ai/`（Phase 0 建立）。
 - v2 的規劃在 `docs/`。**開始任何工作前先讀 [`docs/DECISIONS.md`](docs/DECISIONS.md)**；文件之間有衝突時以它為準。和任務相關的文件也要讀（`docs/README.md` 有索引）。
-- **開始工作前先看一次開著的 PR**（`gh pr list`、`gh pr status`），把下列狀況回報給人類：
-  1. 等這位開發者審查或核准的 PR（包含在內文 @ 他的）；
-  2. 他的 PR 已經核准但還沒合併、或落後 `main`（重要修改核准後不會自動合併，要有人合併）；
-  3. 他的 PR CI 失敗。
+- **開始工作前先跑一次 `uv run python scripts/pending.py`**（只讀，列出這一邊要處理的 PR 與 Issue 留言），把結果回報給人類：
+  1. 等這位開發者審查或核准的 PR（目前的 commit 還沒審過的）；
+  2. 他的 PR 已經核准但還沒合併、核准被作廢、落後 `main`、有衝突或 CI 失敗；
+  3. PR 或 Issue 上**另一邊在等回覆的留言**（設計確認、schema 確認、提問）。Issue 上等確認的共用介面提案，和等審查的 PR 一樣會卡住另一邊。
+- **下列動作之前，先看那個 PR / Issue 最新的留言與審查狀態**（`gh pr view <編號> --comments`、`gh issue view <編號> --comments`），有新的意見或決定就先處理，不要照舊計畫直接做：
+  - 推 commit 到 PR（包含用 merge 跟上 `main`、解衝突）：先確認對方是不是剛核准，推了會讓核准作廢；
+  - 核准或合併 PR；
+  - 開始做某個 Issue，或回覆另一邊的提案前。
 
   不修改別人的 PR。審查、核准另一位開發者的 PR 照 §5「AI 核准」的條件；合併照 §5（重要修改要等作者這一邊的人類說「好」）。
 - **沒有 Issue 就不開始寫程式**。目前沒有被指派的 Issue 時，不要自行開始實作 v2 功能。人類要求時，可以開路線圖範圍內的 Issue 並認領（共用介面的規則見 §2）。
