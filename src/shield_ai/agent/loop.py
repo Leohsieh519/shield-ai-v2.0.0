@@ -27,7 +27,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -63,6 +63,7 @@ from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import (
     Profile,
     ProfileStore,
+    effort,
     keeps_history,
     profile_block,
     reads_memory,
@@ -73,6 +74,7 @@ from shield_ai.observability.cost import UsageRecorder
 from shield_ai.providers.base import (
     ChatProvider,
     ChatRequest,
+    Effort,
     GenParams,
     Message,
     NoModelAvailable,
@@ -83,7 +85,7 @@ from shield_ai.providers.base import (
     ToolSchema,
     Usage,
 )
-from shield_ai.providers.router import Choice, Router
+from shield_ai.providers.router import Choice, Router, effort_for
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
@@ -98,6 +100,9 @@ from shield_ai.storage.sessions import SessionRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 log = structlog.get_logger(__name__)
+
+_EFFORTS: dict[str, Effort] = {"off": "none", "low": "low", "medium": "medium", "high": "high"}
+"""`/設定` 的思考強度 → 送給模型的 `reasoning_effort`。"""
 
 MAX_INPUT_CHARS = 50_000
 """輸入長度上限（01 §6.1 的快速規則）。更長的文件交給 Phase 2 的輸入管線分段讀取。"""
@@ -332,6 +337,10 @@ class AgentLoop:
         schemas = tuple(s for s in self._schemas if s.name in visible)
         ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
         messages = turn.messages
+        # 每次都明確送出使用者選的思考強度，不交給模型預設，上限才有意義（#115）
+        params = replace(
+            self._params, reasoning_effort=_EFFORTS[effort(await self._profile(inbound.user.id))]
+        )
         # 每一步都重新選模型：主要模型恢復了就換回來；用了備援時 footer 註明原本的選擇
         fallback_from: str | None = None
         used: Choice | None = None
@@ -346,7 +355,7 @@ class AgentLoop:
                 messages=(*messages, recitation) if recitation else tuple(messages),
                 tools=schemas,
                 tool_choice="none" if last else "auto",
-                params=self._params,
+                params=params,
             )
             text: list[str] = []
             reasoning: list[str] = []
@@ -433,6 +442,7 @@ class AgentLoop:
                     final,
                     model=used.name if used is not None else choices[0].name,
                     fallback_from=fallback_from,
+                    effort=effort_for(used, params.reasoning_effort) if used else None,
                     usage=turn.usage,
                     new_conversation=turn.loaded is not None and turn.loaded.is_new,
                 )
@@ -640,6 +650,11 @@ class AgentLoop:
             # 不知道進行中的對話是哪一段，硬存會多開一段新對話，把原本的對話切斷。
             log.warning("memory_load_failed", error=type(exc).__name__)
             return None
+
+    async def reasoning(self, user_id: int) -> str:
+        """這位使用者目前的模型能不能設定思考強度（能力 `reasoning`）；`/設定` 用。"""
+        choices = await self._router.choices(user_id)
+        return choices[0].reasoning if choices else "none"
 
     async def _profile(self, user_id: int) -> Profile:
         """使用者的 `/設定`（只有下指令者本人的）。"""

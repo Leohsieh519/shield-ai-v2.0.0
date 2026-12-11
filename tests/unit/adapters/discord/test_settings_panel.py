@@ -383,3 +383,31 @@ async def test_notify_page(profile_store: ProfileStore) -> None:
     assert "允許私訊：關" in dumped(view)
     await item(view, "notify.reset").callback(FakeInteraction())
     assert await profile_store.get(1) == Profile()
+
+
+async def test_effort_hidden_when_model_cannot_set_it(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store, "answer")
+    assert "思考強度" not in dumped(view)
+
+
+async def test_effort_select(profile_store: ProfileStore) -> None:
+    """#115：`toggle` 四段都能選，預設「高」；選「高」存回 NULL。"""
+    view = await panel(profile_store, "answer", reasoning="toggle")
+    text = dumped(view)
+    assert "思考強度：高（最高到「高」）" in text and "思考強度：關" in text
+    assert "DeepSeek 會當成「高」" in text
+    await item(view, "answer.effort").callback(FakeInteraction(values=["off"]))
+    assert (await profile_store.get(1)).reasoning_effort == "off"
+    await item(view, "answer.effort").callback(FakeInteraction(values=["high"]))
+    assert (await profile_store.get(1)).reasoning_effort is None
+    await item(view, "answer.effort").callback(FakeInteraction(values=["max"]))
+    assert (await profile_store.get(1)).reasoning_effort is None
+
+
+async def test_effort_cannot_be_off_on_always_models(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, reasoning_effort="off")
+    view = await panel(profile_store, "answer", reasoning="always")
+    assert [o.value for o in item(view, "answer.effort").options] == ["low", "medium", "high"]
+    assert "目前的模型不能關" in dumped(view)
+    await item(view, "answer.reset").callback(FakeInteraction())
+    assert await profile_store.get(1) == Profile()

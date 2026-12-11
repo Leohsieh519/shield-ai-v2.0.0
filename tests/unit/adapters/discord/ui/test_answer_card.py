@@ -266,3 +266,11 @@ def test_learned_last_time_shows_dont_remember() -> None:
     dumped = json.dumps(_components(state, "x"), ensure_ascii=False)
     assert "-# 🧠 我記住了" in dumped and forget in dumped and theme.FORGET_LABEL in dumped
     assert "已記住" not in dumped
+
+
+def test_footer_shows_thinking_effort() -> None:
+    """#115：有思考時顯示強度，例如 `DeepSeek Flash ・ 💭 高 ・ 5.0 秒`。"""
+    from shield_ai.adapters.discord.ui.cards.answer import _footer
+
+    state = AnswerState(done=True, model="DeepSeek Flash", thinking="高", elapsed_s=5.0)
+    assert _footer(state) == "-# DeepSeek Flash ・ 💭 高 ・ 5.0 秒"

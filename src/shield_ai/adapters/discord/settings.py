@@ -36,7 +36,9 @@ from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import (
     ANSWER,
     BASIC,
+    DEFAULT_EFFORT,
     DEFAULT_LANGUAGE,
+    EFFORTS,
     LANGUAGES,
     LENGTHS,
     MAX_CUSTOM,
@@ -248,6 +250,15 @@ def _basic(view: "SettingsPanel") -> list[ui.Item[Any]]:
     ]
 
 
+def _effort_line(view: "SettingsPanel") -> list[str]:
+    if view.reasoning not in ("always", "toggle"):
+        return []
+    label = EFFORTS.get(view.profile.reasoning_effort or DEFAULT_EFFORT, EFFORTS[DEFAULT_EFFORT])
+    if view.profile.reasoning_effort == "off" and view.reasoning == "always":
+        label = "關（目前的模型不能關，用「低」）"
+    return [f"・思考強度：{label}（最高到「高」）"]
+
+
 def _answer(view: "SettingsPanel") -> list[ui.Item[Any]]:
     p = view.profile
     return [
@@ -260,6 +271,7 @@ def _answer(view: "SettingsPanel") -> list[ui.Item[Any]]:
                     f"・表情符號：{_flag(p.emoji, EMOJI)}",
                     f"・附上來源：{_flag(p.cite_sources, CITE)}",
                     f"・自訂指令：{'已設定' if p.custom_about or p.custom_style else UNSET}",
+                    *_effort_line(view),
                     "-# 對話中臨時要求（例如「這題寫詳細一點」）時，以那次的要求為準。",
                 ]
             )
@@ -282,9 +294,37 @@ def _answer(view: "SettingsPanel") -> list[ui.Item[Any]]:
             _on_off(p.cite_sources),
             lambda v: view.save(cite_sources=v == "on"),
         ),
+        *_effort(view),
         ui.ActionRow(
-            view.modal_button("custom", "自訂指令", "✏️", CustomModal), view.reset_button(ANSWER)
+            view.modal_button("custom", "自訂指令", "✏️", CustomModal),
+            view.reset_button((*ANSWER, "reasoning_effort")),
         ),
+    ]
+
+
+EFFORT_NOTES = {"medium": "DeepSeek 會當成「高」"}
+"""選單上照實標註（05 §7.1）。"""
+
+
+def _effort(view: "SettingsPanel") -> list[ui.Item[Any]]:
+    """思考強度（#115）：依目前模型的能力 `reasoning`，`none` 不顯示、`always` 沒有「關」。"""
+    if view.reasoning not in ("always", "toggle"):
+        return []
+    choices = {
+        k: f"思考強度：{v}" + (f"（{EFFORT_NOTES[k]}）" if k in EFFORT_NOTES else "")
+        for k, v in EFFORTS.items()
+        if not (k == "off" and view.reasoning == "always")
+    }
+    current = view.profile.reasoning_effort or DEFAULT_EFFORT
+    return [
+        _select(
+            view,
+            "effort",
+            "思考強度",
+            choices,
+            current if current in choices else None,
+            lambda v: view.save(reasoning_effort=None if v == DEFAULT_EFFORT else v),
+        )
     ]
 
 
@@ -502,8 +542,10 @@ class SettingsPanel(panel.PanelView):
         place: tuple[int | None, int | None] = (None, None),
         data: UserData | None = None,
         incognito: Incognito | None = None,
+        reasoning: str = "none",
     ) -> None:
-        """`flags` 是 None 時「🧰 功能」頁沒有按鈕；`place` 是 `(guild_id, channel_id)`。"""
+        """`flags` 是 None 時「🧰 功能」頁沒有按鈕；`place` 是 `(guild_id, channel_id)`；
+        `reasoning` 是目前模型的能力 `reasoning`，決定「💬 回答」頁有沒有思考強度。"""
         super().__init__(SETTINGS_PANEL, "user")
         self._profiles, self._user_id = profiles, user_id
         self.profile = profile
@@ -513,6 +555,7 @@ class SettingsPanel(panel.PanelView):
         self.features: list[FeatureState] = []
         self.data = data
         self._incognito = incognito
+        self.reasoning = reasoning
 
     async def export(self, interaction: discord.Interaction) -> None:
         assert self.data is not None  # 沒有 data 時不會有按鈕
@@ -646,9 +689,11 @@ def make_settings_opener(
     flags: LayeredFlags | None = None,
     data: UserData | None = None,
     incognito: Incognito | None = None,
+    reasoning: Callable[[int], Awaitable[str]] | None = None,
 ) -> SettingsOpener:
     """`screen` 審查自訂指令；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）；
-    `flags` 是「🧰 功能」頁讀寫的分層旗標；`data` 是「🔒 隱私」頁的匯出 / 刪除。"""
+    `flags` 是「🧰 功能」頁讀寫的分層旗標；`data` 是「🔒 隱私」頁的匯出 / 刪除；
+    `reasoning` 查使用者目前模型的能力 `reasoning`（思考強度）。"""
 
     async def open_settings(interaction: discord.Interaction) -> None:
         user_id = interaction.user.id
@@ -664,6 +709,7 @@ def make_settings_opener(
             place=(interaction.guild_id, interaction.channel_id),
             data=data,
             incognito=incognito,
+            reasoning=await reasoning(user_id) if reasoning else "none",
         )
         await view.load_features()
         view.origin = interaction

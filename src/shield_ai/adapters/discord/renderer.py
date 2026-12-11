@@ -40,6 +40,17 @@ from shield_ai.agent.events import (
 
 log = structlog.get_logger(__name__)
 
+EFFORT_LABELS = {"none": "最低", "low": "低", "medium": "中", "high": "高"}
+"""footer 的思考強度；送「關」卻還是有思考（模型關不掉）時顯示「最低」。"""
+
+
+def thinking(event: TurnCompleted) -> str | None:
+    """這回合有思考（`reasoning_tokens > 0`）時的 footer 標籤；沒有思考就不顯示（#115）。"""
+    if event.usage is None or event.usage.reasoning_tokens <= 0:
+        return None
+    return EFFORT_LABELS[event.effort] if event.effort else "思考"
+
+
 EDIT_INTERVAL_S = 1.2
 
 
@@ -141,6 +152,7 @@ class AnswerRenderer:
                 s.text = text or s.text
                 s.done, s.status, s.model, s.fallback_from = True, None, model, fallback
                 s.new_conversation = new
+                s.thinking = thinking(event)
             case TurnFailed(message=message):
                 s.error, s.status = message, None
             case QuestionAsked():

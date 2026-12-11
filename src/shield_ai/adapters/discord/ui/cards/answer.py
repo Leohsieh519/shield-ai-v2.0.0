@@ -49,6 +49,8 @@ class AnswerState:
     error: str | None = None
     model: str | None = None
     fallback_from: str | None = None
+    thinking: str | None = None
+    """這回合有思考時的強度標籤，例如「高」；頁尾顯示「💭 高」（#115）。"""
     elapsed_s: float | None = None
     stop_id: str | None = None
     """停止按鈕的 `custom_id`；有值時，進行中的卡片顯示「⏹ 停止」。"""
@@ -114,6 +116,8 @@ def _footer(state: AnswerState) -> str:
         if state.fallback_from:
             model += f"（{_clip(state.fallback_from, 40)} 無法使用，已改用備援）"
         parts.append(model)
+    if state.thinking:
+        parts.append(f"💭 {state.thinking}")
     if state.elapsed_s is not None:
         parts.append(f"{state.elapsed_s:.1f} 秒")
     if state.new_conversation:

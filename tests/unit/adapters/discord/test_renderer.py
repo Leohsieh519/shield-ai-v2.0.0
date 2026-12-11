@@ -3,9 +3,11 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Iterable, Sequence
+from typing import Any
 from unittest.mock import MagicMock
 
 import discord
+import pytest
 from discord import ui
 
 from shield_ai.adapters.discord.renderer import AnswerRenderer
@@ -23,6 +25,7 @@ from shield_ai.agent.events import (
     TurnCompleted,
     TurnFailed,
 )
+from shield_ai.providers.base import Usage
 
 
 class FakeSink:
@@ -323,3 +326,21 @@ async def test_at_most_ten_files_are_attached() -> None:
     await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
     assert len(sink.uploads[0]) == 10
     assert "-# 還有 2 個檔案沒有附上" in _texts(sink.messages[0])
+
+
+@pytest.mark.parametrize(
+    ("effort", "reasoning_tokens", "label"),
+    [
+        ("high", 120, "高"),
+        ("medium", 5, "中"),
+        ("high", 0, None),
+        (None, 7, "思考"),
+        ("none", 3, "最低"),
+    ],
+)
+def test_thinking_label(effort: Any, reasoning_tokens: int, label: str | None) -> None:
+    """#115：這回合真的有思考（`reasoning_tokens > 0`）才在 footer 顯示強度。"""
+    from shield_ai.adapters.discord.renderer import thinking
+
+    done = TurnCompleted("好", model="M", effort=effort, usage=Usage(1, 1, 0, reasoning_tokens))
+    assert thinking(done) == label
