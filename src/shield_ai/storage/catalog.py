@@ -64,6 +64,8 @@ class ModelRecord:
     price_cache_hit: float
     multiplier: float
     enabled: bool
+    capabilities: Mapping[str, Any] = field(default_factory=dict)
+    """`models.capabilities_json`（05 §1.1）；目前只用 `vision: bool`（沒寫 = false，#127）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +231,7 @@ class CatalogRepo:
                     r.price_cache_hit,
                     r.multiplier,
                     r.enabled,
+                    dict(r.capabilities_json),
                 )
                 for r in rows
             ]

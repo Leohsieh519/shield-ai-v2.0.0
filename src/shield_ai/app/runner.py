@@ -63,6 +63,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         screen=make_screen(services.moderator, services.violations),
         models=make_model_opener(services.catalog, services.quota.turns_today),
         memory=memory_panel,
+        flags=services.flags,
     )
     handler = make_inbound_handler(
         services.agent,
@@ -89,7 +90,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_stop=running.stop,
         on_ask=PendingQuestions(services.agent, services.sessions, running, services.writes),
         admin=make_admin_command(
-            services.catalog, services.discover, Home(services.access, services.quota)
+            services.catalog,
+            services.discover,
+            Home(services.access, services.quota, services.status),
         ),
         model=make_model_command(services.catalog, services.quota.turns_today),
         on_incognito=services.incognito.toggle,

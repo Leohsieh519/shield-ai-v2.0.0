@@ -400,7 +400,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 - **Trace**：每個 turn 一個 trace id，記錄在結構化日誌與 DB（`/admin`「系統」頁的 Trace 查詢從 DB 讀取）。OpenTelemetry exporter 為**選用**，因為 bot 主機只有 512 MB，預設不載入。
 - **成本統計**：每次模型呼叫記錄 tokens 與估算金額（依 DB `models` 表的價格），可依使用者 / 伺服器 / 模型彙總。
 - `/admin`「狀態」頁顯示：各供應商延遲與錯誤率、熔斷狀態、今日費用、佇列長度。
-  延遲與錯誤率由 Router 記錄，只放記憶體、保留最近 1 小時，重啟後歸零（#139，`observability/status.py`）；今日費用從 `usage_events` 加總（台灣時間的一天）；主機記憶體讀 cgroup v2 或 `/proc/meminfo`，讀不到就不顯示。
+  延遲與錯誤率由 Router 記錄，只放記憶體、保留最近 1 小時，重啟後歸零（#139，`observability/status.py`）；今日費用從 `usage_events` 加總（台灣時間的一天）；主機記憶體讀 cgroup v2 或 `/proc/meminfo`，讀不到就顯示「讀不到」。熔斷狀態與佇列長度還沒顯示（02 §3.0）。
 
 ## 9. 技術選型
 

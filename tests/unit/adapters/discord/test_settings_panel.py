@@ -67,7 +67,8 @@ class FakeFollowup:
 class FakeInteraction:
     def __init__(self, user_id: int = 1, values: list[str] | None = None) -> None:
         self.user = type("U", (), {"id": user_id})()
-        self.guild_id, self.channel_id = 3, 2
+        self.guild_id: int | None = 3
+        self.channel_id = 2
         self.data = {"values": values or []}
         self.response = FakeResponse()
         self.followup = FakeFollowup()

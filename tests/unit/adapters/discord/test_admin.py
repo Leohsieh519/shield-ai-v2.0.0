@@ -36,11 +36,14 @@ from shield_ai.adapters.discord.admin import (
     pick_options,
     probe,
     role_options,
+    status_text,
     vendor_options,
 )
 from shield_ai.adapters.discord.client import ShieldBot
+from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl
 from shield_ai.control.quotas import TrialQuota
+from shield_ai.observability.status import ModelHealth, ModelStats, Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
@@ -90,8 +93,17 @@ async def catalog(catalog_repo: CatalogRepo) -> Catalog:
 
 
 @pytest.fixture
+def stats() -> ModelStats:
+    return ModelStats()
+
+
+@pytest.fixture
 def home(
-    db_sessions: async_sessionmaker[AsyncSession], usage_repo: UsageRepo, quota_repo: QuotaRepo
+    db_sessions: async_sessionmaker[AsyncSession],
+    usage_repo: UsageRepo,
+    quota_repo: QuotaRepo,
+    stats: ModelStats,
+    tmp_path: Path,
 ) -> Home:
     access = AccessControl(AccessRepo(db_sessions), owner_ids=[OWNER], clock=lambda: NOW)
     quota = TrialQuota(
@@ -104,7 +116,8 @@ def home(
         daily_tool_uses={"user": 0, "guild": 0},
         clock=lambda: NOW,
     )
-    return Home(access, quota)
+    board = StatusBoard(stats, usage_repo, disk_path=tmp_path, root=tmp_path, clock=lambda: NOW)
+    return Home(access, quota, board)
 
 
 class FakeResponse:
@@ -159,7 +172,7 @@ def test_page_text(catalog: Catalog) -> None:
 
 def test_panel_snapshot(catalog: Catalog, home: Home) -> None:
     view = AdminPanel(catalog, no_discover, "owner", home, IDLE)
-    view.page = ADMIN.pages[1]
+    view.page = ADMIN.page("models", "owner")  # type: ignore[assignment]
     view.render()
     actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
     path = SNAPSHOTS / "admin_models.json"
@@ -777,3 +790,113 @@ async def test_maintenance_toggle_is_audited(
         (DEV, "runtime.set", "runtime:maintenance", None, True, None),
         (DEV, "runtime.set", "runtime:maintenance", True, False, None),
     ]
+
+
+# ── 📊 狀態（#139）──
+
+MiB = 2**20
+REPORT = StatusReport(
+    models={
+        "1:a": ModelHealth("DeepSeek", calls=12, errors=0, avg_latency_s=0.8123),
+        "2:b": ModelHealth("Gemini", calls=40, errors=10, avg_latency_s=1.5),
+        "3:c": ModelHealth("壞掉的模型", calls=3, errors=3, avg_latency_s=None),
+    },
+    cost_today_usd=0.375,
+    cost_today_by_model={"deepseek-chat": 0.125, "gemini-2.5-flash": 0.25},
+    memory=Space(300 * MiB, 512 * MiB),
+    disk=Space(3 * 2**30, 10 * 2**30),
+)
+
+
+def _status_panel(catalog: Catalog, home: Home, report: StatusReport) -> AdminPanel:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel.report = report
+    panel.page = ADMIN.page("status", "owner")  # type: ignore[assignment]
+    panel.render()
+    return panel
+
+
+def test_status_text() -> None:
+    text = status_text(REPORT)
+    # 呼叫數多的排前面；費用高的排前面
+    assert text.index("Gemini") < text.index("DeepSeek") < text.index("壞掉的模型")
+    assert "- **Gemini**：40 次 · 錯誤 10（25%） · 平均延遲 1500 ms" in text
+    assert "- **DeepSeek**：12 次 · 錯誤 0（0%） · 平均延遲 812 ms" in text
+    assert "- **壞掉的模型**：3 次 · 錯誤 3（100%） · 平均延遲 —" in text
+    assert "合計 **$0.3750**" in text
+    assert text.index("`gemini-2.5-flash`：$0.2500") < text.index("`deepseek-chat`：$0.1250")
+    assert "記憶體：300 MiB / 512 MiB（59%）" in text and "磁碟：3.0 GiB / 10.0 GiB（30%）" in text
+
+
+def test_status_text_empty() -> None:
+    text = status_text(StatusReport({}, 0.0, {}, None, None))
+    assert "最近 1 小時沒有呼叫模型。" in text and "今天還沒有費用紀錄。" in text
+    assert "合計 **$0.0000**" in text
+    assert "記憶體：讀不到" in text and "磁碟：讀不到" in text
+
+
+def test_status_page_snapshot(catalog: Catalog, home: Home) -> None:
+    _snapshot(_status_panel(catalog, home, REPORT), "admin_status.json")
+
+
+def test_status_page_within_limits(catalog: Catalog, home: Home) -> None:
+    # 模型很多、名稱很長時也不超過 Components V2 的字數與元件數
+    many = StatusReport(
+        {str(i): ModelHealth("模" * 100 + str(i), 1, 0, 1.0) for i in range(200)},
+        1.0,
+        {"m" * 100 + str(i): 0.01 for i in range(200)},
+        None,
+        None,
+    )
+    panel = _status_panel(catalog, home, many)
+    assert within_limits(panel) and status_text(many).endswith("…")
+
+
+def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
+    # 每一頁：一列最多 5 個按鈕、字數與元件數在上限內
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel.report = REPORT
+    for page in ADMIN.pages_for("owner"):
+        panel.page = page
+        panel.render()
+        assert within_limits(panel), page.key
+        rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
+        assert all(len(r.children) <= 5 for r in rows), page.key
+
+
+def test_status_page_visible_to_staff_only() -> None:
+    assert ADMIN.page("status", "owner") and ADMIN.page("status", "developer")
+    assert ADMIN.page("status", "guild_admin") is None and ADMIN.page("status", "user") is None
+
+
+async def test_switch_to_status_and_refresh(
+    catalog: Catalog, home: Home, stats: ModelStats, usage_repo: UsageRepo, tmp_path: Path
+) -> None:
+    cgroup = tmp_path / "sys/fs/cgroup"
+    cgroup.mkdir(parents=True)
+    (cgroup / "memory.current").write_text(str(256 * MiB))
+    (cgroup / "memory.max").write_text(str(512 * MiB))
+    stats.record("1:deepseek-chat", "DeepSeek", ok=True, latency_s=0.5)
+    await usage_repo.add(UsageRecord(1, None, "s", "deepseek-chat", "chat", 1, 1, 0, 0, 0.5, NOW))
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    assert panel.report is None  # 開面板時不讀，切到狀態頁才讀
+
+    # 從首頁切到狀態頁：先讀統計再畫
+    switch = FakeInteraction(values=["status"])
+    await panel._switch(switch)  # type: ignore[arg-type]
+    assert panel.page.key == "status" and switch.response.edited == [panel]
+    text = _text(panel)
+    assert "**DeepSeek**：1 次 · 錯誤 0（0%） · 平均延遲 500 ms" in text
+    assert "`deepseek-chat`：$0.5000" in text and "記憶體：256 MiB / 512 MiB（50%）" in text
+
+    # 🔄 重新整理：重新讀統計
+    stats.record("1:deepseek-chat", "DeepSeek", ok=False)
+    refresh = FakeInteraction()
+    await panel._refresh_status(refresh)  # type: ignore[arg-type]
+    assert "**DeepSeek**：2 次 · 錯誤 1（50%）" in _text(panel)
+    assert refresh.response.edited == [panel]
+
+    # 切回首頁
+    back = FakeInteraction(values=["home"])
+    await panel._switch(back)  # type: ignore[arg-type]
+    assert panel.page.key == "home" and "## 🏠 首頁" in _text(panel)

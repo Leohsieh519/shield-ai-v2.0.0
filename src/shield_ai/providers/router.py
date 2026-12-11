@@ -49,6 +49,8 @@ class Choice:
     price: Price | None = None
     """`None` 時用 `UsageRecorder` 的預設價格。"""
     is_peak: Callable[[datetime], bool] = always_peak
+    vision: bool = False
+    """模型能不能直接看圖（目錄的能力 `vision`，#127）。"""
 
 
 class CircuitBreaker:
@@ -172,6 +174,7 @@ def catalog_source(
                 input=model.price_in, cache_hit=model.price_cache_hit, output=model.price_out
             ),
             is_peak=is_deepseek_peak if schedule == "deepseek" else always_peak,
+            vision=bool(model.capabilities.get("vision", False)),
         )
 
     async def preferred(user_id: int) -> int | None:
