@@ -38,7 +38,7 @@ config/default.yaml（進版控的預設）
 
 ### 3.0 開發者面板 `/admin`（D20）
 
-所有開發者控制項都集中在**一個** Slash 指令 `/admin`：只註冊在開發伺服器、沒有前綴寫法、只有 Owner / Developer 看得到。執行後回一張 **Components V2 的 ephemeral 多頁面板**（07 文件 §2），用頁面選單切換，按鈕操作，需要輸入的地方（名稱、網址、原因、訊息連結）跳 Modal。**沒有子指令**；`/admin` 只有一個選用參數 `page`，可以直接開到某一頁。
+所有開發者控制項都集中在**一個** Slash 指令 `/admin`：全域指令（D19，2026-12-12 修改）、沒有前綴寫法；誰都看得到，但只有 Owner / Developer 能用，其他人用了回拒絕訊息（權限由程式判斷，不靠 Discord 的指令權限）。執行後回一張 **Components V2 的 ephemeral 多頁面板**（07 文件 §2），用頁面選單切換，按鈕操作，需要輸入的地方（名稱、網址、原因、訊息連結）跳 Modal。**沒有子指令**；`/admin` 只有一個選用參數 `page`，可以直接開到某一頁。
 
 | 頁面 | 內容 | 誰能用 |
 |---|---|---|
@@ -65,7 +65,6 @@ config/default.yaml（進版控的預設）
   - **⛔ 封鎖 / 冷卻**（Owner / Developer 都能用）：Modal 選類型（使用者 / 伺服器 / 頻道）、填 ID、原因（必填）與冷卻分鐘數（1 到 525600，留空 = 永久）；送出後另開確認訊息（二次確認），按「確定封鎖」才寫進黑名單。已經在黑名單上時覆蓋。**不能封鎖 Owner / Developer**（避免被鎖在外面）。**解除封鎖**用 Modal 填類型與 ID（原因可不填），不用二次確認。
   - 寫入都走 `AccessControl`（`add_blacklist`、`remove_blacklist`、`set_role`），和稽核日誌在同一個交易裡。
   - 還沒做：**內測模式開關與內測名單**（`AccessControl.add_beta` / `remove_beta` 已經有，等下一個 PR 補上頁面）、**`code_exec` 使用名單**（目前沒有 `code_exec` 工具，P3 才做）。
-  - `/admin` 註冊時設了 `default_permissions(administrator=True)`：不是開發伺服器管理員的 Developer 要由伺服器管理員在「整合」設定裡開放這個指令才看得到。
 - 📊 狀態目前的實作（#139）：
   - 先做一頁、沒有分頁：各模型最近 1 小時的呼叫數、錯誤數與錯誤率、平均延遲（成功呼叫到第一個 chunk）；今日費用的合計與各模型（`usage_events`，台灣時間，不含工具）；主機記憶體與磁碟。資料來自 `observability/status.py` 的 `StatusBoard`。
   - 沒有資料時顯示空狀態（「最近 1 小時沒有呼叫模型」「今天還沒有費用紀錄」，記憶體 / 磁碟讀不到時寫「讀不到」）。

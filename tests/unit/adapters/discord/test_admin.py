@@ -411,20 +411,15 @@ async def test_vendor_custom_opens_modal(catalog: Catalog, home: Home) -> None:
     assert len(catalog.providers()) == 1
 
 
-async def test_admin_registered_only_in_dev_guild(
-    catalog: Catalog, tmp_path: Path, home: Home
-) -> None:
+async def test_admin_registered_globally(catalog: Catalog, tmp_path: Path, home: Home) -> None:
+    # D19（2026-12-12 修改）：全域、不限伺服器管理員；權限由程式判斷（test_non_owner_is_denied）
     for dev_guild_id in (123, None):
-        bot = ShieldBot(
-            dev_guild_id=dev_guild_id,
-            sync_state_path=tmp_path / "s",
-            admin=make_admin_command(catalog, no_discover, home),
-        )
+        command = make_admin_command(catalog, no_discover, home)
+        bot = ShieldBot(dev_guild_id=dev_guild_id, sync_state_path=tmp_path / "s", admin=command)
         bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
         await bot.setup_hook()
-        assert "admin" not in {c.name for c in bot.tree.get_commands()}  # 不是全域指令
-        guild_commands = bot.tree.get_commands(guild=discord.Object(id=123))
-        assert ("admin" in {c.name for c in guild_commands}) is (dev_guild_id is not None)
+        assert "admin" in {c.name for c in bot.tree.get_commands()}
+        assert command.default_permissions is None
         await bot.close()
         (tmp_path / "s").unlink()
 

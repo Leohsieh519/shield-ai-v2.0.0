@@ -11,7 +11,8 @@
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
-- 只註冊在 `DEV_GUILD_ID`（D19），只有 Owner / Developer 能用（02 §1），回覆都是 ephemeral。
+- 全域指令（D19，2026-12-12 修改）：誰都看得到，權限由程式判斷，只有 Owner / Developer 能用
+  （02 §1），其他人用了回拒絕訊息；回覆都是 ephemeral。
 - 修改都經過 `Catalog`：寫進 DB 後重新載入，不用重啟就生效。
 - 每次變更寫結構化日誌（誰、什麼動作、哪個項目），不含金鑰；稽核表是 P2。
 - 面板是一般的（非持久）view：bot 重啟後舊面板的按鈕失效，重新 `/admin` 即可。
@@ -1375,7 +1376,6 @@ def make_admin_command(
     catalog: Catalog, discover: Discover, home: Home
 ) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(name="admin", description="開發者面板：狀態、緊急停止、存取、模型目錄")
-    @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def admin(interaction: discord.Interaction) -> None:
         role = await role_of(interaction, home.access)
