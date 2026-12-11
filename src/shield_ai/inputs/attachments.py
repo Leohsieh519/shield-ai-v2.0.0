@@ -91,6 +91,7 @@ class Inputs:
         self._moderator = moderator
         self._files: OrderedDict[str, tuple[InputFile, ...]] = OrderedDict()
         self._images: dict[str, tuple[tuple[int, ImagePart], ...]] = {}
+        self._blocked: OrderedDict[str, set[int]] = OrderedDict()
 
     async def _link(self, index: int, url: str) -> InputFile:
         if self._drive is not None and (drive_id := file_id(url)) is not None:
@@ -210,7 +211,18 @@ class Inputs:
             if f.kind in ("text", "pdf") and f.text
         )
 
+    def block(self, session_id: str, index: int) -> None:
+        """這回合這個附件有一段被審查擋下：這回合不再讀它的其他段落，
+        所以每個附件每回合最多一筆審查事件、算一次違規（#138）。"""
+        self._blocked.setdefault(session_id, set()).add(index)
+        while len(self._blocked) > self._max_sessions:
+            self._blocked.popitem(last=False)
+
+    def blocked(self, session_id: str, index: int) -> bool:
+        return index in self._blocked.get(session_id, ())
+
     def drop(self, session_id: str) -> None:
         """回合結束時丟掉（等待提問回答的回合要留著，`resume` 時還會讀）。"""
         self._files.pop(session_id, None)
         self._images.pop(session_id, None)
+        self._blocked.pop(session_id, None)
