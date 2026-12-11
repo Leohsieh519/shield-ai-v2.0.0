@@ -52,6 +52,7 @@ from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
+from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
@@ -106,6 +107,8 @@ class AgentServices:
     """每個回合記住的記憶與讀過的外部內容（#137）。"""
     learner: AutoLearner
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
+    guilds: GuildSettingsRepo
+    """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -394,6 +397,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     incognito=incognito,
                     writes=writes,
                 ),
+                GuildSettingsRepo(sessions),
             )
     finally:
         await engine.dispose()
