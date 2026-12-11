@@ -58,7 +58,14 @@ config/default.yaml（進版控的預設）
   - 顯示緊急停止、維護模式、內測模式的狀態（`AccessControl.modes()`），以及全域今天、本月的花費 vs 預算（`TrialQuota.global_spend()`，台灣時間；預算 0 顯示「已停止服務」）。線上、佇列、記憶體 / 磁碟之後補。
   - 🛑 緊急停止只限 Owner（Developer 看得到但按鈕停用，按下去也會被拒絕），開啟前另開確認訊息二次確認，按「確定停止」後跳 Modal 填原因（必填，最多 200 字，寫進稽核日誌；Modal 也只有 Owner 能送出）才真的停止；▶️ 解除不用確認。🛠️ 維護模式 Owner / Developer 都能切換。
   - 寫入都走 `AccessControl.set_runtime`，和稽核日誌在同一個交易裡。
-  - `/admin` 目前仍只有 Owner 能開；Developer 等 🔑 存取頁能指派 Developer 時一起開放。
+  - Owner 與 Developer 都能開 `/admin`（有 🔑 存取頁能指派 Developer 之後開放，Leo 2026-12-11 決定）；沒有角色的人收到「只有 Owner 和 Developer 可以使用」。每次操作都重新查角色，被取消 Developer 後開著的面板立刻失效。
+- 🔑 存取目前的實作（#132）：
+  - 一頁，由上而下：**Developer** 清單、**永久封鎖**、**冷卻中**（黑名單依 `until` 分開，冷卻顯示台灣時間到期）。每份清單最多列 8 筆，其餘寫「還有 N 筆沒有列出」；原因最多顯示 24 字。切換到這一頁、每次變更、按 🔄 時重新讀。
+  - **指派 / 取消 Developer 只限 Owner**：Developer 看得到但兩個按鈕停用，按下去與送出 Modal 時伺服器端都會拒絕。Modal 填使用者 ID（也接受貼上 `<@id>`）與原因（必填，寫進稽核日誌）；已經是 Owner / Developer 或不是 Developer 時不變更。
+  - **⛔ 封鎖 / 冷卻**（Owner / Developer 都能用）：Modal 選類型（使用者 / 伺服器 / 頻道）、填 ID、原因（必填）與冷卻分鐘數（1 到 525600，留空 = 永久）；送出後另開確認訊息（二次確認），按「確定封鎖」才寫進黑名單。已經在黑名單上時覆蓋。**不能封鎖 Owner / Developer**（避免被鎖在外面）。**解除封鎖**用 Modal 填類型與 ID（原因可不填），不用二次確認。
+  - 寫入都走 `AccessControl`（`add_blacklist`、`remove_blacklist`、`set_role`），和稽核日誌在同一個交易裡。
+  - 還沒做：**內測模式開關與內測名單**（`AccessControl.add_beta` / `remove_beta` 已經有，等下一個 PR 補上頁面）、**`code_exec` 使用名單**（目前沒有 `code_exec` 工具，P3 才做）。
+  - `/admin` 註冊時設了 `default_permissions(administrator=True)`：不是開發伺服器管理員的 Developer 要由伺服器管理員在「整合」設定裡開放這個指令才看得到。
 - 📊 狀態目前的實作（#139）：
   - 先做一頁、沒有分頁：各模型最近 1 小時的呼叫數、錯誤數與錯誤率、平均延遲（成功呼叫到第一個 chunk）；今日費用的合計與各模型（`usage_events`，台灣時間，不含工具）；主機記憶體與磁碟。資料來自 `observability/status.py` 的 `StatusBoard`。
   - 沒有資料時顯示空狀態（「最近 1 小時沒有呼叫模型」「今天還沒有費用紀錄」，記憶體 / 磁碟讀不到時寫「讀不到」）。

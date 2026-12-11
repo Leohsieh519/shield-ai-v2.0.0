@@ -149,6 +149,27 @@ async def test_roles(control: AccessControl) -> None:
     assert await control.role(DEV) == Role.USER
 
 
+async def test_lists_for_admin_page(control: AccessControl) -> None:
+    # 黑名單只列目前有效的：永久在前，冷卻依到期時間排序，已結束的不列
+    await control.add_blacklist("user", USER, actor_id=OWNER, reason="洗版", until=COOLDOWN)
+    later = NOW + timedelta(hours=5)
+    await control.add_blacklist("guild", GUILD, actor_id=OWNER, reason=None, until=later)
+    await control.add_blacklist("channel", CHANNEL, actor_id=OWNER, reason="垃圾", until=None)
+    await control.add_blacklist("user", OTHER, actor_id=OWNER, reason="過期", until=EXPIRED)
+    assert [(b.kind, b.target_id) for b in await control.blocks()] == [
+        ("channel", CHANNEL),
+        ("user", USER),
+        ("guild", GUILD),
+    ]
+    assert control.now() == NOW
+
+    assert await control.developers() == []
+    await control.set_role(DEV, Role.DEVELOPER, actor_id=OWNER, reason=None)
+    await control.set_role(OTHER, Role.DEVELOPER, actor_id=OWNER, reason=None)
+    await control.set_role(OTHER, Role.USER, actor_id=OWNER, reason=None)  # 取消後不再列出
+    assert await control.developers() == [DEV]
+
+
 async def test_modes(control: AccessControl) -> None:
     assert await control.modes() == {KILL_SWITCH: False, MAINTENANCE: False, BETA_MODE: False}
     await control.set_runtime(MAINTENANCE, True, actor_id=OWNER, reason=None)

@@ -66,6 +66,22 @@ class AccessRepo:
             )
             return [Block(r.kind, r.target_id, r.reason, r.until) for r in rows]
 
+    async def blocks(self, now: datetime) -> list[Block]:
+        """目前有效的黑名單（`/admin` 存取頁顯示用）：永久的在前，冷卻的依到期時間排序。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(Blacklist)
+                .where(or_(Blacklist.until.is_(None), Blacklist.until > now))
+                .order_by(
+                    Blacklist.until.is_not(None),
+                    Blacklist.until,
+                    Blacklist.added_at.desc(),
+                    Blacklist.kind,
+                    Blacklist.target_id,
+                )
+            )
+            return [Block(r.kind, r.target_id, r.reason, r.until) for r in rows]
+
     async def add_block(
         self,
         kind: str,
@@ -149,6 +165,13 @@ class AccessRepo:
     async def role(self, user_id: int) -> str | None:
         async with self._sessions() as session:
             return await session.scalar(select(User.role).where(User.user_id == user_id))
+
+    async def developers(self) -> list[int]:
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(User.user_id).where(User.role == "developer").order_by(User.user_id)
+            )
+            return list(rows)
 
     async def set_role(self, user_id: int, role: str, *, change: Change, now: datetime) -> None:
         async with self._sessions.begin() as session:
