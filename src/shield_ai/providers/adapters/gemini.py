@@ -88,6 +88,10 @@ def _contents(messages: tuple[Message, ...]) -> tuple[list[dict[str, Any]], list
                 contents.append({"role": "user", "parts": [response]})
             continue
         parts: list[dict[str, Any]] = [{"text": m.content}] if m.content else []
+        parts.extend(
+            {"inlineData": {"mimeType": image.media_type, "data": image.base64()}}
+            for image in m.images
+        )
         for i, call in enumerate(m.tool_calls):
             names[call.id] = call.name
             function_call = {"id": call.id, "name": call.name, "args": _args(call.arguments)}
