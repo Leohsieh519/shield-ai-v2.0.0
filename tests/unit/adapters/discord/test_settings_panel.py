@@ -1,6 +1,7 @@
 """`/設定` 面板、`&設定` 的「🔒 開啟」與引導區塊的「⚙️ 快速設定」（10 §3、#135）。"""
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from discord import ui
@@ -32,6 +33,7 @@ from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
 
 
 class FakeResponse:
@@ -72,8 +74,8 @@ class FakeFollowup:
 class FakeInteraction:
     def __init__(self, user_id: int = 1, values: list[str] | None = None) -> None:
         self.user = type("U", (), {"id": user_id})()
-        self.guild_id: int | None = None
-        self.channel_id = 5
+        self.guild_id: int | None = 3
+        self.channel_id = 2
         self.data = {"values": values or []}
         self.response = FakeResponse()
         self.followup = FakeFollowup()
@@ -272,6 +274,34 @@ async def test_custom_instructions_are_screened(profile_store: ProfileStore) -> 
     guard.seen.clear()
     await submit_custom(view, " ", "")
     assert guard.seen == [] and (await profile_store.get(1)).custom_about is None
+
+
+class Violations:
+    def __init__(self, penalty: Penalty | None = None) -> None:
+        self.events: list[ModerationEvent] = []
+        self.penalty = penalty
+
+    async def record(self, event: ModerationEvent) -> Penalty | None:
+        self.events.append(event)
+        return self.penalty
+
+
+async def test_blocked_custom_instructions_are_recorded(profile_store: ProfileStore) -> None:
+    """自訂指令是使用者自己寫的內容：和一般輸入一樣記成 `input` 事件（#138）。"""
+    log = Violations()
+    screen = make_screen(Moderator([FakeGuard(0.9)]), log)
+    blocked = await submit_custom(await panel(profile_store, "answer", screen=screen), "壞事", "")
+    assert blocked.followup.sent == [(CUSTOM_BLOCKED, True)]
+    [event] = log.events
+    assert (event.user_id, event.guild_id, event.channel_id, event.session_id) == (1, 3, 2, None)
+    assert (event.target, event.content) == ("input", "壞事")
+
+    # 這一則觸發自動冷卻時，告知暫停到什麼時候
+    penalty = Penalty(datetime(2026, 12, 11, 5, tzinfo=UTC))
+    screen = make_screen(Moderator([FakeGuard(0.9)]), Violations(penalty))
+    cooled = await submit_custom(await panel(profile_store, "answer", screen=screen), "壞事", "")
+    assert cooled.followup.sent == [(penalty_reply(penalty), True)]
+    assert "2026-12-11 13:00" in penalty_reply(penalty)
 
 
 async def test_memory_toggles_and_openers(profile_store: ProfileStore) -> None:

@@ -60,7 +60,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     memory_panel = make_panel_opener(services.store)
     open_settings = make_settings_opener(
         services.profiles,
-        screen=make_screen(services.moderator),
+        screen=make_screen(services.moderator, services.violations),
         models=make_model_opener(services.catalog, services.quota.turns_today),
         memory=memory_panel,
         flags=services.flags,
