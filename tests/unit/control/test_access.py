@@ -149,6 +149,13 @@ async def test_roles(control: AccessControl) -> None:
     assert await control.role(DEV) == Role.USER
 
 
+async def test_modes(control: AccessControl) -> None:
+    assert await control.modes() == {KILL_SWITCH: False, MAINTENANCE: False, BETA_MODE: False}
+    await control.set_runtime(MAINTENANCE, True, actor_id=OWNER, reason=None)
+    await control.set_runtime(KILL_SWITCH, False, actor_id=OWNER, reason=None)
+    assert await control.modes() == {KILL_SWITCH: False, MAINTENANCE: True, BETA_MODE: False}
+
+
 async def test_every_change_is_audited(
     control: AccessControl, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
