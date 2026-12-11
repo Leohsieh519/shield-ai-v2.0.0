@@ -32,10 +32,12 @@ from shield_ai.adapters.discord.commands import (
     NewChatHandler,
     incognito_reply,
 )
+from shield_ai.adapters.discord.help import help_prompt
+from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
-from shield_ai.adapters.discord.prefix import ASK, INCOGNITO, MEMORY, NEW_CHAT
+from shield_ai.adapters.discord.prefix import ASK, HELP, INCOGNITO, MEMORY, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
@@ -53,6 +55,8 @@ from shield_ai.memory.writes import TurnWrites
 from shield_ai.storage.sessions import SessionRepo
 
 ChannelLookup = Callable[[int], discord.abc.Messageable]
+FirstTime = Callable[[int], Awaitable[bool]]
+"""使用者 id → 是不是第一次使用（還沒有任何對話紀錄）。"""
 ForkHandler = Callable[[int, Scope, str, str], Awaitable[None]]
 """`(user_id, scope, 問題, 答案)` → 從回答卡分支出新對話（`ConversationMemory.branch`）。"""
 
@@ -176,6 +180,7 @@ def make_inbound_handler(
     fork: ForkHandler | None = None,
     writes: TurnWrites | None = None,
     learner: AutoLearner | None = None,
+    first_time: FirstTime | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -187,6 +192,7 @@ def make_inbound_handler(
     None 時（沒有對話記憶）不分支。
     `writes` 記錄每個回合記住的記憶與讀過的外部內容（`remember` 共用同一個）。
     `learner` 有值時，回答完成後在背景自動擷取記憶。
+    `first_time` 是 `ConversationMemory.first_time`：第一次使用時回答卡附上引導區塊（11 §3.1）。
     """
 
     async def notify(
@@ -223,16 +229,21 @@ def make_inbound_handler(
         if inbound.command == MEMORY:
             await notify(inbound, anchor, None, open_prompt())
             return
+        if inbound.command == HELP:
+            await notify(inbound, anchor, None, help_prompt(DEFAULT_PREFIXES))
+            return
         if inbound.command != ASK:
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。
             return
+        hidden = incognito is not None and inbound.user.id in incognito
+        # 分支會先寫對話紀錄，所以在那之前判斷；無痕期間不寫紀錄，延到第一次非無痕的回答
+        welcome = first_time is not None and not hidden and await first_time(inbound.user.id)
         if branch is not None:
             if branch.running:
                 await notify(inbound, anchor, BRANCH_RUNNING)
                 return
             # 自己的卡片：接著自己目前的對話；別人的：只帶卡片上公開的問答（10 §6.1）。
             # 無痕期間不寫對話紀錄，所以不分支。
-            hidden = incognito is not None and inbound.user.id in incognito
             if fork is not None and branch.owner_id != inbound.user.id and not hidden:
                 await fork(inbound.user.id, inbound.scope, branch.question, branch.answer)
         session_id = uuid.uuid4().hex
@@ -253,7 +264,9 @@ def make_inbound_handler(
             follow_id=follow_custom_id(session_id, inbound.user.id),
             asker=(session_id, inbound.user.id),
         )
-        renderer.state.incognito = incognito is not None and inbound.user.id in incognito
+        renderer.state.incognito = hidden
+        if welcome:
+            renderer.state.welcome_owner = inbound.user.id
         if inputs is not None:
             renderer.state.unprocessed = inputs.unprocessed(session_id)
         if learner is not None and (learned := learner.take(inbound.user.id, inbound.scope)):

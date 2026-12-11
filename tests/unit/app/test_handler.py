@@ -13,10 +13,12 @@ from discord import ui
 from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow_custom_id
 from shield_ai.adapters.discord.commands import INCOGNITO_OFF, INCOGNITO_ON, NEW_CHAT_REPLY
+from shield_ai.adapters.discord.help import open_custom_id as help_open_custom_id
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_custom_id, undo_custom_id
 from shield_ai.adapters.discord.renderer import AnswerRenderer
+from shield_ai.adapters.discord.ui.cards.welcome import dismiss_custom_id
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
@@ -346,6 +348,95 @@ async def test_prefix_memory_replies_with_private_open_button() -> None:
     await handle(message, anchor=5)
     assert agent.sessions == []  # 不送進模型
     assert open_custom_id() in json.dumps(views[0].to_components(), ensure_ascii=False)
+    assert channel.references[0] is not None
+
+
+async def test_first_time_card_carries_welcome_once(conversation_repo: ConversationRepo) -> None:
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            await super().send(content, **kwargs)
+            return RecordingMessage(self)
+
+    memory = ConversationMemory(conversation_repo)
+    here = Scope(channel_id=10)
+
+    class SavingAgent(FakeAgent):
+        async def run_turn(
+            self, inbound: InboundMessage, *, session_id: str
+        ) -> AsyncIterator[AgentEvent]:
+            # 真正的 Agent 在送出 TurnCompleted 前存好這一輪
+            await memory.save_turn(await memory.load(1, here), "q", "好", None)
+            async for event in super().run_turn(inbound, session_id=session_id):
+                yield event
+
+    agent = SavingAgent([TurnCompleted(text="好", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: RecordingChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        first_time=memory.first_time,
+    )
+    await handle(inbound(here))
+    assert dismiss_custom_id(1) in json.dumps(views[-1].to_components(), ensure_ascii=False)
+    await handle(inbound(here))
+    assert dismiss_custom_id(1) not in json.dumps(views[-1].to_components(), ensure_ascii=False)
+
+
+async def test_no_welcome_in_incognito(conversation_repo: ConversationRepo) -> None:
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            await super().send(content, **kwargs)
+            return RecordingMessage(self)
+
+    hidden = Incognito()
+    hidden.toggle(1)
+    agent = FakeAgent([TurnCompleted(text="好", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: RecordingChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        incognito=hidden,
+        first_time=ConversationMemory(conversation_repo).first_time,
+    )
+    await handle(inbound(Scope(channel_id=10)))
+    assert dismiss_custom_id(1) not in json.dumps(views[-1].to_components(), ensure_ascii=False)
+
+
+async def test_prefix_help_replies_with_start_card() -> None:
+    views: list[Any] = []
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            views.append(kwargs.pop("view", None))
+            return await super().send(content, **kwargs)
+
+    agent = FakeAgent([])
+    channel = RecordingChannel()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+    )
+    message = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "", command="說明")
+    await handle(message, anchor=5)
+    assert agent.sessions == []  # 不送進模型
+    text = json.dumps(views[0].to_components(), ensure_ascii=False)
+    assert help_open_custom_id() in text and "目前的前綴：`&`" in text
     assert channel.references[0] is not None
 
 

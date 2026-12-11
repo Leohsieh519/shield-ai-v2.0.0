@@ -123,6 +123,10 @@ class ConversationMemory:
             now=now,
         )
 
+    async def first_time(self, user_id: int) -> bool:
+        """還沒有任何對話紀錄 = 第一次使用（11 §3.1）。回答完就有紀錄，所以引導只出現一次。"""
+        return not await self._repo.any_for_user(user_id)
+
     async def reset(self, user_id: int, scope: Scope) -> None:
         """`/新對話`：結束目前的對話。"""
         await self._repo.end_active(user_id, place_id(scope), self._clock())

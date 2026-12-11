@@ -26,6 +26,19 @@ async def ask(memory: ConversationMemory, user: int, scope: Scope, q: str, a: st
     await memory.save_turn(loaded, q, a, reasoning=None)
 
 
+async def test_first_time_until_any_conversation_is_saved(
+    conversation_repo: ConversationRepo,
+) -> None:
+    memory = make(conversation_repo)
+    assert await memory.first_time(1)
+    await ask(memory, 1, CHANNEL, "q", "a")
+    assert not await memory.first_time(1)
+    # 換個地方、開新對話都不算第一次；別人還是第一次
+    await memory.reset(1, CHANNEL)
+    assert not await memory.first_time(1)
+    assert await memory.first_time(2)
+
+
 def test_place_id_prefers_thread() -> None:
     assert place_id(Scope(channel_id=10)) == 10
     assert place_id(Scope(channel_id=10, thread_id=20)) == 20

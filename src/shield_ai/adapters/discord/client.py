@@ -1,4 +1,4 @@
-"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/記憶`、`/admin`。
+"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/記憶`、`/說明`、`/admin`。
 
 也把前綴指令與私訊轉成 `InboundMessage`。
 """
@@ -23,7 +23,12 @@ from shield_ai.adapters.discord.commands import (
     make_incognito_command,
     make_newchat_command,
 )
-from shield_ai.adapters.discord.inbound import to_inbound
+from shield_ai.adapters.discord.help import (
+    make_help_button,
+    make_help_command,
+    make_help_opener,
+)
+from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES, to_inbound
 from shield_ai.adapters.discord.interactions import StopHandler, make_stop_button
 from shield_ai.adapters.discord.memory import (
     PanelOpener,
@@ -33,6 +38,7 @@ from shield_ai.adapters.discord.memory import (
     make_undo_button,
 )
 from shield_ai.adapters.discord.sync import sync_if_changed
+from shield_ai.adapters.discord.welcome import DismissButton
 
 
 @app_commands.command(name="ping", description="確認 bot 是否在線")
@@ -102,6 +108,10 @@ class ShieldBot(commands.Bot):
         if self._on_inbound is not None:
             self.tree.add_command(make_ask_command(self._on_inbound))
             self.add_dynamic_items(make_follow_button(self._on_inbound))
+            # 說明只在有 Agent 時註冊：沒有 Agent 時說明裡的指令都不能用
+            open_help = make_help_opener(DEFAULT_PREFIXES)
+            self.tree.add_command(make_help_command(open_help))
+            self.add_dynamic_items(make_help_button(open_help), DismissButton)
         if self._on_new_chat is not None:
             self.tree.add_command(make_newchat_command(self._on_new_chat))
         if self._on_incognito is not None:
