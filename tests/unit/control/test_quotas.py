@@ -117,6 +117,16 @@ async def test_turns_today(usage_repo: UsageRepo, make: MakeQuota) -> None:
     assert await make().turns_today(1) == (2, 2)
 
 
+async def test_daily_turns_zero_means_unlimited(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    for session in ["a", "b", "c"]:
+        await usage_repo.add(event(1, session, 0.01))
+    quota = make()
+    assert await quota.check(1, GUILD, CHANNEL) is not None  # 預設上限 2 次
+    await quota.set("user", 1, DAILY_TURNS, 0, actor_id=DEV, reason="測試人員")
+    assert await quota.check(1, GUILD, CHANNEL) is None
+    assert await quota.turns_today(1) == (3, 0)
+
+
 # ── 執行期覆寫（quotas 資料表）──
 
 
@@ -238,6 +248,24 @@ async def test_rate_limit_override(make: MakeQuota) -> None:
     assert await quota.check(1, GUILD, CHANNEL) is not None
     assert await quota.check(2, GUILD, CHANNEL) is None
     assert await quota.check(2, GUILD, CHANNEL) is not None
+
+
+async def test_rate_limit_zero_means_unlimited(make: MakeQuota) -> None:
+    # 0 = 不限制：預設、全域覆寫、個別對象的覆寫都可以
+    quota = make(rate_per_minute={"user": 0, "channel": 100, "guild": 100})
+    for _ in range(10):
+        assert await quota.check(1, GUILD, CHANNEL) is None
+    limited = make(rate_per_minute={"user": 1, "channel": 100, "guild": 100})
+    await limited.set("user", 1, RATE_KEYS["user"], 0, actor_id=DEV, reason="測試人員")
+    for _ in range(3):
+        assert await limited.check(1, GUILD, OTHER_CHANNEL) is None
+    assert await limited.check(2, GUILD, OTHER_CHANNEL) is None
+    assert await limited.check(2, GUILD, OTHER_CHANNEL) is not None  # 別人照預設
+    # 個別使用者不限制時，頻道上限照樣有效
+    await limited.set("channel", CHANNEL, RATE_KEYS["channel"], 1, actor_id=DEV, reason=None)
+    assert await limited.check(1, GUILD, CHANNEL) is None
+    refusal = await limited.check(1, GUILD, CHANNEL)
+    assert refusal is not None and refusal.startswith("這個頻道")
 
 
 # ── 每日工具使用次數 ──

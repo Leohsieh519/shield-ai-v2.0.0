@@ -45,7 +45,7 @@ from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
-from shield_ai.storage.usage import UsageRepo
+from shield_ai.storage.usage import UsageRecord, UsageRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=2), "台中天氣？")
@@ -453,6 +453,13 @@ def trial(
     )
 
 
+async def used_up(usage: UsageRepo, overrides: QuotaRepo) -> TrialQuota:
+    """今天已經用掉每日上限（1 回合）的配額；0 是不限制，不能拿來表示用完。"""
+    now = datetime.now(UTC)
+    await usage.add(UsageRecord(1, None, "earlier", "m", "chat", 1, 1, 0, 0, 0.0, now))
+    return trial(usage, overrides, turns=1)
+
+
 class UnreadableQuota(TrialQuota):
     async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> str | None:
         raise OSError("database is locked")
@@ -477,7 +484,7 @@ async def test_quota_check_failure_refuses(usage_repo: UsageRepo, quota_repo: Qu
 
 
 async def test_quota_refusal_skips_model(usage_repo: UsageRepo, quota_repo: QuotaRepo) -> None:
-    quota = trial(usage_repo, quota_repo, turns=0)
+    quota = await used_up(usage_repo, quota_repo)
     provider = FakeProvider(text("不該呼叫"))
     events = await run(provider, quota=quota)
     assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message
@@ -980,7 +987,7 @@ async def test_session_load_failure_is_retryable(session_repo: SessionRepo) -> N
 async def test_quota_is_checked_before_moderation(
     usage_repo: UsageRepo, quota_repo: QuotaRepo
 ) -> None:
-    quota = trial(usage_repo, quota_repo, turns=0)
+    quota = await used_up(usage_repo, quota_repo)
     guard = GuardStub()
     events = await run(FakeProvider(), quota=quota, moderator=Moderator([guard]))
     assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message

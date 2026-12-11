@@ -90,6 +90,12 @@ def test_page_text_default(catalog: Catalog) -> None:
     assert "今天已經問了 3 / 20 次" in text
 
 
+def test_page_text_unlimited(catalog: Catalog) -> None:
+    # 每日回合數上限是 0 = 不限制
+    text = page_text(catalog, None, (3, 0))
+    assert "今天已經問了 3 次（不限次數）" in text and "/ 0" not in text
+
+
 def test_page_text_chosen(catalog: Catalog) -> None:
     text = page_text(catalog, ids(catalog)["pro"], (0, 20))
     assert "**DeepSeek Pro**（你選的）" in text
