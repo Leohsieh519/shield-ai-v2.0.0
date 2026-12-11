@@ -69,6 +69,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         memory_panel=make_panel_opener(services.store),
         prefixes=servers.prefixes,
         server=make_server_command(servers),
+        reply_channels=servers.reply_channels,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，
