@@ -44,7 +44,7 @@ from shield_ai.adapters.discord.mention import (
     mention_text,
     send_hint,
 )
-from shield_ai.adapters.discord.quote import fetch_quote
+from shield_ai.adapters.discord.quote import REFUSED_QUOTE, Quote, fetch_quote
 from shield_ai.adapters.discord.settings import (
     SettingsOpener,
     make_settings_command,
@@ -57,7 +57,7 @@ from shield_ai.adapters.discord.settings import (
 from shield_ai.adapters.discord.sync import sync_if_changed
 from shield_ai.adapters.discord.welcome import DismissButton
 from shield_ai.agent.inbound import InboundMessage
-from shield_ai.memory.profile import ProfileStore
+from shield_ai.memory.profile import ProfileStore, allows_quote
 
 ReplyChannels = Callable[[int], Awaitable[Collection[int]]]
 """`guild_id` → 開放 @ 回覆的頻道（`ServerSettings.reply_channels`）。"""
@@ -201,8 +201,16 @@ class ShieldBot(commands.Bot):
         )
         # 回覆其他訊息：引用那則訊息（11 §2.3、D16）
         quote = await fetch_quote(message) if branch is None else None
+        if quote is not None and await self._refuses(quote, message.author.id):
+            quote = REFUSED_QUOTE
         # 回答卡回覆使用者這則訊息並提及，頻道熱鬧時才看得出在回答誰（#113）
         await self._on_inbound(inbound, anchor=message.id, branch=branch, quote=quote)
+
+    async def _refuses(self, quote: Quote, asker_id: int) -> bool:
+        """被回覆的人在 `/設定` 關掉「可以被引用」（11 §2.3 第 6 點）；引用自己的不受影響。"""
+        if self._profiles is None or quote.author_id is None or quote.author_id == asker_id:
+            return False
+        return not allows_quote(await self._profiles.get(quote.author_id))
 
     async def _mention(
         self, message: discord.Message, prefixes: Sequence[str]

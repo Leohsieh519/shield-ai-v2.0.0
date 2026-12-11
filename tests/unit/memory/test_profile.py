@@ -6,6 +6,8 @@ from shield_ai.memory.profile import (
     ANSWER,
     Profile,
     ProfileStore,
+    allows_quote,
+    keeps_history,
     learns,
     profile_block,
     reads_memory,
@@ -73,3 +75,15 @@ def test_memory_switches() -> None:
     assert reads_memory(private, bot_dm=True) and not reads_memory(private, bot_dm=False)
     assert writes_memory(private) and learns(private)
     assert not learns(Profile(auto_learn=False)) and writes_memory(Profile(auto_learn=False))
+
+
+async def test_retention_and_incognito_lists(profile_store: ProfileStore) -> None:
+    assert not await profile_store.exists(1)
+    await profile_store.update(1, retention_days=7, incognito_default=True)
+    await profile_store.update(2, retention_days=0)
+    await profile_store.update(3, retention_days=30, incognito_default=False)
+    assert await profile_store.exists(1)
+    assert await profile_store.retention() == {1: 7, 2: 0}
+    assert await profile_store.incognito_defaults() == [1]
+    assert not keeps_history(await profile_store.get(2)) and keeps_history(Profile())
+    assert allows_quote(Profile()) and not allows_quote(Profile(allow_quote=False))
