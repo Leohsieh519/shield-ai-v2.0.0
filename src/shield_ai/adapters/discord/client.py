@@ -1,4 +1,5 @@
-"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/記憶`、`/說明`、`/admin`。
+"""Discord Bot 本體：`/ping`、`/問`、`/新對話`、`/無痕`、`/模型`、`/記憶`、`/說明`、
+`/伺服器設定`、`/admin`。
 
 也把前綴指令與私訊轉成 `InboundMessage`。
 """
@@ -28,7 +29,7 @@ from shield_ai.adapters.discord.help import (
     make_help_command,
     make_help_opener,
 )
-from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES, to_inbound
+from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes, to_inbound
 from shield_ai.adapters.discord.interactions import StopHandler, make_stop_button
 from shield_ai.adapters.discord.memory import (
     PanelOpener,
@@ -62,6 +63,8 @@ class ShieldBot(commands.Bot):
         on_incognito: IncognitoToggle | None = None,
         on_undo: UndoHandler | None = None,
         memory_panel: PanelOpener | None = None,
+        prefixes: PrefixLookup = default_prefixes,
+        server: app_commands.Command[Any, ..., None] | None = None,
     ) -> None:
         """`admin` 只註冊在 `dev_guild_id`（D19）；沒有設定測試伺服器時不註冊。
 
@@ -71,6 +74,7 @@ class ShieldBot(commands.Bot):
         `model` 是 `/模型`（全域指令，和 `/問` 一樣只在啟用 Agent 時註冊）。
         `on_undo` 是回答卡「🧠 已記住」旁的「↩️ 復原」（`MemoryStore.undo`）。
         `memory_panel` 開 `/記憶` 面板（Slash 指令與 `&記憶` 的「🔒 開啟」按鈕共用）。
+        `prefixes` 是伺服器可用的前綴（自訂前綴，D10）；`server` 是 `/伺服器設定`。
         """
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
@@ -100,6 +104,8 @@ class ShieldBot(commands.Bot):
         self._on_incognito = on_incognito
         self._on_undo = on_undo
         self._memory_panel = memory_panel
+        self._prefixes = prefixes
+        self._server = server
 
     async def setup_hook(self) -> None:
         await self.tree.set_translator(ZhTwTranslator())
@@ -107,9 +113,9 @@ class ShieldBot(commands.Bot):
         # 沒有啟用 Agent（沒有模型金鑰）時不會回答、也沒有對話可以結束，不註冊
         if self._on_inbound is not None:
             self.tree.add_command(make_ask_command(self._on_inbound))
-            self.add_dynamic_items(make_follow_button(self._on_inbound))
+            self.add_dynamic_items(make_follow_button(self._on_inbound, self._prefixes))
             # 說明只在有 Agent 時註冊：沒有 Agent 時說明裡的指令都不能用
-            open_help = make_help_opener(DEFAULT_PREFIXES)
+            open_help = make_help_opener(self._prefixes)
             self.tree.add_command(make_help_command(open_help))
             self.add_dynamic_items(make_help_button(open_help), DismissButton)
         if self._on_new_chat is not None:
@@ -127,6 +133,8 @@ class ShieldBot(commands.Bot):
             self.add_dynamic_items(*make_ask_items(self._on_ask))
         if self._model is not None:
             self.tree.add_command(self._model)
+        if self._server is not None:
+            self.tree.add_command(self._server)
         if self._admin is not None and self._dev_guild_id is not None:
             self.tree.add_command(self._admin, guild=discord.Object(id=self._dev_guild_id))
         await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
@@ -135,12 +143,15 @@ class ShieldBot(commands.Bot):
         # 不呼叫 process_commands：前綴指令由我們自己的解析器處理（D15）。
         if self._on_inbound is None:
             return
-        inbound = await to_inbound(message)
+        if message.author.bot:
+            return
+        prefixes = await self._prefixes(message.guild.id if message.guild else None)
+        inbound = await to_inbound(message, prefixes)
         if inbound is None:
             return
         # 回覆 bot 的回答卡：從那張卡片分支（11 §2.2）
         branch = (
-            await replied_card(message, self.user.id)
+            await replied_card(message, self.user.id, prefixes)
             if inbound.reply_to is not None and self.user is not None
             else None
         )
