@@ -4,6 +4,7 @@
   （伺服器可以在整合設定裡把指令開放給別人）。
 - 「前綴」頁：最多 3 個自訂前綴，可以選擇是否保留預設的 `&`（11 §1.1）。
   `guild_settings.prefixes` 存的是這個伺服器**實際可用的全部前綴**，空的就是 `&`。
+- 「@回覆頻道」頁：在選定的頻道裡 `@Shield AI 內容` 等同 `&問 內容`（11 §1.4，`mention.py`）。
 - 每則伺服器訊息都要查前綴，所以 `ServerSettings` 把設定快取在記憶體；bot 是單一程序，
   寫入時順便更新快取即可。
 """
@@ -24,6 +25,9 @@ from shield_ai.storage.guild_settings import GuildConfig, GuildSettingsRepo
 
 PANEL = "server"
 PREFIX_PAGE = "prefix"
+REPLY_PAGE = "reply"
+MAX_REPLY_CHANNELS = 25
+"""頻道選單一次最多選 25 個。"""
 MAX_PREFIXES = 3
 MAX_PREFIX_LEN = 12
 FORBIDDEN_START = ("/", "@", "#", "<")
@@ -98,6 +102,16 @@ class ServerSettings:
         await self._repo.set_prefixes(guild_id, prefixes, change=change, now=self._clock())
         self._cache.pop(guild_id, None)
 
+    async def reply_channels(self, guild_id: int) -> tuple[int, ...]:
+        return (await self.config(guild_id)).reply_channels
+
+    async def set_reply_channels(
+        self, guild_id: int, channel_ids: Sequence[int], actor_id: int
+    ) -> None:
+        change = Change(actor_id, "guild_reply_channels", f"guild:{guild_id}", None)
+        await self._repo.set_reply_channels(guild_id, channel_ids, change=change, now=self._clock())
+        self._cache.pop(guild_id, None)
+
 
 def can_manage(interaction: discord.Interaction) -> bool:
     return interaction.guild_id is not None and interaction.permissions.manage_guild
@@ -130,13 +144,54 @@ def prefix_text(prefixes: Sequence[str]) -> str:
     )
 
 
-class ServerPanel(_ManagersOnly, panel.PanelView):
-    """`/伺服器設定` 面板。目前只有「前綴」頁；@回覆頻道在下一個 PR（#133）。"""
+def reply_text(channels: Sequence[int]) -> str:
+    shown = "、".join(f"<#{c}>" for c in channels) or "（沒有，任何頻道 @bot 都不會回答）"
+    return "\n".join(
+        [
+            "## 📣 @回覆頻道",
+            f"開放的頻道：{shown}",
+            "",
+            "・在這些頻道裡 `@Shield AI 內容` 等同於 `&問 內容`",
+            "・單純 @、或只回覆 bot 的訊息不會觸發",
+            "・其他頻道 @bot 時，會顯示一則 30 秒後自動刪除的提示，"
+            "告訴成員怎麼問（同一個人在同一個頻道 24 小時只提示一次）",
+        ]
+    )
 
-    def __init__(self, settings: ServerSettings, guild_id: int, prefixes: Sequence[str]) -> None:
+
+class ServerPanel(_ManagersOnly, panel.PanelView):
+    """`/伺服器設定` 面板：「前綴」與「@回覆頻道」頁。"""
+
+    def __init__(
+        self,
+        settings: ServerSettings,
+        guild_id: int,
+        prefixes: Sequence[str],
+        reply_channels: Sequence[int] = (),
+    ) -> None:
         super().__init__(SERVER_PANEL, "guild_admin")
         self.settings, self.guild_id = settings, guild_id
         self.prefixes = tuple(prefixes)
+        self.reply_channels = tuple(reply_channels)
+
+    def reply_page(self) -> list[ui.Item["ServerPanel"]]:
+        pick = ui.ChannelSelect["ServerPanel"](
+            custom_id=self.custom_id("channels"),
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+            placeholder="選擇開放 @ 回覆的頻道…",
+            min_values=0,
+            max_values=MAX_REPLY_CHANNELS,
+            default_values=[discord.Object(id=c) for c in self.reply_channels],
+        )
+        pick.callback = self._pick_channels  # type: ignore[method-assign]
+        return [ui.TextDisplay(reply_text(self.reply_channels)), ui.ActionRow(pick)]
+
+    async def _pick_channels(self, interaction: discord.Interaction) -> None:
+        data: dict[str, Any] = dict(interaction.data or {})
+        channel_ids = [int(v) for v in data.get("values") or []]
+        await self.settings.set_reply_channels(self.guild_id, channel_ids, interaction.user.id)
+        self.reply_channels = await self.settings.reply_channels(self.guild_id)
+        await interaction.response.edit_message(view=self.render())
 
     def prefix_page(self) -> list[ui.Item["ServerPanel"]]:
         edit = ui.Button["ServerPanel"](
@@ -168,9 +223,16 @@ def _prefix_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
     return view.prefix_page()
 
 
+def _reply_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
+    return view.reply_page()
+
+
 SERVER_PANEL = panel.Panel[ServerPanel](
     PANEL,
-    (panel.Page(PREFIX_PAGE, "前綴", "⌨️", lambda role: True, _prefix_page),),
+    (
+        panel.Page(PREFIX_PAGE, "前綴", "⌨️", lambda role: True, _prefix_page),
+        panel.Page(REPLY_PAGE, "@回覆頻道", "📣", lambda role: True, _reply_page),
+    ),
 )
 
 
@@ -219,7 +281,7 @@ class PrefixModal(_ManagersOnly, ui.Modal, title="設定前綴"):
 def make_server_command(settings: ServerSettings) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(
         name=locale_str("server", zh_TW="伺服器設定"),
-        description="伺服器管理員：自訂前綴",
+        description="伺服器管理員：自訂前綴、@回覆頻道",
     )
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.guild_only()
@@ -227,8 +289,12 @@ def make_server_command(settings: ServerSettings) -> app_commands.Command[Any, .
         if interaction.guild_id is None or not can_manage(interaction):
             await interaction.response.send_message(DENIED, ephemeral=True)
             return
+        guild_id = interaction.guild_id
         view = ServerPanel(
-            settings, interaction.guild_id, await settings.prefixes(interaction.guild_id)
+            settings,
+            guild_id,
+            await settings.prefixes(guild_id),
+            await settings.reply_channels(guild_id),
         )
         view.origin = interaction
         await interaction.response.send_message(view=view.render(), ephemeral=True)

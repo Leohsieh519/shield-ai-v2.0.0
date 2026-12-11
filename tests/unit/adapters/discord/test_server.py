@@ -176,3 +176,16 @@ async def test_reset_returns_to_default(settings: ServerSettings) -> None:
     await view._reset(FakeInteraction())  # type: ignore[arg-type]
     assert await settings.prefixes(GUILD) == ("&",)
     assert view.prefixes == ("&",)
+
+
+async def test_reply_channels_page(settings: ServerSettings) -> None:
+    view = ServerPanel(settings, GUILD, ("&",))
+    view.page = view.panel.page("reply", "guild_admin") or view.page
+    assert within_limits(view.render())
+    assert "沒有，任何頻道 @bot 都不會回答" in dumped(view)
+
+    interaction = FakeInteraction()
+    interaction.data = {"values": ["10", "11"]}  # type: ignore[attr-defined]
+    await view._pick_channels(interaction)  # type: ignore[arg-type]
+    assert await settings.reply_channels(GUILD) == (10, 11)
+    assert "<#10>、<#11>" in dumped(interaction.response.edited[0])
