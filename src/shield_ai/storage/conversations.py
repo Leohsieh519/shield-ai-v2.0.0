@@ -3,11 +3,11 @@
 規則（閒置多久算結束、歷史帶多少）在 `memory/session.py`，這裡只負責讀寫。
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -80,6 +80,38 @@ class ConversationRepo:
         stmt = select(Conversation.id).where(Conversation.user_id == user_id).limit(1)
         async with self._sessions() as session:
             return (await session.execute(stmt)).first() is not None
+
+    async def purge(self, now: datetime, *, days: int, shorter: Mapping[int, int]) -> int:
+        """刪掉超過保留期限的對話（看最後一次對話的時間），回傳刪了幾段。
+
+        `days` 是系統上限（09 §4）；`shorter` 是設定了更短天數的使用者（`user_id` → 天數）。
+        附件與訊息先刪，不依賴 SQLite 的 foreign_keys PRAGMA。
+        """
+        groups: dict[int, list[int]] = {}
+        for user_id, user_days in shorter.items():
+            groups.setdefault(user_days, []).append(user_id)
+        expired = or_(
+            Conversation.last_active_at < now - timedelta(days=days),
+            *(
+                and_(
+                    Conversation.user_id.in_(user_ids),
+                    Conversation.last_active_at < now - timedelta(days=user_days),
+                )
+                for user_days, user_ids in groups.items()
+            ),
+        )
+        ids = select(Conversation.id).where(expired)
+        async with self._sessions.begin() as session:
+            await session.execute(
+                delete(ConversationAttachment).where(
+                    ConversationAttachment.conversation_id.in_(ids)
+                )
+            )
+            await session.execute(
+                delete(ConversationMessage).where(ConversationMessage.conversation_id.in_(ids))
+            )
+            result = await session.execute(delete(Conversation).where(expired))
+        return int(getattr(result, "rowcount", 0) or 0)
 
     async def end_active(self, user_id: int, place_id: int, now: datetime) -> None:
         stmt = (

@@ -38,7 +38,6 @@ from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice,
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
 from shield_ai.adapters.discord.prefix import ASK, HELP, INCOGNITO, MEMORY, NEW_CHAT, SETTINGS
-from shield_ai.adapters.discord.quote import MISSING as QUOTE_MISSING
 from shield_ai.adapters.discord.quote import Quote, with_quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.settings import open_prompt as settings_prompt
@@ -258,7 +257,7 @@ def make_inbound_handler(
         session_id = uuid.uuid4().hex
         if writes is not None:
             writes.begin(session_id)
-        if quote is not None and not quote.missing:
+        if quote is not None and quote.notice is None:
             # 引用不分支，接在自己目前的對話裡（11 §2.3）；別人寫的內容是外部內容，
             # 這回合不寫入記憶（#162）
             inbound = with_quote(inbound, quote)
@@ -284,8 +283,8 @@ def make_inbound_handler(
             renderer.state.welcome_owner = inbound.user.id
         if inputs is not None:
             renderer.state.unprocessed = inputs.unprocessed(session_id)
-        if quote is not None and quote.missing:
-            renderer.state.unprocessed = (QUOTE_MISSING, *renderer.state.unprocessed)
+        if quote is not None and quote.notice is not None:
+            renderer.state.unprocessed = (quote.notice, *renderer.state.unprocessed)
         if learner is not None and (learned := learner.take(inbound.user.id, inbound.scope)):
             renderer.state.learned = len(learned)
             renderer.state.forget_id = undo_custom_id(inbound.user.id, learned)

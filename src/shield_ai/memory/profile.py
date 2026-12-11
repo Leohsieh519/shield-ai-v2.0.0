@@ -13,6 +13,7 @@ from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.models import UserProfile
@@ -33,6 +34,11 @@ ANSWER = ("tone", "length", "emoji", "cite_sources", "custom_about", "custom_sty
 """💬 回答分頁的欄位。"""
 MEMORY = ("memory_enabled", "auto_learn", "use_in_public")
 """🧠 記憶分頁的欄位。"""
+PRIVACY = ("retention_days", "incognito_default", "allow_quote")
+"""🔒 隱私分頁的開關。"""
+RETENTION_DAYS = 30
+"""對話保留天數的系統上限與預設（09 §4）；使用者只能選更短。"""
+RETENTION_CHOICES = {"7": "7 天", "30": "30 天", "0": "不保存（等於永遠無痕）"}
 
 _TAG_RE = re.compile(r"<(\s*/?\s*user_settings)", re.IGNORECASE)
 
@@ -54,6 +60,9 @@ class Profile:
     memory_enabled: bool | None = None
     auto_learn: bool | None = None
     use_in_public: bool | None = None
+    retention_days: int | None = None
+    incognito_default: bool | None = None
+    allow_quote: bool | None = None
 
 
 FIELDS = tuple(f.name for f in fields(Profile))
@@ -84,6 +93,16 @@ def writes_memory(profile: Profile) -> bool:
 def learns(profile: Profile) -> bool:
     """回答後要不要自動擷取記憶（10 §4.2）。"""
     return profile.memory_enabled is not False and profile.auto_learn is not False
+
+
+def keeps_history(profile: Profile) -> bool:
+    """對話保留選「不保存」時，不讀也不寫對話歷史（10 §3）。"""
+    return profile.retention_days != 0
+
+
+def allows_quote(profile: Profile) -> bool:
+    """別人回覆我的訊息時可以帶入（預設開，D16、11 §2.3 第 6 點）。"""
+    return profile.allow_quote is not False
 
 
 def profile_block(profile: Profile) -> str | None:
@@ -130,6 +149,30 @@ class ProfileStore:
         if row is None:
             return Profile()
         return Profile(**{name: getattr(row, name) for name in FIELDS})
+
+    async def exists(self, user_id: int) -> bool:
+        """有沒有存過任何設定（第一次使用的判斷要一起看，11 §3.1）。"""
+        async with self._sessions() as session:
+            return await session.get(UserProfile, user_id) is not None
+
+    async def retention(self) -> dict[int, int]:
+        """有設定比系統上限短的保留天數的使用者（每日清理用）：`user_id` → 天數。"""
+        async with self._sessions() as session:
+            rows = await session.execute(
+                select(UserProfile.user_id, UserProfile.retention_days).where(
+                    UserProfile.retention_days.is_not(None),
+                    UserProfile.retention_days < RETENTION_DAYS,
+                )
+            )
+        return {user_id: days for user_id, days in rows if days is not None}
+
+    async def incognito_defaults(self) -> list[int]:
+        """預設開啟無痕的使用者（啟動時給 `Incognito`）。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(UserProfile.user_id).where(UserProfile.incognito_default.is_(True))
+            )
+        return list(rows)
 
     async def update(self, user_id: int, **values: Any) -> Profile:
         """改這些欄位（值是 None = 恢復預設），其他欄位不變；回傳改完的設定。"""
