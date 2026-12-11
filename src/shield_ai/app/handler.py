@@ -32,10 +32,12 @@ from shield_ai.adapters.discord.commands import (
     NewChatHandler,
     incognito_reply,
 )
+from shield_ai.adapters.discord.help import help_prompt
+from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
-from shield_ai.adapters.discord.prefix import ASK, INCOGNITO, MEMORY, NEW_CHAT
+from shield_ai.adapters.discord.prefix import ASK, HELP, INCOGNITO, MEMORY, NEW_CHAT
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
@@ -222,6 +224,9 @@ def make_inbound_handler(
             return
         if inbound.command == MEMORY:
             await notify(inbound, anchor, None, open_prompt())
+            return
+        if inbound.command == HELP:
+            await notify(inbound, anchor, None, help_prompt(DEFAULT_PREFIXES))
             return
         if inbound.command != ASK:
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。

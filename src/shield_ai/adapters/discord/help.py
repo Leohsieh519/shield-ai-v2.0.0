@@ -1,0 +1,204 @@
+"""`/說明` 互動式說明（docs/11-user-flows.md §1、§1.6，#134）。
+
+- `/說明`：ephemeral 多頁面板（#118 的 `ui/panel.py` 框架），用頁面選單切換。
+- `&說明`：前綴指令不能回 ephemeral，先在頻道回一張「開始使用」的卡片，
+  附「📖 完整說明」按鈕，按的人自己開面板（07 §10）。說明不是私密內容，所以卡片直接公開。
+- 只列出**目前已經能用**的指令與功能；之後的 Issue 加上新指令時要一起更新這裡。
+- 顯示目前的前綴（11 §1.1）。伺服器自訂前綴是 #133，在那之前只有預設前綴。
+"""
+
+import re
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
+
+import discord
+from discord import app_commands, ui
+from discord.app_commands import locale_str
+
+from shield_ai.adapters.discord.ui import ids, panel, theme
+
+PANEL = "help"
+OPEN = "help"
+"""`&說明` 卡片上「📖 完整說明」按鈕的動作名稱（`sa:1:help:help:`）。"""
+OPEN_LABEL = "完整說明"
+OPEN_EMOJI = "📖"
+
+HelpOpener = Callable[[discord.Interaction], Awaitable[None]]
+
+
+def _prefix_line(prefixes: Sequence[str]) -> str:
+    shown = "、".join(f"`{p}`" for p in prefixes)
+    return f"目前的前綴：{shown}（全形 `＆` 也可以，不分大小寫）"
+
+
+def start_text(prefixes: Sequence[str]) -> str:
+    """「開始使用」頁；`&說明` 的卡片也用這段。"""
+    first = prefixes[0]
+    return "\n".join(
+        [
+            "## 📖 開始使用",
+            "我是輝盾 AI，可以回答問題、查資料、讀你附上的檔案。",
+            "",
+            "**怎麼問**",
+            f"・`/問 內容`，或在訊息開頭加前綴：`{first}問 內容`",
+            f"・前綴後面直接接內容也可以：`{first}明天台中會下雨嗎`",
+            "・私訊我時直接說話就好，不用前綴",
+            "",
+            _prefix_line(prefixes),
+        ]
+    )
+
+
+COMMANDS_TEXT = "\n".join(
+    [
+        "## 🧾 指令",
+        "每個指令都有 `/` 和前綴兩種寫法，功能相同（下面用 `&` 舉例）。",
+        "",
+        "・`/問`、`&問`（別名 `&ask`、`&q`）：提問與交辦。`/問` 可以附一個檔案",
+        "・`/新對話`、`&新對話`（`&newchat`）：清空這裡的對話，從頭開始",
+        "・`/無痕`、`&無痕`：開關無痕模式，不讀也不寫記憶",
+        "・`/記憶`、`&記憶`：查看、刪除我記得的關於你的事",
+        "・`/模型`：選擇模型、查看今日用量",
+        "・`/說明`、`&說明`：開啟這份說明",
+        "",
+        "-# 前綴指令只認中文名稱和 `ask`、`q`、`newchat`；"
+        "其他詞都當成問題，例如 `&help 我寫信` 會直接回答。",
+    ]
+)
+
+CONVERSATION_TEXT = "\n".join(
+    [
+        "## 💬 對話",
+        "・同一個頻道裡，每個人的對話各自分開；再問一次就是接著上一題",
+        "・閒置 12 小時，或用 `/新對話`，就從頭開始",
+        "・回答卡下面的「💬 接著問」：任何人都可以從那張卡接著問",
+        "・用前綴指令**回覆**一張回答卡（自己或別人的），會從那張卡接著聊；"
+        "回覆別人的卡只會帶入卡上公開的問答",
+        "・回答中可以按「⏹ 停止」中斷",
+    ]
+)
+
+ATTACHMENTS_TEXT = "\n".join(
+    [
+        "## 📎 附件與連結",
+        "・`/問` 的附件參數，或在前綴指令的訊息裡直接上傳檔案",
+        "・訊息裡的網址會一起讀取；Google 雲端檔案要設成「知道連結的任何人都能檢視」",
+        "・每次最多 5 個（連結也算），單檔 8 MB、圖片 5 MB",
+        "・目前讀得到：純文字、Markdown、程式碼、JSON、CSV、網頁、Google 文件 / 試算表 / 簡報",
+        "・讀不到的會列在回答卡最下面，並說明原因",
+        "",
+        "-# 附件內容只在這一題使用，不會長期保存。",
+    ]
+)
+
+MEMORY_TEXT = "\n".join(
+    [
+        "## 🧠 記憶與隱私",
+        "・對我說「記住…」就會記下來，之後的回答會參考",
+        "・聊天中對你有用的事也會自動記住，回答卡會顯示「🧠 我記住了」，可以按「不要記」",
+        "・敏感的事只在私訊使用，不會在公開頻道提到",
+        "・`/記憶`：查看、刪除記憶；`/無痕`：暫時不讀也不寫記憶",
+    ]
+)
+
+
+def _text(content: str) -> Callable[[panel.PanelView], Sequence[ui.Item[Any]]]:
+    def render(view: panel.PanelView) -> Sequence[ui.Item[Any]]:
+        return (ui.TextDisplay(content),)
+
+    return render
+
+
+def _everyone(role: panel.Role) -> bool:
+    return True
+
+
+def help_panel(prefixes: Sequence[str]) -> panel.Panel[panel.PanelView]:
+    pages = (
+        ("start", "開始使用", "📖", start_text(prefixes)),
+        ("commands", "指令", "🧾", COMMANDS_TEXT),
+        ("conversation", "對話", "💬", CONVERSATION_TEXT),
+        ("attachments", "附件與連結", "📎", ATTACHMENTS_TEXT),
+        ("memory", "記憶與隱私", "🧠", MEMORY_TEXT),
+    )
+    return panel.Panel(
+        PANEL,
+        tuple(
+            panel.Page(key, label, emoji, _everyone, _text(content))
+            for key, label, emoji, content in pages
+        ),
+    )
+
+
+def make_help_opener(prefixes: Sequence[str]) -> HelpOpener:
+    """開啟按的人自己的說明面板（ephemeral）；Slash 指令與「📖 完整說明」按鈕共用。"""
+    help_ = help_panel(prefixes)
+
+    async def open_help(interaction: discord.Interaction) -> None:
+        view = panel.PanelView(help_, "user")
+        view.origin = interaction
+        await interaction.response.send_message(view=view.render(), ephemeral=True)
+
+    return open_help
+
+
+def open_custom_id() -> str:
+    return ids.encode(OPEN, PANEL)
+
+
+def help_prompt(prefixes: Sequence[str]) -> ui.LayoutView:
+    """`&說明` 的回覆：「開始使用」的內容 + 開啟完整說明的按鈕。"""
+    button = ui.Button[ui.LayoutView](
+        style=discord.ButtonStyle.primary,
+        label=OPEN_LABEL,
+        emoji=OPEN_EMOJI,
+        custom_id=open_custom_id(),
+    )
+    view = ui.LayoutView(timeout=None)
+    view.add_item(
+        ui.Container(
+            ui.TextDisplay(start_text(prefixes)),
+            ui.ActionRow(button),
+            accent_color=theme.SLATE_BLUE,
+        )
+    )
+    return view
+
+
+_OPEN_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(OPEN))
+
+
+def make_help_button(open_help: HelpOpener) -> type[ui.DynamicItem[ui.Button[Any]]]:
+    class HelpButton(ui.DynamicItem[ui.Button[Any]], template=_OPEN_TEMPLATE):
+        def __init__(self, custom_id: str) -> None:
+            super().__init__(ui.Button(label=OPEN_LABEL, emoji=OPEN_EMOJI, custom_id=custom_id))
+            parsed = ids.decode(custom_id)
+            # template 已保證格式正確
+            assert parsed is not None
+            self.parsed = parsed
+
+        @classmethod
+        async def from_custom_id(
+            cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+        ) -> "HelpButton":
+            return cls(match.string)
+
+        async def callback(self, interaction: discord.Interaction) -> None:
+            if self.parsed.expired:
+                await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
+                return
+            await open_help(interaction)
+
+    return HelpButton
+
+
+def make_help_command(open_help: HelpOpener) -> app_commands.Command[Any, ..., None]:
+    @app_commands.command(
+        name=locale_str("help", zh_TW="說明"), description="怎麼使用輝盾 AI：指令、對話、附件、記憶"
+    )
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+    async def help_(interaction: discord.Interaction) -> None:
+        await open_help(interaction)
+
+    return help_
