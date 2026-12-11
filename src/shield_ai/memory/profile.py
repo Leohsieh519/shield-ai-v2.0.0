@@ -3,6 +3,7 @@
 設定直接寫進 Profile、每回合原樣帶入，不經過模型推論（10 §3）。欄位是 None 表示沒設定，
 用預設值，也不寫進 context。
 
+記憶的三個開關在讀寫記憶的地方各自檢查（`reads_memory`、`writes_memory`、`learns`）。
 目前只有全域設定；「只套用在這個伺服器」、通知與隱私分頁要另外加欄位（#135）。
 """
 
@@ -18,6 +19,8 @@ from shield_ai.storage.models import UserProfile
 
 MAX_TEXT = 32
 """稱呼、城市、時區的字數上限。"""
+MAX_CUSTOM = 1500
+"""自訂指令每一欄的字數上限（10 §3）。"""
 
 TONES = {"casual": "輕鬆", "professional": "專業", "concise": "簡潔"}
 LENGTHS = {"short": "精簡", "medium": "適中", "long": "詳細"}
@@ -26,8 +29,10 @@ DEFAULT_LANGUAGE = "zh-TW"
 
 BASIC = ("display_name", "language", "timezone", "city")
 """👤 基本分頁的欄位（↺ 恢復預設的範圍）。"""
-ANSWER = ("tone", "length", "emoji", "cite_sources")
+ANSWER = ("tone", "length", "emoji", "cite_sources", "custom_about", "custom_style")
 """💬 回答分頁的欄位。"""
+MEMORY = ("memory_enabled", "auto_learn", "use_in_public")
+"""🧠 記憶分頁的欄位。"""
 
 _TAG_RE = re.compile(r"<(\s*/?\s*user_settings)", re.IGNORECASE)
 
@@ -44,6 +49,11 @@ class Profile:
     length: str | None = None
     emoji: bool | None = None
     cite_sources: bool | None = None
+    custom_about: str | None = None
+    custom_style: str | None = None
+    memory_enabled: bool | None = None
+    auto_learn: bool | None = None
+    use_in_public: bool | None = None
 
 
 FIELDS = tuple(f.name for f in fields(Profile))
@@ -52,6 +62,28 @@ FIELDS = tuple(f.name for f in fields(Profile))
 def _text(value: str) -> str:
     # 使用者自己輸入的文字：壓成一行、跳脫假標記，不能提早結束區塊
     return _TAG_RE.sub(r"&lt;\1", " ".join(value.split()))
+
+
+def _custom(value: str) -> str:
+    # 自訂指令可以多行；只跳脫假標記
+    return _TAG_RE.sub(r"&lt;\1", value.strip())
+
+
+def reads_memory(profile: Profile, *, bot_dm: bool) -> bool:
+    """這個地方能不能讀長期記憶：記憶總開關，以及公開頻道是否使用記憶（10 §3、§6.1）。"""
+    if profile.memory_enabled is False:
+        return False
+    return bot_dm or profile.use_in_public is not False
+
+
+def writes_memory(profile: Profile) -> bool:
+    """能不能寫入記憶（「記住…」）；忘記照樣可以。"""
+    return profile.memory_enabled is not False
+
+
+def learns(profile: Profile) -> bool:
+    """回答後要不要自動擷取記憶（10 §4.2）。"""
+    return profile.memory_enabled is not False and profile.auto_learn is not False
 
 
 def profile_block(profile: Profile) -> str | None:
@@ -73,6 +105,10 @@ def profile_block(profile: Profile) -> str | None:
         lines.append("- 可以適度使用表情符號" if profile.emoji else "- 不要使用表情符號")
     if profile.cite_sources is not None:
         lines.append("- 用到查詢結果時附上來源" if profile.cite_sources else "- 不用附上來源")
+    if profile.custom_about:
+        lines.append("- 使用者希望你知道的關於他的事：\n" + _custom(profile.custom_about))
+    if profile.custom_style:
+        lines.append("- 使用者希望你怎麼回答：\n" + _custom(profile.custom_style))
     if not lines:
         return None
     return "<user_settings>\n" + NOTICE + "\n" + "\n".join(lines) + "\n</user_settings>"
@@ -94,10 +130,6 @@ class ProfileStore:
         if row is None:
             return Profile()
         return Profile(**{name: getattr(row, name) for name in FIELDS})
-
-    async def context(self, user_id: int) -> str | None:
-        """每回合帶入 context 的設定區塊（`profile_block`）。"""
-        return profile_block(await self.get(user_id))
 
     async def update(self, user_id: int, **values: Any) -> Profile:
         """改這些欄位（值是 None = 恢復預設），其他欄位不變；回傳改完的設定。"""

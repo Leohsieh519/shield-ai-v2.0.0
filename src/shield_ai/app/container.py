@@ -117,6 +117,8 @@ class AgentServices:
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
     profiles: ProfileStore
     """`/設定` 的個人設定（10 §3）。"""
+    moderator: Moderator | None
+    """內容審查（`/設定` 的自訂指令存之前要審查）；本機開發沒有審查模型時是 None。"""
     guilds: GuildSettingsRepo
     """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
     violations: ViolationRecorder
@@ -387,7 +389,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                         ),
                         writes,
                     ),
-                    *make_memory_tools(store, incognito, writes),
+                    *make_memory_tools(store, incognito, writes, profiles),
                 ],
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
@@ -432,8 +434,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     _extraction(catalog, recorder, stats),
                     incognito=incognito,
                     writes=writes,
+                    profiles=profiles,
                 ),
                 profiles,
+                moderator,
                 GuildSettingsRepo(sessions),
                 violations,
                 StatusBoard(stats, usage),
