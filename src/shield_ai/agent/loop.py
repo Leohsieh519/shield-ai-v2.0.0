@@ -87,7 +87,12 @@ from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
-from shield_ai.safety.moderation.violations import ModerationEvent, ViolationLog, report
+from shield_ai.safety.moderation.violations import (
+    ModerationEvent,
+    ViolationLog,
+    penalty_reply,
+    report,
+)
 from shield_ai.storage.conversations import StoredAttachment
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
@@ -577,7 +582,8 @@ class AgentLoop:
         """擋下時回傳要回覆的訊息（不重複原文）；審查無法使用時拒絕處理（fail-closed，02 §4.3）。
 
         有 `response` 時審查的是 bot 的回答，`text` 是它的提問。
-        擋下與警告都寫入審查事件；寫入失敗不影響擋不擋（`report` 只記 warning）。
+        擋下與警告都寫入審查事件；寫入失敗不影響擋不擋（`report` 只記 error log）。
+        這一則觸發自動冷卻時，回覆改成告知暫停到什麼時候（#138）。
         """
         if self._moderator is None:
             return None
@@ -586,6 +592,7 @@ class AgentLoop:
         except ModerationUnavailable:
             log.error("moderation_unavailable")
             return TurnFailed(unavailable, retryable=True)
+        penalty = None
         if verdict.action is not Action.ALLOW:
             event = ModerationEvent(
                 user_id=inbound.user.id,
@@ -597,7 +604,7 @@ class AgentLoop:
                 content=text if response is None else response,
                 prompt=None if response is None else text,
             )
-            await report(self._violations, event)
+            penalty = await report(self._violations, event)
         if verdict.action is Action.BLOCK:
             # 日誌只記使用者與分類；片段加密存在 moderation_events
             log.warning(
@@ -608,6 +615,8 @@ class AgentLoop:
             )
             if response is not None:
                 return TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
+            if penalty is not None:
+                return TurnFailed(penalty_reply(penalty))
             return TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
         return None
 
