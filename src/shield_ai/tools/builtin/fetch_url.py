@@ -79,7 +79,7 @@ def html_to_text(html: str) -> tuple[str, str]:
     return " ".join(parser.title.split()), text
 
 
-def _decode(body: bytes) -> str:
+def decode_text(body: bytes) -> str:
     try:
         return body.decode("utf-8")
     except UnicodeDecodeError:
@@ -114,7 +114,7 @@ async def _fetch_url(
     content_type = result.content_type
     notes: list[str] = []
     if content_type in ("text/html", "application/xhtml+xml"):
-        title, text = html_to_text(_decode(result.body))
+        title, text = html_to_text(decode_text(result.body))
         if len(text) < THIN_TEXT_CHARS:
             notes.append(
                 "頁面文字很少，可能是靠 JavaScript 顯示內容的網頁，fetch_url 讀不到完整內容。"
@@ -122,7 +122,7 @@ async def _fetch_url(
         if title:
             text = f"# {title}\n\n{text}"
     elif content_type.startswith("text/") or content_type in _TEXT_TYPES:
-        text = _decode(result.body)
+        text = decode_text(result.body)
     else:
         return _error(f"不支援讀取這種內容（{content_type}）。")
 

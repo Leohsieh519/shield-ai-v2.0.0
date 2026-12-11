@@ -20,6 +20,7 @@ from shield_ai.control.access import AccessControl
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.inputs.drive import Drive
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.retrieval import MemoryRetriever
@@ -99,7 +100,7 @@ class AgentServices:
     incognito: Incognito
     """`/無痕` 的開關。"""
     inputs: Inputs
-    """收到訊息時下載附件（12 §2）；`read_attachment` 從這裡讀。"""
+    """收到訊息時下載附件與連結（12 §2）；`read_attachment` 從這裡讀。"""
     flags: LayeredFlags
     """分層功能旗標的寫入（`/admin`「功能與配額」頁、`/設定`「功能」頁）。"""
     store: MemoryStore
@@ -332,7 +333,12 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 daily_budget_usd=settings.quota_daily_budget_usd,
                 monthly_budget_usd=settings.quota_monthly_budget_usd,
             )
-            inputs = Inputs(web)
+            if settings.google_api_key is None:
+                log.warning("未設定 GOOGLE_API_KEY，Google 雲端連結當成一般連結抓")
+                drive = None
+            else:
+                drive = Drive(web, settings.google_api_key.get_secret_value())
+            inputs = Inputs(web, drive=drive)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
             flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）

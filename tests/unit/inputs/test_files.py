@@ -7,6 +7,7 @@ import pytest
 
 from shield_ai.inputs.files import (
     ARCHIVE,
+    CSV,
     IMAGE_PENDING,
     IMAGE_TOO_BIG,
     MAX_IMAGE_BYTES,
@@ -14,11 +15,13 @@ from shield_ai.inputs.files import (
     MEDIA,
     OFFICE,
     PDF_PENDING,
+    TOO_MANY,
     TRUNCATED,
     UNKNOWN,
     InputFile,
     listing,
     to_input_file,
+    unprocessed,
 )
 
 
@@ -100,3 +103,30 @@ def test_listing() -> None:
         f"[附件 2] a.zip（未處理；{ARCHIVE}）",
         f"[附件 3] b.png（圖片，3.0 MB；{IMAGE_PENDING}）",
     ]
+
+
+def test_csv_by_name_and_label() -> None:
+    csv = to_input_file(1, "預算.CSV", b"a,b\n1,2\n")
+    assert csv.media_type == CSV and "（CSV，8 字" in csv.describe()
+    assert to_input_file(1, "a.txt", b"a,b\n").media_type == ""
+    page = InputFile(2, "https://example.com", "text", 10, text="x", label="網頁")
+    assert page.describe().startswith("[附件 2] https://example.com（網頁，1 字")
+
+
+def test_unprocessed_groups_reasons() -> None:
+    files = (
+        InputFile(1, "a.txt", "text", 1, text="x"),
+        InputFile(2, "b.png", "image", 1, note=IMAGE_PENDING),  # 圖片 image_edit 用得到
+        InputFile(3, "c.pdf", "pdf", 1, note=PDF_PENDING),
+        InputFile(4, "d.zip", "unsupported", 1, note=ARCHIVE),
+        InputFile(5, "e", "unsupported", 1, note=UNKNOWN),
+        InputFile(6, "f", "unsupported", 1, note=TOO_MANY),
+        InputFile(7, "g", "unsupported", 1, note=TOO_MANY),
+    )
+    assert unprocessed(files[:4]) == (f"附件 3 未處理：{PDF_PENDING}", f"附件 4 未處理：{ARCHIVE}")
+    assert unprocessed(files[5:]) == (f"附件 6、7 未處理：{TOO_MANY}",)
+    assert unprocessed(files) == (
+        f"附件 3 未處理：{PDF_PENDING}",
+        f"附件 4 未處理：{ARCHIVE}",
+        "還有 2 種原因的附件未處理",
+    )

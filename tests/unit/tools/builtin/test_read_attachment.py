@@ -6,12 +6,13 @@ import pytest
 
 from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.inputs.attachments import Inputs
-from shield_ai.inputs.files import InputFile
+from shield_ai.inputs.files import CSV, InputFile
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
 from shield_ai.tools.builtin.read_attachment import (
+    CSV_PREVIEW_ROWS,
     PAGE_CHARS,
     ReadAttachmentArgs,
     make_read_attachment,
@@ -93,3 +94,15 @@ def test_spec() -> None:
 def test_args_validation(bad: dict[str, int]) -> None:
     with pytest.raises(ValueError):
         ReadAttachmentArgs(**bad)
+
+
+async def test_csv_starts_with_header_and_first_rows() -> None:
+    rows = "".join(f"{i},x\n" for i in range(100))
+    text = "id,name\n" + rows
+    inputs = _inputs(InputFile(1, "a.csv", "text", 100, media_type=CSV, text=text))
+    first = await _read(inputs, id=1)
+    end = len("id,name\n") + len("".join(f"{i},x\n" for i in range(CSV_PREVIEW_ROWS)))
+    assert f"19,x\n\n\n（這是欄位名稱與前 {CSV_PREVIEW_ROWS} 列。）" in first.content
+    assert "20,x" not in first.content and f"用 offset={end} 讀下一段" in first.content
+    rest = await _read(inputs, id=1, offset=end)
+    assert rest.content.split(">\n", 1)[1].startswith("20,x")
