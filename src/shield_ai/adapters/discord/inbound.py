@@ -16,6 +16,7 @@ from shield_ai.adapters.discord.prefix import (
     INCOGNITO,
     MEMORY,
     NEW_CHAT,
+    SETTINGS,
     ParsedCommand,
     parse_prefix_command,
 )
@@ -42,6 +43,7 @@ PREFIX_COMMANDS = {
     INCOGNITO: INCOGNITO,
     MEMORY: MEMORY,
     HELP: HELP,
+    SETTINGS: SETTINGS,
 }
 """前綴可用的指令名稱與別名（D18）。其他指令在各自的 Issue 實作時再加。"""
 

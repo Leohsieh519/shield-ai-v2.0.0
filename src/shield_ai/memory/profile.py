@@ -1,0 +1,119 @@
+"""`/設定` 的個人設定（`user_profiles`，10 §3、§9）與帶入 context 的區塊。
+
+設定直接寫進 Profile、每回合原樣帶入，不經過模型推論（10 §3）。欄位是 None 表示沒設定，
+用預設值，也不寫進 context。
+
+目前只有全域設定；「只套用在這個伺服器」、通知與隱私分頁要另外加欄位（#135）。
+"""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, fields
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.storage.models import UserProfile
+
+MAX_TEXT = 32
+"""稱呼、城市、時區的字數上限。"""
+
+TONES = {"casual": "輕鬆", "professional": "專業", "concise": "簡潔"}
+LENGTHS = {"short": "精簡", "medium": "適中", "long": "詳細"}
+LANGUAGES = {"zh-TW": "繁體中文", "zh-CN": "简体中文", "en": "English", "ja": "日本語"}
+DEFAULT_LANGUAGE = "zh-TW"
+
+BASIC = ("display_name", "language", "timezone", "city")
+"""👤 基本分頁的欄位（↺ 恢復預設的範圍）。"""
+ANSWER = ("tone", "length", "emoji", "cite_sources")
+"""💬 回答分頁的欄位。"""
+
+_TAG_RE = re.compile(r"<(\s*/?\s*user_settings)", re.IGNORECASE)
+
+NOTICE = "以下是使用者在 /設定 選的偏好，照著做；使用者在對話中另外要求時，以那次的要求為準。"
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    display_name: str | None = None
+    language: str | None = None
+    timezone: str | None = None
+    city: str | None = None
+    tone: str | None = None
+    length: str | None = None
+    emoji: bool | None = None
+    cite_sources: bool | None = None
+
+
+FIELDS = tuple(f.name for f in fields(Profile))
+
+
+def _text(value: str) -> str:
+    # 使用者自己輸入的文字：壓成一行、跳脫假標記，不能提早結束區塊
+    return _TAG_RE.sub(r"&lt;\1", " ".join(value.split()))
+
+
+def profile_block(profile: Profile) -> str | None:
+    """包在 `<user_settings>` 裡；什麼都沒設定時回傳 None（不佔 context）。"""
+    lines: list[str] = []
+    if profile.display_name:
+        lines.append(f"- 稱呼使用者：{_text(profile.display_name)}")
+    if profile.language and profile.language != DEFAULT_LANGUAGE:
+        lines.append(f"- 預設回答語言：{LANGUAGES.get(profile.language, profile.language)}")
+    if profile.city:
+        lines.append(f"- 所在城市：{_text(profile.city)}（查天氣等需要地點、沒有指定時的預設值）")
+    if profile.timezone:
+        lines.append(f"- 時區：{_text(profile.timezone)}")
+    if profile.tone in TONES:
+        lines.append(f"- 語氣：{TONES[profile.tone]}")
+    if profile.length in LENGTHS:
+        lines.append(f"- 回答長度：{LENGTHS[profile.length]}")
+    if profile.emoji is not None:
+        lines.append("- 可以適度使用表情符號" if profile.emoji else "- 不要使用表情符號")
+    if profile.cite_sources is not None:
+        lines.append("- 用到查詢結果時附上來源" if profile.cite_sources else "- 不用附上來源")
+    if not lines:
+        return None
+    return "<user_settings>\n" + NOTICE + "\n" + "\n".join(lines) + "\n</user_settings>"
+
+
+class ProfileStore:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._sessions = sessions
+        self._clock = clock
+
+    async def get(self, user_id: int) -> Profile:
+        async with self._sessions() as session:
+            row = await session.get(UserProfile, user_id)
+        if row is None:
+            return Profile()
+        return Profile(**{name: getattr(row, name) for name in FIELDS})
+
+    async def context(self, user_id: int) -> str | None:
+        """每回合帶入 context 的設定區塊（`profile_block`）。"""
+        return profile_block(await self.get(user_id))
+
+    async def update(self, user_id: int, **values: Any) -> Profile:
+        """改這些欄位（值是 None = 恢復預設），其他欄位不變；回傳改完的設定。"""
+        unknown = set(values) - set(FIELDS)
+        if unknown:
+            raise ValueError(f"沒有這些設定：{sorted(unknown)}")
+        async with self._sessions.begin() as session:
+            row = await session.get(UserProfile, user_id)
+            if row is None:
+                row = UserProfile(user_id=user_id)
+                session.add(row)
+            for name, value in values.items():
+                setattr(row, name, value)
+            row.updated_at = self._clock()
+        return await self.get(user_id)
+
+    async def reset(self, user_id: int, names: tuple[str, ...]) -> Profile:
+        """↺ 恢復預設：這一頁的欄位都清成 None。"""
+        return await self.update(user_id, **dict.fromkeys(names))

@@ -8,6 +8,7 @@ from discord.components import _component_factory
 
 from shield_ai.adapters.discord.help import MEMORY_PAGE
 from shield_ai.adapters.discord.help import open_custom_id as help_custom_id
+from shield_ai.adapters.discord.settings import setup_custom_id
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
@@ -56,6 +57,7 @@ def test_finished_card_carries_welcome_block() -> None:
     text = dumped(view)
     assert WELCOME_TEXT.splitlines()[0] in text
     assert help_custom_id(MEMORY_PAGE) in text and dismiss_custom_id(1) in text
+    assert setup_custom_id() in text and "快速設定" in text
     assert within_limits(view)
 
 

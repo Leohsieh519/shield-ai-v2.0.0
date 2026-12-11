@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import MemoryStore
 from shield_ai.storage.catalog import CatalogRepo
 from shield_ai.storage.conversations import ConversationRepo
@@ -68,3 +69,8 @@ async def migrated_sessions(migrated_db: str) -> AsyncIterator[async_sessionmake
 @pytest.fixture
 def memory_store(migrated_sessions: async_sessionmaker[AsyncSession]) -> MemoryStore:
     return MemoryStore(migrated_sessions)
+
+
+@pytest.fixture
+def profile_store(db_sessions: async_sessionmaker[AsyncSession]) -> ProfileStore:
+    return ProfileStore(db_sessions)
