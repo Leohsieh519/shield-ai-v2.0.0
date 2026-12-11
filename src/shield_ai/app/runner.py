@@ -3,16 +3,17 @@
 import asyncio
 import signal
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import structlog
 
-from shield_ai.adapters.discord.admin import make_admin_command
+from shield_ai.adapters.discord.admin import Home, make_admin_command
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.memory import make_panel_opener
 from shield_ai.adapters.discord.model_command import make_model_command
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
-from shield_ai.app.backup import daily_backup
+from shield_ai.app.backup import daily_backup, seconds_until_next
 from shield_ai.app.container import AgentServices, agent_services
 from shield_ai.app.handler import (
     PendingQuestions,
@@ -21,17 +22,34 @@ from shield_ai.app.handler import (
     make_inbound_handler,
 )
 from shield_ai.app.settings import Settings
+from shield_ai.control.moderation import ViolationRecorder
 
 log = structlog.get_logger(__name__)
 
 # 和 DB 一樣放在 data/（.gitignore 已排除，git pull 不會動到）
 SYNC_STATE_PATH = Path("data/command_sync.sha256")
 
+# 每天台灣時間 04:30（UTC 20:30）清理，避開 04:00 的備份
+CLEANUP_HOUR_UTC = 20
+CLEANUP_MINUTE = 30
+
 
 async def run(settings: Settings) -> None:
     async with agent_services(settings) as services:
         await _run_bot(settings, services)
     log.info("已關閉")
+
+
+async def daily_cleanup(violations: ViolationRecorder) -> None:
+    """背景任務：每天清空超過保留期限的審查原文片段。不依賴 `backup_enabled`；失敗只記錄。"""
+    while True:
+        now = datetime.now(UTC)
+        await asyncio.sleep(seconds_until_next(now, CLEANUP_HOUR_UTC, CLEANUP_MINUTE))
+        try:
+            cleared = await violations.clean_up()
+            log.info("moderation_excerpts_cleared", count=cleared)
+        except Exception:
+            log.exception("審查原文片段清理失敗")
 
 
 async def _run_bot(settings: Settings, services: AgentServices) -> None:
@@ -62,7 +80,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_new_chat=services.memory.reset,
         on_stop=running.stop,
         on_ask=PendingQuestions(services.agent, services.sessions, running, services.writes),
-        admin=make_admin_command(services.catalog, services.discover),
+        admin=make_admin_command(
+            services.catalog, services.discover, Home(services.access, services.quota)
+        ),
         model=make_model_command(services.catalog, services.quota.turns_today),
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
@@ -88,9 +108,11 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         loop.add_signal_handler(signal.SIGTERM, _on_sigterm)
 
     backup = asyncio.create_task(daily_backup(settings)) if settings.backup_enabled else None
+    cleanup = asyncio.create_task(daily_cleanup(services.violations))
     try:
         async with bot:
             await bot.start(settings.discord_token.get_secret_value())
     finally:
+        cleanup.cancel()
         if backup is not None:
             backup.cancel()

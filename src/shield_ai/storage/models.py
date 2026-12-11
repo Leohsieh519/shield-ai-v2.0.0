@@ -417,3 +417,39 @@ class MemoryEvent(Base):
     actor: Mapped[str] = mapped_column(Text)
     """`user`（本人操作）或 `system`（自動擷取、到期等）。"""
     at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+# ── Phase 2：審查（02 §4.4、#138） ──
+
+
+class ModerationEvent(Base):
+    """審查擋下 / 警告的事件。事件本身永久保留；原文片段 30 天後清空（#138）。"""
+
+    __tablename__ = "moderation_events"
+    __table_args__ = (
+        Index("ix_moderation_events_status_created", "status", "created_at"),
+        Index("ix_moderation_events_user_created", "user_id", "created_at"),
+        Index("ix_moderation_events_created", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    guild_id: Mapped[int | None] = mapped_column(BigInteger)
+    channel_id: Mapped[int] = mapped_column(BigInteger)
+    """討論串裡是 thread id（同 `place_id`）。"""
+    session_id: Mapped[str | None] = mapped_column(Text)
+    target: Mapped[str] = mapped_column(Text)
+    """`input`、`response` 或 `image_prompt`。"""
+    verdict: Mapped[str] = mapped_column(Text)
+    """`block` 或 `warn`。"""
+    categories: Mapped[list[str]] = mapped_column(JSON)
+    provider: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(Text)
+    """HMAC-SHA256 hex（金鑰由 `MASTER_KEY` 用 HKDF 衍生）；純 SHA-256 的短句猜得出原文。"""
+    excerpt: Mapped[bytes | None] = mapped_column(LargeBinary)
+    """加密片段（`storage.types.seal`，和 `EncryptedCompressed` 同一種格式）。只有 `block` 才存。"""
+    status: Mapped[str] = mapped_column(Text)
+    """`pending`、`logged`、`false_positive` 或 `confirmed`。"""
+    resolved_by: Mapped[int | None] = mapped_column(BigInteger)
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)

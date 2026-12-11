@@ -10,8 +10,9 @@ from shield_ai.inputs.files import InputFile
 from shield_ai.providers.base import ProviderError
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
-from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.violations import ModerationEvent
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
 from shield_ai.tools.builtin.image import (
     ImageEditArgs,
@@ -139,3 +140,31 @@ async def test_edit_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     download = await _edit(inputs, painter, id=1, prompt="x")
     assert download.is_error and "下載失敗" in download.content
     assert painter.calls == []
+
+
+async def test_blocked_prompt_is_recorded() -> None:
+    """生圖提示詞被擋時寫入審查事件（#138）；記錄失敗照樣擋下。"""
+    events: list[ModerationEvent] = []
+
+    class Log:
+        broken = False
+
+        async def record(self, event: ModerationEvent) -> None:
+            if self.broken:
+                raise OSError("database is locked")
+            events.append(event)
+
+    log = Log()
+    tool = make_image_gen(lambda: [Painter()], Moderator([Guard("禁")]), log)
+    assert (await tool.func(ImageGenArgs(prompt="禁止的東西"), CTX)).is_error
+    (event,) = events
+    assert (event.user_id, event.channel_id, event.session_id) == (1, 2, "s1")
+    assert (event.target, event.content, event.verdict.action) == (
+        "image_prompt",
+        "禁止的東西",
+        Action.BLOCK,
+    )
+    log.broken = True
+    assert (await tool.func(ImageGenArgs(prompt="禁止的東西"), CTX)).is_error
+    assert (await tool.func(ImageGenArgs(prompt="貓"), CTX)).files  # 放行的不記錄
+    assert len(events) == 1
