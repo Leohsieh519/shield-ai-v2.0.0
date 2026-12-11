@@ -5,7 +5,7 @@
   bot 不能自己發訊息的地方，卡片寫在 interaction 回覆上（`sink`），約 13 分鐘後轉私訊（D6）。
 - `&新對話` → 結束這位使用者在這個地方的對話。
 - `&無痕` → 開關無痕模式（`/無痕` 共用同一個 `Incognito`）。
-- `&記憶` → 回一顆「🔒 開啟（只有你看得到）」，按下去開 `/記憶` 面板（07 §10）。
+- `&記憶`、`&設定` → 回一顆「🔒 開啟（只有你看得到）」，按下去開 `/記憶`、`/設定` 面板（07 §10）。
 - 回覆別人的回答卡、或按卡片上的「💬 接著問」→ 先從那張卡片分支（`fork`），再照常回答（11 §2.2）。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
@@ -37,10 +37,11 @@ from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
-from shield_ai.adapters.discord.prefix import ASK, HELP, INCOGNITO, MEMORY, NEW_CHAT
+from shield_ai.adapters.discord.prefix import ASK, HELP, INCOGNITO, MEMORY, NEW_CHAT, SETTINGS
 from shield_ai.adapters.discord.quote import MISSING as QUOTE_MISSING
 from shield_ai.adapters.discord.quote import Quote, with_quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
+from shield_ai.adapters.discord.settings import open_prompt as settings_prompt
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
 from shield_ai.agent.events import AgentEvent, Question, TurnCompleted, TurnFailed
@@ -233,6 +234,9 @@ def make_inbound_handler(
             return
         if inbound.command == MEMORY:
             await notify(inbound, anchor, None, open_prompt())
+            return
+        if inbound.command == SETTINGS:
+            await notify(inbound, anchor, None, settings_prompt())
             return
         if inbound.command == HELP:
             await notify(inbound, anchor, None, help_prompt(await prefixes(inbound.scope.guild_id)))

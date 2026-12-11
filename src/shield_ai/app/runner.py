@@ -67,6 +67,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
         memory_panel=make_panel_opener(services.store),
+        profiles=services.profiles,
         prefixes=servers.prefixes,
         server=make_server_command(servers),
         reply_channels=servers.reply_channels,

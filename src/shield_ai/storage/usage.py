@@ -79,3 +79,13 @@ class UsageRepo:
             stmt = stmt.where(UsageEvent.guild_id == guild_id)
         async with self._sessions() as session:
             return float((await session.execute(stmt)).scalar_one())
+
+    async def cost_by_model_since(self, since: datetime) -> dict[str, float]:
+        """從 `since` 起各模型的花費（USD），不含工具的使用紀錄（`purpose='tool'`）。"""
+        stmt = (
+            select(UsageEvent.model, func.sum(UsageEvent.cost_usd))
+            .where(UsageEvent.purpose != "tool", UsageEvent.created_at >= since)
+            .group_by(UsageEvent.model)
+        )
+        async with self._sessions() as session:
+            return {model: float(cost) for model, cost in (await session.execute(stmt)).all()}

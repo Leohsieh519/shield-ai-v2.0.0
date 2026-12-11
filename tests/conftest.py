@@ -7,6 +7,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import MemoryStore
 from shield_ai.storage.catalog import CatalogRepo
 from shield_ai.storage.conversations import ConversationRepo
@@ -104,3 +105,8 @@ def _pdf(*pages: str, password: str = "", owner: str = "") -> bytes:
 def make_pdf() -> Callable[..., bytes]:
     """在測試裡產生 PDF，不放二進位 fixture 檔。"""
     return _pdf
+
+
+@pytest.fixture
+def profile_store(db_sessions: async_sessionmaker[AsyncSession]) -> ProfileStore:
+    return ProfileStore(db_sessions)

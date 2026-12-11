@@ -1,7 +1,7 @@
 """第一次使用的引導區塊（docs/11-user-flows.md §3.1，#134）。
 
 第一次使用時**先正常回答**，再在回答卡最下面附上這個區塊（只出現一次）。
-「⚙️ 快速設定」要等 `/設定`（#135），在那之前不放。
+「⚙️ 快速設定」只問稱呼、城市、回答長度（10 §3，#135）。
 """
 
 import discord
@@ -9,6 +9,7 @@ from discord import ui
 
 from shield_ai.adapters.discord.help import MEMORY_PAGE
 from shield_ai.adapters.discord.help import open_custom_id as help_custom_id
+from shield_ai.adapters.discord.settings import SETUP_EMOJI, SETUP_LABEL, setup_custom_id
 from shield_ai.adapters.discord.ui import ids, theme
 
 WELCOME_ID = 101
@@ -34,6 +35,12 @@ def dismiss_custom_id(owner_id: int) -> str:
 
 
 def render_welcome(owner_id: int) -> ui.Container[ui.LayoutView]:
+    setup = ui.Button[ui.LayoutView](
+        style=discord.ButtonStyle.primary,
+        label=SETUP_LABEL,
+        emoji=SETUP_EMOJI,
+        custom_id=setup_custom_id(),
+    )
     memory = ui.Button[ui.LayoutView](
         style=discord.ButtonStyle.secondary,
         label=MEMORY_LABEL,
@@ -48,7 +55,7 @@ def render_welcome(owner_id: int) -> ui.Container[ui.LayoutView]:
     )
     return ui.Container(
         ui.TextDisplay(WELCOME_TEXT),
-        ui.ActionRow(memory, dismiss),
+        ui.ActionRow(setup, memory, dismiss),
         accent_color=theme.SLATE_BLUE,
         id=WELCOME_ID,
     )
