@@ -1,6 +1,6 @@
 """收到訊息時下載附件：用本機測試伺服器代替 Discord CDN，不打外部網路。"""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import aiohttp
@@ -73,6 +73,34 @@ async def test_prepare_downloads_and_lists(base: str, session: aiohttp.ClientSes
     assert inputs.get("s1", 2) is None and inputs.get("other", 1) is None
     inputs.drop("s1")
     assert inputs.get("s1", 1) is None
+
+
+async def test_pdf_is_extracted(
+    base: str,
+    session: aiohttp.ClientSession,
+    make_pdf: Callable[..., bytes],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(FILES, "/r.pdf", make_pdf("Quarterly report"))
+    inputs = Inputs(session)
+    inbound = await inputs.prepare("s1", _inbound("", _ref(f"{base}/r.pdf")))
+    assert "[附件 1] 報告.txt（PDF，1 頁，" in inbound.text
+    file = inputs.get("s1", 1)
+    assert file is not None and "Quarterly report" in file.text
+    assert inputs.unprocessed("s1") == ()
+    # 存進對話時帶著每頁的位置，之後的回合讀回來還能用 `page`
+    (saved,) = inputs.to_store("s1")
+    assert (saved.kind, saved.pages) == ("pdf", file.pages) and file.pages
+
+
+async def test_stored_pdf_keeps_pages(session: aiohttp.ClientSession) -> None:
+    class PdfMemory:
+        async def attachment(self, user_id: int, scope: Scope, seq: int) -> StoredAttachment | None:
+            return StoredAttachment(1, "a.pdf", "pdf", 9, "〔第 1 頁〕\n甲\n\n", pages=(0,))
+
+    memory: Any = PdfMemory()
+    old = await Inputs(session, memory=memory).stored(1, Scope(channel_id=2), 1)
+    assert old is not None and (old.kind, old.pages) == ("pdf", (0,))
 
 
 async def test_image_keeps_url_not_bytes(base: str, session: aiohttp.ClientSession) -> None:

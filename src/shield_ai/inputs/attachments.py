@@ -7,6 +7,7 @@
   之後的回合用 `stored` 讀。附件編號整段對話連續（#126）。日誌不記檔名與內容。
 """
 
+import asyncio
 import dataclasses
 from collections import OrderedDict
 
@@ -56,7 +57,7 @@ async def _load(session: aiohttp.ClientSession, index: int, ref: AttachmentRef) 
     if result.status >= 400:
         log.warning("attachment_download_failed", index=index, status=result.status)
         return InputFile(index, ref.filename, "unsupported", ref.size, note=DOWNLOAD_FAILED)
-    file = to_input_file(index, ref.filename, result.body)
+    file = await asyncio.to_thread(to_input_file, index, ref.filename, result.body)
     return dataclasses.replace(file, url=ref.url) if file.kind == "image" else file
 
 
@@ -150,6 +151,7 @@ class Inputs:
             text=found.text,
             note=found.note,
             label=found.label,
+            pages=found.pages,
         )
 
     def to_store(self, session_id: str) -> tuple[StoredAttachment, ...]:
@@ -164,6 +166,7 @@ class Inputs:
                 label=f.label,
                 media_type=f.media_type,
                 note=f.note,
+                pages=f.pages,
             )
             for f in self._files.get(session_id, ())
             if f.kind in ("text", "pdf") and f.text
