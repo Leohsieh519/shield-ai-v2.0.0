@@ -33,7 +33,7 @@ from shield_ai.adapters.discord.commands import (
     incognito_reply,
 )
 from shield_ai.adapters.discord.help import help_prompt
-from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES
+from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
@@ -181,6 +181,7 @@ def make_inbound_handler(
     writes: TurnWrites | None = None,
     learner: AutoLearner | None = None,
     first_time: FirstTime | None = None,
+    prefixes: PrefixLookup = default_prefixes,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -193,6 +194,7 @@ def make_inbound_handler(
     `writes` 記錄每個回合記住的記憶與讀過的外部內容（`remember` 共用同一個）。
     `learner` 有值時，回答完成後在背景自動擷取記憶。
     `first_time` 是 `ConversationMemory.first_time`：第一次使用時回答卡附上引導區塊（11 §3.1）。
+    `prefixes` 是伺服器可用的前綴（`&說明` 顯示用，D10）。
     """
 
     async def notify(
@@ -230,7 +232,7 @@ def make_inbound_handler(
             await notify(inbound, anchor, None, open_prompt())
             return
         if inbound.command == HELP:
-            await notify(inbound, anchor, None, help_prompt(DEFAULT_PREFIXES))
+            await notify(inbound, anchor, None, help_prompt(await prefixes(inbound.scope.guild_id)))
             return
         if inbound.command != ASK:
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。
