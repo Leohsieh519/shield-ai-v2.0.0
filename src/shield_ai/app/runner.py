@@ -11,6 +11,7 @@ from shield_ai.adapters.discord.admin import make_admin_command
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.memory import make_panel_opener
 from shield_ai.adapters.discord.model_command import make_model_command
+from shield_ai.adapters.discord.server import ServerSettings, make_server_command
 from shield_ai.app.backup import daily_backup
 from shield_ai.app.container import AgentServices, agent_services
 from shield_ai.app.handler import (
@@ -36,6 +37,7 @@ async def run(settings: Settings) -> None:
 async def _run_bot(settings: Settings, services: AgentServices) -> None:
     # handler 透過 bot 找頻道，bot 又要在建立時拿到 handler：用 closure 延後取用 bot。
     running = RunningAnswers(services.agent)
+    servers = ServerSettings(services.guilds)
     handler = make_inbound_handler(
         services.agent,
         services.memory.reset,
@@ -47,6 +49,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         writes=services.writes,
         learner=services.learner,
         first_time=services.memory.first_time,
+        prefixes=servers.prefixes,
     )
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
@@ -64,6 +67,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
         memory_panel=make_panel_opener(services.store),
+        prefixes=servers.prefixes,
+        server=make_server_command(servers),
+        reply_channels=servers.reply_channels,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，

@@ -184,3 +184,16 @@ async def test_failed_paste_read_keeps_attachment() -> None:
     inbound = await _convert(FakeMessage("&問 看看", guild=_guild(), attachments=[paste]))
     assert inbound.text == "看看"
     assert [a.filename for a in inbound.attachments] == ["message.txt"]
+
+
+async def test_guild_custom_prefixes() -> None:
+    """伺服器自訂前綴（D10）：只認這個伺服器的前綴；不保留 `&` 時 `&問` 不觸發。"""
+    custom = await to_inbound(
+        FakeMessage("ＭｅｔａＡＩ 翻譯 hello", guild=_guild()),  # type: ignore[arg-type]
+        ("metaai",),
+    )
+    assert custom is not None and custom.command == "問" and custom.text == "翻譯 hello"
+    dropped = FakeMessage("&問 你好", guild=_guild())
+    assert await to_inbound(dropped, ("metaai",)) is None  # type: ignore[arg-type]
+    kept = await to_inbound(FakeMessage("&問 你好", guild=_guild()), ("&", "metaai"))  # type: ignore[arg-type]
+    assert kept is not None and kept.text == "你好"

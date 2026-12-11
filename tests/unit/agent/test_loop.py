@@ -1,6 +1,7 @@
 """AgentLoop 整合測試：FakeProvider 依腳本回應，不打真實 API。"""
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -489,6 +490,63 @@ async def test_quota_is_checked_for_the_inbound_scope(
     loop = AgentLoop(FakeProvider(), model="m", tools=[], system_prompt="", quota=quota)
     events = [e async for e in loop.run_turn(message, session_id="s1")]
     assert isinstance(events[-1], TurnFailed) and "這個伺服器" in events[-1].message
+
+
+# ── 功能旗標（02 §2、§3.3）──
+
+
+class FakeFlags:
+    def __init__(self, *disabled: str, broken: bool = False) -> None:
+        self.disabled = set(disabled)
+        self.broken = broken
+        self.asked: list[tuple[str, int | None, int | None, int | None]] = []
+
+    async def enabled(
+        self, key: str, *, guild_id: int | None, channel_id: int | None, user_id: int | None
+    ) -> bool:
+        if self.broken:
+            raise OSError("database is locked")
+        self.asked.append((key, guild_id, channel_id, user_id))
+        return key not in self.disabled
+
+
+def flagged(name: str, log: list[str] | None = None) -> ToolSpec:
+    return dataclasses.replace(make_tool(name, log=log), flag=f"tools.{name}")
+
+
+async def test_disabled_tool_is_not_offered() -> None:
+    provider = FakeProvider(text("好"))
+    tools = [flagged("a"), flagged("b"), make_tool("c"), flagged("d")]
+    await run(provider, tools, flags=FakeFlags("tools.b"))
+    # 順序和原本一樣（05 §7），沒有旗標的工具一律提供
+    assert [t.name for t in provider.requests[0].tools] == ["a", "c", "d"]
+
+
+async def test_flags_are_checked_for_the_inbound_scope() -> None:
+    flags = FakeFlags()
+    message = InboundMessage("discord", UserRef(7, "Leo"), Scope(channel_id=2, guild_id=9), "hi")
+    loop = AgentLoop(
+        FakeProvider(text("好")), model="m", tools=[flagged("a")], system_prompt="", flags=flags
+    )
+    [e async for e in loop.run_turn(message, session_id="s1")]
+    assert flags.asked == [("tools.a", 9, 2, 7)]
+
+
+async def test_disabled_tool_is_never_called() -> None:
+    # 模型仍然呼叫被關閉的工具時，當成沒有這個工具
+    log: list[str] = []
+    provider = FakeProvider(calls(("c0", "a", {"value": "1"})), text("ok"))
+    await run(provider, [flagged("a", log)], flags=FakeFlags("tools.a"))
+    assert log == []
+    assert "沒有名為 a 的工具" in tool_messages(provider.requests[1])["c0"]
+
+
+async def test_flags_check_failure_refuses() -> None:
+    # 讀不到旗標時拒絕（fail-closed），不呼叫模型
+    provider = FakeProvider(text("不該呼叫"))
+    events = await run(provider, [flagged("a")], flags=FakeFlags(broken=True))
+    assert isinstance(events[-1], TurnFailed) and events[-1].retryable
+    assert provider.requests == []
 
 
 # ── plan 工具（01 §5.5）──
