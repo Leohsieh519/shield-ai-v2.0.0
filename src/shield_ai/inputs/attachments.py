@@ -2,7 +2,10 @@
 
 - Discord 附件網址有簽章、會過期，所以收到訊息就下載，不能等 Agent 要讀時才抓。
 - 下載經過 netguard（擋內網、大小上限、逾時）。
-- 原始檔案處理完就丟；抽出的文字在記憶體依回合（`session_id`）保存，最多保留
+- 圖片先經過 `moderation_image` 審查（fail-closed，02 §4.3）：通過的原圖留在記憶體，
+  由 Agent 在回合開始時取走（`take_images`）交給模型，不存 DB、不進對話記憶、不進日誌（#127）。
+  被擋的列為未處理；沒有審查到（沒設定、審查失敗）的不交給模型，頁尾註明原因。
+- 其他原始檔案處理完就丟；抽出的文字在記憶體依回合（`session_id`）保存，最多保留
   `max_sessions` 個回合。回答完成時 Agent 把讀得到文字的附件跟著對話存進 DB（`to_store`），
   之後的回合用 `stored` 讀。附件編號整段對話連續（#126）。日誌不記檔名與內容。
 """
@@ -17,6 +20,7 @@ import structlog
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope
 from shield_ai.inputs.drive import Drive, file_id
 from shield_ai.inputs.files import (
+    IMAGE_READY,
     IMAGE_TOO_BIG,
     MAX_BYTES,
     MAX_FILES,
@@ -30,7 +34,9 @@ from shield_ai.inputs.files import (
 )
 from shield_ai.inputs.links import find_links, load_link
 from shield_ai.memory.session import ConversationMemory
+from shield_ai.providers.base import ImagePart
 from shield_ai.safety import netguard
+from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, Moderator
 from shield_ai.storage.conversations import StoredAttachment
 
 log = structlog.get_logger(__name__)
@@ -68,9 +74,12 @@ class Inputs:
         *,
         drive: Drive | None = None,
         memory: ConversationMemory | None = None,
+        moderator: Moderator | None = None,
         max_sessions: int = 16,
     ) -> None:
         """`session` 必須來自 `netguard.create_session()`，由呼叫端建立並負責關閉。
+
+        `moderator` 是 None（本機開發沒有審查）時圖片一律不交給模型（fail-closed）。
 
         `drive` 是 None（沒有設定 `GOOGLE_API_KEY`）時，Google 雲端連結當成一般連結抓。
         `memory` 是 None 時附件每回合從 1 編號，也讀不到之前回合的附件。
@@ -79,7 +88,9 @@ class Inputs:
         self._drive = drive
         self._memory = memory
         self._max_sessions = max_sessions
+        self._moderator = moderator
         self._files: OrderedDict[str, tuple[InputFile, ...]] = OrderedDict()
+        self._images: dict[str, tuple[tuple[int, ImagePart], ...]] = {}
 
     async def _link(self, index: int, url: str) -> InputFile:
         if self._drive is not None and (drive_id := file_id(url)) is not None:
@@ -116,14 +127,41 @@ class Inputs:
                 files.append(await self._link(index, source))
             else:
                 files.append(await _load(self._session, index, source))
+        images: list[tuple[int, ImagePart]] = []
+        for position, file in enumerate(files):
+            if file.kind == "image":
+                files[position] = await self._check_image(file, images)
         log.info("attachments_loaded", kinds=[f.kind for f in files])
         self._files[session_id] = tuple(files)
+        if images:
+            self._images[session_id] = tuple(images)
         while len(self._files) > self._max_sessions:
-            self._files.popitem(last=False)
+            dropped, _ = self._files.popitem(last=False)
+            self._images.pop(dropped, None)
         text = listing(tuple(files))
         return dataclasses.replace(
             inbound, text=f"{inbound.text}\n\n{text}" if inbound.text else text
         )
+
+    async def _check_image(self, file: InputFile, images: list[tuple[int, ImagePart]]) -> InputFile:
+        """審查通過的放進 `images`；回傳不帶原圖、註明處理結果的 `InputFile`。"""
+        # TODO(#127)：被擋時寫入審查事件（`violations.report`），等 Target 有圖片的值
+        image = ImagePart(file.media_type, file.data)
+        file = dataclasses.replace(file, data=b"")
+        if self._moderator is None:
+            return dataclasses.replace(file, note=IMAGE_NOT_CONFIGURED)
+        check = await self._moderator.check_image(image.media_type, image.data)
+        if check.allowed:
+            images.append((file.index, image))
+            return dataclasses.replace(file, note=IMAGE_READY)
+        if check.verdict is not None:
+            # 被擋下的圖片 image_edit 也不能用
+            return dataclasses.replace(file, kind="unsupported", note=check.reason or "")
+        return dataclasses.replace(file, note=check.reason or "")
+
+    def take_images(self, session_id: str) -> tuple[tuple[int, ImagePart], ...]:
+        """這回合審查通過的圖片（附件編號, 圖片）；取走後就不再留在這裡。"""
+        return self._images.pop(session_id, ())
 
     def unprocessed(self, session_id: str) -> tuple[str, ...]:
         """回答卡頁尾列出的「未處理」附件（12 §2.1）。"""
@@ -175,3 +213,4 @@ class Inputs:
     def drop(self, session_id: str) -> None:
         """回合結束時丟掉（等待提問回答的回合要留著，`resume` 時還會讀）。"""
         self._files.pop(session_id, None)
+        self._images.pop(session_id, None)

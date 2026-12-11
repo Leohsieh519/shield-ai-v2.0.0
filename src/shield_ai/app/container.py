@@ -374,8 +374,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 drive = None
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
-            inputs = Inputs(web, drive=drive, memory=memory)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
+            inputs = Inputs(web, drive=drive, memory=memory, moderator=moderator)
             master_key = decode_key(settings.master_key)
             access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
             violations = ViolationRecorder(
@@ -412,6 +412,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
                 attachments=inputs.to_store,
+                images=inputs.take_images,
+                # 使用者的模型沒有 vision 時，用 `vision` 角色把圖片轉成文字描述（#127）
+                vision=Router(catalog_source(catalog, role="vision"), stats=stats),
                 long_term=MemoryRetriever(store),
                 profiles=profiles,
                 incognito=incognito,
