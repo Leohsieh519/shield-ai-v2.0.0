@@ -374,8 +374,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
             master_key = decode_key(settings.master_key)
             access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
+            moderation_repo = ModerationRepo(sessions, master_key=master_key)
             violations = ViolationRecorder(
-                ModerationRepo(sessions, master_key=master_key),
+                moderation_repo,
                 hash_key=hash_key(master_key),
                 role=access.role,
                 rules=StrikeRules(
@@ -449,7 +450,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     profiles=profiles,
                 ),
                 profiles,
-                UserData(sessions),
+                UserData(sessions, moderation_repo),
                 moderator,
                 GuildSettingsRepo(sessions),
                 violations,

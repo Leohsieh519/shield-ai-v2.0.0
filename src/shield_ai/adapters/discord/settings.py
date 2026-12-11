@@ -333,7 +333,7 @@ def _privacy(view: "SettingsPanel") -> list[ui.Item[Any]]:
     items: list[ui.Item[Any]] = [
         ui.TextDisplay(
             "## 🔒 隱私\n"
-            "・匯出：下載一份 JSON，包含記憶、對話、設定\n"
+            "-# 用量與審查事件是營運需要的紀錄，不會刪除；審查留下的原文片段會一起刪掉。"
             "・刪除：刪掉以上所有資料（會再確認一次）\n"
             "-# 用量與審查紀錄是營運需要的紀錄，不包含在內。"
         )
