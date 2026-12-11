@@ -154,6 +154,20 @@ async def test_global_budget_override(usage_repo: UsageRepo, make: MakeQuota) ->
     assert await quota.check(1, GUILD, CHANNEL) is None
 
 
+async def test_global_spend(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    """`/admin` 首頁：今天、本月的全域花費（含伺服器的）與預算（全域覆寫 → 預設）。"""
+    quota = make()
+    await usage_repo.add(event(1, "a", 0.25))
+    await usage_repo.add(event(2, "b", 0.5, guild=GUILD))
+    # 台灣時間今天 00:00 前一秒（昨天）：只算進本月
+    await usage_repo.add(event(1, "c", 2.0, at=datetime(2026, 12, 5, 15, 59, 59, tzinfo=UTC)))
+    await usage_repo.add(event(1, "d", 9.0, at=datetime(2026, 11, 30, 15, tzinfo=UTC)))  # 上個月
+    await quota.set("global", 0, MONTHLY_BUDGET, 20.0, actor_id=DEV, reason="活動")
+    spend = await quota.global_spend()
+    assert spend["daily"] == pytest.approx((0.75, 1.0))
+    assert spend["monthly"] == pytest.approx((2.75, 20.0))
+
+
 async def test_guild_budget(usage_repo: UsageRepo, make: MakeQuota) -> None:
     quota = make(daily_budget_usd=100.0, monthly_budget_usd=100.0)
     await usage_repo.add(event(2, "x", 0.5, guild=GUILD))

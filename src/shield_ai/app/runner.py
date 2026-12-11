@@ -7,7 +7,7 @@ from pathlib import Path
 
 import structlog
 
-from shield_ai.adapters.discord.admin import make_admin_command
+from shield_ai.adapters.discord.admin import Home, make_admin_command
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.memory import make_panel_opener
 from shield_ai.adapters.discord.model_command import make_model_command
@@ -62,7 +62,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_new_chat=services.memory.reset,
         on_stop=running.stop,
         on_ask=PendingQuestions(services.agent, services.sessions, running, services.writes),
-        admin=make_admin_command(services.catalog, services.discover),
+        admin=make_admin_command(
+            services.catalog, services.discover, Home(services.access, services.quota)
+        ),
         model=make_model_command(services.catalog, services.quota.turns_today),
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,

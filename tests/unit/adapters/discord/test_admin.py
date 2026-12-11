@@ -1,6 +1,7 @@
 import json
 import os
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,18 +10,25 @@ from unittest.mock import AsyncMock
 import discord
 import pytest
 from discord.ext import commands
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
 from shield_ai.adapters.discord.admin import (
+    ADMIN,
     DENIED,
+    OWNER_ONLY,
     AdminPanel,
+    Home,
     KeysModal,
+    KillConfirm,
     ModelModal,
     ModelPick,
     ProviderModal,
     ProviderPick,
     RolesView,
+    Status,
     VendorPick,
+    home_text,
     make_admin_command,
     page_text,
     parse_prices,
@@ -30,14 +38,26 @@ from shield_ai.adapters.discord.admin import (
     vendor_options,
 )
 from shield_ai.adapters.discord.client import ShieldBot
+from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl
+from shield_ai.control.quotas import TrialQuota
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
+from shield_ai.storage.access import AccessRepo
+from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.quotas import QuotaRepo
+from shield_ai.storage.usage import UsageRecord, UsageRepo
 
 SNAPSHOTS = Path(__file__).parent / "ui" / "snapshots"
 OWNER = 7
+DEV = 8
+NOW = datetime(2026, 12, 11, 4, tzinfo=UTC)  # 台灣時間 12:00
+IDLE = Status(
+    {KILL_SWITCH: False, MAINTENANCE: False, BETA_MODE: False},
+    {"daily": (0.0, 5.0), "monthly": (0.0, 100.0)},
+)
 ENV = {"DS_KEYS": "sk-secret-1,sk-secret-2"}
 
 
@@ -66,6 +86,24 @@ async def catalog(catalog_repo: CatalogRepo) -> Catalog:
     c = Catalog(catalog_repo, {"openai_chat": Echo}, environ=ENV, master_key=os.urandom(32))
     await c.reload()
     return c
+
+
+@pytest.fixture
+def home(
+    db_sessions: async_sessionmaker[AsyncSession], usage_repo: UsageRepo, quota_repo: QuotaRepo
+) -> Home:
+    access = AccessControl(AccessRepo(db_sessions), owner_ids=[OWNER], clock=lambda: NOW)
+    quota = TrialQuota(
+        usage_repo,
+        quota_repo,
+        daily_turns_per_user=20,
+        daily_budget_usd=5.0,
+        monthly_budget_usd=100.0,
+        rate_per_minute={"user": 0, "channel": 0, "guild": 0},
+        daily_tool_uses={"user": 0, "guild": 0},
+        clock=lambda: NOW,
+    )
+    return Home(access, quota)
 
 
 class FakeResponse:
@@ -118,8 +156,10 @@ def test_page_text(catalog: Catalog) -> None:
     assert "sk-secret" not in text
 
 
-def test_panel_snapshot(catalog: Catalog) -> None:
-    view = AdminPanel(catalog, no_discover, "owner")
+def test_panel_snapshot(catalog: Catalog, home: Home) -> None:
+    view = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    view.page = ADMIN.pages[1]
+    view.render()
     actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
     path = SNAPSHOTS / "admin_models.json"
     if os.environ.get("UPDATE_SNAPSHOTS"):
@@ -152,19 +192,19 @@ def test_pick_options_hides_existing_and_filters() -> None:
     assert len(pick_options(many, set())) == 25
 
 
-async def test_non_owner_is_denied(catalog: Catalog) -> None:
-    command = make_admin_command(catalog, no_discover)
+async def test_non_owner_is_denied(catalog: Catalog, home: Home) -> None:
+    command = make_admin_command(catalog, no_discover, home)
     stranger = FakeInteraction(user_id=99)
     await command.callback(stranger)  # type: ignore[arg-type, call-arg]
     assert stranger.response.sent == [(DENIED, None)]
     # 面板上的按鈕也要檢查（面板被轉貼或別人點到）
-    assert not await AdminPanel(catalog, no_discover, "owner").interaction_check(
+    assert not await AdminPanel(catalog, no_discover, "owner", home, IDLE).interaction_check(
         FakeInteraction(user_id=99)
     )  # type: ignore[arg-type]
 
 
-async def test_owner_gets_ephemeral_panel(catalog: Catalog) -> None:
-    command = make_admin_command(catalog, no_discover)
+async def test_owner_gets_ephemeral_panel(catalog: Catalog, home: Home) -> None:
+    command = make_admin_command(catalog, no_discover, home)
     owner = FakeInteraction()
     owner.response.send_message = AsyncMock()  # type: ignore[method-assign]
     await command.callback(owner)  # type: ignore[arg-type, call-arg]
@@ -172,8 +212,8 @@ async def test_owner_gets_ephemeral_panel(catalog: Catalog) -> None:
     assert kwargs["ephemeral"] is True and isinstance(kwargs["view"], AdminPanel)
 
 
-async def test_toggle_model_and_audit(catalog: Catalog) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner")
+async def test_toggle_model_and_audit(catalog: Catalog, home: Home) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     model = catalog.models()[0]
     interaction = FakeInteraction(values=[f"m:{model.id}"])
     with capture_logs() as logs:
@@ -184,8 +224,8 @@ async def test_toggle_model_and_audit(catalog: Catalog) -> None:
     assert logs[-1]["action"] == "model_enabled" and logs[-1]["user_id"] == OWNER
 
 
-async def test_add_provider(catalog: Catalog) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner")
+async def test_add_provider(catalog: Catalog, home: Home) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     modal = ProviderModal(panel)
     fill(modal, name="qwen", base_url="https://dashscope.example/v1", key_env="QWEN_API_KEYS")
     interaction = FakeInteraction()
@@ -211,9 +251,9 @@ async def test_add_provider(catalog: Catalog) -> None:
     ],
 )
 async def test_add_provider_rejects(
-    catalog: Catalog, base_url: str, key_env: str, message: str
+    catalog: Catalog, base_url: str, key_env: str, message: str, home: Home
 ) -> None:
-    modal = ProviderModal(AdminPanel(catalog, no_discover, "owner"))
+    modal = ProviderModal(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     fill(modal, name="x", base_url=base_url, key_env=key_env)
     interaction = FakeInteraction()
     await modal.on_submit(interaction)  # type: ignore[arg-type]
@@ -221,13 +261,13 @@ async def test_add_provider_rejects(
     assert [p.name for p in catalog.providers()] == ["deepseek"]
 
 
-async def test_explore_then_add_model(catalog: Catalog) -> None:
+async def test_explore_then_add_model(catalog: Catalog, home: Home) -> None:
     found = [Discovered("deepseek-chat"), Discovered("deepseek-reasoner", "R1", 0.55, 2.19)]
 
     async def discover(provider: ProviderRecord) -> list[Discovered]:
         return found
 
-    panel = AdminPanel(catalog, discover, "owner")
+    panel = AdminPanel(catalog, discover, "owner", home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     provider = catalog.providers()[0]
 
@@ -255,11 +295,11 @@ async def test_explore_then_add_model(catalog: Catalog) -> None:
     assert panel.origin.original == [panel]  # type: ignore[union-attr]  # 面板跟著更新
 
 
-async def test_explore_failure_allows_manual(catalog: Catalog) -> None:
+async def test_explore_failure_allows_manual(catalog: Catalog, home: Home) -> None:
     async def broken(provider: ProviderRecord) -> list[Discovered]:
         raise ProviderError("供應商回應 HTTP 401", status=401, retryable=False)
 
-    panel = AdminPanel(catalog, broken, "owner")
+    panel = AdminPanel(catalog, broken, "owner", home, IDLE)
     provider = catalog.providers()[0]
     picked = FakeInteraction(values=[str(provider.id)])
     await ProviderPick(panel, [provider])._picked(picked)  # type: ignore[arg-type]
@@ -267,9 +307,11 @@ async def test_explore_failure_allows_manual(catalog: Catalog) -> None:
     assert "取得模型清單失敗" in text and "手動輸入" in text
 
 
-async def test_add_model_kind_is_selected(catalog: Catalog) -> None:
+async def test_add_model_kind_is_selected(catalog: Catalog, home: Home) -> None:
     # 種類改成用選的，不用打字（#104）
-    modal = ModelModal(AdminPanel(catalog, no_discover, "owner"), catalog.providers()[0], None)
+    modal = ModelModal(
+        AdminPanel(catalog, no_discover, "owner", home, IDLE), catalog.providers()[0], None
+    )
     assert [o.value for o in modal.kind.options if o.default] == ["chat"]
     fill(modal, model_id="g", display_name="G", prices="0/0")
     modal.kind._values = ["moderation"]
@@ -277,9 +319,11 @@ async def test_add_model_kind_is_selected(catalog: Catalog) -> None:
     assert catalog.models()[-1].kind == "moderation"
 
 
-def test_guard_model_defaults_to_moderation(catalog: Catalog) -> None:
+def test_guard_model_defaults_to_moderation(catalog: Catalog, home: Home) -> None:
     found = Discovered("nvidia/llama-3.1-nemotron-safety-guard-8b-v3")
-    modal = ModelModal(AdminPanel(catalog, no_discover, "owner"), catalog.providers()[0], found)
+    modal = ModelModal(
+        AdminPanel(catalog, no_discover, "owner", home, IDLE), catalog.providers()[0], found
+    )
     assert [o.value for o in modal.kind.options if o.default] == ["moderation"]
 
 
@@ -300,8 +344,8 @@ def test_vendor_options(catalog: Catalog) -> None:
     assert options[0].description == "主機的 .env 還沒有 QWEN_API_KEYS"
 
 
-async def test_vendor_without_keys(catalog: Catalog) -> None:
-    pick = VendorPick(AdminPanel(catalog, no_discover, "owner"))
+async def test_vendor_without_keys(catalog: Catalog, home: Home) -> None:
+    pick = VendorPick(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     interaction = FakeInteraction(values=["qwen"])
     with capture_logs() as logs:
         await pick._picked(interaction)  # type: ignore[arg-type]
@@ -317,7 +361,7 @@ async def test_vendor_without_keys(catalog: Catalog) -> None:
 
 
 async def test_vendor_with_keys_lists_models(
-    catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch, home: Home
 ) -> None:
     # 有金鑰就直接列出 /models 的模型，可以接著新增
     monkeypatch.setitem(ENV, "QWEN_API_KEYS", "q1")
@@ -326,7 +370,7 @@ async def test_vendor_with_keys_lists_models(
         assert provider.name == "qwen"
         return [Discovered("qwen-max")]
 
-    pick = VendorPick(AdminPanel(catalog, discover, "owner"))
+    pick = VendorPick(AdminPanel(catalog, discover, "owner", home, IDLE))
     interaction = FakeInteraction(values=["qwen"])
     await pick._picked(interaction)  # type: ignore[arg-type]
     view = interaction.original[0]
@@ -334,20 +378,22 @@ async def test_vendor_with_keys_lists_models(
     assert "已新增 **Qwen（阿里雲國際版）**" in _text(view) and "找到 1 個模型" in _text(view)
 
 
-async def test_vendor_custom_opens_modal(catalog: Catalog) -> None:
-    pick = VendorPick(AdminPanel(catalog, no_discover, "owner"))
+async def test_vendor_custom_opens_modal(catalog: Catalog, home: Home) -> None:
+    pick = VendorPick(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     interaction = FakeInteraction(values=["custom"])
     await pick._picked(interaction)  # type: ignore[arg-type]
     assert isinstance(interaction.response.modals[0], ProviderModal)
     assert len(catalog.providers()) == 1
 
 
-async def test_admin_registered_only_in_dev_guild(catalog: Catalog, tmp_path: Path) -> None:
+async def test_admin_registered_only_in_dev_guild(
+    catalog: Catalog, tmp_path: Path, home: Home
+) -> None:
     for dev_guild_id in (123, None):
         bot = ShieldBot(
             dev_guild_id=dev_guild_id,
             sync_state_path=tmp_path / "s",
-            admin=make_admin_command(catalog, no_discover),
+            admin=make_admin_command(catalog, no_discover, home),
         )
         bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
         await bot.setup_hook()
@@ -381,9 +427,9 @@ async def test_role_options_match_kind(catalog: Catalog) -> None:
     assert [o.value for o in role_options(catalog, "moderation", ())] == [str(guard)]
 
 
-async def test_roles_snapshot(catalog: Catalog) -> None:
+async def test_roles_snapshot(catalog: Catalog, home: Home) -> None:
     await add_models(catalog)
-    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
     path = SNAPSHOTS / "admin_roles.json"
     if os.environ.get("UPDATE_SNAPSHOTS"):
@@ -391,9 +437,9 @@ async def test_roles_snapshot(catalog: Catalog) -> None:
     assert actual == path.read_text(encoding="utf-8")
 
 
-async def test_set_primary_keeps_fallbacks(catalog: Catalog) -> None:
+async def test_set_primary_keeps_fallbacks(catalog: Catalog, home: Home) -> None:
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     interaction = FakeInteraction(values=[str(v3)])
     with capture_logs() as logs:
         await view._fallbacks("default", interaction)  # type: ignore[arg-type]
@@ -412,17 +458,17 @@ async def test_set_primary_keeps_fallbacks(catalog: Catalog) -> None:
     assert interaction.response.edited == [view]
 
 
-async def test_fallbacks_follow_catalog_order(catalog: Catalog) -> None:
+async def test_fallbacks_follow_catalog_order(catalog: Catalog, home: Home) -> None:
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     await view._fallbacks("default", FakeInteraction(values=[str(v3), str(r1)]))  # type: ignore[arg-type]
     assert ids(catalog, "default") == ["deepseek-chat", "deepseek-reasoner", "deepseek-v3"]
 
 
-async def test_disabled_fallback_survives_edit(catalog: Catalog) -> None:
+async def test_disabled_fallback_survives_edit(catalog: Catalog, home: Home) -> None:
     # 暫時停用的備援不在選單裡，改角色時不能被洗掉
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     await view._fallbacks("default", FakeInteraction(values=[str(r1), str(v3)]))  # type: ignore[arg-type]
     await catalog.set_model_enabled(r1, False)
     await view._fallbacks("default", FakeInteraction(values=[str(v3)]))  # type: ignore[arg-type]
@@ -430,8 +476,8 @@ async def test_disabled_fallback_survives_edit(catalog: Catalog) -> None:
     assert ids(catalog, "default") == ["deepseek-chat", "deepseek-v3", "deepseek-reasoner"]
 
 
-async def test_moderation_role_shows_missing_models(catalog: Catalog) -> None:
-    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
+async def test_moderation_role_shows_missing_models(catalog: Catalog, home: Home) -> None:
+    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     assert "`moderation`：沒有可用的 moderation 模型" in json.dumps(
         view.to_components(),  # type: ignore[no-untyped-call]
         ensure_ascii=False,
@@ -494,8 +540,8 @@ async def test_probe_without_models(catalog: Catalog) -> None:
     assert "還沒有模型" in await probe(catalog, record)
 
 
-async def test_test_flow_shows_result_above_picker(catalog: Catalog) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner")
+async def test_test_flow_shows_result_above_picker(catalog: Catalog, home: Home) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     pick = ProviderPick(panel, list(catalog.providers()), purpose="test")
     interaction = FakeInteraction(values=[str(catalog.providers()[0].id)])
     await pick._picked(interaction)  # type: ignore[arg-type]
@@ -504,7 +550,7 @@ async def test_test_flow_shows_result_above_picker(catalog: Catalog) -> None:
     assert "✅ **deepseek**" in text and "admin:test_provider" in text
 
 
-async def test_role_without_keys_not_saved(catalog: Catalog) -> None:
+async def test_role_without_keys_not_saved(catalog: Catalog, home: Home) -> None:
     # 金鑰還沒放進 .env 的供應商：設成 moderation 會讓 bot 拒絕所有訊息（fail-closed），所以不存
     provider = await catalog.add_provider(
         NewProvider(
@@ -516,7 +562,7 @@ async def test_role_without_keys_not_saved(catalog: Catalog) -> None:
         )
     )
     guard = catalog.models(provider)[0].id
-    view = RolesView(AdminPanel(catalog, no_discover, "owner"))
+    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     interaction = FakeInteraction(values=[str(guard)])
     await view._primary("moderation", interaction)  # type: ignore[arg-type]
     assert catalog.role("moderation") == ()
@@ -539,10 +585,10 @@ async def _guarded(catalog: Catalog, *names: str) -> list[int]:
     return ids
 
 
-async def test_toggle_last_moderation_model_refused(catalog: Catalog) -> None:
+async def test_toggle_last_moderation_model_refused(catalog: Catalog, home: Home) -> None:
     # #102：停用最後一個審查模型，bot 會拒絕所有訊息（fail-closed），所以不停用
     (guard,) = await _guarded(catalog, "guard")
-    panel = AdminPanel(catalog, no_discover, "owner")
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     interaction = FakeInteraction(values=[f"m:{guard}"])
     await panel._toggle(interaction)  # type: ignore[arg-type]
     assert catalog.model(guard).enabled  # type: ignore[union-attr]
@@ -550,19 +596,19 @@ async def test_toggle_last_moderation_model_refused(catalog: Catalog) -> None:
     assert interaction.response.edited == []
 
 
-async def test_toggle_moderation_provider_refused(catalog: Catalog) -> None:
+async def test_toggle_moderation_provider_refused(catalog: Catalog, home: Home) -> None:
     await _guarded(catalog, "guard-a", "guard-b")
     nim = catalog.providers()[-1]
     interaction = FakeInteraction(values=[f"p:{nim.id}"])
-    await AdminPanel(catalog, no_discover, "owner")._toggle(interaction)  # type: ignore[arg-type]
+    await AdminPanel(catalog, no_discover, "owner", home, IDLE)._toggle(interaction)  # type: ignore[arg-type]
     assert catalog.provider(nim.id).enabled  # type: ignore[union-attr]
     assert interaction.response.sent
 
 
-async def test_toggle_moderation_model_with_backup(catalog: Catalog) -> None:
+async def test_toggle_moderation_model_with_backup(catalog: Catalog, home: Home) -> None:
     # 還有備援的話照常停用；重新啟用也不擋
     first, _ = await _guarded(catalog, "guard-a", "guard-b")
-    panel = AdminPanel(catalog, no_discover, "owner")
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     for enabled in (False, True):
         interaction = FakeInteraction(values=[f"m:{first}"])
         await panel._toggle(interaction)  # type: ignore[arg-type]
@@ -570,9 +616,9 @@ async def test_toggle_moderation_model_with_backup(catalog: Catalog) -> None:
         assert interaction.response.sent == []
 
 
-async def test_paste_keys(catalog: Catalog, catalog_repo: CatalogRepo) -> None:
+async def test_paste_keys(catalog: Catalog, catalog_repo: CatalogRepo, home: Home) -> None:
     # 🔑 Owner 貼上金鑰：加密存 DB，和 .env 的一起輪替，不用重啟（05 §2、#104）
-    panel = AdminPanel(catalog, no_discover, "owner")
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     provider = catalog.providers()[0]
     pick = ProviderPick(panel, [provider], purpose="keys")
     opened = FakeInteraction(values=[str(provider.id)])
@@ -611,3 +657,105 @@ async def test_pasted_keys_survive_restart(catalog: Catalog, catalog_repo: Catal
     again = Catalog(catalog_repo, {"openai_chat": Echo}, environ={}, master_key=key)
     await again.reload()
     assert again.key_pool(provider.id).acquire() == "sk-a"
+
+
+# ── 🏠 首頁（#132）──
+
+
+def _snapshot(view: Any, name: str) -> None:
+    actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"
+    path = SNAPSHOTS / name
+    if os.environ.get("UPDATE_SNAPSHOTS"):
+        path.write_text(actual, encoding="utf-8", newline="\n")
+    assert actual == path.read_text(encoding="utf-8")
+
+
+async def test_home_is_first_page_and_reads_status(
+    catalog: Catalog, home: Home, usage_repo: UsageRepo
+) -> None:
+    await usage_repo.add(UsageRecord(1, None, "s", "m", "chat", 1, 1, 0, 0, 1.25, NOW))
+    await home.access.set_runtime(MAINTENANCE, True, actor_id=OWNER, reason=None)
+    panel = AdminPanel(catalog, no_discover, "owner", home, await home.status())
+    assert panel.page.key == "home"
+    text = home_text(panel.status)
+    assert "維護模式：**開啟中**" in text and "緊急停止：關閉" in text
+    assert "今天：$1.2500 / $5（25%）" in text and "本月：$1.2500 / $100（1%）" in text
+    _snapshot(panel, "admin_home.json")
+
+
+def test_home_text_zero_budget() -> None:
+    status = Status(
+        {KILL_SWITCH: True, MAINTENANCE: False, BETA_MODE: True},
+        {"daily": (0.0, 0.0), "monthly": (0.0, 100.0)},
+    )
+    text = home_text(status)
+    assert "緊急停止：**開啟中**" in text and "內測模式：**開啟中**" in text
+    assert "今天：$0.0000 / $0（預算是 0，已停止服務）" in text
+
+
+async def _runtime_audit(db: async_sessionmaker[AsyncSession]) -> list[Any]:
+    rows = await AuditRepo(db).recent(10)
+    return [(r.actor_id, r.action, r.target, r.old, r.new) for r in reversed(rows)]
+
+
+async def test_kill_switch_needs_confirmation(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel.origin = FakeInteraction()  # type: ignore[assignment]
+    click = FakeInteraction()
+    await panel._kill(click)  # type: ignore[arg-type]
+    confirm = click.response.sent[0][1]
+    assert isinstance(confirm, KillConfirm)
+    assert not (await home.access.modes())[KILL_SWITCH]  # 還沒確認，不會停止
+
+    cancel = FakeInteraction()
+    await confirm._cancel(cancel)  # type: ignore[arg-type]
+    assert not (await home.access.modes())[KILL_SWITCH]
+
+    await confirm._confirm(FakeInteraction())  # type: ignore[arg-type]
+    assert (await home.access.modes())[KILL_SWITCH]
+    assert await _runtime_audit(db_sessions) == [
+        (OWNER, "runtime.set", "runtime:kill_switch", None, True)
+    ]
+    # 主面板重新讀狀態並重畫：按鈕變成解除
+    assert panel.status.modes[KILL_SWITCH] and panel.origin.original == [panel]  # type: ignore[attr-defined]
+    assert "解除緊急停止" in json.dumps(panel.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
+
+    # 解除不用二次確認
+    resume = FakeInteraction()
+    await panel._kill(resume)  # type: ignore[arg-type]
+    assert not (await home.access.modes())[KILL_SWITCH]
+    assert resume.response.edited == [panel]
+
+
+async def test_kill_switch_owner_only(catalog: Catalog, home: Home) -> None:
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    components = json.dumps(panel.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
+    kill = next(
+        c
+        for c in panel.walk_children()
+        if isinstance(c, discord.ui.Button) and c.label == "🛑 緊急停止"
+    )
+    assert kill.disabled and "開啟維護模式" in components
+    click = FakeInteraction(user_id=DEV)
+    await panel._kill(click)  # type: ignore[arg-type]
+    assert click.response.sent == [(OWNER_ONLY, None)]
+    assert not (await home.access.modes())[KILL_SWITCH]
+    # 確認訊息本身也只有 Owner 能按
+    assert not await KillConfirm(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+
+
+async def test_maintenance_toggle_is_audited(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    on = FakeInteraction(user_id=DEV)
+    await panel._maintenance(on)  # type: ignore[arg-type]
+    assert panel.status.modes[MAINTENANCE] and on.response.edited == [panel]
+    await panel._maintenance(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert not (await home.access.modes())[MAINTENANCE]
+    assert await _runtime_audit(db_sessions) == [
+        (DEV, "runtime.set", "runtime:maintenance", None, True),
+        (DEV, "runtime.set", "runtime:maintenance", True, False),
+    ]
