@@ -16,8 +16,8 @@ log = structlog.get_logger(__name__)
 TAIPEI = timezone(timedelta(hours=8))
 
 Target = Literal["input", "response", "image_prompt"]
-"""`input`：使用者輸入、提問的自由輸入回答；`response`：bot 的回答、計畫項目、提問卡題目、
-產生的檔案；`image_prompt`：生圖 / 修圖提示詞。"""
+"""`input`：使用者輸入、提問的自由輸入回答、附件 / 連結的內容、`/設定` 的自訂指令；
+`response`：bot 的回答、計畫項目、提問卡題目、產生的檔案；`image_prompt`：生圖 / 修圖提示詞。"""
 
 
 @dataclass(frozen=True, slots=True)

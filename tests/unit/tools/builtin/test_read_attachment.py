@@ -1,5 +1,6 @@
 """read_attachment：分段讀、標記為不可信、讀出的文字要審查。"""
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ from shield_ai.memory.incognito import Incognito
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
 from shield_ai.tools.builtin.read_attachment import (
     CSV_PREVIEW_ROWS,
@@ -45,10 +47,25 @@ def _inputs(*files: InputFile) -> Inputs:
     return inputs
 
 
+class Violations:
+    def __init__(self, penalty: Penalty | None = None) -> None:
+        self.events: list[ModerationEvent] = []
+        self.penalty = penalty
+
+    async def record(self, event: ModerationEvent) -> Penalty | None:
+        self.events.append(event)
+        return self.penalty
+
+
 async def _read(
-    inputs: Inputs, guard: Guard | None = None, incognito: Incognito | None = None, **args: Any
+    inputs: Inputs,
+    guard: Guard | None = None,
+    incognito: Incognito | None = None,
+    violations: Violations | None = None,
+    **args: Any,
 ) -> ToolResult:
-    tool = make_read_attachment(inputs, Moderator([guard]) if guard else None, incognito)
+    moderator = Moderator([guard]) if guard else None
+    tool = make_read_attachment(inputs, moderator, incognito, violations)
     return await tool.func(ReadAttachmentArgs(**args), CTX)
 
 
@@ -79,6 +96,23 @@ async def test_page_is_moderated() -> None:
     assert blocked.is_error and "壞東西" not in blocked.content
     assert guard.seen == ["一般內容 壞東西"]
     assert not (await _read(inputs, Guard(), id=1)).is_error
+
+
+async def test_blocked_page_is_recorded_as_input() -> None:
+    """附件被擋下時寫入審查事件（`target=input`，#138）；觸發冷卻時請模型轉告使用者。"""
+    inputs = _inputs(InputFile(1, "a.txt", "text", 10, text="一般內容 壞東西"))
+    log = Violations()
+    await _read(inputs, Guard("壞東西"), violations=log, id=1)
+    [event] = log.events
+    assert (event.user_id, event.channel_id, event.session_id) == (1, 2, "s1")
+    assert (event.target, event.content) == ("input", "一般內容 壞東西")
+
+    penalty = Penalty(datetime(2026, 12, 11, tzinfo=UTC))
+    cooled = await _read(inputs, Guard("壞東西"), violations=Violations(penalty), id=1)
+    assert cooled.is_error and penalty_reply(penalty) in cooled.content
+    allowed = Violations()
+    await _read(inputs, Guard(), violations=allowed, id=1)
+    assert allowed.events == []
 
 
 async def test_moderation_unavailable_fails_closed() -> None:

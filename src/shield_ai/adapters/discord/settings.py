@@ -4,6 +4,7 @@
   每一頁都有「↺ 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧠 記憶；
   功能、通知、隱私分頁在 #135 的後續 PR 加上。
 - 自訂指令會帶進每一回合的 context，存之前先經過內容審查；審查無法使用時不存（fail-closed）。
+  擋下與警告和一般輸入一樣寫入審查事件（`target=input`，#138）。
 - `&設定`：前綴指令不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
 - 第一次使用的引導區塊上的「⚙️ 快速設定」：只問稱呼、城市、回答長度三項（10 §3、11 §3.1）。
   按的人改的是自己的設定。
@@ -37,6 +38,12 @@ from shield_ai.memory.profile import (
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.violations import (
+    ModerationEvent,
+    ViolationLog,
+    penalty_reply,
+    report,
+)
 
 PANEL = "settings"
 OPEN = "settings"
@@ -50,7 +57,7 @@ SettingsOpener = Callable[[discord.Interaction], Awaitable[None]]
 """開啟按的人自己的 `/設定` 面板（ephemeral）。"""
 Opener = Callable[[discord.Interaction], Awaitable[None]]
 """從面板開另一個 ephemeral 面板（`/模型`、`/記憶`）。"""
-Screen = Callable[[str], Awaitable[str | None]]
+Screen = Callable[[discord.Interaction, str], Awaitable[str | None]]
 """自訂指令的內容審查：不能存時回傳原因。"""
 
 OPEN_PROMPT = "⚙️ 設定面板只有你看得到，按下面的按鈕開啟。"
@@ -155,17 +162,32 @@ class BasicModal(ui.Modal, title="基本設定"):
         await interaction.response.edit_message(view=self._view.render())
 
 
-def make_screen(moderator: Moderator | None) -> Screen:
+def make_screen(moderator: Moderator | None, violations: ViolationLog | None = None) -> Screen:
     """沒有審查器（只限本機開發）時不審查，和回答的審查一致。"""
 
-    async def screen(text: str) -> str | None:
+    async def screen(interaction: discord.Interaction, text: str) -> str | None:
         if moderator is None or not text.strip():
             return None
         try:
             verdict = await moderator.check(text)
         except ModerationUnavailable:
             return CUSTOM_UNAVAILABLE
-        return CUSTOM_BLOCKED if verdict.action is Action.BLOCK else None
+        if verdict.action is Action.ALLOW:
+            return None
+        event = ModerationEvent(
+            user_id=interaction.user.id,
+            guild_id=interaction.guild_id,
+            # 面板的 Modal 一定是從某個頻道開的；Discord 型別上可以是 None
+            channel_id=interaction.channel_id or 0,
+            session_id=None,
+            target="input",
+            verdict=verdict,
+            content=text,
+        )
+        penalty = await report(violations, event)
+        if verdict.action is not Action.BLOCK:
+            return None
+        return CUSTOM_BLOCKED if penalty is None else penalty_reply(penalty)
 
     return screen
 
@@ -197,7 +219,8 @@ class CustomModal(ui.Modal, title="自訂指令"):
         style = self.style.value.strip() or None
         # 審查鏈換備援時可能超過 Discord 的 3 秒回應期限：先回應，審查完再更新面板
         await interaction.response.defer()
-        refusal = await self._view.screen("\n\n".join(t for t in (about, style) if t))
+        text = "\n\n".join(t for t in (about, style) if t)
+        refusal = await self._view.screen(interaction, text)
         if refusal is not None:
             await interaction.followup.send(refusal, ephemeral=True)
             return
@@ -343,8 +366,8 @@ class SettingsPanel(panel.PanelView):
         self._screen = screen or make_screen(None)
         self.models, self.memory = models, memory
 
-    async def screen(self, text: str) -> str | None:
-        return await self._screen(text)
+    async def screen(self, interaction: discord.Interaction, text: str) -> str | None:
+        return await self._screen(interaction, text)
 
     def modal_button(
         self, action: str, label: str, emoji: str, modal: Callable[["SettingsPanel"], ui.Modal]
