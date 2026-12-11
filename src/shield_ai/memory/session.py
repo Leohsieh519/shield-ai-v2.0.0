@@ -8,13 +8,18 @@
   需要時模型會再查一次。
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from shield_ai.agent.inbound import Scope
 from shield_ai.providers.base import Message
-from shield_ai.storage.conversations import ConversationRepo, StoredMessage
+from shield_ai.storage.conversations import (
+    ActiveConversation,
+    ConversationRepo,
+    StoredAttachment,
+    StoredMessage,
+)
 
 MAX_TURNS = 10
 MAX_CHARS = 30_000
@@ -91,8 +96,14 @@ class ConversationMemory:
         )
 
     async def save_turn(
-        self, loaded: LoadedConversation, question: str, answer: str, reasoning: str | None
+        self,
+        loaded: LoadedConversation,
+        question: str,
+        answer: str,
+        reasoning: str | None,
+        attachments: Sequence[StoredAttachment] = (),
     ) -> None:
+        """`attachments` 是這輪讀得到文字的附件，和問答在同一個交易寫入（12 §3.1）。"""
         await self._repo.add_turn(
             loaded.conversation_id,
             user_id=loaded.user_id,
@@ -102,10 +113,29 @@ class ConversationMemory:
             answer=answer,
             reasoning=reasoning,
             now=self._clock(),
+            attachments=attachments,
         )
+
+    async def _current(self, user_id: int, scope: Scope) -> ActiveConversation | None:
+        """還沒閒置逾時的進行中對話（和 `load` 的判斷一致，但不結束它）。"""
+        active = await self._repo.active(user_id, place_id(scope))
+        if active is None or self._clock() - active.last_active_at > self._idle:
+            return None
+        return active
+
+    async def next_attachment_seq(self, user_id: int, scope: Scope) -> int:
+        """這回合第一個附件的編號：接續目前對話的附件，新對話從 1 開始。"""
+        active = await self._current(user_id, scope)
+        return 1 if active is None else await self._repo.next_seq(active.id)
+
+    async def attachment(self, user_id: int, scope: Scope, seq: int) -> StoredAttachment | None:
+        """目前對話之前回合保存的附件。"""
+        active = await self._current(user_id, scope)
+        return None if active is None else await self._repo.attachment(active.id, seq)
 
     async def branch(self, user_id: int, scope: Scope, question: str, answer: str) -> None:
         """從別人的回答卡分支（11 §2.2）：結束目前的對話，新對話以那張卡片的問答開頭。
+        附件不複製（是別人上傳的檔案）。
 
         之後這位使用者在這裡提問就接著這段分支；卡片擁有者的對話不受影響。
         """
