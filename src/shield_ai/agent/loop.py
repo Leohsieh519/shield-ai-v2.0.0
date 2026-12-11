@@ -81,6 +81,7 @@ from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.violations import ModerationEvent, ViolationLog, report
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
@@ -189,6 +190,7 @@ class AgentLoop:
         planner: Planner | None = None,
         sessions: SessionRepo | None = None,
         moderator: Moderator | None = None,
+        violations: ViolationLog | None = None,
         flags: Flags | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -204,6 +206,7 @@ class AgentLoop:
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
         都排在 `tools` 之後（既有工具的順序不變，05 §7）。
         `flags` 是 None 時不過濾工具（測試用）；`ToolSpec.flag` 是 None 的工具一律提供。
+        `violations` 是 None 時不記錄審查事件（測試用，#138）。
         """
         if planner is not None:
             tools = [*tools, planner.tool()]
@@ -231,6 +234,7 @@ class AgentLoop:
         self._planner = planner
         self._sessions = sessions
         self._moderator = moderator
+        self._violations = violations
         self._flags = flags
         self._clock = clock
         self._running: set[str] = set()
@@ -264,7 +268,7 @@ class AgentLoop:
                     yield TurnFailed(refusal)
                     return
             # 配額之後才審查：額度用完的人不用再打一次審查 API
-            if (blocked := await self._moderate(inbound.user.id, inbound.text)) is not None:
+            if (blocked := await self._moderate(inbound, session_id, inbound.text)) is not None:
                 yield blocked
                 return
             incognito = self._incognito is not None and inbound.user.id in self._incognito
@@ -392,7 +396,9 @@ class AgentLoop:
                 final = "".join(turn.answer)
                 # 空白回答不用審查（有些審查服務遇到空內容會回錯誤，變成誤擋）
                 if final.strip() and (
-                    blocked := await self._moderate(inbound.user.id, inbound.text, response=final)
+                    blocked := await self._moderate(
+                        inbound, session_id, inbound.text, response=final
+                    )
                 ):
                     yield blocked
                     return
@@ -425,7 +431,7 @@ class AgentLoop:
             )
             files = [f for p in runnable for f in results[p.call.id].files]
             if files:
-                if blocked := await self._moderate_files(inbound.user.id, inbound.text, files):
+                if blocked := await self._moderate_files(inbound, session_id, files):
                     yield blocked
                     return
                 for file in files:
@@ -439,7 +445,9 @@ class AgentLoop:
                 reviewed = {i.text for i in plan_before}
                 added = "\n".join(i.text for i in plan if i.text not in reviewed)
                 if added and (
-                    blocked := await self._moderate(inbound.user.id, inbound.text, response=added)
+                    blocked := await self._moderate(
+                        inbound, session_id, inbound.text, response=added
+                    )
                 ):
                     yield blocked
                     return
@@ -468,7 +476,8 @@ class AgentLoop:
         event = to_event(ask.args)
         # 題目與選項也是模型寫的、會顯示在提問卡上（#84）。被擋時不存等待狀態，回合結束
         inbound = turn.inbound
-        if blocked := await self._moderate(inbound.user.id, inbound.text, response=_shown(event)):
+        shown = _shown(event)
+        if blocked := await self._moderate(inbound, session_id, inbound.text, response=shown):
             return blocked
         turn.ask_call_id = ask.call.id
         turn.questions = event.questions
@@ -513,7 +522,10 @@ class AgentLoop:
             typed = "\n".join(a for a in answers.values() if isinstance(a, str))
             if typed and (
                 blocked := await self._moderate(
-                    turn.inbound.user.id, typed, unavailable="內容審查暫時無法使用，請稍後重新提問"
+                    turn.inbound,
+                    session_id,
+                    typed,
+                    unavailable="內容審查暫時無法使用，請稍後重新提問",
                 )
             ):
                 yield blocked
@@ -539,7 +551,8 @@ class AgentLoop:
 
     async def _moderate(
         self,
-        user_id: int,
+        inbound: InboundMessage,
+        session_id: str,
         text: str,
         *,
         response: str | None = None,
@@ -548,6 +561,7 @@ class AgentLoop:
         """擋下時回傳要回覆的訊息（不重複原文）；審查無法使用時拒絕處理（fail-closed，02 §4.3）。
 
         有 `response` 時審查的是 bot 的回答，`text` 是它的提問。
+        擋下與警告都寫入審查事件；寫入失敗不影響擋不擋（`report` 只記 warning）。
         """
         if self._moderator is None:
             return None
@@ -556,11 +570,23 @@ class AgentLoop:
         except ModerationUnavailable:
             log.error("moderation_unavailable")
             return TurnFailed(unavailable, retryable=True)
+        if verdict.action is not Action.ALLOW:
+            event = ModerationEvent(
+                user_id=inbound.user.id,
+                guild_id=inbound.scope.guild_id,
+                channel_id=place_id(inbound.scope),
+                session_id=session_id,
+                target="input" if response is None else "response",
+                verdict=verdict,
+                content=text if response is None else response,
+                prompt=None if response is None else text,
+            )
+            await report(self._violations, event)
         if verdict.action is Action.BLOCK:
-            # 只記使用者與分類；moderation_events 與審查佇列是 Phase 2
+            # 日誌只記使用者與分類；片段加密存在 moderation_events
             log.warning(
                 "moderation_blocked",
-                user_id=user_id,
+                user_id=inbound.user.id,
                 target="input" if response is None else "response",
                 categories=sorted(c.value for c in verdict.categories),
             )
@@ -570,13 +596,13 @@ class AgentLoop:
         return None
 
     async def _moderate_files(
-        self, user_id: int, text: str, files: list[FileProduced]
+        self, inbound: InboundMessage, session_id: str, files: list[FileProduced]
     ) -> TurnFailed | None:
         """檔案內容是模型寫的、會附在回答上：和回答一樣要審查（#84）。"""
         content = "\n".join(f.data.decode("utf-8", "replace") for f in files if f.data is not None)
         if not content.strip():
             return None
-        return await self._moderate(user_id, text, response=content)
+        return await self._moderate(inbound, session_id, inbound.text, response=content)
 
     @staticmethod
     async def _load(

@@ -149,6 +149,21 @@ class TrialQuota:
         limit = int(self._limit(values, DAILY_TURNS, "user", user_id))
         return await self._repo.turns_since(user_id, self._today()), limit
 
+    async def global_spend(self) -> dict[Period, tuple[float, float]]:
+        """全域今天、這個月的 `(花費, 預算)`，USD、台灣時間（`/admin` 首頁顯示用）。"""
+        day = self._today()
+        values = await self._limits([])
+        return {
+            "daily": (
+                await self._repo.cost_since(day),
+                self._limit(values, DAILY_BUDGET, "global", 0),
+            ),
+            "monthly": (
+                await self._repo.cost_since(day.replace(day=1)),
+                self._limit(values, MONTHLY_BUDGET, "global", 0),
+            ),
+        }
+
     async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> str | None:
         """可以開始新回合就回傳 None，否則回傳給使用者看的原因（11 §5）。"""
         day = self._today()

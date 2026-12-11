@@ -18,6 +18,7 @@ dependencies = [
     "alembic>=1.14",
     "structlog>=24.4",
     "cryptography>=44",
+    "pypdf>=7.3.1",
 ]
 
 [dependency-groups]

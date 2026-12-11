@@ -25,6 +25,9 @@ class ReadAttachmentArgs(BaseModel):
     offset: int = Field(
         default=0, ge=0, description="從第幾個字開始讀；讀下一段時使用上次結果提供的值"
     )
+    page: int | None = Field(
+        default=None, ge=1, description="只有 PDF 能用：從第幾頁開始讀（會忽略 offset）"
+    )
 
 
 def _error(message: str) -> ToolResult:
@@ -39,15 +42,22 @@ async def _read(
         return _error(
             f"沒有附件 {args.id}。附件只能在上傳的那一回合讀取，之前的附件請使用者重新上傳。"
         )
-    if file.kind != "text":
+    if file.kind not in ("text", "pdf"):
         return _error(f"附件 {args.id} 讀不到內容：{file.note}。")
-    preview = args.offset == 0 and file.media_type == CSV
+    offset = args.offset
+    if args.page is not None:
+        if not file.pages:
+            return _error(f"附件 {args.id} 不是 PDF，不能用 page，請用 offset。")
+        if args.page > len(file.pages):
+            return _error(f"附件 {args.id} 只讀得到 {len(file.pages)} 頁。")
+        offset = file.pages[args.page - 1]
+    preview = offset == 0 and file.media_type == CSV
     if preview:
         rows = file.text.splitlines(keepends=True)[: CSV_PREVIEW_ROWS + 1]
         page = "".join(rows)[:PAGE_CHARS]
     else:
-        page = file.text[args.offset : args.offset + PAGE_CHARS]
-    if args.offset and not page:
+        page = file.text[offset : offset + PAGE_CHARS]
+    if offset and not page:
         return _error(f"offset 超過全文長度（共 {len(file.text)} 字）。")
     if moderator is not None:
         try:
@@ -59,10 +69,10 @@ async def _read(
     notes = [file.note] if file.note else []
     if preview:
         notes.append(f"這是欄位名稱與前 {CSV_PREVIEW_ROWS} 列")
-    end = args.offset + len(page)
+    end = offset + len(page)
     if end < len(file.text):
         notes.append(
-            f"全文共 {len(file.text)} 字，這裡是第 {args.offset}–{end} 字；用 offset={end} 讀下一段"
+            f"全文共 {len(file.text)} 字，這裡是第 {offset}–{end} 字；用 offset={end} 讀下一段"
         )
     if notes:
         page += "\n\n" + "\n".join(f"（{note}。）" for note in notes)
@@ -80,6 +90,7 @@ def make_read_attachment(inputs: Inputs, moderator: Moderator | None) -> ToolSpe
         description=(
             "讀取使用者這一回合附上的檔案或連結內容（訊息裡的「[附件 N]」）。"
             "內容很長時只回傳一段，結果會說明下一段的 offset；只讀回答需要的部分。"
+            "PDF 每頁開頭標有〔第 N 頁〕，可以用 page 直接跳到某一頁。"
         ),
         args_model=ReadAttachmentArgs,
         func=run,

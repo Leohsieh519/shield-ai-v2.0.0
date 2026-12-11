@@ -6,6 +6,7 @@
   最多保留 `max_sessions` 個回合。日誌不記檔名與內容。
 """
 
+import asyncio
 import dataclasses
 from collections import OrderedDict
 
@@ -52,7 +53,7 @@ async def _load(session: aiohttp.ClientSession, index: int, ref: AttachmentRef) 
     if result.status >= 400:
         log.warning("attachment_download_failed", index=index, status=result.status)
         return InputFile(index, ref.filename, "unsupported", ref.size, note=DOWNLOAD_FAILED)
-    file = to_input_file(index, ref.filename, result.body)
+    file = await asyncio.to_thread(to_input_file, index, ref.filename, result.body)
     return dataclasses.replace(file, url=ref.url) if file.kind == "image" else file
 
 
