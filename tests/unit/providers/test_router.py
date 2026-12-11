@@ -1,12 +1,14 @@
 from collections.abc import AsyncIterator
 
 import pytest
+from sqlalchemy import update
 
 from shield_ai.observability.cost import Price, always_peak, is_deepseek_peak
 from shield_ai.providers.base import ChatChunk, ChatRequest, Message, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.router import OPEN_S, Choice, CircuitBreaker, Router, catalog_source
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.models import Model
 
 REQUEST = ChatRequest(model="", messages=(Message("user", "hi"),))
 
@@ -198,3 +200,17 @@ async def test_preference_failure_uses_default(catalog_repo: CatalogRepo) -> Non
 async def test_repo_user_pref_is_none_by_default(catalog_repo: CatalogRepo) -> None:
     await catalog(catalog_repo)
     assert await catalog_repo.user_pref(1) is None
+
+
+async def test_vision_comes_from_capabilities(catalog_repo: CatalogRepo) -> None:
+    c = await catalog(catalog_repo)
+    async with catalog_repo._sessions.begin() as session:
+        await session.execute(
+            update(Model)
+            .where(Model.model_id == "flash")
+            .values(capabilities_json={"vision": True})
+        )
+    await c.reload()
+    choices = await Router(catalog_source(c)).choices(1)
+    # 能力沒寫 vision 就是 false
+    assert [(x.name, x.vision) for x in choices] == [("Flash", True), ("O1", False)]
