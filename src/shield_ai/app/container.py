@@ -24,6 +24,7 @@ from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
@@ -117,6 +118,8 @@ class AgentServices:
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
     profiles: ProfileStore
     """`/設定` 的個人設定（10 §3）。"""
+    user_data: UserData
+    """`/設定`「🔒 隱私」的匯出 / 刪除我的所有資料。"""
     moderator: Moderator | None
     """內容審查（`/設定` 的自訂指令存之前要審查）；本機開發沒有審查模型時是 None。"""
     guilds: GuildSettingsRepo
@@ -437,6 +440,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     profiles=profiles,
                 ),
                 profiles,
+                UserData(sessions),
                 moderator,
                 GuildSettingsRepo(sessions),
                 violations,
