@@ -67,7 +67,7 @@ async def test_on_message_forwards_inbound(tmp_path: Path) -> None:
     anchors: list[int | None] = []
 
     async def handler(
-        inbound: InboundMessage, *, anchor: int | None = None, branch: Any = None
+        inbound: InboundMessage, *, anchor: int | None = None, branch: Any = None, quote: Any = None
     ) -> None:
         received.append(inbound)
         anchors.append(anchor)
@@ -95,7 +95,7 @@ async def test_reply_to_answer_card_passes_branch(tmp_path: Path) -> None:
     branches: list[Any] = []
 
     async def handler(
-        inbound: InboundMessage, *, anchor: int | None = None, branch: Any = None
+        inbound: InboundMessage, *, anchor: int | None = None, branch: Any = None, quote: Any = None
     ) -> None:
         branches.append(branch)
 
@@ -159,3 +159,35 @@ async def test_memory_controls_registered(tmp_path: Path) -> None:
     # 復原、🔒 開啟
     assert len(bot._connection._view_store._dynamic_items) == 2
     await bot.close()
+
+
+async def test_reply_to_ordinary_message_passes_quote(tmp_path: Path) -> None:
+    # 11 §2.3：回覆別人的一般訊息，重新抓取那則訊息當成引用
+    other = SimpleNamespace(
+        author=SimpleNamespace(id=5, bot=False, display_name="sangege"),
+        components=[],
+        reference=None,
+        content="羨慕了都用 Modded Mobile Discord",
+        embeds=[],
+        attachments=[],
+        message_snapshots=[],
+    )
+    message = FakeMessage("&這是什麼")
+    message.guild = SimpleNamespace(id=1)  # type: ignore[assignment]
+    message.reference = discord.MessageReference(message_id=3, channel_id=2)  # type: ignore[assignment]
+    message.channel.fetch_message = AsyncMock(return_value=other)  # type: ignore[attr-defined]
+    calls: list[tuple[Any, Any]] = []
+
+    async def handler(
+        inbound: InboundMessage, *, anchor: int | None = None, branch: Any = None, quote: Any = None
+    ) -> None:
+        calls.append((branch, quote))
+
+    bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", on_inbound=handler)
+    bot._connection.user = SimpleNamespace(id=999)  # type: ignore[assignment]
+    await bot.on_message(message)  # type: ignore[arg-type]
+    bot._connection.user = None
+    await bot.close()
+    [(branch, quote)] = calls
+    assert branch is None
+    assert (quote.author, quote.text) == ("sangege", "羨慕了都用 Modded Mobile Discord")

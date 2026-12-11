@@ -44,6 +44,7 @@ from shield_ai.adapters.discord.mention import (
     mention_text,
     send_hint,
 )
+from shield_ai.adapters.discord.quote import fetch_quote
 from shield_ai.adapters.discord.settings import (
     make_open_button as make_settings_button,
 )
@@ -194,8 +195,10 @@ class ShieldBot(commands.Bot):
             if inbound.reply_to is not None and self.user is not None
             else None
         )
+        # 回覆其他訊息：引用那則訊息（11 §2.3、D16）
+        quote = await fetch_quote(message) if branch is None else None
         # 回答卡回覆使用者這則訊息並提及，頻道熱鬧時才看得出在回答誰（#113）
-        await self._on_inbound(inbound, anchor=message.id, branch=branch)
+        await self._on_inbound(inbound, anchor=message.id, branch=branch, quote=quote)
 
     async def _mention(
         self, message: discord.Message, prefixes: Sequence[str]
