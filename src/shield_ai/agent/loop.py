@@ -293,7 +293,8 @@ class AgentLoop:
                 yield blocked
                 return
             incognito = self._incognito is not None and inbound.user.id in self._incognito
-            profile = await self._profile(inbound.user.id)
+            # 伺服器裡套上「只套用在這個伺服器」的設定；私訊的 guild_id 是 None，用全域設定
+            profile = await self._profile(inbound.user.id, inbound.scope.guild_id)
             block = profile_block(profile)
             settings = Message("system", block) if block else None
             recalls = not incognito and reads_memory(profile, bot_dm=inbound.scope.bot_dm)
@@ -656,12 +657,12 @@ class AgentLoop:
         choices = await self._router.choices(user_id)
         return choices[0].reasoning if choices else "none"
 
-    async def _profile(self, user_id: int) -> Profile:
+    async def _profile(self, user_id: int, guild_id: int | None = None) -> Profile:
         """使用者的 `/設定`（只有下指令者本人的）。"""
         if self._profiles is None:
             return Profile()
         try:
-            return await self._profiles.get(user_id)
+            return await self._profiles.get(user_id, guild_id)
         except Exception as exc:
             # 讀不到設定時照常回答，只是用預設值
             log.warning("profile_load_failed", error=type(exc).__name__)

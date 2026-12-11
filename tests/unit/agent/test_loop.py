@@ -1403,3 +1403,18 @@ async def test_reasoning_capability_of_current_model() -> None:
 
     loop = AgentLoop(Router(source), tools=[], system_prompt="你是輝盾")
     assert await loop.reasoning(1) == "always"
+
+
+async def test_guild_settings_apply_only_in_that_guild(profile_store: ProfileStore) -> None:
+    """D21：伺服器裡套上只套用在那個伺服器的稱呼；私訊用全域設定。"""
+    await profile_store.update(1, display_name="小明")
+    await profile_store.update_guild(1, 10, display_name="王經理")
+    for guild_id, name in ((10, "王經理"), (None, "小明")):
+        provider = FakeProvider(text("好"))
+        loop = AgentLoop(provider, tools=[], system_prompt="你是輝盾", profiles=profile_store)
+        message = dataclasses.replace(
+            INBOUND, scope=dataclasses.replace(INBOUND.scope, guild_id=guild_id)
+        )
+        [e async for e in loop.run_turn(message, session_id="s")]
+        settings = provider.requests[0].messages[1].content
+        assert f"稱呼使用者：{name}" in settings

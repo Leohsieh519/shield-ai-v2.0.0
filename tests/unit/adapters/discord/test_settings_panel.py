@@ -411,3 +411,35 @@ async def test_effort_cannot_be_off_on_always_models(profile_store: ProfileStore
     assert "目前的模型不能關" in dumped(view)
     await item(view, "answer.reset").callback(FakeInteraction())
     assert await profile_store.get(1) == Profile()
+
+
+async def test_no_scope_switch_in_dms(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store, "basic")
+    assert not [c for c in view.walk_children() if getattr(c, "custom_id", "").endswith("scope")]
+
+
+async def test_guild_scope_writes_overrides(profile_store: ProfileStore) -> None:
+    """D21：切到這個伺服器後，風格欄位寫進伺服器設定，其他照樣寫全域。"""
+    await profile_store.update(1, tone="casual")
+    view = await panel(profile_store, "answer", place=(10, 5))
+    await item(view, "answer.scope").callback(FakeInteraction())
+    assert "正在設定只套用在這個伺服器" in dumped(view)
+    await item(view, "answer.tone").callback(FakeInteraction(values=["professional"]))
+    assert (await profile_store.get(1)).tone == "casual"
+    assert (await profile_store.get(1, 10)).tone == "professional"
+    assert "專業（這個伺服器）" in dumped(view)
+    # 恢復預設只清掉這個伺服器的設定
+    await item(view, "answer.reset").callback(FakeInteraction())
+    assert await profile_store.overrides(1, 10) == {}
+    assert (await profile_store.get(1)).tone == "casual"
+
+
+async def test_guild_scope_keeps_global_only_fields_global(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store, "answer", place=(10, 5), reasoning="toggle")
+    await item(view, "answer.scope").callback(FakeInteraction())
+    await item(view, "answer.effort").callback(FakeInteraction(values=["low"]))
+    assert (await profile_store.get(1)).reasoning_effort == "low"
+    assert await profile_store.overrides(1, 10) == {}
+    # 切回全部地方
+    await item(view, "answer.scope").callback(FakeInteraction())
+    assert "正在設定只套用在這個伺服器" not in dumped(view)

@@ -13,6 +13,7 @@ from shield_ai.memory.profile import (
     reads_memory,
     writes_memory,
 )
+from shield_ai.storage.models import UserGuildProfile
 
 
 async def test_unset_profile_uses_defaults(profile_store: ProfileStore) -> None:
@@ -87,3 +88,31 @@ async def test_retention_and_incognito_lists(profile_store: ProfileStore) -> Non
     assert await profile_store.incognito_defaults() == [1]
     assert not keeps_history(await profile_store.get(2)) and keeps_history(Profile())
     assert allows_quote(Profile()) and not allows_quote(Profile(allow_quote=False))
+
+
+async def test_guild_overrides_only_apply_in_that_guild(profile_store: ProfileStore) -> None:
+    """D21：伺服器裡有設定的欄位蓋過全域；別的伺服器與私訊用全域設定。"""
+    await profile_store.update(1, display_name="小明", tone="casual", city="台中")
+    merged = await profile_store.update_guild(1, 10, display_name="王經理", tone="professional")
+    assert (merged.display_name, merged.tone, merged.city) == ("王經理", "professional", "台中")
+    assert (await profile_store.get(1)).display_name == "小明"
+    assert (await profile_store.get(1, 20)).display_name == "小明"
+    assert await profile_store.overrides(1, 10) == {
+        "display_name": "王經理",
+        "tone": "professional",
+    }
+
+
+async def test_clearing_all_guild_overrides_deletes_row(profile_store: ProfileStore) -> None:
+    await profile_store.update_guild(1, 10, emoji=False)
+    await profile_store.update_guild(1, 10, emoji=None)
+    assert await profile_store.overrides(1, 10) == {}
+    async with profile_store._sessions() as session:
+        assert await session.get(UserGuildProfile, (1, 10)) is None
+    # 沒有這一列時清空也不會出錯
+    await profile_store.update_guild(1, 11, tone=None)
+
+
+async def test_only_style_fields_can_be_guild_specific(profile_store: ProfileStore) -> None:
+    with pytest.raises(ValueError, match="不能只套用在伺服器"):
+        await profile_store.update_guild(1, 10, city="台北")
