@@ -40,8 +40,9 @@ from shield_ai.providers.base import (
 )
 from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
-from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.violations import ModerationEvent
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
@@ -1204,3 +1205,68 @@ async def test_tool_files_moderation_unavailable_fails_closed() -> None:
         guard.broken = True  # 輸入審查通過後才壞掉
     assert events[-1] == TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)
     assert not any(isinstance(e, FileProduced) for e in events)
+
+
+# ── 審查事件（#138）──
+
+
+class Violations:
+    def __init__(self, *, broken: bool = False) -> None:
+        self.events: list[ModerationEvent] = []
+        self.broken = broken
+
+    async def record(self, event: ModerationEvent) -> None:
+        if self.broken:
+            raise OSError("database is locked")
+        self.events.append(event)
+
+
+def summary(log: Violations) -> list[tuple[Any, ...]]:
+    return [
+        (e.user_id, e.channel_id, e.session_id, e.target, e.verdict.action, e.content, e.prompt)
+        for e in log.events
+    ]
+
+
+async def test_blocked_and_warned_input_are_recorded() -> None:
+    log = Violations()
+    events = await run(FakeProvider(), moderator=Moderator([GuardStub("台中")]), violations=log)
+    assert events == [BLOCKED]
+    log2 = Violations()
+    guard = GuardStub("台中", Category.VIOLENCE)
+    await run(FakeProvider(text("晴")), moderator=Moderator([guard]), violations=log2)
+    assert summary(log) == [(1, 2, "s1", "input", Action.BLOCK, "台中天氣？", None)]
+    assert summary(log2) == [(1, 2, "s1", "input", Action.WARN, "台中天氣？", None)]
+
+
+async def test_blocked_answer_is_recorded_with_prompt() -> None:
+    log = Violations()
+    guard = GuardStub("笨蛋", Category.HATE)
+    await run(FakeProvider(text("某某是笨蛋")), moderator=Moderator([guard]), violations=log)
+    assert summary(log) == [(1, 2, "s1", "response", Action.BLOCK, "某某是笨蛋", "台中天氣？")]
+
+
+async def test_allowed_content_is_not_recorded() -> None:
+    log = Violations()
+    await run(FakeProvider(text("晴")), moderator=Moderator([GuardStub()]), violations=log)
+    assert log.events == []
+
+
+async def test_typed_answer_is_recorded_as_input(session_repo: SessionRepo) -> None:
+    log = Violations()
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)))
+    guard = GuardStub("壞話")
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]), violations=log)
+    await collect(agent.run_turn(INBOUND, session_id="s1"))
+    await collect(agent.resume("s1", {"period": "壞話", "ok": True}))
+    assert summary(log) == [(1, 2, "s1", "input", Action.BLOCK, "壞話", None)]
+
+
+async def test_record_failure_keeps_moderation_result() -> None:
+    """記錄失敗只記 warning：擋下的照樣擋，警告的照樣回答。"""
+    broken = Violations(broken=True)
+    blocked = await run(FakeProvider(), moderator=Moderator([GuardStub("台中")]), violations=broken)
+    assert blocked == [BLOCKED]
+    guard = GuardStub("台中", Category.VIOLENCE)
+    warned = await run(FakeProvider(text("晴")), moderator=Moderator([guard]), violations=broken)
+    assert isinstance(warned[-1], TurnCompleted)

@@ -18,6 +18,7 @@ from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.flags import LayeredFlags
+from shield_ai.control.moderation import ViolationRecorder, hash_key
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
@@ -55,6 +56,7 @@ from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.guild_settings import GuildSettingsRepo
+from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
@@ -113,6 +115,8 @@ class AgentServices:
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
     guilds: GuildSettingsRepo
     """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
+    violations: ViolationRecorder
+    """審查事件（#138）：每日清理過期的原文片段。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -133,6 +137,7 @@ def _tools(
     inputs: Inputs,
     moderator: Moderator | None,
     catalog: Catalog,
+    violations: ViolationRecorder,
 ) -> list[ToolSpec]:
     # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
     tools = [
@@ -163,8 +168,8 @@ def _tools(
     else:
         images = functools.partial(_images, catalog)
         tools += [
-            make_image_gen(images, moderator),
-            make_image_edit(images, inputs, web, moderator),
+            make_image_gen(images, moderator, violations),
+            make_image_edit(images, inputs, web, moderator, violations),
         ]
     return tools
 
@@ -354,6 +359,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
             inputs = Inputs(web, drive=drive)
             moderator = _moderator(catalog, http, required=settings.app_env == "production")
+            master_key = decode_key(settings.master_key)
+            violations = ViolationRecorder(
+                ModerationRepo(sessions, master_key=master_key), hash_key=hash_key(master_key)
+            )
             flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
@@ -363,7 +372,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137）
                 tools=[
                     *watch_external(
-                        _tools(settings, http, web, inputs, moderator, catalog), writes
+                        _tools(settings, http, web, inputs, moderator, catalog, violations),
+                        writes,
                     ),
                     *make_memory_tools(store, incognito, writes),
                 ],
@@ -376,6 +386,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 planner=Planner(),
                 sessions=session_repo,
                 moderator=moderator,
+                violations=violations,
                 flags=flags,
                 recorder=recorder,
             )
@@ -409,6 +420,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     writes=writes,
                 ),
                 GuildSettingsRepo(sessions),
+                violations,
             )
     finally:
         await engine.dispose()
