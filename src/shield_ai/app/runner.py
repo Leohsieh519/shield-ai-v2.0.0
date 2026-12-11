@@ -126,6 +126,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         prefixes=servers.prefixes,
         server=make_server_command(servers),
         reply_channels=servers.reply_channels,
+        mention_hint=servers.mention_hint,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，
