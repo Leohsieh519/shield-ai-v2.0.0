@@ -12,6 +12,7 @@ from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.files import CSV, MAX_FILES, TOO_MANY
 from shield_ai.inputs.links import FETCH_FAILED, find_links
 from shield_ai.safety import netguard
+from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED
 
 PAGES = {
     "/news": ("text/html", "<title>新聞</title><script>x()</script><p>內文</p>".encode()),
@@ -77,7 +78,11 @@ async def test_links_are_fetched_and_listed(base: str, session: aiohttp.ClientSe
     assert image is not None and image.kind == "image" and image.url == f"{base}/p.png"
     assert missing is not None and missing.note == f"{FETCH_FAILED}（網站回應 HTTP 404）"
     assert f"[附件 1] {base}/news（網頁，" in inbound.text
-    assert inputs.unprocessed("s1") == (f"附件 4 未處理：{FETCH_FAILED}（網站回應 HTTP 404）",)
+    # 沒有圖片審查（moderator 是 None）時圖片不交給模型，頁尾註明（#127）
+    assert inputs.unprocessed("s1") == (
+        f"附件 3 未處理：{IMAGE_NOT_CONFIGURED}",
+        f"附件 4 未處理：{FETCH_FAILED}（網站回應 HTTP 404）",
+    )
 
 
 async def test_blocked_by_netguard(session: aiohttp.ClientSession) -> None:
