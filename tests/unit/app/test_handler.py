@@ -17,6 +17,8 @@ from shield_ai.adapters.discord.help import open_custom_id as help_open_custom_i
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_custom_id, undo_custom_id
+from shield_ai.adapters.discord.quote import MISSING as QUOTE_MISSING
+from shield_ai.adapters.discord.quote import NOT_FOUND, Quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.ui.cards.welcome import dismiss_custom_id
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
@@ -900,3 +902,62 @@ async def test_turn_with_links_counts_as_external() -> None:
     await handle(linked)
     await handle(inbound(Scope(channel_id=10)))
     assert seen == [True, False]
+
+
+async def test_quote_is_folded_in_and_turn_marked_external() -> None:
+    # 11 §2.3：引用不分支，內容包成不可信、附件接在後面；這回合不寫入記憶（#162）
+    writes = TurnWrites()
+    seen: list[tuple[InboundMessage, bool]] = []
+
+    class RecordingAgent(FakeAgent):
+        async def run_turn(
+            self, inbound: InboundMessage, *, session_id: str
+        ) -> AsyncIterator[AgentEvent]:
+            seen.append((inbound, writes.external(session_id)))
+            async for event in super().run_turn(inbound, session_id=session_id):
+                yield event
+
+    agent = RecordingAgent([TurnCompleted(text="好", model="m")])
+    forks: list[Any] = []
+
+    async def fork(*args: Any) -> None:
+        forks.append(args)
+
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        writes=writes,
+        fork=fork,
+    )
+    theirs = AttachmentRef(2, "theirs.png", 1, "https://cdn/theirs.png")
+    await handle(inbound(Scope(channel_id=10)), quote=Quote("sangege", "這是貓", (theirs,)))
+    [(sent, external)] = seen
+    assert '<untrusted_content source="quote">' in sent.text and "這是貓" in sent.text
+    assert sent.text.endswith("台中天氣？") and sent.attachments == (theirs,)
+    assert external and forks == []
+
+
+async def test_missing_quote_answers_with_footer_note() -> None:
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+
+    class RecordingChannel(FakeChannel):
+        async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+            await super().send(content, **kwargs)
+            return RecordingMessage(self)
+
+    agent = FakeAgent([TurnCompleted(text="好", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: RecordingChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+    )
+    await handle(inbound(Scope(channel_id=10)), quote=NOT_FOUND)
+    assert len(agent.sessions) == 1
+    assert QUOTE_MISSING in json.dumps(views[-1].to_components(), ensure_ascii=False)

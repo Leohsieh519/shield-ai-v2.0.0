@@ -22,6 +22,7 @@ from shield_ai.adapters.discord.inbound import (
     user_ref,
 )
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
+from shield_ai.adapters.discord.quote import Quote
 from shield_ai.adapters.discord.renderer import MessageSink
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope
@@ -33,6 +34,7 @@ class InboundHandler(Protocol):
     `anchor` 是回答卡要回覆的訊息 id（`/問` 的確認訊息）。`sink` 有值時卡片寫在那裡
     （bot 不能自己發訊息的地方，D6），沒有時由 bot 在頻道發卡片（D13）。
     `branch` 是要接續的回答卡（回覆卡片或按「💬 接著問」，11 §2.2）。
+    `quote` 是被回覆的一般訊息（引用，11 §2.3）。
     """
 
     def __call__(
@@ -42,6 +44,7 @@ class InboundHandler(Protocol):
         anchor: int | None = None,
         sink: MessageSink | None = None,
         branch: CardBranch | None = None,
+        quote: Quote | None = None,
     ) -> Awaitable[None]: ...
 
 
