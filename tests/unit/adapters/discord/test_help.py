@@ -68,10 +68,10 @@ def test_start_page_shows_current_prefixes() -> None:
 
 
 def test_commands_page_lists_only_available_commands() -> None:
-    for command in ("/問", "/新對話", "/無痕", "/記憶", "/模型", "/說明"):
+    for command in ("/問", "/新對話", "/無痕", "/記憶", "/設定", "/模型", "/說明"):
         assert command in COMMANDS_TEXT
     # 還沒實作的指令不列（11 §1.6）
-    for later in ("/設定", "/任務", "/技能", "/瀏覽器", "/伺服器設定"):
+    for later in ("/任務", "/技能", "/瀏覽器", "/伺服器設定"):
         assert later not in COMMANDS_TEXT
 
 

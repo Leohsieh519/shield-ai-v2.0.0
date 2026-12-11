@@ -22,6 +22,7 @@ from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
@@ -106,6 +107,8 @@ class AgentServices:
     """每個回合記住的記憶與讀過的外部內容（#137）。"""
     learner: AutoLearner
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
+    profiles: ProfileStore
+    """`/設定` 的個人設定（10 §3）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -322,6 +325,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
             store = MemoryStore(sessions)
+            profiles = ProfileStore(sessions)
             incognito = Incognito()
             writes = TurnWrites()
             quota = TrialQuota(
@@ -359,6 +363,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
                 long_term=MemoryRetriever(store),
+                profiles=profiles,
                 incognito=incognito,
                 quota=quota,
                 planner=Planner(),
@@ -394,6 +399,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     incognito=incognito,
                     writes=writes,
                 ),
+                profiles,
             )
     finally:
         await engine.dispose()

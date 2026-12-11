@@ -64,6 +64,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
         memory_panel=make_panel_opener(services.store),
+        profiles=services.profiles,
     )
 
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，
