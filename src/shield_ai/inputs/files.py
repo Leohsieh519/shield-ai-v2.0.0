@@ -24,6 +24,7 @@ MEDIA = "音訊與影片檔暫不支援"
 UNKNOWN = "無法辨識的檔案格式"
 
 Kind = Literal["text", "pdf", "image", "unsupported"]
+CSV = "text/csv"
 
 _IMAGES = (
     (b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -45,19 +46,22 @@ class InputFile:
     size: int
     """原始檔案的位元組數。"""
     media_type: str = ""
-    """圖片的 MIME（之後交給 vision 模型時用，#127）。"""
+    """圖片的 MIME（之後交給 vision 模型時用，#127）；CSV 是 `text/csv`（先給前 20 列）。"""
     text: str = ""
     """抽出的文字；只有 `text` 類型有值。原始檔案不保存（12 §3.1）。"""
     note: str = ""
     """給模型與使用者看的說明：沒處理的原因、被截斷等。"""
     url: str = ""
     """圖片的 Discord 附件網址：`image_edit` 要用時才重新下載，原圖不留在記憶體（#125）。"""
+    label: str = ""
+    """文字類的類型名稱，例如「網頁」「Google 文件」；空的 = 「文字」或「CSV」。"""
 
     def describe(self) -> str:
         """附件清單的一行，例如 `[附件 1] 報告.txt（文字，1,234 字，12 KB）`。"""
         name = " ".join(self.name.split())
         if self.kind == "text":
-            detail = f"文字，{len(self.text):,} 字，{_size(self.size)}"
+            label = self.label or ("CSV" if self.media_type == CSV else "文字")
+            detail = f"{label}，{len(self.text):,} 字，{_size(self.size)}"
         elif self.kind == "image":
             detail = f"圖片，{_size(self.size)}"
         elif self.kind == "pdf":
@@ -130,7 +134,23 @@ def to_input_file(index: int, name: str, data: bytes) -> InputFile:
     note = ""
     if len(text) > MAX_TEXT_CHARS:
         text, note = text[:MAX_TEXT_CHARS], TRUNCATED
-    return InputFile(index, name, "text", size, text=text, note=note)
+    # 副檔名只決定 read_attachment 怎麼分段，不決定類型（類型已經看過內容）
+    media_type = CSV if name.lower().endswith(".csv") else ""
+    return InputFile(index, name, "text", size, media_type=media_type, text=text, note=note)
+
+
+def unprocessed(files: tuple[InputFile, ...], *, max_lines: int = 3) -> tuple[str, ...]:
+    """回答卡頁尾的「未處理」（12 §2.1、§3）：讀不到內容的附件，同樣原因的併成一行。"""
+    groups: dict[str, list[int]] = {}
+    for file in files:
+        if file.kind in ("pdf", "unsupported"):
+            groups.setdefault(file.note, []).append(file.index)
+    lines = [
+        f"附件 {'、'.join(map(str, indexes))} 未處理：{note}" for note, indexes in groups.items()
+    ]
+    if len(lines) > max_lines:
+        lines[max_lines - 1 :] = [f"還有 {len(lines) - max_lines + 1} 種原因的附件未處理"]
+    return tuple(lines)
 
 
 def listing(files: tuple[InputFile, ...]) -> str:

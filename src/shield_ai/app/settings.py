@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     cwa_api_key: SecretStr | None = None
     # ncdr_alerts 連 NCDR 用的 HTTP proxy：`http://[user:pass@]host:port`；沒填 = 不提供 ncdr_alerts
     ncdr_proxy_url: SecretStr | None = None
+    # 讀 Google 雲端公開檔案的 API key（只開啟 Drive API，12 §3）；沒填 = 雲端連結當一般連結抓
+    google_api_key: SecretStr | None = None
     # 速率限制：每分鐘最多幾個請求（02 §3.4）；可以在 /admin 針對個別對象覆寫
     quota_user_rate_per_minute: int = 5
     quota_channel_rate_per_minute: int = 20

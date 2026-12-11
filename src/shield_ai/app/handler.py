@@ -45,6 +45,7 @@ from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
 from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.inputs.links import find_links
 from shield_ai.memory.extract import AutoLearner
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
@@ -180,7 +181,8 @@ def make_inbound_handler(
 
     `reset` 是 `ConversationMemory.reset`，和 Slash `/新對話` 共用；
     `running` 的 `stop` 接到 bot 的停止按鈕。
-    `inputs` 有值時，先下載附件、在內容後面接上附件清單再交給 Agent（12 §2）。
+    `inputs` 有值時，先下載附件與連結、在內容後面接上附件清單再交給 Agent（12 §2），
+    沒處理的附件列在回答卡頁尾。
     `fork` 是 `ConversationMemory.branch`，
     None 時（沒有對話記憶）不分支。
     `writes` 記錄每個回合記住的記憶與讀過的外部內容（`remember` 共用同一個）。
@@ -236,8 +238,13 @@ def make_inbound_handler(
         session_id = uuid.uuid4().hex
         if writes is not None:
             writes.begin(session_id)
-        if inputs is not None and inbound.attachments:
+        if inputs is not None:
+            linked = bool(find_links(inbound.text))
             inbound = await inputs.prepare(session_id, inbound)
+            if linked and writes is not None:
+                # 附件清單裡有第三方控制的文字（例如雲端檔名），沒有不可信標記：
+                # 有連結的回合一律當成讀過外部內容，不悄悄寫入記憶（#162）
+                writes.mark_external(session_id)
         place = place_id(inbound.scope)
         reply_to = MessageRef(place, anchor) if anchor is not None else None
         renderer = AnswerRenderer(
@@ -247,6 +254,8 @@ def make_inbound_handler(
             asker=(session_id, inbound.user.id),
         )
         renderer.state.incognito = incognito is not None and inbound.user.id in incognito
+        if inputs is not None:
+            renderer.state.unprocessed = inputs.unprocessed(session_id)
         if learner is not None and (learned := learner.take(inbound.user.id, inbound.scope)):
             renderer.state.learned = len(learned)
             renderer.state.forget_id = undo_custom_id(inbound.user.id, learned)

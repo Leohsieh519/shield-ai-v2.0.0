@@ -8,6 +8,7 @@
 from pydantic import BaseModel, Field
 
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.inputs.files import CSV
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
@@ -15,6 +16,8 @@ from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 PAGE_CHARS = 8000
 """每次回傳的字數。"""
+CSV_PREVIEW_ROWS = 20
+"""CSV 第一次讀先給欄位名稱與前 20 列（12 §2.2）。"""
 
 
 class ReadAttachmentArgs(BaseModel):
@@ -38,7 +41,12 @@ async def _read(
         )
     if file.kind != "text":
         return _error(f"附件 {args.id} 讀不到內容：{file.note}。")
-    page = file.text[args.offset : args.offset + PAGE_CHARS]
+    preview = args.offset == 0 and file.media_type == CSV
+    if preview:
+        rows = file.text.splitlines(keepends=True)[: CSV_PREVIEW_ROWS + 1]
+        page = "".join(rows)[:PAGE_CHARS]
+    else:
+        page = file.text[args.offset : args.offset + PAGE_CHARS]
     if args.offset and not page:
         return _error(f"offset 超過全文長度（共 {len(file.text)} 字）。")
     if moderator is not None:
@@ -49,6 +57,8 @@ async def _read(
         if verdict.action is Action.BLOCK:
             return _error("這段附件內容不符合使用規範，無法讀取。")
     notes = [file.note] if file.note else []
+    if preview:
+        notes.append(f"這是欄位名稱與前 {CSV_PREVIEW_ROWS} 列")
     end = args.offset + len(page)
     if end < len(file.text):
         notes.append(
@@ -68,7 +78,7 @@ def make_read_attachment(inputs: Inputs, moderator: Moderator | None) -> ToolSpe
     return ToolSpec(
         name="read_attachment",
         description=(
-            "讀取使用者這一回合附上的檔案內容（訊息裡的「[附件 N]」）。"
+            "讀取使用者這一回合附上的檔案或連結內容（訊息裡的「[附件 N]」）。"
             "內容很長時只回傳一段，結果會說明下一段的 offset；只讀回答需要的部分。"
         ),
         args_model=ReadAttachmentArgs,
