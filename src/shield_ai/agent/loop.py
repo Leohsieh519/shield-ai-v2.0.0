@@ -60,7 +60,7 @@ from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.incognito import Incognito
-from shield_ai.memory.profile import ProfileStore
+from shield_ai.memory.profile import Profile, ProfileStore, profile_block, reads_memory
 from shield_ai.memory.retrieval import MemoryRetriever, context_block
 from shield_ai.memory.session import ConversationMemory, LoadedConversation, place_id
 from shield_ai.observability.cost import UsageRecorder
@@ -198,6 +198,7 @@ class AgentLoop:
         `memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）；
         `long_term` 是 None 時不帶長期記憶。`incognito` 裡的使用者兩者都不讀不寫。
         `profiles` 有值時帶入使用者的 `/設定`（10 §3）；設定不是記憶，無痕時照樣套用。
+        `/設定` 關掉記憶（或公開頻道不使用記憶）時不帶長期記憶；對話歷史照常。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
@@ -267,8 +268,11 @@ class AgentLoop:
                 yield blocked
                 return
             incognito = self._incognito is not None and inbound.user.id in self._incognito
-            settings = await self._settings(inbound.user.id)
-            remembered = await self._recall(inbound) if not incognito else None
+            profile = await self._profile(inbound.user.id)
+            block = profile_block(profile)
+            settings = Message("system", block) if block else None
+            recalls = not incognito and reads_memory(profile, bot_dm=inbound.scope.bot_dm)
+            remembered = await self._recall(inbound) if recalls else None
             loaded = (
                 await self._load(self._memory, inbound) if self._memory and not incognito else None
             )
@@ -586,17 +590,16 @@ class AgentLoop:
             log.warning("memory_load_failed", error=type(exc).__name__)
             return None
 
-    async def _settings(self, user_id: int) -> Message | None:
+    async def _profile(self, user_id: int) -> Profile:
         """使用者的 `/設定`（只有下指令者本人的）。"""
         if self._profiles is None:
-            return None
+            return Profile()
         try:
-            block = await self._profiles.context(user_id)
+            return await self._profiles.get(user_id)
         except Exception as exc:
             # 讀不到設定時照常回答，只是用預設值
             log.warning("profile_load_failed", error=type(exc).__name__)
-            return None
-        return Message("system", block) if block else None
+            return Profile()
 
     async def _recall(self, inbound: InboundMessage) -> Message | None:
         """這回合相關的長期記憶（只有下指令者本人、這個地方看得到的）。"""

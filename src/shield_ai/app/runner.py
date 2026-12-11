@@ -10,8 +10,9 @@ import structlog
 from shield_ai.adapters.discord.admin import make_admin_command
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.memory import make_panel_opener
-from shield_ai.adapters.discord.model_command import make_model_command
+from shield_ai.adapters.discord.model_command import make_model_command, make_model_opener
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
+from shield_ai.adapters.discord.settings import make_screen, make_settings_opener
 from shield_ai.app.backup import daily_backup
 from shield_ai.app.container import AgentServices, agent_services
 from shield_ai.app.handler import (
@@ -38,6 +39,13 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     # handler 透過 bot 找頻道，bot 又要在建立時拿到 handler：用 closure 延後取用 bot。
     running = RunningAnswers(services.agent)
     servers = ServerSettings(services.guilds)
+    memory_panel = make_panel_opener(services.store)
+    open_settings = make_settings_opener(
+        services.profiles,
+        screen=make_screen(services.moderator),
+        models=make_model_opener(services.catalog, services.quota.turns_today),
+        memory=memory_panel,
+    )
     handler = make_inbound_handler(
         services.agent,
         services.memory.reset,
@@ -66,8 +74,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         model=make_model_command(services.catalog, services.quota.turns_today),
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
-        memory_panel=make_panel_opener(services.store),
+        memory_panel=memory_panel,
         profiles=services.profiles,
+        settings=open_settings,
         prefixes=servers.prefixes,
         server=make_server_command(servers),
         reply_channels=servers.reply_channels,

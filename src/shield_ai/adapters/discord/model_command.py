@@ -112,17 +112,30 @@ class ModelPicker(ui.LayoutView):
         await interaction.response.edit_message(view=self.render(pref))
 
 
+def make_model_opener(
+    catalog: Catalog, turns_today: TurnsToday
+) -> Callable[[discord.Interaction], Awaitable[None]]:
+    """開啟按的人自己的模型選單（ephemeral）；`/模型` 和 `/設定` 的「🤖 模型與助理」共用。"""
+
+    async def open_picker(interaction: discord.Interaction) -> None:
+        user_id = interaction.user.id
+        pref = await catalog.user_pref(user_id)
+        view = ModelPicker(catalog, pref, await turns_today(user_id))
+        await interaction.response.send_message(view=view, ephemeral=True)
+
+    return open_picker
+
+
 def make_model_command(
     catalog: Catalog, turns_today: TurnsToday
 ) -> app_commands.Command[Any, ..., None]:
+    open_picker = make_model_opener(catalog, turns_today)
+
     @app_commands.command(name=locale_str("model", zh_TW="模型"), description="選擇回答你的模型")
     # 和 `/問` 一樣，使用者安裝的 App 也能用
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def model(interaction: discord.Interaction) -> None:
-        user_id = interaction.user.id
-        pref = await catalog.user_pref(user_id)
-        view = ModelPicker(catalog, pref, await turns_today(user_id))
-        await interaction.response.send_message(view=view, ephemeral=True)
+        await open_picker(interaction)
 
     return model

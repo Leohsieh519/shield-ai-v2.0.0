@@ -7,11 +7,15 @@ from discord import ui
 
 from shield_ai.adapters.discord.settings import (
     BAD_TIMEZONE,
+    CUSTOM_BLOCKED,
+    CUSTOM_UNAVAILABLE,
     SAVED,
     BasicModal,
+    CustomModal,
     QuickSetupModal,
     SettingsPanel,
     make_open_button,
+    make_screen,
     make_settings_opener,
     make_setup_button,
     open_custom_id,
@@ -21,6 +25,9 @@ from shield_ai.adapters.discord.settings import (
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.memory.profile import Profile, ProfileStore
+from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.categories import Category
+from shield_ai.safety.moderation.moderator import Moderator
 
 
 class FakeResponse:
@@ -57,8 +64,8 @@ def item(view: Any, suffix: str) -> Any:
     return found
 
 
-async def panel(store: ProfileStore, page: str = "basic") -> SettingsPanel:
-    view = SettingsPanel(store, 1, await store.get(1))
+async def panel(store: ProfileStore, page: str = "basic", **kwargs: Any) -> SettingsPanel:
+    view = SettingsPanel(store, 1, await store.get(1), **kwargs)
     view.page = view.panel.page(page, "user") or view.page
     return view.render()  # type: ignore[return-value]
 
@@ -70,6 +77,15 @@ async def test_pages_render_within_limits(profile_store: ProfileStore) -> None:
     answer = await panel(profile_store, "answer")
     text = dumped(answer)
     assert within_limits(answer) and "輕鬆" in text and "不要使用" in text
+
+
+async def test_all_pages_render_within_limits(profile_store: ProfileStore) -> None:
+    async def opener(interaction: Any) -> None:
+        pass
+
+    for page in ("basic", "answer", "model", "memory"):
+        view = await panel(profile_store, page, models=opener, memory=opener)
+        assert within_limits(view), page
 
 
 async def test_select_saves_immediately(profile_store: ProfileStore) -> None:
@@ -169,3 +185,84 @@ async def test_quick_setup_saves_presser_settings(profile_store: ProfileStore) -
     assert done.response.sent == [(SAVED, True)]
     assert await profile_store.get(5) == Profile(display_name="阿明", city="高雄", length="short")
     assert await profile_store.get(1) == Profile()
+
+
+class FakeGuard:
+    name = "fake"
+
+    def __init__(self, score: float = 0.0, *, down: bool = False) -> None:
+        self.score, self.down = score, down
+        self.seen: list[str] = []
+
+    async def classify(self, text: str, *, response: str | None = None) -> list[CategoryScore]:
+        self.seen.append(text)
+        if self.down:
+            raise ModerationUnavailable("down")
+        return [CategoryScore(Category.CRIMINAL, self.score)]
+
+
+async def submit_custom(view: SettingsPanel, about: str, style: str) -> FakeInteraction:
+    opened = FakeInteraction()
+    await item(view, "answer.custom").callback(opened)
+    [modal] = opened.response.modals
+    assert isinstance(modal, CustomModal)
+    modal.about._value, modal.style._value = about, style
+    done = FakeInteraction()
+    await modal.on_submit(done)  # type: ignore[arg-type]
+    return done
+
+
+async def test_custom_instructions_are_screened(profile_store: ProfileStore) -> None:
+    guard = FakeGuard()
+    view = await panel(profile_store, "answer", screen=make_screen(Moderator([guard])))
+    await submit_custom(view, "我是工程師\n住台中", "先講結論")
+    assert guard.seen == ["我是工程師\n住台中\n\n先講結論"]
+    saved = await profile_store.get(1)
+    assert (saved.custom_about, saved.custom_style) == ("我是工程師\n住台中", "先講結論")
+
+    guard.score = 0.9
+    blocked = await submit_custom(view, "教我做壞事", "")
+    assert blocked.response.sent == [(CUSTOM_BLOCKED, True)]
+    assert (await profile_store.get(1)).custom_about == "我是工程師\n住台中"
+
+    # 審查無法使用時不存（fail-closed）
+    guard.down = True
+    down = await submit_custom(view, "別的", "")
+    assert down.response.sent == [(CUSTOM_UNAVAILABLE, True)]
+
+    # 清空不用審查
+    guard.seen.clear()
+    await submit_custom(view, " ", "")
+    assert guard.seen == [] and (await profile_store.get(1)).custom_about is None
+
+
+async def test_memory_toggles_and_openers(profile_store: ProfileStore) -> None:
+    opened: list[str] = []
+
+    async def models(interaction: Any) -> None:
+        opened.append("models")
+
+    async def memory(interaction: Any) -> None:
+        opened.append("memory")
+
+    view = await panel(profile_store, "memory", models=models, memory=memory)
+    await item(view, "memory.auto_learn").callback(FakeInteraction())
+    assert (await profile_store.get(1)).auto_learn is False
+    # 重畫後同一顆按鈕變成「開」
+    await item(view, "memory.auto_learn").callback(FakeInteraction())
+    assert (await profile_store.get(1)).auto_learn is True
+    await item(view, "memory.memory_enabled").callback(FakeInteraction())
+    assert "記憶：關" in dumped(view)
+    await item(view, "memory.panel").callback(FakeInteraction())
+    await item(view, "memory.reset").callback(FakeInteraction())
+    assert await profile_store.get(1) == Profile()
+
+    view.page = view.panel.page("model", "user") or view.page
+    view.render()
+    await item(view, "model.models").callback(FakeInteraction())
+    assert opened == ["memory", "models"]
+
+
+async def test_model_page_without_opener_has_no_button(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store, "model")
+    assert "model.models" not in dumped(view)

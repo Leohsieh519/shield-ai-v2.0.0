@@ -7,12 +7,14 @@ from pydantic import BaseModel, ValidationError
 
 from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.builtin.memory import (
     EXTERNAL,
     INCOGNITO,
+    MEMORY_OFF,
     ForgetArgs,
     RecallArgs,
     RememberArgs,
@@ -161,3 +163,26 @@ async def test_unknown_turn_counts_as_external(memory_store: MemoryStore) -> Non
     # 例如 bot 重啟後才回答提問、繼續下去的回合：不知道之前讀過什麼
     specs = tools(memory_store, writes=TurnWrites())
     assert (await call(specs["remember"], remember("不吃辣"), ctx(DM))).content == EXTERNAL
+
+
+async def test_settings_switches(memory_store: MemoryStore, profile_store: ProfileStore) -> None:
+    writes = TurnWrites()
+    writes.begin("s")
+    specs = {t.name: t for t in make_memory_tools(memory_store, Incognito(), writes, profile_store)}
+    stored = await call(specs["remember"], remember("不吃辣"), ctx(DM))
+    memory_id = int(stored.content.split("#")[1].split("]")[0])
+
+    query = RecallArgs(query="不吃辣")
+    # 公開頻道不使用記憶：私訊照常查得到，公開頻道查不到；寫入照常
+    await profile_store.update(1, use_in_public=False)
+    assert (
+        await call(specs["recall"], RecallArgs(query="不吃辣"), ctx(GUILD))
+    ).content == MEMORY_OFF
+    assert "不吃辣" in (await call(specs["recall"], RecallArgs(query="不吃辣"), ctx(DM))).content
+
+    # 關掉記憶：不記也不查，但忘記照樣可以
+    await profile_store.update(1, memory_enabled=False)
+    assert (await call(specs["remember"], remember("喜歡貓"), ctx(DM))).content == MEMORY_OFF
+    assert (await call(specs["recall"], query, ctx(DM))).content == MEMORY_OFF
+    forgot = await call(specs["forget"], ForgetArgs(id=memory_id), ctx(DM))
+    assert "已刪除" in forgot.content

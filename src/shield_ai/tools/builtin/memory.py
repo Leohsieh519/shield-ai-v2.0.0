@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import Profile, ProfileStore, reads_memory, writes_memory
 from shield_ai.memory.retrieval import MAX_ITEMS, context_block, terms, visibilities
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_FACTS, MemoryFull, MemoryStore
 from shield_ai.memory.writes import TurnWrites
@@ -25,6 +26,7 @@ EXTERNAL = (
     "請告訴使用者：如果真的要記住或忘記某件事，請在下一則訊息再說一次。"
 )
 MAX_CONTENT = 200
+MEMORY_OFF = "使用者在 /設定 關閉了記憶（或公開頻道不使用記憶）：這裡不讀取也不寫入記憶。"
 UNTRUSTED_TAG = "<untrusted_content"
 """`ToolResult.untrusted` 包起來的結果的開頭（例如 `read_attachment` 讀到的檔案）。"""
 
@@ -69,11 +71,21 @@ def watch_external(tools: list[ToolSpec], writes: TurnWrites) -> list[ToolSpec]:
 
 
 def make_memory_tools(
-    store: MemoryStore, incognito: Incognito, writes: TurnWrites
+    store: MemoryStore,
+    incognito: Incognito,
+    writes: TurnWrites,
+    profiles: ProfileStore | None = None,
 ) -> list[ToolSpec]:
+    """`profiles` 有值時遵守 `/設定` 的記憶開關（10 §3）：關掉記憶時不記也不查，忘記照樣可以。"""
+
+    async def profile(user_id: int) -> Profile:
+        return Profile() if profiles is None else await profiles.get(user_id)
+
     async def remember(args: RememberArgs, ctx: ToolContext) -> ToolResult:
         if ctx.user.id in incognito:
             return ToolResult(INCOGNITO)
+        if not writes_memory(await profile(ctx.user.id)):
+            return ToolResult(MEMORY_OFF)
         if writes.external(ctx.session_id):
             return ToolResult(EXTERNAL, is_error=True)
         try:
@@ -95,6 +107,8 @@ def make_memory_tools(
     async def recall(args: RecallArgs, ctx: ToolContext) -> ToolResult:
         if ctx.user.id in incognito:
             return ToolResult(INCOGNITO)
+        if not reads_memory(await profile(ctx.user.id), bot_dm=ctx.scope.bot_dm):
+            return ToolResult(MEMORY_OFF)
         found = await store.search(
             ctx.user.id,
             terms(args.query),

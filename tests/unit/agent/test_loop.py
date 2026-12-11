@@ -27,8 +27,10 @@ from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.control.quotas import TrialQuota
-from shield_ai.memory.profile import ProfileStore
+from shield_ai.memory.profile import Profile, ProfileStore
+from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
+from shield_ai.memory.store import ANYWHERE, MemoryStore
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
     ChatChunk,
@@ -160,13 +162,30 @@ async def test_applies_user_settings(profile_store: ProfileStore) -> None:
     assert "別人" not in settings.content
 
 
+async def test_memory_switches_skip_long_term_memory(
+    profile_store: ProfileStore, memory_store: MemoryStore
+) -> None:
+    await memory_store.add(1, "住台中", category="basic", visibility=ANYWHERE)
+
+    async def prompt() -> str:
+        provider = FakeProvider(text("晴"))
+        await run(provider, profiles=profile_store, long_term=MemoryRetriever(memory_store))
+        return "\n".join(m.content for m in provider.requests[0].messages)
+
+    assert "住台中" in await prompt()
+    await profile_store.update(1, use_in_public=False)  # INBOUND 在伺服器頻道
+    assert "住台中" not in await prompt()
+    await profile_store.update(1, use_in_public=None, memory_enabled=False)
+    assert "住台中" not in await prompt()
+
+
 async def test_no_settings_block_when_unset_or_unreadable(profile_store: ProfileStore) -> None:
     provider = FakeProvider(text("晴"))
     await run(provider, profiles=profile_store)
     assert [m.role for m in provider.requests[0].messages] == ["system", "user"]
 
     class Broken(ProfileStore):
-        async def context(self, user_id: int) -> str | None:
+        async def get(self, user_id: int) -> Profile:
             raise RuntimeError("db locked")
 
     provider = FakeProvider(text("晴"))
