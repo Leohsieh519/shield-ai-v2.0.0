@@ -380,6 +380,19 @@ async def test_second_turn_carries_previous_qa(conversation_repo: ConversationRe
     )
 
 
+async def test_retention_none_keeps_no_history(
+    conversation_repo: ConversationRepo, profile_store: ProfileStore
+) -> None:
+    # 對話保留選「不保存」：不讀也不寫對話歷史，和無痕一樣（10 §3）
+    await profile_store.update(1, retention_days=0)
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(text("晴"), text("雨"))
+    await run_with(provider, memory, ask("台中天氣？"), profiles=profile_store)
+    await run_with(provider, memory, ask("那後天呢？"), profiles=profile_store)
+    assert [m.role for m in provider.requests[1].messages] == ["system", "user"]
+    assert not await conversation_repo.any_for_user(1)
+
+
 async def test_turn_attachments_saved_with_answer(conversation_repo: ConversationRepo) -> None:
     # 附件文字和問答在同一個交易保存，之後的回合讀得到（12 §3.1，#126）
     memory = ConversationMemory(conversation_repo)

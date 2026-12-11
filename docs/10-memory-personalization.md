@@ -49,7 +49,7 @@
 
 這些設定直接寫進 Profile，不需要經過模型推論，100% 可預期。
 
-> **目前進度（#135）**：`/設定`、`&設定` 有 👤 基本、💬 回答（含自訂指令，存之前經過內容審查，審查無法使用時不存）、🤖 模型與助理（開 `/模型`；預設助理是 P4）、🧰 功能（寫 `flags` 的 `user` 層；上層關掉的顯示灰色與原因，不能打開；核准偏好是 P3）、🧠 記憶（三個開關：關掉記憶時不讀也不寫、`remember` / `recall` 拒絕但 `forget` 照常；自動學習關掉時不擷取；公開頻道不使用記憶時伺服器裡不帶入、不查記憶）五頁。設定每回合以 `<user_settings>` 區塊帶入 context；引導區塊的「⚙️ 快速設定」可用。通知、隱私分頁、思考模式、「只套用在這個伺服器」、匯出 / 刪除我的所有資料在後續 PR。
+> **目前進度（#135）**：`/設定`、`&設定` 有 👤 基本、💬 回答（含自訂指令，存之前經過內容審查，審查無法使用時不存）、🤖 模型與助理（開 `/模型`；預設助理是 P4）、🧰 功能（寫 `flags` 的 `user` 層；上層關掉的顯示灰色與原因，不能打開；核准偏好是 P3）、🔒 隱私（對話保留 7 / 30 天 / 不保存：每日台灣時間 04:30 清理超過期限的對話，「不保存」時不讀也不寫對話歷史；預設開啟無痕：啟動時載入、改了立刻生效；可以被引用：關掉時別人回覆我的訊息不帶入，頁尾說明；匯出 / 刪除我的所有資料；刪除的範圍見 `memory/privacy.py`，用量、審查事件、稽核等營運紀錄不刪，審查的原文片段會清掉、匯出只有時間與分類）、🧠 記憶（三個開關：關掉記憶時不讀也不寫、`remember` / `recall` 拒絕但 `forget` 照常；自動學習關掉時不擷取；公開頻道不使用記憶時伺服器裡不帶入、不查記憶）六頁。設定每回合以 `<user_settings>` 區塊帶入 context；引導區塊的「⚙️ 快速設定」可用。通知分頁、思考強度、「只套用在這個伺服器」在後續 PR（欄位已在 migration 0009 建好）。
 
 ## 4. 寫入：記憶怎麼來
 
@@ -231,7 +231,14 @@ conversation_messages(id, conversation_id, role[user|assistant],
 
 user_profiles(user_id PK, display_name, language, timezone, city,
               tone, length, emoji, cite_sources, custom_about, custom_style,
-              memory_enabled, auto_learn, use_in_public, updated_at)   -- NULL = 沒設定，用預設值
+              memory_enabled, auto_learn, use_in_public,
+              reasoning_effort[off|low|medium|high],          -- NULL = high（#115）
+              notify_mode[card|mention|dm], allow_dm,
+              retention_days[7|30|0], incognito_default, allow_quote,   -- migration 0009
+              updated_at)   -- NULL = 沒設定，用預設值
+user_guild_profiles(user_id, guild_id, display_name, tone, length, emoji,
+                    cite_sources, custom_style, updated_at)   -- 只套用在某個伺服器（D21）；
+                                                              -- NULL 沿用 user_profiles
 
 memories(id, owner_type[user|guild|channel|assistant], owner_id,
          category, content, visibility[anywhere|dm_only],

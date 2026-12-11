@@ -8,8 +8,11 @@ from discord import ui
 
 from shield_ai.adapters.discord.settings import (
     BAD_TIMEZONE,
+    CANCELLED,
     CUSTOM_BLOCKED,
     CUSTOM_UNAVAILABLE,
+    DELETED,
+    EXPORT_FILENAME,
     SAVED,
     BasicModal,
     CustomModal,
@@ -25,6 +28,8 @@ from shield_ai.adapters.discord.settings import (
 )
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.adapters.discord.ui.budget import within_limits
+from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
@@ -49,7 +54,7 @@ class FakeResponse:
     async def send_modal(self, modal: ui.Modal) -> None:
         self.modals.append(modal)
 
-    async def defer(self) -> None:
+    async def defer(self, **kwargs: Any) -> None:
         self.deferred = True
 
     def is_done(self) -> bool:
@@ -59,9 +64,12 @@ class FakeResponse:
 class FakeFollowup:
     def __init__(self) -> None:
         self.sent: list[tuple[str, bool]] = []
+        self.files: list[Any] = []
 
-    async def send(self, content: str, *, ephemeral: bool = False) -> None:
+    async def send(self, content: str, *, ephemeral: bool = False, file: Any = None) -> None:
         self.sent.append((content, ephemeral))
+        if file is not None:
+            self.files.append(file)
 
 
 class FakeInteraction:
@@ -106,7 +114,7 @@ async def test_all_pages_render_within_limits(profile_store: ProfileStore) -> No
     async def opener(interaction: Any) -> None:
         pass
 
-    for page in ("basic", "answer", "model", "memory"):
+    for page in ("basic", "answer", "model", "features", "memory", "privacy"):
         view = await panel(profile_store, page, models=opener, memory=opener)
         assert within_limits(view), page
 
@@ -327,3 +335,68 @@ async def test_memory_toggles_and_openers(profile_store: ProfileStore) -> None:
 async def test_model_page_without_opener_has_no_button(profile_store: ProfileStore) -> None:
     view = await panel(profile_store, "model")
     assert "model.models" not in dumped(view)
+
+
+class FakeData(UserData):
+    def __init__(self) -> None:
+        self.deleted: list[int] = []
+
+    async def export(self, user_id: int) -> dict[str, Any]:
+        return {"user_id": str(user_id), "memories": ["不吃辣"]}
+
+    async def delete(self, user_id: int) -> dict[str, int]:
+        self.deleted.append(user_id)
+        return {}
+
+
+async def test_export_sends_my_data_as_file(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store, "privacy", data=FakeData())
+    interaction = FakeInteraction()
+    await item(view, "privacy.export").callback(interaction)
+    assert interaction.response.is_done()
+    [file] = interaction.followup.files
+    assert file.filename == EXPORT_FILENAME
+    assert json.loads(file.fp.read())["memories"] == ["不吃辣"]
+    assert interaction.followup.sent[0][1]  # ephemeral
+
+
+async def test_delete_needs_confirmation(profile_store: ProfileStore) -> None:
+    data = FakeData()
+    view = await panel(profile_store, "privacy", data=data)
+
+    async def ask() -> Any:
+        interaction = FakeInteraction()
+        await item(view, "privacy.delete").callback(interaction)
+        [(confirm, ephemeral)] = interaction.response.sent
+        assert ephemeral and data.deleted == []
+        return confirm
+
+    cancel = FakeInteraction()
+    await item(await ask(), "privacy.cancel").callback(cancel)
+    assert data.deleted == [] and CANCELLED in dumped(cancel.response.edited[0])
+
+    done = FakeInteraction()
+    await item(await ask(), "privacy.confirm").callback(done)
+    assert data.deleted == [1] and DELETED in dumped(done.response.edited[0])
+
+
+async def test_privacy_page_without_data_has_no_buttons(profile_store: ProfileStore) -> None:
+    assert "privacy.delete" not in dumped(await panel(profile_store, "privacy"))
+
+
+async def test_privacy_switches(profile_store: ProfileStore) -> None:
+    incognito = Incognito()
+    view = await panel(profile_store, "privacy", incognito=incognito)
+    await item(view, "privacy.retention").callback(FakeInteraction(values=["7"]))
+    assert (await profile_store.get(1)).retention_days == 7
+    await item(view, "privacy.retention").callback(FakeInteraction(values=["30"]))
+    assert (await profile_store.get(1)).retention_days is None  # 30 天是預設
+
+    # 預設無痕：馬上生效，不用等重啟
+    await item(view, "privacy.incognito_default").callback(FakeInteraction())
+    assert (await profile_store.get(1)).incognito_default is True and 1 in incognito
+    await item(view, "privacy.allow_quote").callback(FakeInteraction())
+    assert (await profile_store.get(1)).allow_quote is False
+
+    await item(view, "privacy.reset").callback(FakeInteraction())
+    assert await profile_store.get(1) == Profile() and 1 not in incognito

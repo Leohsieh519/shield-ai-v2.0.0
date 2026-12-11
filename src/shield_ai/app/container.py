@@ -24,6 +24,7 @@ from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
@@ -117,6 +118,8 @@ class AgentServices:
     """記憶的自動擷取（10 §4.2）：回答完成後在背景執行。"""
     profiles: ProfileStore
     """`/設定` 的個人設定（10 §3）。"""
+    user_data: UserData
+    """`/設定`「🔒 隱私」的匯出 / 刪除我的所有資料。"""
     moderator: Moderator | None
     """內容審查（`/設定` 的自訂指令存之前要審查）；本機開發沒有審查模型時是 None。"""
     guilds: GuildSettingsRepo
@@ -125,6 +128,8 @@ class AgentServices:
     """審查事件（#138）：每日清理過期的原文片段。"""
     status: StatusBoard
     """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
+    conversations: ConversationRepo
+    """每日清理超過保留期限的對話（09 §4、`/設定` 的保留天數）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -343,15 +348,17 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             await catalog.reload()
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)
+            conversations = ConversationRepo(sessions)
             memory = ConversationMemory(
-                ConversationRepo(sessions),
+                conversations,
                 max_turns=settings.memory_max_turns,
                 max_chars=settings.memory_max_chars,
                 idle=timedelta(hours=settings.memory_idle_hours),
             )
             store = MemoryStore(sessions)
             profiles = ProfileStore(sessions)
-            incognito = Incognito()
+            # 「預設開啟無痕」的使用者：重啟後也是無痕（10 §3）
+            incognito = Incognito(await profiles.incognito_defaults())
             writes = TurnWrites()
             quota = TrialQuota(
                 usage,
@@ -378,8 +385,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             inputs = Inputs(web, drive=drive, memory=memory, moderator=moderator)
             master_key = decode_key(settings.master_key)
             access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
+            moderation_repo = ModerationRepo(sessions, master_key=master_key)
             violations = ViolationRecorder(
-                ModerationRepo(sessions, master_key=master_key),
+                moderation_repo,
                 hash_key=hash_key(master_key),
                 role=access.role,
                 rules=StrikeRules(
@@ -457,10 +465,12 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     profiles=profiles,
                 ),
                 profiles,
+                UserData(sessions, moderation_repo),
                 moderator,
                 GuildSettingsRepo(sessions),
                 violations,
                 StatusBoard(stats, usage),
+                conversations,
             )
     finally:
         await engine.dispose()
