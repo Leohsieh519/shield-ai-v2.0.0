@@ -15,13 +15,14 @@ from discord import app_commands, ui
 from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.ui import theme
+from shield_ai.control.quotas import NO_LIMIT
 from shield_ai.providers.catalog import Catalog
 from shield_ai.storage.catalog import ModelRecord
 
 log = structlog.get_logger(__name__)
 
 TurnsToday = Callable[[int], Awaitable[tuple[int, int]]]
-"""使用者 id → `(今天用了幾次, 每日上限)`。"""
+"""使用者 id → `(今天用了幾次, 每日上限)`；上限 0 = 不限制。"""
 
 FOLLOW_DEFAULT = "default"
 MAX_OPTIONS = 25
@@ -45,7 +46,10 @@ def page_text(catalog: Catalog, pref: int | None, turns: tuple[int, int]) -> str
         picked_name = picked.display_name if picked is not None else "你選的模型"
         lines.append(f"-# {picked_name} 目前停用，先用預設的模型回答。")
     used, limit = turns
-    lines.append(f"今天已經問了 {used} / {limit} 次（台灣時間午夜重新計算）。")
+    if limit == NO_LIMIT:
+        lines.append(f"今天已經問了 {used} 次（不限次數）。")
+    else:
+        lines.append(f"今天已經問了 {used} / {limit} 次（台灣時間午夜重新計算）。")
     return "\n".join(lines)
 
 

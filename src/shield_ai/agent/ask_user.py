@@ -105,4 +105,5 @@ def ask_user_tool() -> ToolSpec:
         args_model=AskUserArgs,
         func=run,
         risk=Risk.NONE,
+        cost_weight=0,  # 向使用者提問，不算工具使用次數
     )
