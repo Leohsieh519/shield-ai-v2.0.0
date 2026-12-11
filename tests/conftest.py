@@ -10,6 +10,7 @@ from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.migrate import upgrade_to_head
 from shield_ai.storage.models import Base
+from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
 
@@ -32,6 +33,11 @@ def conversation_repo(db_sessions: async_sessionmaker[AsyncSession]) -> Conversa
 @pytest.fixture
 def usage_repo(db_sessions: async_sessionmaker[AsyncSession]) -> UsageRepo:
     return UsageRepo(db_sessions)
+
+
+@pytest.fixture
+def quota_repo(db_sessions: async_sessionmaker[AsyncSession]) -> QuotaRepo:
+    return QuotaRepo(db_sessions)
 
 
 @pytest.fixture

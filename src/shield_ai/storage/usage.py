@@ -54,10 +54,12 @@ class UsageRepo:
         async with self._sessions() as session:
             return int((await session.execute(stmt)).scalar_one())
 
-    async def cost_since(self, since: datetime) -> float:
-        """全域從 `since` 起的總花費（USD）。"""
+    async def cost_since(self, since: datetime, *, guild_id: int | None = None) -> float:
+        """從 `since` 起的總花費（USD）：全域，或只算 `guild_id` 這個伺服器的。"""
         stmt = select(func.coalesce(func.sum(UsageEvent.cost_usd), 0.0)).where(
             UsageEvent.created_at >= since
         )
+        if guild_id is not None:
+            stmt = stmt.where(UsageEvent.guild_id == guild_id)
         async with self._sessions() as session:
             return float((await session.execute(stmt)).scalar_one())

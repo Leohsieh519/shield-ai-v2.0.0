@@ -52,6 +52,7 @@ from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
+from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.base import ToolSpec
@@ -92,7 +93,7 @@ class AgentServices:
     discover: Callable[[ProviderRecord], Awaitable[list[Discovered]]]
     """🔍 探索：列出供應商 `/models` 的模型。"""
     quota: TrialQuota
-    """`/模型` 顯示今天的用量。"""
+    """`/模型` 顯示今天的用量；配額覆寫的寫入（`/admin`「功能與配額」頁）。"""
     access: AccessControl
     """存取控制（handler 入口）與名單、模式的寫入（`/admin`「存取」頁）。"""
     incognito: Incognito
@@ -325,9 +326,15 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             writes = TurnWrites()
             quota = TrialQuota(
                 usage,
+                QuotaRepo(sessions),
                 daily_turns_per_user=settings.quota_daily_turns_per_user,
                 daily_budget_usd=settings.quota_daily_budget_usd,
                 monthly_budget_usd=settings.quota_monthly_budget_usd,
+                rate_per_minute={
+                    "user": settings.quota_user_rate_per_minute,
+                    "channel": settings.quota_channel_rate_per_minute,
+                    "guild": settings.quota_guild_rate_per_minute,
+                },
             )
             if settings.google_api_key is None:
                 log.warning("未設定 GOOGLE_API_KEY，Google 雲端連結當成一般連結抓")
