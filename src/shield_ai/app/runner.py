@@ -6,6 +6,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import discord
 import structlog
 
 from shield_ai.adapters.discord.admin import Home, make_admin_command
@@ -22,6 +23,7 @@ from shield_ai.app.handler import (
     guard_inbound,
     make_inbound_handler,
 )
+from shield_ai.app.notify import Notifier
 from shield_ai.app.settings import Settings
 from shield_ai.control.moderation import ViolationRecorder
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
@@ -73,6 +75,13 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     servers = ServerSettings(services.guilds)
     memory_panel = make_panel_opener(services.store)
 
+    async def dm(user_id: int) -> discord.abc.Messageable:
+        return await (await bot.fetch_user(user_id)).create_dm()
+
+    notifier = Notifier(
+        services.profiles, lambda channel_id: bot.get_partial_messageable(channel_id), dm
+    )
+
     async def first_time(user_id: int) -> bool:
         # 選「不保存」或對話被清理掉的人不會有對話紀錄：存過設定就不算第一次
         return await services.memory.first_time(user_id) and not await services.profiles.exists(
@@ -100,6 +109,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         learner=services.learner,
         first_time=first_time,
         prefixes=servers.prefixes,
+        notifier=notifier,
     )
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
@@ -111,7 +121,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_inbound=handler,
         on_new_chat=services.memory.reset,
         on_stop=running.stop,
-        on_ask=PendingQuestions(services.agent, services.sessions, running, services.writes),
+        on_ask=PendingQuestions(
+            services.agent, services.sessions, running, services.writes, notifier
+        ),
         admin=make_admin_command(
             services.catalog,
             services.discover,

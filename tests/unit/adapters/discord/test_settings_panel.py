@@ -112,7 +112,7 @@ async def test_all_pages_render_within_limits(profile_store: ProfileStore) -> No
     async def opener(interaction: Any) -> None:
         pass
 
-    for page in ("basic", "answer", "model", "features", "memory", "privacy"):
+    for page in ("basic", "answer", "model", "features", "memory", "notify", "privacy"):
         view = await panel(profile_store, page, models=opener, memory=opener)
         assert within_limits(view), page
 
@@ -370,3 +370,16 @@ async def test_privacy_switches(profile_store: ProfileStore) -> None:
 
     await item(view, "privacy.reset").callback(FakeInteraction())
     assert await profile_store.get(1) == Profile() and 1 not in incognito
+
+
+async def test_notify_page(profile_store: ProfileStore) -> None:
+    view = await panel(profile_store, "notify")
+    await item(view, "notify.mode").callback(FakeInteraction(values=["dm"]))
+    assert (await profile_store.get(1)).notify_mode == "dm"
+    await item(view, "notify.mode").callback(FakeInteraction(values=["card"]))
+    assert (await profile_store.get(1)).notify_mode is None
+    await item(view, "notify.allow_dm").callback(FakeInteraction())
+    assert (await profile_store.get(1)).allow_dm is False
+    assert "允許私訊：關" in dumped(view)
+    await item(view, "notify.reset").callback(FakeInteraction())
+    assert await profile_store.get(1) == Profile()

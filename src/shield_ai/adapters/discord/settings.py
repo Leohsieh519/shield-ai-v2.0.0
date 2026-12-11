@@ -2,8 +2,7 @@
 
 - `/設定`：ephemeral 多頁面板（`ui/panel.py`），變更立即寫進 Profile，下一回合就套用。
   每一頁都有「↺ 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧰 功能、
-  🧠 記憶、🔒 隱私（匯出 / 刪除我的所有資料，刪除要二次確認）；通知分頁與隱私的開關在 #135 的
-  後續 PR 加上。
+  🧠 記憶、🔔 通知、🔒 隱私（匯出 / 刪除我的所有資料，刪除要二次確認）。
 - 自訂指令會帶進每一回合的 context，存之前先經過內容審查；審查無法使用時不存（fail-closed）。
 - `&設定`：前綴指令不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
 - 第一次使用的引導區塊上的「⚙️ 快速設定」：只問稱呼、城市、回答長度三項（10 §3、11 §3.1）。
@@ -43,6 +42,7 @@ from shield_ai.memory.profile import (
     MAX_CUSTOM,
     MAX_TEXT,
     MEMORY,
+    NOTIFY,
     PRIVACY,
     RETENTION_CHOICES,
     TONES,
@@ -332,6 +332,35 @@ DELETED = "🗑 已刪除你的所有資料。之後再使用時會從頭開始�
 CANCELLED = "已取消，沒有刪除任何資料。"
 
 
+NOTIFY_MODES = {"card": "只更新卡片", "mention": "在頻道 @我", "dm": "私訊我"}
+"""值和 `app.notify` 的 `CARD`、`MENTION`、`DM` 一致（adapters 不 import app）。"""
+
+
+def _notify(view: "SettingsPanel") -> list[ui.Item[Any]]:
+    p = view.profile
+    mode = p.notify_mode or "card"
+    dm = p.allow_dm is not False
+    lines = [
+        "## 🔔 通知",
+        f"・長任務完成時：{NOTIFY_MODES.get(mode, mode)}",
+        "-# 長任務是我先列出計畫、分好幾步做的任務；一般問答只更新卡片。",
+        f"・允許 bot 私訊我：{'開' if dm else '關'}",
+        "-# 關掉後，回答超過 13 分鐘、需要改用私訊交給你時會直接停止；「私訊我」也不會送。",
+    ]
+    return [
+        ui.TextDisplay("\n".join(lines)),
+        _select(
+            view,
+            "mode",
+            "長任務完成時",
+            {k: f"長任務完成時：{v}" for k, v in NOTIFY_MODES.items()},
+            mode,
+            lambda v: view.save(notify_mode=None if v == "card" else v),
+        ),
+        ui.ActionRow(view.toggle_button("allow_dm", "允許私訊", dm), view.reset_button(NOTIFY)),
+    ]
+
+
 def _privacy(view: "SettingsPanel") -> list[ui.Item[Any]]:
     p = view.profile
     days = "30" if p.retention_days is None else str(p.retention_days)
@@ -451,6 +480,7 @@ SETTINGS_PANEL: panel.Panel["SettingsPanel"] = panel.Panel(
         panel.Page("model", "模型與助理", "🤖", _everyone, _model),
         panel.Page("features", "功能", "🧰", _everyone, _features),
         panel.Page("memory", "記憶", "🧠", _everyone, _memory),
+        panel.Page("notify", "通知", "🔔", _everyone, _notify),
         panel.Page("privacy", "隱私", "🔒", _everyone, _privacy),
     ),
 )

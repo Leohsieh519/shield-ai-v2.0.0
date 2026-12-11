@@ -36,6 +36,8 @@ MEMORY = ("memory_enabled", "auto_learn", "use_in_public")
 """🧠 記憶分頁的欄位。"""
 PRIVACY = ("retention_days", "incognito_default", "allow_quote")
 """🔒 隱私分頁的開關。"""
+NOTIFY = ("notify_mode", "allow_dm")
+"""🔔 通知分頁的欄位。"""
 RETENTION_DAYS = 30
 """對話保留天數的系統上限與預設（09 §4）；使用者只能選更短。"""
 RETENTION_CHOICES = {"7": "7 天", "30": "30 天", "0": "不保存（等於永遠無痕）"}
@@ -63,6 +65,8 @@ class Profile:
     retention_days: int | None = None
     incognito_default: bool | None = None
     allow_quote: bool | None = None
+    notify_mode: str | None = None
+    allow_dm: bool | None = None
 
 
 FIELDS = tuple(f.name for f in fields(Profile))
