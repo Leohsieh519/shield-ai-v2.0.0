@@ -49,7 +49,14 @@ def _input_items(messages: tuple[Message, ...]) -> list[dict[str, Any]]:
             continue
         if m.provider_meta is not None and m.provider_meta.adapter == ADAPTER:
             items.extend(m.provider_meta.data["reasoning"])
-        if m.content or not m.tool_calls:
+        if m.images:
+            # 有圖片時 content 改成 parts 陣列；沒有圖片時維持字串，請求和原本一樣
+            content = [
+                {"type": "input_text", "text": m.content},
+                *({"type": "input_image", "image_url": image.data_uri()} for image in m.images),
+            ]
+            items.append({"role": m.role, "content": content})
+        elif m.content or not m.tool_calls:
             items.append({"role": m.role, "content": m.content})
         items.extend(
             {"type": "function_call", "call_id": c.id, "name": c.name, "arguments": c.arguments}
