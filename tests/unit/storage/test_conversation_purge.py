@@ -2,7 +2,10 @@
 
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import func, select
+
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
+from shield_ai.storage.models import Conversation, ConversationAttachment
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 
@@ -38,3 +41,8 @@ async def test_purge_respects_system_limit_and_user_choice(
     assert await conversation_repo.active(2, 110) is None
     assert not await conversation_repo.any_for_user(3)
     assert await conversation_repo.purge(NOW, days=30, shorter={}) == 0
+    # 附件文字跟著對話一起清掉（#126 的 30 天保存）：剩下的附件只屬於還在的對話
+    async with conversation_repo._sessions() as session:
+        left = await session.scalar(select(func.count()).select_from(Conversation))
+        files = await session.scalar(select(func.count()).select_from(ConversationAttachment))
+    assert left == files == 3
