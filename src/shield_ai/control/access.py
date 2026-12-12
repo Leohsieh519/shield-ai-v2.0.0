@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Literal, Protocol
 
-from shield_ai.storage.access import AccessRepo, Block
+from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import Change
 
 
@@ -139,6 +139,10 @@ class AccessControl:
 
     async def developers(self) -> list[int]:
         return await self._repo.developers()
+
+    async def beta_list(self) -> list[Beta]:
+        """內測名單（使用者與伺服器），同類型新加的在前。"""
+        return await self._repo.beta_list()
 
     async def modes(self) -> dict[str, bool]:
         """緊急停止、維護模式、內測模式現在有沒有開（`/admin` 首頁顯示用）。"""

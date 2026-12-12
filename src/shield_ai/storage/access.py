@@ -32,6 +32,14 @@ class Block:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class Beta:
+    kind: str
+    """`user` 或 `guild`。"""
+    target_id: int
+    note: str | None
+
+
 class AccessRepo:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = sessions
@@ -133,6 +141,16 @@ class AccessRepo:
                 .limit(1)
             )
             return found is not None
+
+    async def beta_list(self) -> list[Beta]:
+        """內測名單（`/admin` 存取頁顯示用）：依類型分組，同類型新加的在前。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(BetaAccess).order_by(
+                    BetaAccess.kind, BetaAccess.added_at.desc(), BetaAccess.target_id
+                )
+            )
+            return [Beta(r.kind, r.target_id, r.note) for r in rows]
 
     async def add_beta(self, kind: str, target_id: int, *, change: Change, now: datetime) -> None:
         """已經在名單上時不變。`change.reason` 同時存成名單的 `note`。"""
