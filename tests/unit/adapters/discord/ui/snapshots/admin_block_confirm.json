@@ -1,0 +1,32 @@
+[
+  {
+    "type": 17,
+    "accent_color": 15680580,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "### ⛔ 確定要永久封鎖嗎？\n<@3> `3`：**永久封鎖**\n原因：持續騷擾\n-# 他會立刻收到「已被停止使用」，直到在 /admin 存取頁解除。事件 #1 會標為確認。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 4,
+            "disabled": false,
+            "label": "⛔ 確定封鎖",
+            "custom_id": "admin:sanction:confirm"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "取消",
+            "custom_id": "admin:sanction:cancel"
+          }
+        ]
+      }
+    ]
+  }
+]

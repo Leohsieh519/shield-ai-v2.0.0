@@ -9,7 +9,9 @@
 - 存取頁：內測模式開關與內測名單、Developer 指派（只限 Owner）、黑名單與冷卻；封鎖要二次確認。
   寫入都走 `AccessControl`，和稽核日誌在同一個交易裡。
 - 審查頁：使用者審查佇列（`moderation_events` 的待處理事件）：標記誤判 / 確認、顯示原文
-  （按了才解密並寫 `moderation.view` 稽核）。寫入都走 `ModerationRepo`，和稽核在同一個交易裡。
+  （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
+  `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Owner，
+  處置 Developer 只限 Owner。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
@@ -27,7 +29,7 @@ import functools
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -130,6 +132,12 @@ CATEGORY_LABELS = {
 }
 TARGET_LABELS = {"input": "輸入", "response": "回答", "image_prompt": "生圖提示詞"}
 RESOLVED_ELSEWHERE = "這筆事件已經被處理了，已重新整理。"
+WARNING_DM = (
+    "⚠️ 輝盾 AI 審查判定你的內容不符合使用規範。請留意使用規範；多次違規會被暫停或停止使用。"
+)
+"""📨 警告私訊的固定文字：不含原文與分類。"""
+NO_SANCTION_OWNER = "⛔ 不能對 Owner 處置。"
+NO_SANCTION_DEVELOPER = "⛔ 處置 Developer 只有 Owner 可以操作。"
 EXCERPT_GONE = "原文片段已經清空（超過 30 天，或使用者刪除了自己的資料），只剩分類與時間。"
 
 
@@ -367,6 +375,8 @@ class ModerationQueue:
     """選到的事件的使用者，24 小時 / 7 天內算違規次數的事件數。"""
     block: Block | None = None
     """選到的事件的使用者，目前的冷卻或永久封鎖。"""
+    note: str = ""
+    """剛做完的處置（或沒做成的原因），顯示在標題下面；下一次重新讀就清掉。"""
 
 
 def _categories(event: QueuedEvent) -> str:
@@ -402,12 +412,18 @@ def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
         f"- 審查模型：`{_clip(event.provider, 40)}`",
         f"- 這個人算次數的違規：24 小時內 {day} 次、7 天內 {week} 次",
         f"- 目前處置：{now}",
-        "-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算）。",
+        "-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），"
+        "不會自動冷卻。",
+        "-# 📨 警告：私訊固定文字。⏳ 冷卻、⛔ 封鎖：寫進黑名單，事件同時標為確認；"
+        "解除請到 🔑 存取頁。",
     ]
 
 
 def moderation_text(queue: ModerationQueue) -> str:
-    lines = ["## 🛡️ 審查", f"### 待處理（{queue.total}）"]
+    lines = ["## 🛡️ 審查"]
+    if queue.note:
+        lines.append(queue.note)
+    lines.append(f"### 待處理（{queue.total}）")
     lines += [f"- {_event_line(e)}" for e in queue.events] or ["- 沒有待處理的事件"]
     if queue.total > len(queue.events):
         lines.append(f"-# 還有 {queue.total - len(queue.events)} 筆沒有列出，處理完上面的就會出現")
@@ -818,22 +834,32 @@ class AdminPanel(_StaffOnly, PanelView):
             )
             pick.callback = self._mod_pick  # type: ignore[method-assign]
             items.append(ui.ActionRow(pick))
-        buttons = [("mod_reload", "🔄 重新整理", discord.ButtonStyle.secondary, self._mod_reload)]
+        reload = ("mod_reload", "🔄 重新整理", discord.ButtonStyle.secondary, self._mod_reload)
+        style = discord.ButtonStyle
+        rows = [[reload]]
         if queue.selected is not None:
-            buttons = [
-                ("mod_false_positive", "✅ 誤判", discord.ButtonStyle.success, self._mod_false),
-                ("mod_confirm", "⚠️ 確認", discord.ButtonStyle.danger, self._mod_confirm),
-                ("mod_view", "👁 顯示原文", discord.ButtonStyle.secondary, self._mod_view),
-                *buttons,
+            rows = [
+                [
+                    ("mod_false_positive", "✅ 誤判", style.success, self._mod_false),
+                    ("mod_confirm", "⚠️ 確認", style.danger, self._mod_confirm),
+                    ("mod_view", "👁 顯示原文", style.secondary, self._mod_view),
+                ],
+                [
+                    ("mod_warn", "📨 警告", style.primary, self._mod_warn),
+                    ("mod_cooldown", "⏳ 冷卻", style.primary, self._mod_cooldown),
+                    ("mod_block", "⛔ 封鎖", style.danger, self._mod_block),
+                    reload,
+                ],
             ]
-        row = ui.ActionRow[AdminPanel]()
-        for action, label, color, callback in buttons:
-            button = ui.Button[AdminPanel](
-                label=label, style=color, custom_id=self.custom_id(action)
-            )
-            button.callback = callback  # type: ignore[method-assign]
-            row.add_item(button)
-        items.append(row)
+        for buttons in rows:
+            row = ui.ActionRow[AdminPanel]()
+            for action, label, color, callback in buttons:
+                button = ui.Button[AdminPanel](
+                    label=label, style=color, custom_id=self.custom_id(action)
+                )
+                button.callback = callback  # type: ignore[method-assign]
+                row.add_item(button)
+            items.append(row)
         return items
 
     def _selected_event(self) -> QueuedEvent:
@@ -903,6 +929,112 @@ class AdminPanel(_StaffOnly, PanelView):
             ephemeral=True,
             allowed_mentions=discord.AllowedMentions.none(),
         )
+
+    async def _refuse(self, interaction: discord.Interaction, event: QueuedEvent) -> str | None:
+        """處置的對象限制（伺服器端檢查，按鈕不另外停用）：不能處置 Owner，
+        處置 Developer 只限 Owner（02 §1）。可以處置時回傳 `None`，否則是拒絕的原因。
+        """
+        target = await self.home.access.role(event.user_id)
+        if target == AccessRole.OWNER:
+            return NO_SANCTION_OWNER
+        if target == AccessRole.DEVELOPER and not await is_owner(interaction):
+            return NO_SANCTION_DEVELOPER
+        return None
+
+    async def _mod_warn(self, interaction: discord.Interaction) -> None:
+        """📨 警告：bot 私訊固定文字，不含原文；私訊不到只記 `delivered=false`，不重試。"""
+        event = self._selected_event()
+        if denied := await self._refuse(interaction, event):
+            await interaction.response.send_message(denied, ephemeral=True)
+            return
+        await interaction.response.defer()  # 私訊要打 Discord API，先回應 interaction
+        current = await self.home.moderation.get(event.id)
+        if current is None or current.status != event.status:  # 先看有沒有被處理，免得重複私訊
+            note = RESOLVED_ELSEWHERE
+        else:
+            delivered = await send_warning(interaction, event.user_id)
+            done = await self.home.moderation.warn(
+                event.id,
+                expected=event.status,
+                delivered=delivered,
+                actor_id=interaction.user.id,
+                now=self.home.access.now(),
+            )
+            _audit(
+                interaction,
+                "moderation_warn",
+                moderation_event=event.id,
+                delivered=delivered,
+                done=done,
+            )
+            note = (
+                RESOLVED_ELSEWHERE
+                if not done
+                else (
+                    f"📨 已私訊警告 <@{event.user_id}>；事件 #{event.id} 標為確認。"
+                    if delivered
+                    else f"⚠️ 私訊不到 <@{event.user_id}>（可能關閉了私訊），警告沒有送出，"
+                    f"已記錄；事件 #{event.id} 標為確認。"
+                )
+            )
+        self.queue = replace(await self.load_queue(), note=note)
+        await interaction.edit_original_response(view=self.render())
+
+    async def _mod_cooldown(self, interaction: discord.Interaction) -> None:
+        event = self._selected_event()
+        if denied := await self._refuse(interaction, event):
+            await interaction.response.send_message(denied, ephemeral=True)
+            return
+        await interaction.response.send_modal(CooldownModal(self, event))
+
+    async def _mod_block(self, interaction: discord.Interaction) -> None:
+        event = self._selected_event()
+        if denied := await self._refuse(interaction, event):
+            await interaction.response.send_message(denied, ephemeral=True)
+            return
+        await interaction.response.send_modal(PermanentBlockModal(self, event))
+
+    async def sanction(
+        self, interaction: discord.Interaction, event: QueuedEvent, minutes: int | None, reason: str
+    ) -> tuple[bool, str]:
+        """冷卻（`minutes`）或永久封鎖（`None`）：事件標為確認、黑名單、稽核在同一個交易裡。
+        回傳 `(有沒有處置, 給操作的人看的說明)`；沒處置時說明是原因（對象限制、已經被處理了）。
+        """
+        if denied := await self._refuse(interaction, event):
+            return False, denied
+        now = self.home.access.now()
+        until = None if minutes is None else now + timedelta(minutes=minutes)
+        done = await self.home.moderation.sanction(
+            event.id,
+            expected=event.status,
+            until=until,
+            reason=reason,
+            actor_id=interaction.user.id,
+            now=now,
+        )
+        _audit(
+            interaction,
+            "moderation_sanction",
+            moderation_event=event.id,
+            minutes=minutes,
+            done=done,
+        )
+        self.queue = await self.load_queue()
+        if not done:
+            return False, RESOLVED_ELSEWHERE
+        how = "永久封鎖" if until is None else f"冷卻 {minutes} 分鐘"
+        icon = "⛔" if until is None else "⏳"
+        note = f"{icon} 已對 <@{event.user_id}> {how}；事件 #{event.id} 標為確認。"
+        self.queue = replace(self.queue, note=note)
+        return True, note
+
+    async def sanctioned(self, interaction: discord.Interaction, done: bool, text: str) -> None:
+        """冷卻 Modal 送出之後：成功就更新面板，否則另外說明原因並重新整理。"""
+        if done:
+            await interaction.response.edit_message(view=self.render())
+            return
+        await interaction.response.send_message(text, ephemeral=True)
+        await self.refresh()
 
     def models_page(self) -> list[ui.Item["AdminPanel"]]:
         add = ui.Button[AdminPanel](
@@ -1330,6 +1462,137 @@ class BlockConfirm(_StaffOnly, ui.LayoutView):
 
     async def _cancel(self, interaction: discord.Interaction) -> None:
         await interaction.response.edit_message(view=notice("已取消，沒有封鎖。"))
+
+
+@dataclass(frozen=True, slots=True)
+class Sanction:
+    """等確認的審查處置。"""
+
+    event: QueuedEvent
+    minutes: int | None
+    """None = 永久封鎖。"""
+    reason: str
+
+
+class CooldownModal(_StaffOnly, ui.Modal, title="⏳ 冷卻"):
+    """人工冷卻：分鐘數與原因都必填；現在是永久封鎖時，先問過才改成冷卻（#138）。"""
+
+    def __init__(self, panel: AdminPanel, event: QueuedEvent) -> None:
+        super().__init__()
+        self._panel, self._event = panel, event
+        self.minutes: ui.TextInput[CooldownModal] = ui.TextInput(
+            label="冷卻分鐘數", default="60", max_length=7
+        )
+        self.reason: ui.TextInput[CooldownModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌）",
+            style=discord.TextStyle.paragraph,
+            max_length=REASON_CHARS,
+        )
+        self.add_item(self.minutes)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        reason = self.reason.value.strip()
+        try:
+            minutes = parse_minutes(self.minutes.value)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        if minutes is None or not reason:
+            await interaction.response.send_message("請填冷卻分鐘數和原因。", ephemeral=True)
+            return
+        panel, event = self._panel, self._event
+        blocks = await panel.home.access.blocks()
+        permanent = any(
+            b.kind == "user" and b.target_id == event.user_id and b.until is None for b in blocks
+        )
+        if permanent:
+            confirm = SanctionConfirm(panel, Sanction(event, minutes, reason), override=True)
+            await interaction.response.send_message(view=confirm, ephemeral=True)
+            return
+        done, text = await panel.sanction(interaction, event, minutes, reason)
+        await panel.sanctioned(interaction, done, text)
+
+
+class PermanentBlockModal(_StaffOnly, ui.Modal, title="⛔ 封鎖"):
+    """永久封鎖：填原因後還要再按一次確認（02 §3.0）。"""
+
+    def __init__(self, panel: AdminPanel, event: QueuedEvent) -> None:
+        super().__init__()
+        self._panel, self._event = panel, event
+        self.reason: ui.TextInput[PermanentBlockModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌）",
+            style=discord.TextStyle.paragraph,
+            max_length=REASON_CHARS,
+        )
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        reason = self.reason.value.strip()
+        if not reason:
+            await interaction.response.send_message("請填原因。", ephemeral=True)
+            return
+        confirm = SanctionConfirm(self._panel, Sanction(self._event, None, reason), override=False)
+        await interaction.response.send_message(view=confirm, ephemeral=True)
+
+
+class SanctionConfirm(_StaffOnly, ui.LayoutView):
+    """永久封鎖的二次確認，以及人工冷卻要蓋掉永久封鎖時的確認；按了才寫入。"""
+
+    def __init__(self, panel: AdminPanel, sanction: Sanction, *, override: bool) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel, self._sanction = panel, sanction
+        event = sanction.event
+        who = f"<@{event.user_id}> `{event.user_id}`"
+        if override:
+            title = "### ⚠️ 目前是永久封鎖，確定改成冷卻？"
+            how = f"冷卻 {sanction.minutes} 分鐘"
+            tail = "原本的永久封鎖會被取代，冷卻結束後他就能再使用。"
+            label = "確定改成冷卻"
+        else:
+            title = "### ⛔ 確定要永久封鎖嗎？"
+            how = "永久封鎖"
+            tail = "他會立刻收到「已被停止使用」，直到在 /admin 存取頁解除。"
+            label = "⛔ 確定封鎖"
+        confirm = ui.Button[SanctionConfirm](
+            label=label, style=discord.ButtonStyle.danger, custom_id="admin:sanction:confirm"
+        )
+        confirm.callback = self._confirm  # type: ignore[method-assign]
+        cancel = ui.Button[SanctionConfirm](
+            label="取消", style=discord.ButtonStyle.secondary, custom_id="admin:sanction:cancel"
+        )
+        cancel.callback = self._cancel  # type: ignore[method-assign]
+        text = (
+            f"{title}\n{who}：**{how}**\n原因：{_clip(sanction.reason, REASON_CHARS)}\n"
+            f"-# {tail}事件 #{event.id} 會標為確認。"
+        )
+        self.add_item(
+            ui.Container(
+                ui.TextDisplay(text), ui.ActionRow(confirm, cancel), accent_color=theme.RED
+            )
+        )
+
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        s = self._sanction
+        _, text = await self._panel.sanction(interaction, s.event, s.minutes, s.reason)
+        await interaction.response.edit_message(view=notice(text))
+        await self._panel.refresh()
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=notice("已取消，沒有處置。"))
+
+
+async def send_warning(interaction: discord.Interaction, user_id: int) -> bool:
+    """私訊警告（固定文字、不觸發任何 @）。私訊不到（關閉私訊、封鎖 bot）回傳 `False`，
+    只記錄、不重試。
+    """
+    try:
+        user = await interaction.client.fetch_user(user_id)
+        await user.send(WARNING_DM, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as exc:
+        log.warning("警告私訊失敗", status=exc.status)
+        return False
+    return True
 
 
 def working(
