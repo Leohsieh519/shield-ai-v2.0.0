@@ -1,5 +1,5 @@
 """開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）、
-「🔑 存取」（#132）與「🤖 模型」頁（05 §2、#90）。
+「🔑 存取」（#132）、「🛡️ 審查」（#138）與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
 - Owner 與 Developer 都能開；只限 Owner 的操作（緊急停止、指派 / 取消 Developer）在按鈕停用，
@@ -8,22 +8,29 @@
   `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止只限 Owner、要二次確認。
 - 存取頁：內測模式開關與內測名單、Developer 指派（只限 Owner）、黑名單與冷卻；封鎖要二次確認。
   寫入都走 `AccessControl`，和稽核日誌在同一個交易裡。
+- 審查頁：使用者審查佇列（`moderation_events` 的待處理事件）：標記誤判 / 確認、顯示原文
+  （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
+  `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Owner，
+  處置 Developer 只限 Owner。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
 - 全域指令（D19，2026-12-12 修改）：誰都看得到，權限由程式判斷，只有 Owner / Developer 能用
   （02 §1），其他人用了回拒絕訊息；回覆都是 ephemeral。
+- 模型頁的「🧩 能力」：選供應商與 chat 模型後，用選單改 `reasoning` 與 `vision`（05 §2）；
+  寫入走 `Catalog.set_capability`，和稽核在同一個交易裡，沒有變更不寫。
 - 修改都經過 `Catalog`：寫進 DB 後重新載入，不用重啟就生效。
-- 每次變更寫結構化日誌（誰、什麼動作、哪個項目），不含金鑰；稽核表是 P2。
+- 每次變更寫結構化日誌（誰、什麼動作、哪個項目），不含金鑰；能力編輯另外寫 `audit_log`，
+  其他模型頁的修改寫入稽核表之後補。
 - 面板是一般的（非持久）view：bot 重啟後舊面板的按鈕失效，重新 `/admin` 即可。
 """
 
 import functools
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
-from datetime import timedelta
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 import discord
@@ -44,6 +51,7 @@ from shield_ai.control.access import (
     BlockKind,
 )
 from shield_ai.control.access import Role as AccessRole
+from shield_ai.control.moderation import DAY, WEEK, counts
 from shield_ai.control.quotas import Period, TrialQuota
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
@@ -52,7 +60,15 @@ from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import Beta, Block
-from shield_ai.storage.catalog import ModelRecord, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.audit import Change
+from shield_ai.storage.catalog import (
+    CAPABILITY_DEFAULTS,
+    ModelRecord,
+    NewModel,
+    NewProvider,
+    ProviderRecord,
+)
+from shield_ai.storage.moderation import ModerationRepo, QueuedEvent
 
 log = structlog.get_logger(__name__)
 
@@ -75,6 +91,9 @@ ROLE_KIND = {
 """角色只能選這種模型。"""
 PROBE_PROMPT = "一顆紅色的蘋果放在白色桌面上"
 """🧪 測試生圖模型用的提示詞。"""
+REASONING: dict[str, str] = {"none": "不思考", "always": "一律思考", "toggle": "可切換"}
+"""`capabilities.reasoning` 的三種值（05 §1.1）。"""
+VISION: dict[bool, str] = {True: "開", False: "關"}
 PAGE_CHARS = 3500
 MAX_OPTIONS = 25
 DENIED = "⛔ 只有 Owner 和 Developer 可以使用 /admin。"
@@ -95,6 +114,31 @@ NOTE_CHARS = 24
 MAX_COOLDOWN_MINUTES = 365 * 24 * 60
 BLOCK_KINDS: dict[BlockKind, str] = {"user": "使用者", "guild": "伺服器", "channel": "頻道"}
 BETA_KINDS: dict[BetaKind, str] = {"user": "使用者", "guild": "伺服器"}
+CATEGORY_LABELS = {
+    "violence": "暴力",
+    "sexual": "性內容",
+    "minors": "兒少",
+    "self_harm": "自傷",
+    "hate": "仇恨",
+    "harassment": "騷擾",
+    "threat": "威脅",
+    "criminal": "犯罪",
+    "weapons": "武器",
+    "drugs": "毒品",
+    "fraud": "詐騙",
+    "malware": "惡意程式",
+    "privacy": "隱私",
+    "other": "其他",
+}
+TARGET_LABELS = {"input": "輸入", "response": "回答", "image_prompt": "生圖提示詞"}
+RESOLVED_ELSEWHERE = "這筆事件已經被處理了，已重新整理。"
+WARNING_DM = (
+    "⚠️ 輝盾 AI 審查判定你的內容不符合使用規範。請留意使用規範；多次違規會被暫停或停止使用。"
+)
+"""📨 警告私訊的固定文字：不含原文與分類。"""
+NO_SANCTION_OWNER = "⛔ 不能對 Owner 處置。"
+NO_SANCTION_DEVELOPER = "⛔ 處置 Developer 只有 Owner 可以操作。"
+EXCERPT_GONE = "原文片段已經清空（超過 30 天，或使用者刪除了自己的資料），只剩分類與時間。"
 
 
 async def is_owner(interaction: discord.Interaction) -> bool:
@@ -128,6 +172,16 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def capability_summary(capabilities: Mapping[str, Any]) -> str:
+    """模型的能力摘要，例如「💭 可切換 · 👁 看圖」；沒有任何能力時是空字串。"""
+    parts = []
+    if (reasoning := capabilities.get("reasoning", "none")) != "none":
+        parts.append(f"💭 {REASONING.get(str(reasoning), reasoning)}")
+    if capabilities.get("vision", False):
+        parts.append("👁 看圖")
+    return " · ".join(parts)
+
+
 def page_text(catalog: Catalog) -> str:
     lines = ["## 🤖 模型目錄"]
     for p in catalog.providers():
@@ -142,12 +196,15 @@ def page_text(catalog: Catalog) -> str:
             price = (
                 f"${m.price_in:g} / ${m.price_out:g}" if m.price_in or m.price_out else "未填價格"
             )
-            lines.append(f"- {mark} {m.display_name} `{m.model_id}` · {m.kind} · {price}")
+            line = f"- {mark} {m.display_name} `{m.model_id}` · {m.kind} · {price}"
+            if summary := capability_summary(m.capabilities):
+                line += f" · {summary}"
+            lines.append(line)
     lines.append("### 角色")
     for role in ROLES:
         chain = " → ".join(m.display_name for m in catalog.role(role)) or "（沒有可用的模型）"
         lines.append(f"- `{role}`：{chain}")
-    lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）。")
+    lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）；💭 思考、👁 看圖在 🧩 能力編輯。")
     return _clip("\n".join(lines), PAGE_CHARS)
 
 
@@ -169,6 +226,8 @@ class Home:
     quota: TrialQuota
     board: StatusBoard
     """📊 狀態頁的統計。"""
+    moderation: ModerationRepo
+    """🛡️ 審查頁的事件佇列。"""
 
     async def status(self) -> Status:
         return Status(await self.access.modes(), await self.quota.global_spend())
@@ -300,6 +359,79 @@ def access_text(lists: AccessLists) -> str:
     lines.append(f"### ⏳ 冷卻中（{len(cooldown)}）")
     lines += _bullets([_block_line(b) for b in cooldown], "沒有")
     lines.append("-# 時間是台灣時間；每個變更都寫進稽核日誌。黑名單優先於內測名單。")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True, slots=True)
+class ModerationQueue:
+    """🛡️ 審查頁：開頁、選事件、處理之後、按 🔄 時重新讀。"""
+
+    events: list[QueuedEvent]
+    """待處理的事件，新的在前，最多 `LIST_LIMIT` 筆。"""
+    total: int
+    """待處理的總數。"""
+    selected: QueuedEvent | None = None
+    strikes: tuple[int, int] = (0, 0)
+    """選到的事件的使用者，24 小時 / 7 天內算違規次數的事件數。"""
+    block: Block | None = None
+    """選到的事件的使用者，目前的冷卻或永久封鎖。"""
+    note: str = ""
+    """剛做完的處置（或沒做成的原因），顯示在標題下面；下一次重新讀就清掉。"""
+
+
+def _categories(event: QueuedEvent) -> str:
+    return "、".join(CATEGORY_LABELS.get(c, c) for c in event.categories)
+
+
+def _stamp(event: QueuedEvent) -> str:
+    return f"{event.created_at.astimezone(TAIPEI):%Y-%m-%d %H:%M}"
+
+
+def _event_line(event: QueuedEvent) -> str:
+    return (
+        f"`#{event.id}` · {_stamp(event)[5:]} · <@{event.user_id}> · "
+        f"{TARGET_LABELS[event.target]} · {_categories(event)}"
+    )
+
+
+def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
+    place = f"<#{event.channel_id}>" if event.guild_id is not None else "私訊"
+    day, week = queue.strikes
+    block = queue.block
+    if block is None:
+        now = "沒有"
+    elif block.until is None:
+        now = "⛔ 永久封鎖中"
+    else:
+        now = f"⏳ 冷卻到 {block.until.astimezone(TAIPEI):%Y-%m-%d %H:%M}"
+    return [
+        f"### #{event.id} 詳情",
+        f"- 使用者：<@{event.user_id}> `{event.user_id}` · 地方：{place}",
+        f"- 時間：{_stamp(event)}（台灣時間）",
+        f"- 對象：{TARGET_LABELS[event.target]} · 判定：擋下 · 分類：{_categories(event)}",
+        f"- 審查模型：`{_clip(event.provider, 40)}`",
+        f"- 這個人算次數的違規：24 小時內 {day} 次、7 天內 {week} 次",
+        f"- 目前處置：{now}",
+        "-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），"
+        "不會自動冷卻。",
+        "-# 📨 警告：私訊固定文字。⏳ 冷卻、⛔ 封鎖：寫進黑名單，事件同時標為確認；"
+        "解除請到 🔑 存取頁。",
+    ]
+
+
+def moderation_text(queue: ModerationQueue) -> str:
+    lines = ["## 🛡️ 審查"]
+    if queue.note:
+        lines.append(queue.note)
+    lines.append(f"### 待處理（{queue.total}）")
+    lines += [f"- {_event_line(e)}" for e in queue.events] or ["- 沒有待處理的事件"]
+    if queue.total > len(queue.events):
+        lines.append(f"-# 還有 {queue.total - len(queue.events)} 筆沒有列出，處理完上面的就會出現")
+    if queue.selected is not None:
+        lines += _detail_lines(queue, queue.selected)
+    lines.append(
+        "-# 只有 `block` 的事件進佇列；按「顯示原文」才解密並寫進稽核日誌。時間是台灣時間。"
+    )
     return "\n".join(lines)
 
 
@@ -488,6 +620,8 @@ class AdminPanel(_StaffOnly, PanelView):
         """📊 狀態頁的資料：切換到狀態頁、按 🔄 時讀。"""
         self.lists: AccessLists | None = None
         """🔑 存取頁的資料：切換到存取頁、每次變更、按 🔄 時讀。"""
+        self.queue: ModerationQueue | None = None
+        """🛡️ 審查頁的資料：切換到審查頁、選事件、處理之後、按 🔄 時讀。"""
         self.render()
 
     def _access(self) -> AccessControl:
@@ -554,6 +688,8 @@ class AdminPanel(_StaffOnly, PanelView):
             self.report = await self.home.board.report()
         elif selected == "access":
             self.lists = await self.load_lists()
+        elif selected == "moderation":
+            self.queue = await self.load_queue()
         await super()._switch(interaction)
 
     def status_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -665,6 +801,241 @@ class AdminPanel(_StaffOnly, PanelView):
         await self.reload_lists()
         await interaction.response.edit_message(view=self.render())
 
+    async def load_queue(self, selected: int | None = None) -> ModerationQueue:
+        """審查佇列；`selected` 是選到的事件，已經被處理（不是 `pending`）就不選。"""
+        repo = self.home.moderation
+        events, total = await repo.pending(limit=LIST_LIMIT)
+        event = None if selected is None else await repo.get(selected)
+        if event is None or event.status != "pending":
+            return ModerationQueue(events, total)
+        now = self.home.access.now()
+        strikes = [s for s in await repo.recent(event.user_id, since=now - WEEK) if counts(s)]
+        day = sum(s.created_at > now - DAY for s in strikes)
+        blocks = await self.home.access.blocks()
+        block = next((b for b in blocks if b.kind == "user" and b.target_id == event.user_id), None)
+        return ModerationQueue(events, total, event, (day, len(strikes)), block)
+
+    def moderation_page(self) -> list[ui.Item["AdminPanel"]]:
+        assert self.queue is not None  # 切換到審查頁時一定先讀過（`_switch`）
+        queue = self.queue
+        items: list[ui.Item[AdminPanel]] = [ui.TextDisplay(moderation_text(queue))]
+        if queue.events:
+            pick = ui.Select[AdminPanel](
+                placeholder="選一筆查看…",
+                options=[
+                    discord.SelectOption(
+                        label=f"#{e.id} · {TARGET_LABELS[e.target]} · {_categories(e)}"[:100],
+                        value=str(e.id),
+                        default=queue.selected is not None and e.id == queue.selected.id,
+                    )
+                    for e in queue.events
+                ],
+                custom_id=self.custom_id("mod_pick"),
+            )
+            pick.callback = self._mod_pick  # type: ignore[method-assign]
+            items.append(ui.ActionRow(pick))
+        reload = ("mod_reload", "🔄 重新整理", discord.ButtonStyle.secondary, self._mod_reload)
+        style = discord.ButtonStyle
+        rows = [[reload]]
+        if queue.selected is not None:
+            rows = [
+                [
+                    ("mod_false_positive", "✅ 誤判", style.success, self._mod_false),
+                    ("mod_confirm", "⚠️ 確認", style.danger, self._mod_confirm),
+                    ("mod_view", "👁 顯示原文", style.secondary, self._mod_view),
+                ],
+                [
+                    ("mod_warn", "📨 警告", style.primary, self._mod_warn),
+                    ("mod_cooldown", "⏳ 冷卻", style.primary, self._mod_cooldown),
+                    ("mod_block", "⛔ 封鎖", style.danger, self._mod_block),
+                    reload,
+                ],
+            ]
+        for buttons in rows:
+            row = ui.ActionRow[AdminPanel]()
+            for action, label, color, callback in buttons:
+                button = ui.Button[AdminPanel](
+                    label=label, style=color, custom_id=self.custom_id(action)
+                )
+                button.callback = callback  # type: ignore[method-assign]
+                row.add_item(button)
+            items.append(row)
+        return items
+
+    def _selected_event(self) -> QueuedEvent:
+        # 按鈕只在選了事件時才畫出來
+        assert self.queue is not None and self.queue.selected is not None
+        return self.queue.selected
+
+    async def _mod_pick(self, interaction: discord.Interaction) -> None:
+        self.queue = await self.load_queue(int(_selected(interaction)))
+        await interaction.response.edit_message(view=self.render())
+
+    async def _mod_reload(self, interaction: discord.Interaction) -> None:
+        selected = self.queue.selected.id if self.queue and self.queue.selected else None
+        self.queue = await self.load_queue(selected)
+        await interaction.response.edit_message(view=self.render())
+
+    async def _mod_false(self, interaction: discord.Interaction) -> None:
+        await self._mod_resolve(interaction, "false_positive")
+
+    async def _mod_confirm(self, interaction: discord.Interaction) -> None:
+        await self._mod_resolve(interaction, "confirmed")
+
+    async def _mod_resolve(self, interaction: discord.Interaction, status: str) -> None:
+        """誤判（不再算違規次數）或確認（算一次）；狀態與稽核在同一個交易裡。"""
+        event = self._selected_event()
+        change = Change(
+            interaction.user.id, "moderation.resolve", f"moderation_event:{event.id}", None
+        )
+        done = await self.home.moderation.resolve(
+            event.id,
+            expected=event.status,
+            status=status,
+            change=change,
+            now=self.home.access.now(),
+        )
+        _audit(
+            interaction, "moderation_resolve", moderation_event=event.id, status=status, done=done
+        )
+        self.queue = await self.load_queue()
+        if done:
+            await interaction.response.edit_message(view=self.render())
+            return
+        # 另一位 Developer 先處理了：提示並重新整理
+        await interaction.response.send_message(RESOLVED_ELSEWHERE, ephemeral=True)
+        await self.refresh()
+
+    async def _mod_view(self, interaction: discord.Interaction) -> None:
+        """👁 顯示原文：按了才解密，和 `moderation.view` 稽核在同一個交易裡；不寫進日誌。"""
+        event = self._selected_event()
+        change = Change(
+            interaction.user.id, "moderation.view", f"moderation_event:{event.id}", None
+        )
+        text = await self.home.moderation.view_excerpt(
+            event.id, change=change, now=self.home.access.now()
+        )
+        if text is None:
+            await interaction.response.send_message(EXCERPT_GONE, ephemeral=True)
+            return
+        _audit(interaction, "moderation_view", moderation_event=event.id)
+        # 外部使用者的內容：放進程式碼區塊、不觸發 @
+        body = text.replace("```", "``\u200b`")
+        shown = (
+            f"### 👁 #{event.id} 原文\n```\n{body}\n```\n-# 使用者的內容（不可信），已寫進稽核日誌。"
+        )
+        await interaction.response.send_message(
+            view=notice(shown),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _refuse(self, interaction: discord.Interaction, event: QueuedEvent) -> str | None:
+        """處置的對象限制（伺服器端檢查，按鈕不另外停用）：不能處置 Owner，
+        處置 Developer 只限 Owner（02 §1）。可以處置時回傳 `None`，否則是拒絕的原因。
+        """
+        target = await self.home.access.role(event.user_id)
+        if target == AccessRole.OWNER:
+            return NO_SANCTION_OWNER
+        if target == AccessRole.DEVELOPER and not await is_owner(interaction):
+            return NO_SANCTION_DEVELOPER
+        return None
+
+    async def _mod_warn(self, interaction: discord.Interaction) -> None:
+        """📨 警告：bot 私訊固定文字，不含原文；私訊不到只記 `delivered=false`，不重試。"""
+        event = self._selected_event()
+        if denied := await self._refuse(interaction, event):
+            await interaction.response.send_message(denied, ephemeral=True)
+            return
+        await interaction.response.defer()  # 私訊要打 Discord API，先回應 interaction
+        current = await self.home.moderation.get(event.id)
+        if current is None or current.status != event.status:  # 先看有沒有被處理，免得重複私訊
+            note = RESOLVED_ELSEWHERE
+        else:
+            delivered = await send_warning(interaction, event.user_id)
+            done = await self.home.moderation.warn(
+                event.id,
+                expected=event.status,
+                delivered=delivered,
+                actor_id=interaction.user.id,
+                now=self.home.access.now(),
+            )
+            _audit(
+                interaction,
+                "moderation_warn",
+                moderation_event=event.id,
+                delivered=delivered,
+                done=done,
+            )
+            note = (
+                RESOLVED_ELSEWHERE
+                if not done
+                else (
+                    f"📨 已私訊警告 <@{event.user_id}>；事件 #{event.id} 標為確認。"
+                    if delivered
+                    else f"⚠️ 私訊不到 <@{event.user_id}>（可能關閉了私訊），警告沒有送出，"
+                    f"已記錄；事件 #{event.id} 標為確認。"
+                )
+            )
+        self.queue = replace(await self.load_queue(), note=note)
+        await interaction.edit_original_response(view=self.render())
+
+    async def _mod_cooldown(self, interaction: discord.Interaction) -> None:
+        event = self._selected_event()
+        if denied := await self._refuse(interaction, event):
+            await interaction.response.send_message(denied, ephemeral=True)
+            return
+        await interaction.response.send_modal(CooldownModal(self, event))
+
+    async def _mod_block(self, interaction: discord.Interaction) -> None:
+        event = self._selected_event()
+        if denied := await self._refuse(interaction, event):
+            await interaction.response.send_message(denied, ephemeral=True)
+            return
+        await interaction.response.send_modal(PermanentBlockModal(self, event))
+
+    async def sanction(
+        self, interaction: discord.Interaction, event: QueuedEvent, minutes: int | None, reason: str
+    ) -> tuple[bool, str]:
+        """冷卻（`minutes`）或永久封鎖（`None`）：事件標為確認、黑名單、稽核在同一個交易裡。
+        回傳 `(有沒有處置, 給操作的人看的說明)`；沒處置時說明是原因（對象限制、已經被處理了）。
+        """
+        if denied := await self._refuse(interaction, event):
+            return False, denied
+        now = self.home.access.now()
+        until = None if minutes is None else now + timedelta(minutes=minutes)
+        done = await self.home.moderation.sanction(
+            event.id,
+            expected=event.status,
+            until=until,
+            reason=reason,
+            actor_id=interaction.user.id,
+            now=now,
+        )
+        _audit(
+            interaction,
+            "moderation_sanction",
+            moderation_event=event.id,
+            minutes=minutes,
+            done=done,
+        )
+        self.queue = await self.load_queue()
+        if not done:
+            return False, RESOLVED_ELSEWHERE
+        how = "永久封鎖" if until is None else f"冷卻 {minutes} 分鐘"
+        icon = "⛔" if until is None else "⏳"
+        note = f"{icon} 已對 <@{event.user_id}> {how}；事件 #{event.id} 標為確認。"
+        self.queue = replace(self.queue, note=note)
+        return True, note
+
+    async def sanctioned(self, interaction: discord.Interaction, done: bool, text: str) -> None:
+        """冷卻 Modal 送出之後：成功就更新面板，否則另外說明原因並重新整理。"""
+        if done:
+            await interaction.response.edit_message(view=self.render())
+            return
+        await interaction.response.send_message(text, ephemeral=True)
+        await self.refresh()
+
     def models_page(self) -> list[ui.Item["AdminPanel"]]:
         add = ui.Button[AdminPanel](
             label="➕ 新增供應商",
@@ -690,9 +1061,16 @@ class AdminPanel(_StaffOnly, PanelView):
             label="🔑 金鑰", style=discord.ButtonStyle.secondary, custom_id=self.custom_id("keys")
         )
         keys.callback = self._keys  # type: ignore[method-assign]
+        capabilities = ui.Button[AdminPanel](
+            label="🧩 能力",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("capabilities"),
+        )
+        capabilities.callback = self._capabilities  # type: ignore[method-assign]
         items: list[ui.Item[AdminPanel]] = [
             ui.TextDisplay(page_text(self.catalog)),
             ui.ActionRow(explore, add, roles, test, keys),
+            ui.ActionRow(capabilities),
         ]
         if options := toggle_options(self.catalog):
             toggle = ui.Select[AdminPanel](
@@ -729,6 +1107,14 @@ class AdminPanel(_StaffOnly, PanelView):
             await interaction.response.send_message("還沒有供應商。", ephemeral=True)
             return
         view = ProviderPick(self, providers, purpose="keys")
+        await interaction.response.send_message(view=view, ephemeral=True)
+
+    async def _capabilities(self, interaction: discord.Interaction) -> None:
+        providers = [p for p in self.catalog.providers() if _chat_models(self.catalog, p.id)]
+        if not providers:
+            await interaction.response.send_message("還沒有 chat 模型。", ephemeral=True)
+            return
+        view = ProviderPick(self, providers, purpose="capabilities")
         await interaction.response.send_message(view=view, ephemeral=True)
 
     async def _toggle(self, interaction: discord.Interaction) -> None:
@@ -773,6 +1159,7 @@ ADMIN = Panel[AdminPanel](
         Page("status", "狀態", "📊", staff, AdminPanel.status_page),
         Page("access", "存取", "🔑", staff, AdminPanel.access_page),
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
+        Page("moderation", "審查", "🛡️", staff, AdminPanel.moderation_page),
     ),
 )
 
@@ -1077,6 +1464,159 @@ class BlockConfirm(_StaffOnly, ui.LayoutView):
         await interaction.response.edit_message(view=notice("已取消，沒有封鎖。"))
 
 
+@dataclass(frozen=True, slots=True)
+class Sanction:
+    """等確認的審查處置。"""
+
+    event: QueuedEvent
+    minutes: int | None
+    """None = 永久封鎖。"""
+    reason: str
+
+
+class CooldownModal(_StaffOnly, ui.Modal, title="⏳ 冷卻"):
+    """人工冷卻：分鐘數與原因都必填；會蓋掉永久封鎖或縮短現有冷卻時，先問過（#138）。"""
+
+    def __init__(self, panel: AdminPanel, event: QueuedEvent) -> None:
+        super().__init__()
+        self._panel, self._event = panel, event
+        self.minutes: ui.TextInput[CooldownModal] = ui.TextInput(
+            label="冷卻分鐘數", default="60", max_length=7
+        )
+        self.reason: ui.TextInput[CooldownModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌）",
+            style=discord.TextStyle.paragraph,
+            max_length=REASON_CHARS,
+        )
+        self.add_item(self.minutes)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        reason = self.reason.value.strip()
+        try:
+            minutes = parse_minutes(self.minutes.value)
+        except ValueError as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+        if minutes is None or not reason:
+            await interaction.response.send_message("請填冷卻分鐘數和原因。", ephemeral=True)
+            return
+        panel, event = self._panel, self._event
+        access = panel.home.access
+        current = next(
+            (b for b in await access.blocks() if b.kind == "user" and b.target_id == event.user_id),
+            None,
+        )
+        until = access.now() + timedelta(minutes=minutes)
+        if current is not None and (current.until is None or current.until > until):
+            # 會蓋掉永久封鎖，或把現有較長的冷卻縮短：先問過（#138）
+            confirm = SanctionConfirm(
+                panel, Sanction(event, minutes, reason), replaces=current.until or "permanent"
+            )
+            await interaction.response.send_message(view=confirm, ephemeral=True)
+            return
+        done, text = await panel.sanction(interaction, event, minutes, reason)
+        await panel.sanctioned(interaction, done, text)
+
+
+class PermanentBlockModal(_StaffOnly, ui.Modal, title="⛔ 封鎖"):
+    """永久封鎖：填原因後還要再按一次確認（02 §3.0）。"""
+
+    def __init__(self, panel: AdminPanel, event: QueuedEvent) -> None:
+        super().__init__()
+        self._panel, self._event = panel, event
+        self.reason: ui.TextInput[PermanentBlockModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌）",
+            style=discord.TextStyle.paragraph,
+            max_length=REASON_CHARS,
+        )
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        reason = self.reason.value.strip()
+        if not reason:
+            await interaction.response.send_message("請填原因。", ephemeral=True)
+            return
+        confirm = SanctionConfirm(self._panel, Sanction(self._event, None, reason))
+        await interaction.response.send_message(view=confirm, ephemeral=True)
+
+
+class SanctionConfirm(_StaffOnly, ui.LayoutView):
+    """永久封鎖的二次確認，以及人工冷卻要蓋掉永久封鎖、縮短現有冷卻時的確認；按了才寫入。
+
+    `replaces`：冷卻要取代的現狀，`"permanent"` 或現有冷卻的結束時間；永久封鎖時是 `None`。
+    """
+
+    def __init__(
+        self,
+        panel: AdminPanel,
+        sanction: Sanction,
+        *,
+        replaces: Literal["permanent"] | datetime | None = None,
+    ) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel, self._sanction = panel, sanction
+        event = sanction.event
+        who = f"<@{event.user_id}> `{event.user_id}`"
+        if replaces == "permanent":
+            title = "### ⚠️ 目前是永久封鎖，確定改成冷卻？"
+            how = f"冷卻 {sanction.minutes} 分鐘"
+            tail = "原本的永久封鎖會被取代，冷卻結束後他就能再使用。"
+            label = "確定改成冷卻"
+        elif isinstance(replaces, datetime):
+            title = "### ⚠️ 目前的冷卻比較長，確定縮短？"
+            how = f"冷卻 {sanction.minutes} 分鐘"
+            tail = (
+                f"原本冷卻到 {replaces.astimezone(TAIPEI):%Y-%m-%d %H:%M}（台灣時間），"
+                "會被取代成較短的冷卻。"
+            )
+            label = "確定縮短冷卻"
+        else:
+            title = "### ⛔ 確定要永久封鎖嗎？"
+            how = "永久封鎖"
+            tail = "他會立刻收到「已被停止使用」，直到在 /admin 存取頁解除。"
+            label = "⛔ 確定封鎖"
+        confirm = ui.Button[SanctionConfirm](
+            label=label, style=discord.ButtonStyle.danger, custom_id="admin:sanction:confirm"
+        )
+        confirm.callback = self._confirm  # type: ignore[method-assign]
+        cancel = ui.Button[SanctionConfirm](
+            label="取消", style=discord.ButtonStyle.secondary, custom_id="admin:sanction:cancel"
+        )
+        cancel.callback = self._cancel  # type: ignore[method-assign]
+        text = (
+            f"{title}\n{who}：**{how}**\n原因：{_clip(sanction.reason, REASON_CHARS)}\n"
+            f"-# {tail}事件 #{event.id} 會標為確認。"
+        )
+        self.add_item(
+            ui.Container(
+                ui.TextDisplay(text), ui.ActionRow(confirm, cancel), accent_color=theme.RED
+            )
+        )
+
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        s = self._sanction
+        _, text = await self._panel.sanction(interaction, s.event, s.minutes, s.reason)
+        await interaction.response.edit_message(view=notice(text))
+        await self._panel.refresh()
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=notice("已取消，沒有處置。"))
+
+
+async def send_warning(interaction: discord.Interaction, user_id: int) -> bool:
+    """私訊警告（固定文字、不觸發任何 @）。私訊不到（關閉私訊、封鎖 bot）回傳 `False`，
+    只記錄、不重試。
+    """
+    try:
+        user = await interaction.client.fetch_user(user_id)
+        await user.send(WARNING_DM, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as exc:
+        log.warning("警告私訊失敗", status=exc.status)
+        return False
+    return True
+
+
 def working(
     catalog: Catalog,
     chain: Sequence[int],
@@ -1169,6 +1709,108 @@ class RolesView(_StaffOnly, ui.LayoutView):
         await self._panel.refresh()
 
 
+def _chat_models(catalog: Catalog, provider_id: int) -> list[ModelRecord]:
+    """能編輯能力的模型：思考與看圖只對 chat 模型有意義。"""
+    return [m for m in catalog.models(provider_id) if m.kind == "chat"]
+
+
+class CapabilityView(_StaffOnly, ui.LayoutView):
+    """🧩 編輯模型能力（05 §1.1）：先選模型，再用選單改 `reasoning` 與 `vision`。
+
+    選了就存：寫進 DB、寫稽核、重新載入，下一次回答就照新的能力送請求。
+    """
+
+    def __init__(
+        self, panel: AdminPanel, provider: ProviderRecord, model_id: int | None = None
+    ) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel, self._provider, self._model_id = panel, provider, model_id
+        self.render()
+
+    def render(self) -> "CapabilityView":
+        self.clear_items()
+        catalog = self._panel.catalog
+        models = _chat_models(catalog, self._provider.id)
+        text = f"### 🧩 {self._provider.name} 的模型能力"
+        if len(models) > MAX_OPTIONS:
+            text += f"\n只列前 {MAX_OPTIONS} 個模型。"
+        pick = ui.Select[CapabilityView](
+            placeholder="選要編輯的模型",
+            options=[
+                discord.SelectOption(
+                    label=m.display_name[:100],
+                    value=str(m.id),
+                    description=_clip(capability_summary(m.capabilities) or "沒有設定能力", 100),
+                    default=m.id == self._model_id,
+                )
+                for m in models[:MAX_OPTIONS]
+            ],
+            custom_id="admin:capability_model",
+        )
+        pick.callback = self._picked  # type: ignore[method-assign]
+        items: list[ui.Item[CapabilityView]] = [ui.TextDisplay(text), ui.ActionRow(pick)]
+        model = catalog.model(self._model_id) if self._model_id is not None else None
+        if model is not None:
+            caps = {**CAPABILITY_DEFAULTS, **model.capabilities}
+            reasoning = ui.Select[CapabilityView](
+                placeholder="💭 思考",
+                options=[
+                    discord.SelectOption(
+                        label=f"思考：{label}", value=value, default=value == caps["reasoning"]
+                    )
+                    for value, label in REASONING.items()
+                ],
+                custom_id="admin:capability_reasoning",
+            )
+            reasoning.callback = functools.partial(self._set, "reasoning")  # type: ignore[method-assign]
+            vision = ui.Select[CapabilityView](
+                placeholder="👁 看圖",
+                options=[
+                    discord.SelectOption(
+                        label=f"看圖：{label}",
+                        value=str(on),
+                        default=on == bool(caps["vision"]),
+                    )
+                    for on, label in VISION.items()
+                ],
+                custom_id="admin:capability_vision",
+            )
+            vision.callback = functools.partial(self._set, "vision")  # type: ignore[method-assign]
+            items[0] = ui.TextDisplay(
+                f"{text}\n**{model.display_name}** `{model.model_id}`："
+                f"{capability_summary(model.capabilities) or '沒有設定能力'}\n"
+                "-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。"
+            )
+            items += [ui.ActionRow(reasoning), ui.ActionRow(vision)]
+        self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
+        return self
+
+    async def _picked(self, interaction: discord.Interaction) -> None:
+        self._model_id = int(_selected(interaction))
+        await interaction.response.edit_message(view=self.render())
+
+    async def _set(self, key: str, interaction: discord.Interaction) -> None:
+        assert self._model_id is not None
+        model = self._panel.catalog.model(self._model_id)
+        assert model is not None
+        raw = _selected(interaction)
+        value: str | bool = raw if key == "reasoning" else raw == "True"
+        old = {**CAPABILITY_DEFAULTS, **model.capabilities}[key]
+        if await self._panel.catalog.set_capability(
+            model.id, key, value, actor_id=interaction.user.id
+        ):
+            _audit(
+                interaction,
+                "model_capability",
+                model=model.model_id,
+                capability=key,
+                old=old,
+                new=value,
+            )
+        await interaction.response.edit_message(view=self.render())
+        await self._panel.refresh()
+
+
 class ProviderModal(_StaffOnly, ui.Modal, title="新增供應商"):
     name: ui.TextInput["ProviderModal"] = ui.TextInput(label="名稱", max_length=50)
     base_url: ui.TextInput["ProviderModal"] = ui.TextInput(
@@ -1224,7 +1866,7 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
         panel: AdminPanel,
         providers: list[ProviderRecord],
         *,
-        purpose: Literal["explore", "test", "keys"] = "explore",
+        purpose: Literal["explore", "test", "keys", "capabilities"] = "explore",
         note: str = "",
     ) -> None:
         super().__init__(timeout=TIMEOUT_S)
@@ -1234,6 +1876,7 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
             "explore": ("要在哪個供應商底下新增模型？", "admin:pick_provider"),
             "test": ("要測試哪個供應商？", "admin:test_provider"),
             "keys": ("要設定哪個供應商的金鑰？", "admin:keys_provider"),
+            "capabilities": ("要編輯哪個供應商的模型能力？", "admin:capability_provider"),
         }[purpose]
         select = ui.Select[ProviderPick](
             placeholder=placeholder,
@@ -1251,6 +1894,9 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
         provider = self._providers[int(_selected(interaction))]
         if self._purpose == "keys":
             await interaction.response.send_modal(KeysModal(self._panel, provider))
+            return
+        if self._purpose == "capabilities":
+            await interaction.response.edit_message(view=CapabilityView(self._panel, provider))
             return
         await interaction.response.defer()
         if self._purpose == "test":

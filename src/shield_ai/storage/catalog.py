@@ -6,15 +6,20 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.storage.audit import Change, add_audit
 from shield_ai.storage.models import Model, ModelRole, Provider, UserModelPref
 
 GLOBAL = "global"
 """P1 只有全域層級；伺服器 / 頻道層級是 P2。全域的 `scope_id` 固定為 0。"""
+
+CAPABILITY_DEFAULTS: Mapping[str, str | bool] = {"reasoning": "none", "vision": False}
+"""程式有在讀的能力與沒寫時的預設（05 §1.1）；`/admin` 只編輯這些。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +70,7 @@ class ModelRecord:
     multiplier: float
     enabled: bool
     capabilities: Mapping[str, Any] = field(default_factory=dict)
-    """`models.capabilities_json`（05 §1.1）；目前只用 `vision: bool`（沒寫 = false，#127）。"""
+    """`models.capabilities_json`（05 §1.1）；程式有在讀的是 `CAPABILITY_DEFAULTS` 那兩項。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,6 +167,24 @@ class CatalogRepo:
         """`model_id` 是 `models.id`。"""
         async with self._sessions.begin() as session:
             await session.execute(update(Model).where(Model.id == model_id).values(enabled=enabled))
+
+    async def set_capability(
+        self, model_id: int, key: str, value: str | bool, *, change: Change, now: datetime
+    ) -> bool:
+        """設定模型的一項能力，回傳有沒有實際變更。
+
+        和稽核在同一個交易裡；沒寫的能力用 `CAPABILITY_DEFAULTS` 比較，沒有變更就不寫、不稽核。
+        """
+        async with self._sessions.begin() as session:
+            row = await session.get(Model, model_id)
+            assert row is not None
+            old = row.capabilities_json.get(key, CAPABILITY_DEFAULTS[key])
+            if old == value:
+                return False
+            # 整個換成新的 dict：JSON 欄位不會偵測到就地修改
+            row.capabilities_json = {**row.capabilities_json, key: value}
+            add_audit(session, change, old, value, now)
+            return True
 
     async def set_role(self, role: str, chain: Sequence[int]) -> None:
         """設定全域角色：`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援。"""
