@@ -78,7 +78,7 @@ config/default.yaml（進版控的預設）
   - **處置（📨 警告、⏳ 冷卻、⛔ 封鎖）**：選了事件才有按鈕；做完事件都標為 `confirmed`（算一次違規，從佇列消失），面板標題下面顯示結果。事件狀態、`blacklist` 與稽核**同一個交易**（`ModerationRepo.warn` / `sanction`，不走自己開交易的 `AccessControl.add_blacklist`），一起成功、一起失敗；兩個人同時處理時用 `UPDATE … WHERE id=? AND status=<讀到的狀態>`，後到的什麼都不寫，回「這筆事件已經被處理了」。
     - **對象限制**（伺服器端，每次按按鈕與送出 Modal / 確認時都重查）：不能處置 Owner；處置 Developer 只限 Owner。
     - **📨 警告**：bot 私訊固定文字（不含原文與分類），`AllowedMentions.none()`；私訊不到（關閉私訊等）只記錄、不重試，面板提示「警告沒有送出」，事件照樣標為確認。稽核兩筆：`moderation.resolve` 與 `moderation.warn`（target `user:<id>`，新值 `{"event": <id>, "delivered": true/false}`）。因為要呼叫 Discord API，先回應 interaction 再私訊；私訊前先確認事件還沒被處理，免得重複私訊。
-    - **⏳ 冷卻**：Modal 填分鐘數（1 到 525600，預設 60）與原因（必填）。寫 `blacklist(kind=user, until=現在+N)`，原因是「審查事件 #id：原因」，稽核 `moderation.resolve`（原因）+ `blacklist.add`。人工冷卻會**蓋掉**既有的黑名單；目前是永久封鎖時先另開訊息問「目前是永久封鎖，確定改成冷卻？」，按了才寫入（自動冷卻不會蓋，見 §4.4）。
+    - **⏳ 冷卻**：Modal 填分鐘數（1 到 525600，預設 60）與原因（必填）。寫 `blacklist(kind=user, until=現在+N)`，原因是「審查事件 #id：原因」，稽核 `moderation.resolve`（原因）+ `blacklist.add`。人工冷卻會**蓋掉**既有的黑名單；目前是永久封鎖時先另開訊息問「目前是永久封鎖，確定改成冷卻？」；現有冷卻比新的長（會縮短）時問「目前的冷卻比較長，確定縮短？」並列出原本的結束時間（Leo 2026-12-12 決定），按了才寫入（自動冷卻不會蓋，見 §4.4）。
     - **⛔ 封鎖**：Modal 填原因（必填），再另開訊息**二次確認**，按「確定封鎖」才寫入 `blacklist(until=NULL)`，稽核同冷卻。
     - **解除**冷卻 / 封鎖用 🔑 存取頁；把事件標成誤判**不會**解除已經生效的處置。
   - 還沒做（#207）：篩選（待處理 / 已處理 / 只記錄 / 全部）、「🔍 指定使用者」、換頁、同內容事件數，以及首頁的佇列數字。**Skill 與市集審核**分頁屬於 06 文件（P3）。

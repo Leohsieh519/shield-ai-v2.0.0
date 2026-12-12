@@ -1056,9 +1056,13 @@ async def test_moderation_page_within_limits(catalog: Catalog, home: Home) -> No
     )
     # 二次確認的訊息：ID 最大、原因最長
     event = events[0]
-    for override in (True, False):
-        sanction = Sanction(event, 10**6 if override else None, "字" * 200)
-        assert within_limits(SanctionConfirm(panel, sanction, override=override))
+    long = Sanction(event, 10**6, "字" * 200)
+    for confirm in (
+        SanctionConfirm(panel, long, replaces="permanent"),
+        SanctionConfirm(panel, long, replaces=NOW + timedelta(days=365)),
+        SanctionConfirm(panel, Sanction(event, None, "字" * 200)),
+    ):
+        assert within_limits(confirm)
 
 
 @pytest.mark.parametrize(
@@ -1313,6 +1317,44 @@ async def test_cooldown_over_permanent_block_asks_first(
     )
 
 
+async def test_cooldown_shorter_than_current_asks_first(catalog: Catalog, home: Home) -> None:
+    """Leo 2026-12-12：人工冷卻會把現有較長的冷卻縮短時，也要先確認。"""
+    longer = NOW + timedelta(hours=24)
+    await home.access.add_blacklist("user", 3, actor_id=OWNER, reason="之前的", until=longer)
+    panel, event_id = await _picked(catalog, home)
+    modal = CooldownModal(panel, panel._selected_event())
+    fill(modal, minutes="60", reason="縮短")
+    submit = FakeInteraction()
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    confirm = submit.response.sent[0][1]
+    assert isinstance(confirm, SanctionConfirm)
+    assert "目前的冷卻比較長，確定縮短？" in _text(confirm)
+    # 還沒確認：什麼都沒變
+    assert await _blocked(home) == [("user", 3, "之前的", longer)]
+    stored = await home.moderation.get(event_id)
+    assert stored is not None and stored.status == "pending"
+
+    await confirm._confirm(FakeInteraction())  # type: ignore[arg-type]
+    until = NOW + timedelta(minutes=60)
+    assert await _blocked(home) == [("user", 3, f"審查事件 #{event_id}：縮短", until)]
+
+
+async def test_cooldown_longer_than_current_needs_no_confirmation(
+    catalog: Catalog, home: Home
+) -> None:
+    await home.access.add_blacklist(
+        "user", 3, actor_id=OWNER, reason="之前的", until=NOW + timedelta(minutes=10)
+    )
+    panel, event_id = await _picked(catalog, home)
+    modal = CooldownModal(panel, panel._selected_event())
+    fill(modal, minutes="60", reason="延長")
+    submit = FakeInteraction()
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    assert not any(isinstance(v, SanctionConfirm) for _, v in submit.response.sent)
+    until = NOW + timedelta(minutes=60)
+    assert await _blocked(home) == [("user", 3, f"審查事件 #{event_id}：延長", until)]
+
+
 async def test_block_needs_second_confirmation(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
@@ -1537,9 +1579,7 @@ async def test_sanction_checks_target_again_on_submit(catalog: Catalog, home: Ho
     stored = await home.moderation.get(event_id)
     assert stored is not None and stored.status == "pending"
     # 確認訊息也一樣
-    confirm = SanctionConfirm(
-        panel, Sanction(panel._selected_event(), None, "原因"), override=False
-    )
+    confirm = SanctionConfirm(panel, Sanction(panel._selected_event(), None, "原因"))
     press = FakeInteraction(user_id=DEV)
     await confirm._confirm(press)  # type: ignore[arg-type]
     assert NO_SANCTION_DEVELOPER in _text(press.response.edited[0])
@@ -1561,11 +1601,11 @@ async def test_moderation_actions_snapshot(catalog: Catalog, home: Home) -> None
     _snapshot(panel.render(), "admin_moderation_note.json")
     event = panel._selected_event()
     _snapshot(
-        SanctionConfirm(panel, Sanction(event, None, "持續騷擾"), override=False),
+        SanctionConfirm(panel, Sanction(event, None, "持續騷擾")),
         "admin_block_confirm.json",
     )
     _snapshot(
-        SanctionConfirm(panel, Sanction(event, 60, "改成冷卻"), override=True),
+        SanctionConfirm(panel, Sanction(event, 60, "改成冷卻"), replaces="permanent"),
         "admin_cooldown_override.json",
     )
 
