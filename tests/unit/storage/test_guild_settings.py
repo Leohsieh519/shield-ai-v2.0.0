@@ -43,3 +43,23 @@ async def test_unchanged_value_writes_nothing(
     await repo.set_prefixes(2, ["$ai"], change=CHANGE, now=NOW)
     async with db_sessions() as session:
         assert len(list(await session.scalars(select(AuditLog)))) == 1
+
+
+async def test_mention_hint_defaults_on_and_toggles_with_audit(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    repo = GuildSettingsRepo(db_sessions)
+    assert (await repo.get(1)).mention_hint is True
+    # 已經有資料列（只設過前綴）的伺服器也預設開啟
+    await repo.set_prefixes(1, ["$ai"], change=CHANGE, now=NOW)
+    assert (await repo.get(1)).mention_hint is True
+
+    hint = Change(5, "guild_mention_hint", "guild:1", None)
+    await repo.set_mention_hint(1, False, change=hint, now=NOW)
+    await repo.set_mention_hint(2, True, change=hint, now=NOW)
+    assert await repo.get(1) == GuildConfig(("$ai",), (), mention_hint=False)
+    assert await repo.get(2) == GuildConfig()
+    async with db_sessions() as session:
+        rows = list(await session.scalars(select(AuditLog).order_by(AuditLog.id)))
+    # 伺服器 2 沒有實際變更：不寫
+    assert [(r.old, r.new) for r in rows[1:]] == [(True, False)]

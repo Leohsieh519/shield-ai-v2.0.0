@@ -189,3 +189,18 @@ async def test_reply_channels_page(settings: ServerSettings) -> None:
     await view._pick_channels(interaction)  # type: ignore[arg-type]
     assert await settings.reply_channels(GUILD) == (10, 11)
     assert "<#10>、<#11>" in dumped(interaction.response.edited[0])
+
+
+async def test_mention_hint_toggle(settings: ServerSettings) -> None:
+    assert await settings.mention_hint(GUILD) is True
+    view = ServerPanel(settings, GUILD, ("&",))
+    view.page = view.panel.page("reply", "guild_admin") or view.page
+    assert within_limits(view.render())
+    assert "30 秒後自動刪除的提示" in dumped(view)
+
+    interaction = FakeInteraction()
+    await view._toggle_hint(interaction)  # type: ignore[arg-type]
+    assert await settings.mention_hint(GUILD) is False
+    assert within_limits(interaction.response.edited[0])
+    assert "提示已關閉" in dumped(interaction.response.edited[0])
+    assert "其他頻道的提示：關" in dumped(interaction.response.edited[0])

@@ -67,6 +67,14 @@ async def no_reply_channels(guild_id: int) -> Collection[int]:
     return ()
 
 
+MentionHint = Callable[[int], Awaitable[bool]]
+"""`guild_id` → 沒開放的頻道 @bot 時是否顯示 D17 提示（`ServerSettings.mention_hint`）。"""
+
+
+async def hint_on(guild_id: int) -> bool:
+    return True
+
+
 @app_commands.command(name="ping", description="確認 bot 是否在線")
 async def ping(interaction: discord.Interaction) -> None:
     await interaction.response.send_message("pong")
@@ -93,8 +101,10 @@ class ShieldBot(commands.Bot):
         prefixes: PrefixLookup = default_prefixes,
         server: app_commands.Command[Any, ..., None] | None = None,
         reply_channels: ReplyChannels = no_reply_channels,
+        mention_hint: MentionHint = hint_on,
     ) -> None:
-        """`admin` 只註冊在 `dev_guild_id`（D19）；沒有設定測試伺服器時不註冊。
+        """`admin` 是全域指令（D19，2026-12-12 修改）：誰都看得到，不是 Owner / Developer
+        的人用了會收到拒絕訊息。
 
         `owner_ids` 是 `OWNER_IDS`（02 §1），`is_owner()` 依它判斷；
         空的時候 discord.py 改看 Discord App 的擁有者或 Team 成員。
@@ -105,7 +115,7 @@ class ShieldBot(commands.Bot):
         `profiles` 是 `/設定`、`&設定` 的「🔒 開啟」與引導區塊的「⚙️ 快速設定」讀寫的設定；
         `settings` 開 `/設定` 面板（沒有給的話只用 `profiles` 組一個沒有審查與外部按鈕的）。
         `prefixes` 是伺服器可用的前綴（自訂前綴，D10）；`server` 是 `/伺服器設定`。
-        `reply_channels` 是開放 @ 回覆的頻道（11 §1.4）。
+        `reply_channels` 是開放 @ 回覆的頻道（11 §1.4）；`mention_hint` 是其他頻道要不要提示。
         """
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
@@ -140,6 +150,7 @@ class ShieldBot(commands.Bot):
         self._prefixes = prefixes
         self._server = server
         self._reply_channels = reply_channels
+        self._mention_hint = mention_hint
         self._hints = HintLimiter()
 
     async def setup_hook(self) -> None:
@@ -179,8 +190,8 @@ class ShieldBot(commands.Bot):
             self.tree.add_command(self._model)
         if self._server is not None:
             self.tree.add_command(self._server)
-        if self._admin is not None and self._dev_guild_id is not None:
-            self.tree.add_command(self._admin, guild=discord.Object(id=self._dev_guild_id))
+        if self._admin is not None:
+            self.tree.add_command(self._admin)
         await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
 
     async def on_message(self, message: discord.Message) -> None:
@@ -225,7 +236,9 @@ class ShieldBot(commands.Bot):
         opened = await self._reply_channels(message.guild.id)
         if channel.id in opened or getattr(channel, "parent_id", None) in opened:
             return await to_inbound(message, prefixes, ask_text=text)
-        await send_hint(message, prefixes[0], self._hints)
+        # 伺服器關掉提示時不回應，和 bot 不能發言的頻道一樣（11 §1.2）
+        if await self._mention_hint(message.guild.id):
+            await send_hint(message, prefixes[0], self._hints)
         return None
 
     async def _ask_message(self, message: discord.Message, text: str) -> None:

@@ -129,6 +129,17 @@ class AccessControl:
             return Decision(False, MAINTENANCE_REPLY)
         return Decision(True)
 
+    def now(self) -> datetime:
+        """計算冷卻結束時間用，和判斷冷卻有沒有結束用同一個時鐘。"""
+        return self._clock()
+
+    async def blocks(self) -> list[Block]:
+        """目前有效的黑名單（永久封鎖在前，冷卻依到期時間排序）。"""
+        return await self._repo.blocks(self._clock())
+
+    async def developers(self) -> list[int]:
+        return await self._repo.developers()
+
     async def modes(self) -> dict[str, bool]:
         """緊急停止、維護模式、內測模式現在有沒有開（`/admin` 首頁顯示用）。"""
         keys = [KILL_SWITCH, MAINTENANCE, BETA_MODE]
