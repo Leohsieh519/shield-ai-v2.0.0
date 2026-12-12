@@ -95,7 +95,7 @@ capabilities:
   max_output: 32000
 ```
 
-**思考強度（#115）**：agent loop 每回合都送使用者 `/設定` 的強度（`none` / `low` / `medium` / `high`，預設 `high`，上限 `high`）。Router 依每個模型的 `reasoning` 調整（`router.effort_for`）：`none`（沒寫也是）不送、`always` 關不掉（「關」改送 `low`）、`toggle` 照送；備援模型各自調整。`none` 的送法：OpenAI 格式（Chat Completions、Responses）原樣送 `none`；Anthropic 送 `thinking: {type: "disabled"}`；Gemini 3 關不掉，送 `thinkingLevel: MINIMAL`。目前 `/admin` 還沒有編輯能力的介面，要在 `capabilities_json` 寫 `reasoning`。
+**思考強度（#115）**：agent loop 每回合都送使用者 `/設定` 的強度（`none` / `low` / `medium` / `high`，預設 `high`，上限 `high`）。Router 依每個模型的 `reasoning` 調整（`router.effort_for`）：`none`（沒寫也是）不送、`always` 關不掉（「關」改送 `low`）、`toggle` 照送；備援模型各自調整。`none` 的送法：OpenAI 格式（Chat Completions、Responses）原樣送 `none`；Anthropic 送 `thinking: {type: "disabled"}`；Gemini 3 關不掉，送 `thinkingLevel: MINIMAL`。在 `/admin` →「🤖 模型」→「🧩 能力」編輯（見 §2）。
 
 例如使用者選了不支援 vision 的模型又傳了圖片，Router 會自動把「看圖」這一步交給設定的 `vision` 預設模型，或者直接告知使用者，而不是丟一個錯誤出去。
 
@@ -106,8 +106,10 @@ capabilities:
 | 區塊 | 操作 |
 |---|---|
 | 供應商 | 列表（狀態、延遲、錯誤率）；「➕ 新增」→ 選內建廠商（base URL 與 `<廠商>_API_KEYS` 自動帶入；主機上有金鑰就直接列出 `/models` 的模型，可以接著新增，#104），或「其他 OpenAI 相容」→ Modal：名稱、base_url、`key_env`；「🧪 測試」打一次最小請求；啟用 / 停用 |
-| 模型 | 列表（狀態、延遲、今日用量、錯誤率，分頁）；「➕ 新增」→ 選供應商 → 列出供應商 `/models` 的模型（或手動輸入）→ Modal：模型 ID、顯示名稱、種類（選單）、價格（每百萬 token）；別名、能力、倍率、等級之後加；編輯、啟用 / 停用；「🧪 試跑」顯示 token 與費用 |
+| 模型 | 列表（狀態、延遲、今日用量、錯誤率，分頁）；「➕ 新增」→ 選供應商 → 列出供應商 `/models` 的模型（或手動輸入）→ Modal：模型 ID、顯示名稱、種類（選單）、價格（每百萬 token）；別名、倍率、等級之後加；「🧩 能力」編輯模型能力（#132，見下）；啟用 / 停用；「🧪 試跑」顯示 token 與費用 |
 | 角色 | `default` / `fast` / `vision` / `moderation` / `moderation_image` / `image`（生圖）各一列，用選單選主要模型與備援順序（審查模型細節見 02 文件 §4.5） |
+
+**模型能力編輯（#132）**：「🧩 能力」→ 選供應商 → 選 chat 模型，用兩個選單改程式有在讀的能力：`reasoning`（不思考 `none` / 一律思考 `always` / 可切換 `toggle`）與 `vision`（看圖開 / 關）。選了就存：寫進 `models.capabilities_json`、寫稽核（`model.capability`，對象是 `model:<供應商>/<模型 ID>:<能力>`，舊值 → 新值，沒寫過的能力以預設比較，沒有變更不寫）、重新載入目錄，不用重啟，下一次回答就照新的能力送請求。模型列表每個模型後面顯示能力摘要，例如「💭 可切換 · 👁 看圖」。Owner 與 Developer 都能用。其他能力（`tools`、`max_output` 等）程式還沒有在讀，介面不提供。
 
 ### 金鑰存放
 

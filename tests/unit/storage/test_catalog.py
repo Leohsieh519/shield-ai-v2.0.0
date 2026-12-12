@@ -1,3 +1,8 @@
+from datetime import UTC, datetime
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider
 
 CHAT = NewProvider(
@@ -67,3 +72,29 @@ async def test_role_without_models_is_skipped(catalog_repo: CatalogRepo) -> None
     # MODERATION_MODELS 設成空清單時，不建立 moderation 角色
     await catalog_repo.seed_if_empty([CHAT], {"default": ROLES["default"], "moderation": []})
     assert [r.role for r in await catalog_repo.roles()] == ["default"]
+
+
+async def test_set_capability_writes_audit_in_same_transaction(
+    catalog_repo: CatalogRepo, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await catalog_repo.seed_if_empty([CHAT], {"default": ROLES["default"]})
+    flash = (await catalog_repo.models())[0]
+    change = Change(7, "model.capability", "model:x:vision", None)
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+
+    # 預設值（沒寫 = false）和新值一樣：沒有變更，不寫、不稽核
+    assert not await catalog_repo.set_capability(flash.id, "vision", False, change=change, now=now)
+    assert (await catalog_repo.models())[0].capabilities == {}
+
+    assert await catalog_repo.set_capability(
+        flash.id, "reasoning", "toggle", change=change, now=now
+    )
+    assert await catalog_repo.set_capability(flash.id, "vision", True, change=change, now=now)
+    assert not await catalog_repo.set_capability(flash.id, "vision", True, change=change, now=now)
+    assert (await catalog_repo.models())[0].capabilities == {"reasoning": "toggle", "vision": True}
+
+    rows = await AuditRepo(db_sessions).recent(10)
+    assert [(r.actor_id, r.old, r.new, r.at) for r in reversed(rows)] == [
+        (7, "none", "toggle", now),
+        (7, False, True, now),
+    ]

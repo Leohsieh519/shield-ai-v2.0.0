@@ -13,15 +13,18 @@
 
 - 全域指令（D19，2026-12-12 修改）：誰都看得到，權限由程式判斷，只有 Owner / Developer 能用
   （02 §1），其他人用了回拒絕訊息；回覆都是 ephemeral。
+- 模型頁的「🧩 能力」：選供應商與 chat 模型後，用選單改 `reasoning` 與 `vision`（05 §2）；
+  寫入走 `Catalog.set_capability`，和稽核在同一個交易裡，沒有變更不寫。
 - 修改都經過 `Catalog`：寫進 DB 後重新載入，不用重啟就生效。
-- 每次變更寫結構化日誌（誰、什麼動作、哪個項目），不含金鑰；稽核表是 P2。
+- 每次變更寫結構化日誌（誰、什麼動作、哪個項目），不含金鑰；能力編輯另外寫 `audit_log`，
+  其他模型頁的修改寫入稽核表之後補。
 - 面板是一般的（非持久）view：bot 重啟後舊面板的按鈕失效，重新 `/admin` 即可。
 """
 
 import functools
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal
@@ -52,7 +55,13 @@ from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import Beta, Block
-from shield_ai.storage.catalog import ModelRecord, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.catalog import (
+    CAPABILITY_DEFAULTS,
+    ModelRecord,
+    NewModel,
+    NewProvider,
+    ProviderRecord,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -75,6 +84,9 @@ ROLE_KIND = {
 """角色只能選這種模型。"""
 PROBE_PROMPT = "一顆紅色的蘋果放在白色桌面上"
 """🧪 測試生圖模型用的提示詞。"""
+REASONING: dict[str, str] = {"none": "不思考", "always": "一律思考", "toggle": "可切換"}
+"""`capabilities.reasoning` 的三種值（05 §1.1）。"""
+VISION: dict[bool, str] = {True: "開", False: "關"}
 PAGE_CHARS = 3500
 MAX_OPTIONS = 25
 DENIED = "⛔ 只有 Owner 和 Developer 可以使用 /admin。"
@@ -128,6 +140,16 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def capability_summary(capabilities: Mapping[str, Any]) -> str:
+    """模型的能力摘要，例如「💭 可切換 · 👁 看圖」；沒有任何能力時是空字串。"""
+    parts = []
+    if (reasoning := capabilities.get("reasoning", "none")) != "none":
+        parts.append(f"💭 {REASONING.get(str(reasoning), reasoning)}")
+    if capabilities.get("vision", False):
+        parts.append("👁 看圖")
+    return " · ".join(parts)
+
+
 def page_text(catalog: Catalog) -> str:
     lines = ["## 🤖 模型目錄"]
     for p in catalog.providers():
@@ -142,12 +164,15 @@ def page_text(catalog: Catalog) -> str:
             price = (
                 f"${m.price_in:g} / ${m.price_out:g}" if m.price_in or m.price_out else "未填價格"
             )
-            lines.append(f"- {mark} {m.display_name} `{m.model_id}` · {m.kind} · {price}")
+            line = f"- {mark} {m.display_name} `{m.model_id}` · {m.kind} · {price}"
+            if summary := capability_summary(m.capabilities):
+                line += f" · {summary}"
+            lines.append(line)
     lines.append("### 角色")
     for role in ROLES:
         chain = " → ".join(m.display_name for m in catalog.role(role)) or "（沒有可用的模型）"
         lines.append(f"- `{role}`：{chain}")
-    lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）。")
+    lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）；💭 思考、👁 看圖在 🧩 能力編輯。")
     return _clip("\n".join(lines), PAGE_CHARS)
 
 
@@ -690,9 +715,16 @@ class AdminPanel(_StaffOnly, PanelView):
             label="🔑 金鑰", style=discord.ButtonStyle.secondary, custom_id=self.custom_id("keys")
         )
         keys.callback = self._keys  # type: ignore[method-assign]
+        capabilities = ui.Button[AdminPanel](
+            label="🧩 能力",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("capabilities"),
+        )
+        capabilities.callback = self._capabilities  # type: ignore[method-assign]
         items: list[ui.Item[AdminPanel]] = [
             ui.TextDisplay(page_text(self.catalog)),
             ui.ActionRow(explore, add, roles, test, keys),
+            ui.ActionRow(capabilities),
         ]
         if options := toggle_options(self.catalog):
             toggle = ui.Select[AdminPanel](
@@ -729,6 +761,14 @@ class AdminPanel(_StaffOnly, PanelView):
             await interaction.response.send_message("還沒有供應商。", ephemeral=True)
             return
         view = ProviderPick(self, providers, purpose="keys")
+        await interaction.response.send_message(view=view, ephemeral=True)
+
+    async def _capabilities(self, interaction: discord.Interaction) -> None:
+        providers = [p for p in self.catalog.providers() if _chat_models(self.catalog, p.id)]
+        if not providers:
+            await interaction.response.send_message("還沒有 chat 模型。", ephemeral=True)
+            return
+        view = ProviderPick(self, providers, purpose="capabilities")
         await interaction.response.send_message(view=view, ephemeral=True)
 
     async def _toggle(self, interaction: discord.Interaction) -> None:
@@ -1169,6 +1209,108 @@ class RolesView(_StaffOnly, ui.LayoutView):
         await self._panel.refresh()
 
 
+def _chat_models(catalog: Catalog, provider_id: int) -> list[ModelRecord]:
+    """能編輯能力的模型：思考與看圖只對 chat 模型有意義。"""
+    return [m for m in catalog.models(provider_id) if m.kind == "chat"]
+
+
+class CapabilityView(_StaffOnly, ui.LayoutView):
+    """🧩 編輯模型能力（05 §1.1）：先選模型，再用選單改 `reasoning` 與 `vision`。
+
+    選了就存：寫進 DB、寫稽核、重新載入，下一次回答就照新的能力送請求。
+    """
+
+    def __init__(
+        self, panel: AdminPanel, provider: ProviderRecord, model_id: int | None = None
+    ) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel, self._provider, self._model_id = panel, provider, model_id
+        self.render()
+
+    def render(self) -> "CapabilityView":
+        self.clear_items()
+        catalog = self._panel.catalog
+        models = _chat_models(catalog, self._provider.id)
+        text = f"### 🧩 {self._provider.name} 的模型能力"
+        if len(models) > MAX_OPTIONS:
+            text += f"\n只列前 {MAX_OPTIONS} 個模型。"
+        pick = ui.Select[CapabilityView](
+            placeholder="選要編輯的模型",
+            options=[
+                discord.SelectOption(
+                    label=m.display_name[:100],
+                    value=str(m.id),
+                    description=_clip(capability_summary(m.capabilities) or "沒有設定能力", 100),
+                    default=m.id == self._model_id,
+                )
+                for m in models[:MAX_OPTIONS]
+            ],
+            custom_id="admin:capability_model",
+        )
+        pick.callback = self._picked  # type: ignore[method-assign]
+        items: list[ui.Item[CapabilityView]] = [ui.TextDisplay(text), ui.ActionRow(pick)]
+        model = catalog.model(self._model_id) if self._model_id is not None else None
+        if model is not None:
+            caps = {**CAPABILITY_DEFAULTS, **model.capabilities}
+            reasoning = ui.Select[CapabilityView](
+                placeholder="💭 思考",
+                options=[
+                    discord.SelectOption(
+                        label=f"思考：{label}", value=value, default=value == caps["reasoning"]
+                    )
+                    for value, label in REASONING.items()
+                ],
+                custom_id="admin:capability_reasoning",
+            )
+            reasoning.callback = functools.partial(self._set, "reasoning")  # type: ignore[method-assign]
+            vision = ui.Select[CapabilityView](
+                placeholder="👁 看圖",
+                options=[
+                    discord.SelectOption(
+                        label=f"看圖：{label}",
+                        value=str(on),
+                        default=on == bool(caps["vision"]),
+                    )
+                    for on, label in VISION.items()
+                ],
+                custom_id="admin:capability_vision",
+            )
+            vision.callback = functools.partial(self._set, "vision")  # type: ignore[method-assign]
+            items[0] = ui.TextDisplay(
+                f"{text}\n**{model.display_name}** `{model.model_id}`："
+                f"{capability_summary(model.capabilities) or '沒有設定能力'}\n"
+                "-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。"
+            )
+            items += [ui.ActionRow(reasoning), ui.ActionRow(vision)]
+        self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
+        return self
+
+    async def _picked(self, interaction: discord.Interaction) -> None:
+        self._model_id = int(_selected(interaction))
+        await interaction.response.edit_message(view=self.render())
+
+    async def _set(self, key: str, interaction: discord.Interaction) -> None:
+        assert self._model_id is not None
+        model = self._panel.catalog.model(self._model_id)
+        assert model is not None
+        raw = _selected(interaction)
+        value: str | bool = raw if key == "reasoning" else raw == "True"
+        old = {**CAPABILITY_DEFAULTS, **model.capabilities}[key]
+        if await self._panel.catalog.set_capability(
+            model.id, key, value, actor_id=interaction.user.id
+        ):
+            _audit(
+                interaction,
+                "model_capability",
+                model=model.model_id,
+                capability=key,
+                old=old,
+                new=value,
+            )
+        await interaction.response.edit_message(view=self.render())
+        await self._panel.refresh()
+
+
 class ProviderModal(_StaffOnly, ui.Modal, title="新增供應商"):
     name: ui.TextInput["ProviderModal"] = ui.TextInput(label="名稱", max_length=50)
     base_url: ui.TextInput["ProviderModal"] = ui.TextInput(
@@ -1224,7 +1366,7 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
         panel: AdminPanel,
         providers: list[ProviderRecord],
         *,
-        purpose: Literal["explore", "test", "keys"] = "explore",
+        purpose: Literal["explore", "test", "keys", "capabilities"] = "explore",
         note: str = "",
     ) -> None:
         super().__init__(timeout=TIMEOUT_S)
@@ -1234,6 +1376,7 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
             "explore": ("要在哪個供應商底下新增模型？", "admin:pick_provider"),
             "test": ("要測試哪個供應商？", "admin:test_provider"),
             "keys": ("要設定哪個供應商的金鑰？", "admin:keys_provider"),
+            "capabilities": ("要編輯哪個供應商的模型能力？", "admin:capability_provider"),
         }[purpose]
         select = ui.Select[ProviderPick](
             placeholder=placeholder,
@@ -1251,6 +1394,9 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
         provider = self._providers[int(_selected(interaction))]
         if self._purpose == "keys":
             await interaction.response.send_modal(KeysModal(self._panel, provider))
+            return
+        if self._purpose == "capabilities":
+            await interaction.response.edit_message(view=CapabilityView(self._panel, provider))
             return
         await interaction.response.defer()
         if self._purpose == "test":

@@ -44,7 +44,7 @@ config/default.yaml（進版控的預設）
 |---|---|---|
 | 🏠 首頁 | 狀態摘要（線上、佇列、今日費用、記憶體 / 磁碟）、**🛑 緊急停止**（二次確認）、維護模式開關 | 緊急停止只限 Owner（§1） |
 | 📊 狀態 | 分頁：供應商（延遲、錯誤率、熔斷）、審查模型、記憶指標（10 文件 §8.1）、Colab / InstaBox（運算單元、每日啟動次數）、主機資源 | Owner / Developer |
-| 🤖 模型 | 供應商與模型的新增、測試、啟停、角色與備援鏈（含 `moderation` / `moderation_image`），見 05 文件 §2 | Owner / Developer |
+| 🤖 模型 | 供應商與模型的新增、測試、啟停、**模型能力編輯**（思考、看圖，#132）、角色與備援鏈（含 `moderation` / `moderation_image`），見 05 文件 §2 | Owner / Developer |
 | 🛡️ 審查 | 分頁：**使用者審查佇列**（F13：誤判 / 確認 / 警告 / 冷卻 / 封鎖）、**Skill 與市集審核**（06 文件 §3） | Owner / Developer |
 | 🔑 存取 | 內測模式與內測名單、黑名單、`code_exec` 使用名單（F12）、冷卻與封鎖清單、Developer 指派 | 指派 Developer 只限 Owner |
 | 🎛️ 功能與配額 | **計費模式**（試用期 / 正式）與**試用活動**（05 文件 §4.0）、功能旗標（全域 / 伺服器 / 頻道）、工具開關與風險覆寫、`fetch_url` 網域規則、配額、預算上限、瀏覽器與鑰匙圈設定（08 文件 §6）、記憶設定（10 文件 §8） | Owner / Developer |
@@ -67,6 +67,7 @@ config/default.yaml（進版控的預設）
   - **⛔ 封鎖 / 冷卻**（Owner / Developer 都能用）：Modal 選類型（使用者 / 伺服器 / 頻道）、填 ID、原因（必填）與冷卻分鐘數（1 到 525600，留空 = 永久）；送出後另開確認訊息（二次確認），按「確定封鎖」才寫進黑名單。已經在黑名單上時覆蓋。**不能封鎖 Owner / Developer**（避免被鎖在外面）。**解除封鎖**用 Modal 填類型與 ID（原因可不填），不用二次確認。
   - 寫入都走 `AccessControl`（`set_runtime`、`add_beta`、`remove_beta`、`add_blacklist`、`remove_blacklist`、`set_role`），和稽核日誌在同一個交易裡；清單用 `AccessControl.beta_list()` 讀。
   - 還沒做：**`code_exec` 使用名單**（目前沒有 `code_exec` 工具，P3 才做）。
+- 🤖 模型的「🧩 能力」目前的實作（#132）：選供應商與 chat 模型後，用選單改 `reasoning`（不思考 / 一律思考 / 可切換）與 `vision`；Owner / Developer 都能用，每個互動在伺服器端重查角色。寫入走 `Catalog.set_capability`，和稽核（`model.capability`，舊值 → 新值）在同一個交易裡，沒有變更不寫，寫完重新載入目錄。其他頁面（模型新增、啟停、角色）目前仍只寫結構化日誌。
 - 📊 狀態目前的實作（#139）：
   - 先做一頁、沒有分頁：各模型最近 1 小時的呼叫數、錯誤數與錯誤率、平均延遲（成功呼叫到第一個 chunk）；今日費用的合計與各模型（`usage_events`，台灣時間，不含工具）；主機記憶體與磁碟。資料來自 `observability/status.py` 的 `StatusBoard`。
   - 沒有資料時顯示空狀態（「最近 1 小時沒有呼叫模型」「今天還沒有費用紀錄」，記憶體 / 磁碟讀不到時寫「讀不到」）。

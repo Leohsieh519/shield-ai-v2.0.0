@@ -26,6 +26,7 @@ from shield_ai.adapters.discord.admin import (
     BetaRemoveModal,
     BlockConfirm,
     BlockModal,
+    CapabilityView,
     DeveloperModal,
     Home,
     KeysModal,
@@ -41,6 +42,7 @@ from shield_ai.adapters.discord.admin import (
     UnblockModal,
     VendorPick,
     access_text,
+    capability_summary,
     home_text,
     make_admin_command,
     page_text,
@@ -946,6 +948,7 @@ async def test_developer_can_use_model_page_views(catalog: Catalog, home: Home) 
         KeysModal(panel, provider),
         ModelModal(panel, provider, None),
         ProviderModal(panel),
+        CapabilityView(panel, provider),
     ]
     for view in views:
         assert await view.interaction_check(FakeInteraction(user_id=DEV)), view  # type: ignore[arg-type]
@@ -1447,3 +1450,184 @@ async def test_remove_beta(
         (OWNER, "runtime.set", "runtime:beta_mode", None, True, None),
         (DEV, "beta.remove", "user:5", True, None, "內測結束"),
     ]
+
+
+# ── 🧩 模型能力編輯（#132）──
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "expected"),
+    [
+        ({}, ""),
+        ({"reasoning": "none", "vision": False}, ""),
+        ({"reasoning": "toggle"}, "💭 可切換"),
+        ({"reasoning": "always", "vision": True}, "💭 一律思考 · 👁 看圖"),
+        ({"vision": True}, "👁 看圖"),
+    ],
+)
+def test_capability_summary(capabilities: dict[str, Any], expected: str) -> None:
+    assert capability_summary(capabilities) == expected
+
+
+async def _edit_capability(
+    panel: AdminPanel,
+    provider: ProviderRecord,
+    model_id: int,
+    key: str,
+    value: str,
+    user: int = OWNER,
+) -> CapabilityView:
+    """走完整條路：🧩 能力 → 選供應商 → 選模型 → 改一項。"""
+    start = FakeInteraction(user_id=user)
+    await panel._capabilities(start)  # type: ignore[arg-type]
+    pick = start.response.sent[0][1]
+    assert isinstance(pick, ProviderPick)
+    chose = FakeInteraction(user_id=user, values=[str(provider.id)])
+    await pick._picked(chose)  # type: ignore[arg-type]
+    view = chose.response.edited[0]
+    assert isinstance(view, CapabilityView)
+    await view._picked(FakeInteraction(user_id=user, values=[str(model_id)]))  # type: ignore[arg-type]
+    select = f"admin:capability_{key}"
+    callback = next(
+        i.callback for i in view.walk_children() if getattr(i, "custom_id", None) == select
+    )
+    await callback(FakeInteraction(user_id=user, values=[value]))  # type: ignore[arg-type, call-arg]
+    return view
+
+
+async def test_edit_capabilities_saves_audits_and_reloads(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel.origin = FakeInteraction()  # type: ignore[assignment]
+    provider, model = catalog.providers()[0], catalog.models()[0]
+    assert "· 💭" not in page_text(catalog)
+
+    with capture_logs() as logs:
+        view = await _edit_capability(panel, provider, model.id, "reasoning", "toggle")
+    # 不用重啟：目錄裡的模型已經是新的能力，面板文字也跟著變
+    assert catalog.model(model.id).capabilities == {"reasoning": "toggle"}  # type: ignore[union-attr]
+    assert "DeepSeek `deepseek-chat` · chat · $0.3 / $1.2 · 💭 可切換" in page_text(catalog)
+    assert "💭 可切換" in _text(view) and within_limits(view)
+    assert panel.origin.original == [panel]  # type: ignore[union-attr]
+    assert logs[-1] == {
+        "event": "admin_change",
+        "log_level": "info",
+        "user_id": OWNER,
+        "action": "model_capability",
+        "model": "deepseek-chat",
+        "capability": "reasoning",
+        "old": "none",
+        "new": "toggle",
+    }
+
+    await _edit_capability(panel, provider, model.id, "vision", "True")
+    assert catalog.model(model.id).capabilities == {"reasoning": "toggle", "vision": True}  # type: ignore[union-attr]
+    assert "💭 可切換 · 👁 看圖" in page_text(catalog)
+
+    assert await _runtime_audit(db_sessions) == [
+        (
+            OWNER,
+            "model.capability",
+            "model:deepseek/deepseek-chat:reasoning",
+            "none",
+            "toggle",
+            None,
+        ),
+        (OWNER, "model.capability", "model:deepseek/deepseek-chat:vision", False, True, None),
+    ]
+
+
+async def test_unchanged_capability_is_not_audited(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    provider, model = catalog.providers()[0], catalog.models()[0]
+    with capture_logs() as logs:
+        # 沒寫過的能力選回預設值：沒有變更，不寫稽核、不寫日誌，DB 也不留空值
+        await _edit_capability(panel, provider, model.id, "reasoning", "none")
+        await _edit_capability(panel, provider, model.id, "vision", "False")
+    assert not [entry for entry in logs if entry["event"] == "admin_change"]
+    assert await _runtime_audit(db_sessions) == []
+    assert catalog.model(model.id).capabilities == {}  # type: ignore[union-attr]
+
+    await _edit_capability(panel, provider, model.id, "vision", "True")
+    await _edit_capability(panel, provider, model.id, "vision", "True")
+    assert len(await _runtime_audit(db_sessions)) == 1
+    # 改回關閉：是一次真的變更
+    await _edit_capability(panel, provider, model.id, "vision", "False")
+    assert (await _runtime_audit(db_sessions))[-1][3:5] == (True, False)
+
+
+async def test_developer_can_edit_capabilities(catalog: Catalog, home: Home) -> None:
+    await make_developer(home)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    provider, model = catalog.providers()[0], catalog.models()[0]
+    await _edit_capability(panel, provider, model.id, "reasoning", "always", user=DEV)
+    assert catalog.model(model.id).capabilities == {"reasoning": "always"}  # type: ignore[union-attr]
+
+
+async def test_capability_view_is_staff_only(catalog: Catalog, home: Home) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    provider = catalog.providers()[0]
+    for view in (
+        CapabilityView(panel, provider),
+        ProviderPick(panel, [provider], purpose="capabilities"),
+    ):
+        denied = FakeInteraction(user_id=99)
+        assert not await view.interaction_check(denied)  # type: ignore[arg-type]
+        assert denied.response.sent == [(DENIED, None)]
+    # 被取消 Developer 之後，已經開著的編輯視窗立刻失效
+    await make_developer(home)
+    view = CapabilityView(panel, provider)
+    assert await view.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
+    assert not await view.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+
+
+async def test_capability_button_lists_providers_with_chat_models(
+    catalog: Catalog, home: Home
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    guards = NewProvider(
+        "guards", "openai_chat", "https://g", "G", (NewModel("g", "G", "moderation"),)
+    )
+    await catalog.add_provider(guards)
+    interaction = FakeInteraction()
+    await panel._capabilities(interaction)  # type: ignore[arg-type]
+    view = interaction.response.sent[0][1]
+    select = next(c for c in view.walk_children() if isinstance(c, discord.ui.Select))
+    # 只有審查模型的供應商不列出
+    assert [o.label for o in select.options] == ["deepseek"]
+
+
+async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home) -> None:
+    # 很多模型、名稱很長、每個都有能力：頁面文字被截斷在上限內，元件數也在上限內
+    provider = catalog.providers()[0]
+    for i in range(60):
+        model_id = await catalog.add_model(
+            provider.id, NewModel(f"model-{i}-" + "x" * 150, "模" * 100 + str(i), "chat", 1.5, 2.5)
+        )
+        await catalog.set_capability(model_id, "reasoning", "always", actor_id=OWNER)
+        await catalog.set_capability(model_id, "vision", True, actor_id=OWNER)
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel.page = ADMIN.page("models", "owner")  # type: ignore[assignment]
+    panel.render()
+    assert len(page_text(catalog)) <= 3500 and within_limits(panel)
+
+    # 編輯視窗：模型多於選單上限時只列前 25 個，並說明
+    view = CapabilityView(panel, provider, model_id)
+    assert within_limits(view)
+    select = next(c for c in view.walk_children() if isinstance(c, discord.ui.Select))
+    assert len(select.options) == 25 and all(
+        len(o.description or "") <= 100 for o in select.options
+    )
+    assert "只列前 25 個" in _text(view)
+    # 選中的模型不在前 25 個裡時，下面兩個選單照樣顯示它的能力
+    assert "💭 一律思考 · 👁 看圖" in _text(view)
+
+
+def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    view = CapabilityView(panel, catalog.providers()[0], catalog.models()[0].id)
+    _snapshot(view, "admin_capabilities.json")
