@@ -1,0 +1,92 @@
+[
+  {
+    "type": 17,
+    "accent_color": 6583435,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "### 🧩 deepseek 的模型能力\n**DeepSeek** `deepseek-chat`：沒有設定能力\n-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "admin:capability_model",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "選要編輯的模型",
+            "options": [
+              {
+                "label": "DeepSeek",
+                "value": "1",
+                "default": true,
+                "description": "沒有設定能力"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "admin:capability_reasoning",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "💭 思考",
+            "options": [
+              {
+                "label": "思考：不思考",
+                "value": "none",
+                "default": true
+              },
+              {
+                "label": "思考：一律思考",
+                "value": "always",
+                "default": false
+              },
+              {
+                "label": "思考：可切換",
+                "value": "toggle",
+                "default": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "admin:capability_vision",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "👁 看圖",
+            "options": [
+              {
+                "label": "看圖：開",
+                "value": "True",
+                "default": false
+              },
+              {
+                "label": "看圖：關",
+                "value": "False",
+                "default": true
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

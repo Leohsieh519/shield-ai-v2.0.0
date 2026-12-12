@@ -10,6 +10,7 @@
 import functools
 import os
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 
 import aiohttp
 import structlog
@@ -22,6 +23,7 @@ from shield_ai.providers.adapters.openai_responses import OpenAIResponsesProvide
 from shield_ai.providers.base import ChatProvider, ImageProvider
 from shield_ai.providers.keypool import KeyPool, PooledImageProvider, PooledProvider
 from shield_ai.providers.vendors import VENDORS
+from shield_ai.storage.audit import Change
 from shield_ai.storage.catalog import (
     CatalogRepo,
     ModelRecord,
@@ -94,6 +96,7 @@ class Catalog:
         environ: Mapping[str, str] = os.environ,
         master_key: bytes | None = None,
         image_adapters: Mapping[str, ImageFactory] | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`master_key`：解開 `/admin` 貼上的金鑰（`providers.key_encrypted`）。
 
@@ -104,6 +107,7 @@ class Catalog:
         self._image_adapters = image_adapters or {}
         self._environ = environ
         self._master_key = master_key
+        self._clock = clock
         self._providers: dict[int, ProviderRecord] = {}
         self._models: dict[int, ModelRecord] = {}
         self._roles: dict[str, tuple[int, ...]] = {}
@@ -254,6 +258,23 @@ class Catalog:
     async def set_model_enabled(self, model_id: int, enabled: bool) -> None:
         await self._repo.set_model_enabled(model_id, enabled)
         await self.reload()
+
+    async def set_capability(
+        self, model_id: int, key: str, value: str | bool, *, actor_id: int
+    ) -> bool:
+        """設定模型的一項能力（`reasoning`、`vision`），寫稽核；回傳有沒有實際變更。
+
+        `model_id` 是 `models.id`。沒有變更時不寫稽核、不重新載入。
+        """
+        model = self._models[model_id]
+        target = f"model:{self._providers[model.provider_id].name}/{model.model_id}:{key}"
+        change = Change(actor_id, "model.capability", target, None)
+        changed = await self._repo.set_capability(
+            model_id, key, value, change=change, now=self._clock()
+        )
+        if changed:
+            await self.reload()
+        return changed
 
     async def set_role(self, role: str, chain: Sequence[int]) -> None:
         """`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援；不能是空的。"""
