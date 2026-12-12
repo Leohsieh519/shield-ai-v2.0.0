@@ -6,7 +6,7 @@ key 是 `debug:<user_id>`，值是 `{"until": ISO 時間（含時區）, "reason
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import ceil
 from typing import Any
 
@@ -14,7 +14,12 @@ from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
-from shield_ai.storage.models import Conversation, ConversationMessage, RuntimeSetting
+from shield_ai.storage.models import (
+    Conversation,
+    ConversationMessage,
+    RuntimeSetting,
+    UserProfile,
+)
 
 KEY_PREFIX = "debug:"
 PAGE_MESSAGES = 6
@@ -77,8 +82,10 @@ def _parse(user_id: int, value: Any, now: datetime) -> DebugSession | None:
 
 
 class DebugRepo:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession], *, retention_days: int) -> None:
+        """`retention_days` 是對話保留天數的系統上限；使用者設得更短時用他自己的。"""
         self._sessions = sessions
+        self._retention_days = retention_days
 
     async def active(self, now: datetime) -> list[DebugSession]:
         """目前有效的除錯模式，快到期的在前。"""
@@ -136,6 +143,15 @@ class DebugRepo:
             enabled = None if row is None else _parse(user_id, row.value, now)
             if enabled is None:
                 return None
+            # 過了保留期限、每日清理還沒刪到的也不給看（和 `ConversationRepo.purge` 同樣的算法）
+            own_days = await session.scalar(
+                select(UserProfile.retention_days).where(UserProfile.user_id == user_id)
+            )
+            days = min(self._retention_days, self._retention_days if own_days is None else own_days)
+            kept = (
+                Conversation.user_id == user_id,
+                Conversation.last_active_at >= now - timedelta(days=days),
+            )
             counted = func.count(ConversationMessage.id)
             listed = await session.execute(
                 select(Conversation.id, Conversation.last_active_at, Conversation.guild_id, counted)
@@ -146,18 +162,16 @@ class DebugRepo:
                         ConversationMessage.role.in_(SHOWN_ROLES),
                     ),
                 )
-                .where(Conversation.user_id == user_id)
+                .where(*kept)
                 .group_by(Conversation.id)
                 .order_by(Conversation.last_active_at.desc(), Conversation.id.desc())
                 .limit(LIST_CONVERSATIONS)
             )
             conversations = [DebugConversation(*r) for r in listed.all()]
-            # 要看的對話一定要是這位使用者的（選單的值是使用者端送來的）
+            # 要看的對話一定要是這位使用者、還在保留期限內的（選單的值是使用者端送來的）
             owned = {c.id for c in conversations} | set(
                 await session.scalars(
-                    select(Conversation.id).where(
-                        Conversation.id == conversation_id, Conversation.user_id == user_id
-                    )
+                    select(Conversation.id).where(Conversation.id == conversation_id, *kept)
                 )
             )
             if conversation_id is None or conversation_id not in owned:

@@ -225,7 +225,7 @@ def home(
         quota_repo,
         QUOTA_DEFAULTS,
         ModerationFailOpen(AccessRepo(db_sessions), clock=lambda: NOW),
-        DebugMode(DebugRepo(db_sessions), clock=lambda: NOW),
+        DebugMode(DebugRepo(db_sessions, retention_days=30), clock=lambda: NOW),
     )
 
 
@@ -3516,7 +3516,7 @@ async def _debug_home(
             reasoning=None,
             now=NOW + timedelta(minutes=i),
         )
-    return replace(home, debug=DebugMode(DebugRepo(db), clock=clock))
+    return replace(home, debug=DebugMode(DebugRepo(db, retention_days=30), clock=clock))
 
 
 async def _debug_panel(

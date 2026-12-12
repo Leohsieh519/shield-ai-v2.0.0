@@ -35,7 +35,7 @@ from shield_ai.inputs.drive import Drive
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
-from shield_ai.memory.profile import ProfileStore
+from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
@@ -524,7 +524,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 flag_repo,
                 quota_repo,
                 fail_open,
-                DebugMode(DebugRepo(sessions)),
+                DebugMode(DebugRepo(sessions, retention_days=RETENTION_DAYS)),
             )
     finally:
         await engine.dispose()

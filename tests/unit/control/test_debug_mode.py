@@ -12,7 +12,7 @@ from shield_ai.memory.privacy import UserData
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.debug import KEY_PREFIX, PAGE_MESSAGES, DebugRepo, DebugSession
-from shield_ai.storage.models import ConversationMessage, RuntimeSetting
+from shield_ai.storage.models import ConversationMessage, RuntimeSetting, UserProfile
 from shield_ai.storage.moderation import ModerationRepo
 
 NOW = datetime(2026, 12, 12, 4, tzinfo=UTC)
@@ -35,7 +35,7 @@ def clock() -> Clock:
 
 @pytest.fixture
 def debug(db_sessions: async_sessionmaker[AsyncSession], clock: Clock) -> DebugMode:
-    return DebugMode(DebugRepo(db_sessions), clock=clock)
+    return DebugMode(DebugRepo(db_sessions, retention_days=30), clock=clock)
 
 
 async def _audit(db: async_sessionmaker[AsyncSession]) -> list[Any]:
@@ -320,3 +320,25 @@ async def test_forgetting_a_user_removes_content_and_leaves_debug_state_harmless
     page = await debug.view(TARGET, conversation_id=None, page=0, actor_id=OWNER)
     assert page is not None
     assert (page.conversations, page.conversation_id, page.messages) == ([], None, [])
+
+
+@pytest.mark.parametrize(("own_days", "limit"), [(None, 30), (7, 7), (0, 0), (90, 30)])
+async def test_view_hides_conversations_past_retention_before_cleanup_runs(
+    debug: DebugMode,
+    db_sessions: async_sessionmaker[AsyncSession],
+    own_days: int | None,
+    limit: int,
+) -> None:
+    """每日清理還沒跑：過了保留期限的也看不到，直接指定對話編號也一樣（#132 只顯示保留期限內）。"""
+    if own_days is not None:
+        async with db_sessions.begin() as session:
+            session.add(UserProfile(user_id=TARGET, retention_days=own_days, updated_at=NOW))
+    repo = ConversationRepo(db_sessions)
+    edge = NOW - timedelta(days=limit)
+    expired = await _talk(repo, TARGET, 1, place=1, at=edge - timedelta(seconds=1))
+    kept = await _talk(repo, TARGET, 1, place=2, at=edge)
+    await debug.enable(TARGET, 1, actor_id=OWNER, reason="x")
+    for picked in (None, expired):
+        shown = await debug.view(TARGET, conversation_id=picked, page=0, actor_id=OWNER)
+        assert shown is not None
+        assert [c.id for c in shown.conversations] == [kept] and shown.conversation_id == kept
