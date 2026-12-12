@@ -3,7 +3,8 @@
 原文片段用 `MASTER_KEY` 加密（`storage.types.seal`），清空片段不刪事件：
 審查紀錄是防濫用的安全紀錄，刪掉等於累犯歸零（#138 的決定）。
 
-自動冷卻寫進 `blacklist`，和稽核在同一個交易裡（`add_audit`，同 `AccessRepo`）。
+自動冷卻與人工處置（警告、冷卻、封鎖）都和事件狀態、稽核在同一個交易裡（`add_audit`，同
+`AccessRepo`）：一個對象在 `blacklist` 只有一列，不走自己開交易的 `AccessRepo.add_block`。
 """
 
 from dataclasses import dataclass
@@ -160,14 +161,59 @@ class ModerationRepo:
         兩個人同時處理同一筆時，只有第一個會更新到；回傳 `False` 代表已經被處理了。
         """
         async with self._sessions.begin() as session:
-            result = await session.execute(
-                update(ModerationEvent)
-                .where(ModerationEvent.id == event_id, ModerationEvent.status == expected)
-                .values(status=status, resolved_by=change.actor_id, resolved_at=now)
-            )
-            if not result.rowcount:  # type: ignore[attr-defined]
+            return await _set_status(session, event_id, expected, status, change, now) is not None
+
+    async def warn(
+        self, event_id: int, *, expected: str, delivered: bool, actor_id: int, now: datetime
+    ) -> bool:
+        """警告：事件標成 `confirmed`，稽核 `moderation.resolve` 與 `moderation.warn`
+        （記有沒有私訊成功，`delivered`）在同一個交易裡。回傳 `False` 代表已經被處理了。
+        """
+        async with self._sessions.begin() as session:
+            change = Change(actor_id, "moderation.resolve", f"moderation_event:{event_id}", None)
+            user_id = await _set_status(session, event_id, expected, "confirmed", change, now)
+            if user_id is None:
                 return False
-            add_audit(session, change, {"status": expected}, {"status": status}, now)
+            warned = Change(actor_id, "moderation.warn", f"user:{user_id}", None)
+            add_audit(session, warned, None, {"event": event_id, "delivered": delivered}, now)
+        return True
+
+    async def sanction(
+        self,
+        event_id: int,
+        *,
+        expected: str,
+        until: datetime | None,
+        reason: str,
+        actor_id: int,
+        now: datetime,
+    ) -> bool:
+        """人工冷卻（`until` 有值）或永久封鎖（`until` 是 `None`）：事件標成 `confirmed`、
+        寫 `blacklist`、兩筆稽核（`moderation.resolve`、`blacklist.add`）在同一個交易裡，
+        一起成功、一起失敗。回傳 `False` 代表已經被處理了，什麼都沒寫。
+
+        和自動冷卻不同，這裡會覆蓋既有的黑名單（包含永久封鎖）；要不要覆蓋由呼叫端先問過。
+        """
+        async with self._sessions.begin() as session:
+            change = Change(actor_id, "moderation.resolve", f"moderation_event:{event_id}", reason)
+            user_id = await _set_status(session, event_id, expected, "confirmed", change, now)
+            if user_id is None:
+                return False
+            listed = f"審查事件 #{event_id}：{reason}"
+            row = await session.get(Blacklist, ("user", user_id))
+            old = None if row is None else Block("user", user_id, row.reason, row.until).as_json()
+            await session.merge(
+                Blacklist(
+                    kind="user",
+                    target_id=user_id,
+                    reason=listed,
+                    until=until,
+                    added_by=actor_id,
+                    added_at=now,
+                )
+            )
+            added = Change(actor_id, "blacklist.add", f"user:{user_id}", listed)
+            add_audit(session, added, old, Block("user", user_id, listed, until).as_json(), now)
         return True
 
     async def view_excerpt(self, event_id: int, *, change: Change, now: datetime) -> str | None:
@@ -243,3 +289,27 @@ class ModerationRepo:
                 .values(excerpt=None)
             )
         return int(result.rowcount)  # type: ignore[attr-defined]
+
+
+async def _set_status(
+    session: AsyncSession,
+    event_id: int,
+    expected: str,
+    status: str,
+    change: Change,
+    now: datetime,
+) -> int | None:
+    """`UPDATE … WHERE id=? AND status=<expected>` 加一筆稽核；沒更新到（已經被別人處理）
+    回傳 `None`，否則回傳事件的使用者。呼叫端的交易負責 commit。
+    """
+    result = await session.execute(
+        update(ModerationEvent)
+        .where(ModerationEvent.id == event_id, ModerationEvent.status == expected)
+        .values(status=status, resolved_by=change.actor_id, resolved_at=now)
+    )
+    if not result.rowcount:  # type: ignore[attr-defined]
+        return None
+    add_audit(session, change, {"status": expected}, {"status": status}, now)
+    return await session.scalar(
+        select(ModerationEvent.user_id).where(ModerationEvent.id == event_id)
+    )
