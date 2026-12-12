@@ -18,6 +18,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
+from shield_ai.control.debug_mode import DebugMode
 from shield_ai.control.fail_open import ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import StrikeRules, ViolationRecorder, hash_key
@@ -66,6 +67,7 @@ from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
+from shield_ai.storage.debug import DebugRepo
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.moderation import ModerationRepo
@@ -150,6 +152,8 @@ class AgentServices:
     """`/admin` 功能與配額頁列出配額覆寫（#132）。"""
     fail_open: ModerationFailOpen
     """`/admin` 系統頁的審查 fail-open 開關與首頁狀態（#132）。"""
+    debug_mode: DebugMode
+    """`/admin` 系統頁的除錯模式：Owner 在時效內查看單一使用者的對話（#132）。"""
 
 
 def quota_defaults(settings: Settings) -> dict[str, float]:
@@ -520,6 +524,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 flag_repo,
                 quota_repo,
                 fail_open,
+                DebugMode(DebugRepo(sessions)),
             )
     finally:
         await engine.dispose()

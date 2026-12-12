@@ -138,6 +138,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
                 services.quota_repo,
                 quota_defaults(settings),
                 services.fail_open,
+                services.debug_mode,
             ),
         ),
         model=make_model_command(services.catalog, services.quota.turns_today),

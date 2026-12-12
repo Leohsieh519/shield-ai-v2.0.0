@@ -20,6 +20,10 @@ from shield_ai.adapters.discord.admin import (
     BETA_KINDS,
     BLOCK_KINDS,
     CATEGORY_LABELS,
+    DEBUG_ENDED,
+    DEBUG_FAILED,
+    DEBUG_OWNER_ONLY,
+    DEBUG_PICK,
     DENIED,
     DEVELOPER_OWNER_ONLY,
     EXCERPT_GONE,
@@ -38,6 +42,8 @@ from shield_ai.adapters.discord.admin import (
     BlockModal,
     CapabilityView,
     CooldownModal,
+    DebugOnModal,
+    DebugViewer,
     DeveloperModal,
     FailOpenConfirm,
     FailOpenModal,
@@ -95,9 +101,16 @@ from shield_ai.adapters.discord.quota_admin import (
     parse_quota_value,
     quota_text,
 )
-from shield_ai.adapters.discord.system_admin import fail_open_line, parse_hours, system_text
+from shield_ai.adapters.discord.system_admin import (
+    MESSAGE_CHARS,
+    debug_text,
+    fail_open_line,
+    parse_hours,
+    system_text,
+)
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl, Role
+from shield_ai.control.debug_mode import DebugMode
 from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import counts
@@ -117,6 +130,8 @@ from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.storage.debug import DebugRepo
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
@@ -210,6 +225,7 @@ def home(
         quota_repo,
         QUOTA_DEFAULTS,
         ModerationFailOpen(AccessRepo(db_sessions), clock=lambda: NOW),
+        DebugMode(DebugRepo(db_sessions), clock=lambda: NOW),
     )
 
 
@@ -218,6 +234,7 @@ class FakeResponse:
         self.sent: list[tuple[str | None, Any]] = []
         self.sent_kwargs: list[dict[str, Any]] = []
         self.edited: list[Any] = []
+        self.edited_kwargs: list[dict[str, Any]] = []
         self.modals: list[Any] = []
 
     async def send_message(self, content: str | None = None, **kwargs: Any) -> None:
@@ -226,6 +243,7 @@ class FakeResponse:
 
     async def edit_message(self, **kwargs: Any) -> None:
         self.edited.append(kwargs.get("view"))
+        self.edited_kwargs.append(kwargs)
 
     async def send_modal(self, modal: Any) -> None:
         self.modals.append(modal)
@@ -3466,3 +3484,361 @@ async def test_system_page_within_limits(catalog: Catalog, home: Home) -> None:
     assert within_limits(FailOpenConfirm(panel, PendingFailOpen(MAX_HOURS, long)))
     modal = FailOpenModal(panel)
     assert len(modal.children) <= 5
+
+
+# ── ⚙️ 系統頁：除錯模式（#132 PR D）──
+
+TARGET = 500
+SECRET = "機密原文-3f9a"
+
+
+class MutableClock:
+    def __init__(self) -> None:
+        self.now = NOW
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+async def _debug_home(
+    home: Home, db: async_sessionmaker[AsyncSession], clock: MutableClock, *, turns: int = 1
+) -> Home:
+    """除錯模式用可以調的時鐘；`TARGET` 先有一段 `turns` 輪的對話。"""
+    conversation = None
+    for i in range(turns):
+        conversation = await ConversationRepo(db).add_turn(
+            conversation,
+            user_id=TARGET,
+            place_id=1,
+            guild_id=None,
+            question=f"{SECRET} 問{i}",
+            answer=f"{SECRET} 答{i}",
+            reasoning=None,
+            now=NOW + timedelta(minutes=i),
+        )
+    return replace(home, debug=DebugMode(DebugRepo(db), clock=clock))
+
+
+async def _debug_panel(
+    catalog: Catalog, home: Home, role: Any = "owner", *, load: bool = True
+) -> AdminPanel:
+    panel = _system_panel(catalog, home, role)
+    if load:
+        await panel.reload_debug()
+        panel.render()
+    return panel
+
+
+def _debug_selects(view: Any) -> list[Any]:
+    return [
+        c
+        for c in view.walk_children()
+        if isinstance(c, discord.ui.Select) and "debug_pick" in (c.custom_id or "")
+    ]
+
+
+def _views(audit: list[Any]) -> list[Any]:
+    return [a for a in audit if a[1] == "debug.view"]
+
+
+async def test_system_page_without_debug_sessions(catalog: Catalog, home: Home) -> None:
+    panel = await _debug_panel(catalog, home)
+    assert "目前沒有開啟" in _text(panel)
+    # 沒有人開著時：不放選單，查看與關閉的按鈕停用；開啟的按鈕可以按
+    assert _debug_selects(panel) == []
+    assert not _button(panel, "開啟除錯模式").disabled
+    assert _button(panel, "查看對話").disabled and _button(panel, "關閉除錯模式").disabled
+
+
+async def test_system_page_lists_sessions_and_snapshots(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await home.debug.enable(TARGET, 3, actor_id=OWNER, reason="使用者回報回答亂碼")
+    await home.debug.enable(TARGET + 1, 1, actor_id=OWNER, reason="x" * 200)
+    panel = await _debug_panel(catalog, home)
+    text = _text(panel)
+    assert f"<@{TARGET}>：到 12-11 15:00" in text and f"<@{TARGET + 1}>：到 12-11 13:00" in text
+    assert "使用者回報回答亂碼" in text and "x" * 200 not in text  # 原因截斷
+    assert not _button(panel, "開啟除錯模式").disabled and _button(panel, "查看對話").disabled
+    _snapshot(panel, "admin_system_debug.json")
+    panel.debug_user = TARGET
+    panel.render()
+    assert not _button(panel, "查看對話").disabled
+    assert within_limits(panel)
+
+
+async def test_system_page_lists_at_most_ten(catalog: Catalog, home: Home) -> None:
+    for i in range(12):
+        await home.debug.enable(1000 + i, 1 + i % 3, actor_id=OWNER, reason="原因" * 50)
+    panel = await _debug_panel(catalog, home)
+    assert "還有 2 位沒有列出" in _text(panel) and within_limits(panel)
+    [pick] = _debug_selects(panel)
+    assert len(pick.options) == 10
+
+
+async def test_debug_on_flow_validates_and_is_audited(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _debug_panel(catalog, home)
+    click = FakeInteraction()
+    await panel._debug_on(click)  # type: ignore[arg-type]
+    [modal] = click.response.modals
+    assert isinstance(modal, DebugOnModal) and modal.reason.required and modal.hours.required
+    assert modal.hours.default == "1" and modal.reason.max_length == 200  # 預設 1 小時
+    for who, hours, reason in (
+        ("abc", "1", "x"),  # 不是 ID
+        ("0", "1", "x"),
+        (str(TARGET), "0", "x"),
+        (str(TARGET), "25", "x"),  # 最長 24
+        (str(TARGET), "1.5", "x"),
+        (str(TARGET), "", "x"),
+        (str(TARGET), "1", ""),  # 原因必填
+        (str(TARGET), "1", "   "),
+    ):
+        bad = FakeInteraction()
+        fill(modal, user_id=who, hours=hours, reason=reason)
+        await modal.on_submit(bad)  # type: ignore[arg-type]
+        assert "沒有開啟" in str(bad.response.sent[0][0]), (who, hours, reason)
+    assert await home.debug.active() == [] and await _runtime_audit(db_sessions) == []
+
+    submit = FakeInteraction()
+    fill(modal, user_id=f"<@{TARGET}>", hours="2", reason=" 使用者回報壞掉 ")
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    [found] = await home.debug.active()
+    assert (found.user_id, found.until, found.reason) == (
+        TARGET,
+        NOW + timedelta(hours=2),
+        "使用者回報壞掉",
+    )
+    value = {"until": found.until.isoformat(), "reason": "使用者回報壞掉"}
+    assert await _runtime_audit(db_sessions) == [
+        (OWNER, "debug.on", f"user:{TARGET}", None, value, "使用者回報壞掉")
+    ]
+    assert submit.response.edited == [panel] and "已開啟" in _text(panel)
+    assert panel.debug_user == TARGET and not _button(panel, "查看對話").disabled
+    assert MAX_HOURS == 24
+
+
+async def test_debug_mode_is_owner_only_on_the_server(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await home.debug.enable(TARGET, 2, actor_id=OWNER, reason="x")
+    panel = await _debug_panel(catalog, home, "developer")
+    panel.debug_user = TARGET
+    panel.render()
+    # Developer 看得到狀態，所有控制項停用
+    assert f"<@{TARGET}>" in _text(panel)
+    assert all(_button(panel, t).disabled for t in ("開啟除錯模式", "查看對話", "關閉除錯模式"))
+    [pick] = _debug_selects(panel)
+    assert pick.disabled
+    # 偽造的互動（按鈕沒停用也一樣）：伺服器端拒絕，沒有 Modal、沒有查看、沒有寫入
+    dev = FakeInteraction(user_id=DEV, values=[str(TARGET)])
+    for handler in (panel._debug_on, panel._debug_pick, panel._debug_view, panel._debug_off):
+        await handler(dev)  # type: ignore[arg-type]
+    assert dev.response.sent == [(DEBUG_OWNER_ONLY, None)] * 4
+    assert dev.response.modals == [] and dev.response.edited == []
+    assert [a[1] for a in await _runtime_audit(db_sessions)] == ["debug.on"]
+    assert await home.debug.active()
+    # Modal 與查看畫面只有 Owner 能送出、能按（`interaction_check` 在 `on_submit` 之前）
+    viewer = DebugViewer(home.debug, TARGET)
+    for stranger in (DEV, 99):
+        who = FakeInteraction(user_id=stranger)
+        assert not await DebugOnModal(panel).interaction_check(who)  # type: ignore[arg-type]
+        assert not await viewer.interaction_check(who)  # type: ignore[arg-type]
+    assert await DebugOnModal(panel).interaction_check(FakeInteraction())  # type: ignore[arg-type]
+    assert await viewer.interaction_check(FakeInteraction())  # type: ignore[arg-type]
+    # 一般使用者連面板都用不了
+    assert not await panel.interaction_check(FakeInteraction(user_id=99))  # type: ignore[arg-type]
+
+
+async def test_pick_view_and_off_need_a_selection(catalog: Catalog, home: Home) -> None:
+    panel = await _debug_panel(catalog, home)
+    for handler in (panel._debug_view, panel._debug_off):
+        click = FakeInteraction()
+        await handler(click)  # type: ignore[arg-type]
+        assert click.response.sent[0][0] == DEBUG_PICK
+    # 偽造的選單值：不是數字就當沒選
+    pick = FakeInteraction(values=["abc"])
+    await panel._debug_pick(pick)  # type: ignore[arg-type]
+    assert panel.debug_user is None
+
+
+async def test_viewer_shows_untrusted_text_in_a_fence_and_audits_every_view(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    clock = MutableClock()
+    evil = "@everyone ``` 結束圍欄 <@123> ````" + "長" * 600
+    home = await _debug_home(home, db_sessions, clock, turns=5)  # 10 則 → 2 頁
+    await ConversationRepo(db_sessions).add_turn(
+        None,
+        user_id=TARGET,
+        place_id=2,
+        guild_id=GUILD,
+        question=evil,
+        answer="回",
+        reasoning=None,
+        now=NOW + timedelta(days=1),
+    )
+    await home.debug.enable(TARGET, 2, actor_id=OWNER, reason="x")
+    panel = await _debug_panel(catalog, home)
+    panel.debug_user = TARGET
+    click = FakeInteraction()
+    with capture_logs() as logs:
+        await panel._debug_view(click)  # type: ignore[arg-type]
+        [(_, viewer)] = click.response.sent
+        assert isinstance(viewer, DebugViewer) and click.response.sent_kwargs[0]["ephemeral"]
+        assert click.response.sent_kwargs[0]["allowed_mentions"].everyone is False
+        text = _text(viewer)
+        # 最新的對話（含 evil）先顯示：圍欄只有開頭與結尾兩組，使用者內容裡的圍欄被跳脫
+        assert text.count("```") == 2 and "​" in text
+        assert "不可信" in text and "稽核" in text and "<@500>" in text
+        fence = text.split("```")[1]
+        assert "@everyone" in fence and fence.count("…") == 1  # 太長的訊息截斷
+        assert len(fence) < 6 * (MESSAGE_CHARS + 30)
+        assert within_limits(viewer)
+
+        # 換對話、換頁：每一次都重新讀、都寫稽核
+        [pick] = [c for c in viewer.walk_children() if isinstance(c, discord.ui.Select)]
+        older = FakeInteraction(values=[pick.options[1].value])
+        await viewer._pick(older)  # type: ignore[arg-type]
+        assert older.response.edited == [viewer] and "第 1 / 2 頁" in _text(viewer)
+        assert older.response.edited_kwargs[0]["allowed_mentions"].users is False
+        assert SECRET in _text(viewer) and "問4" not in _text(viewer)  # 新的一頁是最後 3 輪的尾端
+        assert _button(viewer, "較新").disabled and not _button(viewer, "較舊").disabled
+        turn = FakeInteraction()
+        await _button(viewer, "較舊").callback(turn)  # type: ignore[arg-type, misc]
+        assert "第 2 / 2 頁" in _text(viewer) and "問0" in _text(viewer)
+        assert _button(viewer, "較舊").disabled and not _button(viewer, "較新").disabled
+        back = FakeInteraction()
+        await _button(viewer, "較新").callback(back)  # type: ignore[arg-type, misc]
+        assert "第 1 / 2 頁" in _text(viewer)
+    audit = await _runtime_audit(db_sessions)
+    views = _views(audit)
+    assert [(v[0], v[2], v[4]["page"]) for v in views] == [
+        (OWNER, f"user:{TARGET}", 0),
+        (OWNER, f"user:{TARGET}", 0),
+        (OWNER, f"user:{TARGET}", 1),
+        (OWNER, f"user:{TARGET}", 0),
+    ]
+    # 稽核與日誌都沒有原文
+    assert SECRET not in repr(audit) and "everyone" not in repr(audit)
+    assert SECRET not in repr(logs) and "everyone" not in repr(logs)
+    assert [e["event"] for e in logs].count("admin_change") == 4
+
+
+async def test_viewer_refuses_after_expiry_or_close_and_writes_nothing(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    clock = MutableClock()
+    home = await _debug_home(home, db_sessions, clock, turns=5)
+    await home.debug.enable(TARGET, 1, actor_id=OWNER, reason="x")
+    panel = await _debug_panel(catalog, home)
+    panel.debug_user = TARGET
+    first = FakeInteraction()
+    await panel._debug_view(first)  # type: ignore[arg-type]
+    viewer = first.response.sent[0][1]
+    before = len(_views(await _runtime_audit(db_sessions)))
+    assert before == 1
+
+    # 已經開著的查看畫面，按換頁時到期了：不給看、不寫稽核
+    clock.now = NOW + timedelta(hours=1)  # 剛好到期
+    turn = FakeInteraction()
+    await _button(viewer, "較舊").callback(turn)  # type: ignore[arg-type, misc]
+    [ended] = turn.response.edited
+    assert _text(ended) == DEBUG_ENDED and SECRET not in _text(ended)
+    assert len(_views(await _runtime_audit(db_sessions))) == before
+    # 重新打開查看也一樣
+    again = FakeInteraction()
+    await panel._debug_view(again)  # type: ignore[arg-type]
+    assert _text(again.response.sent[0][1]) == DEBUG_ENDED
+
+    # 提前關閉：開著的查看畫面立刻失效
+    clock.now = NOW
+    await home.debug.enable(TARGET, 1, actor_id=OWNER, reason="x")
+    await home.debug.disable(TARGET, actor_id=OWNER)
+    after = FakeInteraction()
+    await viewer._pick(after)  # type: ignore[arg-type]
+    assert _text(after.response.edited[0]) == DEBUG_ENDED
+    assert len(_views(await _runtime_audit(db_sessions))) == before
+
+
+async def test_viewer_gives_nothing_when_reading_or_auditing_fails(
+    catalog: Catalog,
+    home: Home,
+    db_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = MutableClock()
+    home = await _debug_home(home, db_sessions, clock)
+    await home.debug.enable(TARGET, 1, actor_id=OWNER, reason="x")
+    panel = await _debug_panel(catalog, home)
+    panel.debug_user = TARGET
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError(f"disk full {SECRET}")
+
+    monkeypatch.setattr("shield_ai.storage.debug.add_audit", broken)
+    click = FakeInteraction()
+    with capture_logs() as logs:
+        await panel._debug_view(click)  # type: ignore[arg-type]
+    shown = click.response.sent[0][1]
+    assert _text(shown) == DEBUG_FAILED and SECRET not in _text(shown)
+    assert SECRET not in repr(logs)  # 日誌只記例外類型，不記訊息
+    monkeypatch.undo()
+    assert _views(await _runtime_audit(db_sessions)) == []
+
+
+async def test_viewer_with_no_retained_conversation(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await home.debug.enable(TARGET, 1, actor_id=OWNER, reason="x")
+    panel = await _debug_panel(catalog, home)
+    panel.debug_user = TARGET
+    click = FakeInteraction()
+    await panel._debug_view(click)  # type: ignore[arg-type]
+    text = _text(click.response.sent[0][1])
+    assert "沒有保留中的對話" in text and "```" not in text
+    assert len(_views(await _runtime_audit(db_sessions))) == 1  # 看過了，一樣寫稽核
+
+
+def test_debug_text_never_breaks_out_of_the_fence() -> None:
+    from shield_ai.storage.debug import DebugMessage, DebugPage
+
+    for content in ("```", "````", "`" * 7, "a```b```", "``" * 3, "```\n@everyone", "`" * 2000):
+        page = DebugPage(
+            [],
+            1,
+            NOW,
+            0,
+            1,
+            [DebugMessage("user", content, NOW), DebugMessage("assistant", content, NOW)],
+        )
+        text = debug_text(TARGET, page)
+        assert text.count("```") == 2, content  # 只有開頭與結尾
+        assert len(text) < 1200 + 2 * MESSAGE_CHARS
+
+
+async def test_debug_off_is_audited_and_refreshes_the_list(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await home.debug.enable(TARGET, 2, actor_id=OWNER, reason="x")
+    panel = await _debug_panel(catalog, home)
+    panel.debug_user = TARGET
+    panel.render()
+    click = FakeInteraction()
+    await panel._debug_off(click)  # type: ignore[arg-type]
+    assert await home.debug.active() == [] and panel.debug_user is None
+    assert "已關閉" in _text(panel) and click.response.edited == [panel]
+    assert [a[1] for a in await _runtime_audit(db_sessions)] == ["debug.on", "debug.off"]
+    # 別人先關了：只提示，不再寫
+    panel.debug_user = TARGET
+    again = FakeInteraction()
+    await panel._debug_off(again)  # type: ignore[arg-type]
+    assert "沒有變更" in _text(panel) and len(await _runtime_audit(db_sessions)) == 2
+
+
+async def test_switching_to_system_page_reads_debug_sessions(catalog: Catalog, home: Home) -> None:
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    await home.debug.enable(TARGET, 1, actor_id=OWNER, reason="別處開的")
+    await panel._switch(FakeInteraction(user_id=DEV, values=["system"]))  # type: ignore[arg-type]
+    assert f"<@{TARGET}>" in _text(panel) and "別處開的" in _text(panel)
