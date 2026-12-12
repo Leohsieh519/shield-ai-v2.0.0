@@ -152,6 +152,8 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         mention_hint=servers.mention_hint,
     )
 
+    services.directory.client = bot
+
     # Pterodactyl 重啟 / 停止時送 SIGTERM。Windows 不支援 add_signal_handler，
     # 開發時用 Ctrl+C（KeyboardInterrupt）結束。
     if sys.platform != "win32":

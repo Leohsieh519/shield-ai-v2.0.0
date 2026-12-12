@@ -13,6 +13,7 @@ import structlog
 from dotenv import dotenv_values
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from shield_ai.adapters.discord.directory import Directory
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
@@ -75,6 +76,7 @@ from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin.calculate import make_calculate
 from shield_ai.tools.builtin.create_file import make_create_file
 from shield_ai.tools.builtin.current_time import make_current_time
+from shield_ai.tools.builtin.discord_lookup import make_discord_lookup
 from shield_ai.tools.builtin.fetch_url import make_fetch_url
 from shield_ai.tools.builtin.image import make_image_edit, make_image_gen
 from shield_ai.tools.builtin.memory import make_memory_tools, watch_external
@@ -132,6 +134,8 @@ class AgentServices:
     """內容審查（`/設定` 的自訂指令存之前要審查）；本機開發沒有審查模型時是 None。"""
     guilds: GuildSettingsRepo
     """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
+    directory: Directory
+    """`discord_lookup` 的查詢；bot 建好後要把 `client` 放進去（#215）。"""
     violations: ViolationRecorder
     """審查事件（#138）：每日清理過期的原文片段。"""
     status: StatusBoard
@@ -441,9 +445,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
             # 回答與記憶擷取的 Router 共用統計：狀態頁看的是所有模型呼叫
             stats = ModelStats()
+            directory = Directory()
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
-                # 記憶工具排在最後：既有工具的順序不變（05 §7）。
+                # 新工具接在最後面：既有工具的順序不變（05 §7）。
                 # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137）
                 tools=[
                     *watch_external(
@@ -453,6 +458,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                         writes,
                     ),
                     *make_memory_tools(store, incognito, writes, profiles),
+                    *watch_external([make_discord_lookup(directory.lookup)], writes),
                 ],
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
@@ -506,6 +512,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 UserData(sessions, moderation_repo),
                 moderator,
                 GuildSettingsRepo(sessions),
+                directory,
                 violations,
                 StatusBoard(stats, usage),
                 conversations,

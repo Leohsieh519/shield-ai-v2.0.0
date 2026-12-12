@@ -36,7 +36,7 @@
 | **創作** | `image_gen`、`image_edit`（`image` 角色的模型；提示詞先審查，圖片網址直接交給 Discord） | WRITE | P2 |
 | | `create_file`（產出檔案附件：md / csv / py / html…） | WRITE | P2 |
 | | `chart`（資料 → 圖表 PNG；在 Colab 執行環境中繪製，主機不裝 matplotlib） | WRITE | P4 |
-| **Discord** | `discord_lookup`（使用者 / 伺服器 / 頻道資訊） | READ_EXTERNAL | P2 |
+| **Discord** | `discord_lookup`（用 ID 查使用者 / 伺服器 / 頻道的公開資訊；伺服器與頻道只限目前伺服器裡、提問者看得到的，#215） | READ_EXTERNAL | P2 |
 | | `discord_read_history`（讀目前頻道近期訊息做摘要） | READ_EXTERNAL | P3 |
 | | `discord_send` / `discord_poll`（不提供開討論串的工具，D4） | WRITE | P3 |
 | | `discord_moderate`（禁言、刪訊息） | DANGEROUS | P4 |
