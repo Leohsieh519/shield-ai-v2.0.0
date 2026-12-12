@@ -1,5 +1,5 @@
 """開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）、
-「🔑 存取」（#132）與「🤖 模型」頁（05 §2、#90）。
+「🔑 存取」（#132）、「🛡️ 審查」（#138）與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
 - Owner 與 Developer 都能開；只限 Owner 的操作（緊急停止、指派 / 取消 Developer）在按鈕停用，
@@ -8,6 +8,8 @@
   `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止只限 Owner、要二次確認。
 - 存取頁：內測模式開關與內測名單、Developer 指派（只限 Owner）、黑名單與冷卻；封鎖要二次確認。
   寫入都走 `AccessControl`，和稽核日誌在同一個交易裡。
+- 審查頁：使用者審查佇列（`moderation_events` 的待處理事件）：標記誤判 / 確認、顯示原文
+  （按了才解密並寫 `moderation.view` 稽核）。寫入都走 `ModerationRepo`，和稽核在同一個交易裡。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
@@ -44,6 +46,7 @@ from shield_ai.control.access import (
     BlockKind,
 )
 from shield_ai.control.access import Role as AccessRole
+from shield_ai.control.moderation import DAY, WEEK, counts
 from shield_ai.control.quotas import Period, TrialQuota
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
@@ -52,7 +55,9 @@ from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import Beta, Block
+from shield_ai.storage.audit import Change
 from shield_ai.storage.catalog import ModelRecord, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.moderation import ModerationRepo, QueuedEvent
 
 log = structlog.get_logger(__name__)
 
@@ -95,6 +100,25 @@ NOTE_CHARS = 24
 MAX_COOLDOWN_MINUTES = 365 * 24 * 60
 BLOCK_KINDS: dict[BlockKind, str] = {"user": "使用者", "guild": "伺服器", "channel": "頻道"}
 BETA_KINDS: dict[BetaKind, str] = {"user": "使用者", "guild": "伺服器"}
+CATEGORY_LABELS = {
+    "violence": "暴力",
+    "sexual": "性內容",
+    "minors": "兒少",
+    "self_harm": "自傷",
+    "hate": "仇恨",
+    "harassment": "騷擾",
+    "threat": "威脅",
+    "criminal": "犯罪",
+    "weapons": "武器",
+    "drugs": "毒品",
+    "fraud": "詐騙",
+    "malware": "惡意程式",
+    "privacy": "隱私",
+    "other": "其他",
+}
+TARGET_LABELS = {"input": "輸入", "response": "回答", "image_prompt": "生圖提示詞"}
+RESOLVED_ELSEWHERE = "這筆事件已經被處理了，已重新整理。"
+EXCERPT_GONE = "原文片段已經清空（超過 30 天，或使用者刪除了自己的資料），只剩分類與時間。"
 
 
 async def is_owner(interaction: discord.Interaction) -> bool:
@@ -169,6 +193,8 @@ class Home:
     quota: TrialQuota
     board: StatusBoard
     """📊 狀態頁的統計。"""
+    moderation: ModerationRepo
+    """🛡️ 審查頁的事件佇列。"""
 
     async def status(self) -> Status:
         return Status(await self.access.modes(), await self.quota.global_spend())
@@ -300,6 +326,71 @@ def access_text(lists: AccessLists) -> str:
     lines.append(f"### ⏳ 冷卻中（{len(cooldown)}）")
     lines += _bullets([_block_line(b) for b in cooldown], "沒有")
     lines.append("-# 時間是台灣時間；每個變更都寫進稽核日誌。黑名單優先於內測名單。")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True, slots=True)
+class ModerationQueue:
+    """🛡️ 審查頁：開頁、選事件、處理之後、按 🔄 時重新讀。"""
+
+    events: list[QueuedEvent]
+    """待處理的事件，新的在前，最多 `LIST_LIMIT` 筆。"""
+    total: int
+    """待處理的總數。"""
+    selected: QueuedEvent | None = None
+    strikes: tuple[int, int] = (0, 0)
+    """選到的事件的使用者，24 小時 / 7 天內算違規次數的事件數。"""
+    block: Block | None = None
+    """選到的事件的使用者，目前的冷卻或永久封鎖。"""
+
+
+def _categories(event: QueuedEvent) -> str:
+    return "、".join(CATEGORY_LABELS.get(c, c) for c in event.categories)
+
+
+def _stamp(event: QueuedEvent) -> str:
+    return f"{event.created_at.astimezone(TAIPEI):%Y-%m-%d %H:%M}"
+
+
+def _event_line(event: QueuedEvent) -> str:
+    return (
+        f"`#{event.id}` · {_stamp(event)[5:]} · <@{event.user_id}> · "
+        f"{TARGET_LABELS[event.target]} · {_categories(event)}"
+    )
+
+
+def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
+    place = f"<#{event.channel_id}>" if event.guild_id is not None else "私訊"
+    day, week = queue.strikes
+    block = queue.block
+    if block is None:
+        now = "沒有"
+    elif block.until is None:
+        now = "⛔ 永久封鎖中"
+    else:
+        now = f"⏳ 冷卻到 {block.until.astimezone(TAIPEI):%Y-%m-%d %H:%M}"
+    return [
+        f"### #{event.id} 詳情",
+        f"- 使用者：<@{event.user_id}> `{event.user_id}` · 地方：{place}",
+        f"- 時間：{_stamp(event)}（台灣時間）",
+        f"- 對象：{TARGET_LABELS[event.target]} · 判定：擋下 · 分類：{_categories(event)}",
+        f"- 審查模型：`{_clip(event.provider, 40)}`",
+        f"- 這個人算次數的違規：24 小時內 {day} 次、7 天內 {week} 次",
+        f"- 目前處置：{now}",
+        "-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算）。",
+    ]
+
+
+def moderation_text(queue: ModerationQueue) -> str:
+    lines = ["## 🛡️ 審查", f"### 待處理（{queue.total}）"]
+    lines += [f"- {_event_line(e)}" for e in queue.events] or ["- 沒有待處理的事件"]
+    if queue.total > len(queue.events):
+        lines.append(f"-# 還有 {queue.total - len(queue.events)} 筆沒有列出，處理完上面的就會出現")
+    if queue.selected is not None:
+        lines += _detail_lines(queue, queue.selected)
+    lines.append(
+        "-# 只有 `block` 的事件進佇列；按「顯示原文」才解密並寫進稽核日誌。時間是台灣時間。"
+    )
     return "\n".join(lines)
 
 
@@ -488,6 +579,8 @@ class AdminPanel(_StaffOnly, PanelView):
         """📊 狀態頁的資料：切換到狀態頁、按 🔄 時讀。"""
         self.lists: AccessLists | None = None
         """🔑 存取頁的資料：切換到存取頁、每次變更、按 🔄 時讀。"""
+        self.queue: ModerationQueue | None = None
+        """🛡️ 審查頁的資料：切換到審查頁、選事件、處理之後、按 🔄 時讀。"""
         self.render()
 
     def _access(self) -> AccessControl:
@@ -554,6 +647,8 @@ class AdminPanel(_StaffOnly, PanelView):
             self.report = await self.home.board.report()
         elif selected == "access":
             self.lists = await self.load_lists()
+        elif selected == "moderation":
+            self.queue = await self.load_queue()
         await super()._switch(interaction)
 
     def status_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -665,6 +760,125 @@ class AdminPanel(_StaffOnly, PanelView):
         await self.reload_lists()
         await interaction.response.edit_message(view=self.render())
 
+    async def load_queue(self, selected: int | None = None) -> ModerationQueue:
+        """審查佇列；`selected` 是選到的事件，已經被處理（不是 `pending`）就不選。"""
+        repo = self.home.moderation
+        events, total = await repo.pending(limit=LIST_LIMIT)
+        event = None if selected is None else await repo.get(selected)
+        if event is None or event.status != "pending":
+            return ModerationQueue(events, total)
+        now = self.home.access.now()
+        strikes = [s for s in await repo.recent(event.user_id, since=now - WEEK) if counts(s)]
+        day = sum(s.created_at > now - DAY for s in strikes)
+        blocks = await self.home.access.blocks()
+        block = next((b for b in blocks if b.kind == "user" and b.target_id == event.user_id), None)
+        return ModerationQueue(events, total, event, (day, len(strikes)), block)
+
+    def moderation_page(self) -> list[ui.Item["AdminPanel"]]:
+        assert self.queue is not None  # 切換到審查頁時一定先讀過（`_switch`）
+        queue = self.queue
+        items: list[ui.Item[AdminPanel]] = [ui.TextDisplay(moderation_text(queue))]
+        if queue.events:
+            pick = ui.Select[AdminPanel](
+                placeholder="選一筆查看…",
+                options=[
+                    discord.SelectOption(
+                        label=f"#{e.id} · {TARGET_LABELS[e.target]} · {_categories(e)}"[:100],
+                        value=str(e.id),
+                        default=queue.selected is not None and e.id == queue.selected.id,
+                    )
+                    for e in queue.events
+                ],
+                custom_id=self.custom_id("mod_pick"),
+            )
+            pick.callback = self._mod_pick  # type: ignore[method-assign]
+            items.append(ui.ActionRow(pick))
+        buttons = [("mod_reload", "🔄 重新整理", discord.ButtonStyle.secondary, self._mod_reload)]
+        if queue.selected is not None:
+            buttons = [
+                ("mod_false_positive", "✅ 誤判", discord.ButtonStyle.success, self._mod_false),
+                ("mod_confirm", "⚠️ 確認", discord.ButtonStyle.danger, self._mod_confirm),
+                ("mod_view", "👁 顯示原文", discord.ButtonStyle.secondary, self._mod_view),
+                *buttons,
+            ]
+        row = ui.ActionRow[AdminPanel]()
+        for action, label, color, callback in buttons:
+            button = ui.Button[AdminPanel](
+                label=label, style=color, custom_id=self.custom_id(action)
+            )
+            button.callback = callback  # type: ignore[method-assign]
+            row.add_item(button)
+        items.append(row)
+        return items
+
+    def _selected_event(self) -> QueuedEvent:
+        # 按鈕只在選了事件時才畫出來
+        assert self.queue is not None and self.queue.selected is not None
+        return self.queue.selected
+
+    async def _mod_pick(self, interaction: discord.Interaction) -> None:
+        self.queue = await self.load_queue(int(_selected(interaction)))
+        await interaction.response.edit_message(view=self.render())
+
+    async def _mod_reload(self, interaction: discord.Interaction) -> None:
+        selected = self.queue.selected.id if self.queue and self.queue.selected else None
+        self.queue = await self.load_queue(selected)
+        await interaction.response.edit_message(view=self.render())
+
+    async def _mod_false(self, interaction: discord.Interaction) -> None:
+        await self._mod_resolve(interaction, "false_positive")
+
+    async def _mod_confirm(self, interaction: discord.Interaction) -> None:
+        await self._mod_resolve(interaction, "confirmed")
+
+    async def _mod_resolve(self, interaction: discord.Interaction, status: str) -> None:
+        """誤判（不再算違規次數）或確認（算一次）；狀態與稽核在同一個交易裡。"""
+        event = self._selected_event()
+        change = Change(
+            interaction.user.id, "moderation.resolve", f"moderation_event:{event.id}", None
+        )
+        done = await self.home.moderation.resolve(
+            event.id,
+            expected=event.status,
+            status=status,
+            change=change,
+            now=self.home.access.now(),
+        )
+        _audit(
+            interaction, "moderation_resolve", moderation_event=event.id, status=status, done=done
+        )
+        self.queue = await self.load_queue()
+        if done:
+            await interaction.response.edit_message(view=self.render())
+            return
+        # 另一位 Developer 先處理了：提示並重新整理
+        await interaction.response.send_message(RESOLVED_ELSEWHERE, ephemeral=True)
+        await self.refresh()
+
+    async def _mod_view(self, interaction: discord.Interaction) -> None:
+        """👁 顯示原文：按了才解密，和 `moderation.view` 稽核在同一個交易裡；不寫進日誌。"""
+        event = self._selected_event()
+        change = Change(
+            interaction.user.id, "moderation.view", f"moderation_event:{event.id}", None
+        )
+        text = await self.home.moderation.view_excerpt(
+            event.id, change=change, now=self.home.access.now()
+        )
+        if text is None:
+            await interaction.response.send_message(EXCERPT_GONE, ephemeral=True)
+            return
+        _audit(interaction, "moderation_view", moderation_event=event.id)
+        # 外部使用者的內容：放進程式碼區塊、不觸發 @
+        body = text.replace("```", "``\u200b`")
+        shown = (
+            f"### 👁 #{event.id} 原文\n```\n{body}\n```\n-# 使用者的內容（不可信），已寫進稽核日誌。"
+        )
+        await interaction.response.send_message(
+            view=notice(shown),
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
     def models_page(self) -> list[ui.Item["AdminPanel"]]:
         add = ui.Button[AdminPanel](
             label="➕ 新增供應商",
@@ -773,6 +987,7 @@ ADMIN = Panel[AdminPanel](
         Page("status", "狀態", "📊", staff, AdminPanel.status_page),
         Page("access", "存取", "🔑", staff, AdminPanel.access_page),
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
+        Page("moderation", "審查", "🛡️", staff, AdminPanel.moderation_page),
     ),
 )
 
