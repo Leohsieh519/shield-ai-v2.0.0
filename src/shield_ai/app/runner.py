@@ -16,7 +16,7 @@ from shield_ai.adapters.discord.model_command import make_model_command, make_mo
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
 from shield_ai.adapters.discord.settings import make_screen, make_settings_opener
 from shield_ai.app.backup import daily_backup, seconds_until_next
-from shield_ai.app.container import AgentServices, agent_services
+from shield_ai.app.container import AgentServices, agent_services, quota_defaults
 from shield_ai.app.handler import (
     PendingQuestions,
     RunningAnswers,
@@ -135,6 +135,8 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
                 services.moderation,
                 services.flags,
                 services.flag_repo,
+                services.quota_repo,
+                quota_defaults(settings),
             ),
         ),
         model=make_model_command(services.catalog, services.quota.turns_today),

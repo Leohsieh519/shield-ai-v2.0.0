@@ -1,0 +1,32 @@
+[
+  {
+    "type": 17,
+    "accent_color": 15680580,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "### ⛔ 確定要把「伺服器：每月預算 `77`」設成 0 嗎？\n原因：成本失控\n-# 預算 0 = 停止服務：那個伺服器裡的人從下一個回合起都會收到額度用完的訊息，直到調高預算或刪除覆寫。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 4,
+            "disabled": false,
+            "label": "⛔ 確定設成 0",
+            "custom_id": "admin:quota:confirm"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "取消",
+            "custom_id": "admin:quota:cancel"
+          }
+        ]
+      }
+    ]
+  }
+]

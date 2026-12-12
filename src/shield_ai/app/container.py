@@ -19,7 +19,14 @@ from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import StrikeRules, ViolationRecorder, hash_key
-from shield_ai.control.quotas import TrialQuota
+from shield_ai.control.quotas import (
+    DAILY_BUDGET,
+    DAILY_TURNS,
+    MONTHLY_BUDGET,
+    RATE_KEYS,
+    TOOL_KEYS,
+    TrialQuota,
+)
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
 from shield_ai.memory.extract import AutoLearner, Complete
@@ -134,6 +141,22 @@ class AgentServices:
     """`/admin` 審查頁的事件佇列（#138）。"""
     flag_repo: FlagRepo
     """`/admin` 功能與配額頁讀某一層自己的旗標設定（#132）。"""
+    quota_repo: QuotaRepo
+    """`/admin` 功能與配額頁列出配額覆寫（#132）。"""
+
+
+def quota_defaults(settings: Settings) -> dict[str, float]:
+    """每個配額 key 的預設（`config/default.yaml`）：`/admin` 功能與配額頁顯示用（#132）。"""
+    return {
+        DAILY_TURNS: settings.quota_daily_turns_per_user,
+        DAILY_BUDGET: settings.quota_daily_budget_usd,
+        MONTHLY_BUDGET: settings.quota_monthly_budget_usd,
+        RATE_KEYS["user"]: settings.quota_user_rate_per_minute,
+        RATE_KEYS["channel"]: settings.quota_channel_rate_per_minute,
+        RATE_KEYS["guild"]: settings.quota_guild_rate_per_minute,
+        TOOL_KEYS["user"]: settings.quota_daily_tool_uses_per_user,
+        TOOL_KEYS["guild"]: settings.quota_daily_tool_uses_per_guild,
+    }
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -364,9 +387,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             # 「預設開啟無痕」的使用者：重啟後也是無痕（10 §3）
             incognito = Incognito(await profiles.incognito_defaults())
             writes = TurnWrites()
+            quota_repo = QuotaRepo(sessions)
             quota = TrialQuota(
                 usage,
-                QuotaRepo(sessions),
+                quota_repo,
                 daily_turns_per_user=settings.quota_daily_turns_per_user,
                 daily_budget_usd=settings.quota_daily_budget_usd,
                 monthly_budget_usd=settings.quota_monthly_budget_usd,
@@ -478,6 +502,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 conversations,
                 moderation_repo,
                 flag_repo,
+                quota_repo,
             )
     finally:
         await engine.dispose()

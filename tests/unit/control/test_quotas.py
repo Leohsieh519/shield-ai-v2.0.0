@@ -405,3 +405,19 @@ async def test_change_rolls_back_when_audit_fails(
     with pytest.raises(IntegrityError):
         await quota.set("global", 0, DAILY_TURNS, 0, actor_id=DEV, reason=None)
     assert await quota.check(1, GUILD, CHANNEL) is None
+
+
+async def test_overrides_lists_every_scope(make: MakeQuota, quota_repo: QuotaRepo) -> None:
+    # `/admin` 功能與配額頁列出所有覆寫；刪除後就不在了
+    quota = make()
+    assert await quota_repo.overrides() == {}
+    await quota.set("global", 0, DAILY_TURNS, 9, actor_id=DEV, reason=None)
+    await quota.set("user", 1, DAILY_TURNS, 0, actor_id=DEV, reason=None)
+    await quota.set("guild", GUILD, DAILY_BUDGET, 2.5, actor_id=DEV, reason=None)
+    assert await quota_repo.overrides() == {
+        ("global", 0, DAILY_TURNS): 9,
+        ("user", 1, DAILY_TURNS): 0,
+        ("guild", GUILD, DAILY_BUDGET): 2.5,
+    }
+    await quota.set("user", 1, DAILY_TURNS, None, actor_id=DEV, reason=None)
+    assert ("user", 1, DAILY_TURNS) not in await quota_repo.overrides()
