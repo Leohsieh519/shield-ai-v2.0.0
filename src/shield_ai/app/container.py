@@ -132,6 +132,8 @@ class AgentServices:
     """每日清理超過保留期限的對話（09 §4、`/設定` 的保留天數）。"""
     moderation: ModerationRepo
     """`/admin` 審查頁的事件佇列（#138）。"""
+    flag_repo: FlagRepo
+    """`/admin` 功能與配額頁讀某一層自己的旗標設定（#132）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -400,7 +402,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 ),
                 excerpt_days=settings.moderation_excerpt_days,
             )
-            flags = LayeredFlags(FlagRepo(sessions), defaults=settings.flags)
+            flag_repo = FlagRepo(sessions)
+            flags = LayeredFlags(flag_repo, defaults=settings.flags)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
             # 回答與記憶擷取的 Router 共用統計：狀態頁看的是所有模型呼叫
@@ -474,6 +477,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 StatusBoard(stats, usage),
                 conversations,
                 moderation_repo,
+                flag_repo,
             )
     finally:
         await engine.dispose()

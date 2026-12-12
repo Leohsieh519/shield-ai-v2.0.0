@@ -1,0 +1,229 @@
+[
+  {
+    "type": 17,
+    "accent_color": 6583435,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "## 🎛️ 功能與配額\n### 🚩 功能旗標\n正在設定：**全域**\n- 🔎 網路搜尋 · 🟢 開 · 這層：沿用預設\n- 🔗 讀取連結 · 🟢 開 · 這層：沿用預設\n- 🎨 生圖與修圖 · 🟢 開 · 這層：沿用預設\n- 📄 產生檔案 · ⛔ 關（全域） · 這層：沿用預設\n- 🌦️ 天氣與災害資訊 · 🟢 開 · 這層：沿用預設\n- 🧠 記憶工具 · 🟢 開 · 這層：沿用預設\n-# 狀態是這個地方的實際結果。下層只能關閉上層開著的功能，不能打開上層關掉的；全域「開」可以蓋掉 `config/default.yaml` 預設的關。即時生效，每個變更都寫進稽核日誌。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:controls.flag_layer",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "要設定哪一層？",
+            "options": [
+              {
+                "label": "全域",
+                "value": "global",
+                "default": true
+              },
+              {
+                "label": "這個伺服器",
+                "value": "guild",
+                "default": false
+              },
+              {
+                "label": "指定頻道",
+                "value": "channel",
+                "default": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:controls.flag_feature",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "要設定哪一項功能？",
+            "options": [
+              {
+                "label": "網路搜尋",
+                "value": "search",
+                "default": true,
+                "emoji": {
+                  "id": null,
+                  "name": "🔎"
+                }
+              },
+              {
+                "label": "讀取連結",
+                "value": "links",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🔗"
+                }
+              },
+              {
+                "label": "生圖與修圖",
+                "value": "image",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🎨"
+                }
+              },
+              {
+                "label": "產生檔案",
+                "value": "files",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "📄"
+                }
+              },
+              {
+                "label": "天氣與災害資訊",
+                "value": "weather",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🌦️"
+                }
+              },
+              {
+                "label": "記憶工具",
+                "value": "memory",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🧠"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 3,
+            "disabled": false,
+            "label": "✅ 開",
+            "custom_id": "sa:1:panel:admin:controls.flag_on"
+          },
+          {
+            "type": 2,
+            "style": 4,
+            "disabled": false,
+            "label": "⛔ 關",
+            "custom_id": "sa:1:panel:admin:controls.flag_off"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "↩️ 沿用預設",
+            "custom_id": "sa:1:panel:admin:controls.flag_inherit"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "📝 附原因…",
+            "custom_id": "sa:1:panel:admin:controls.flag_reason"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🔄 重新整理",
+            "custom_id": "sa:1:panel:admin:controls.flag_reload"
+          }
+        ]
+      },
+      {
+        "type": 14,
+        "divider": true,
+        "spacing": 1
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:controls.page",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "切換頁面…",
+            "options": [
+              {
+                "label": "首頁",
+                "value": "home",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🏠"
+                }
+              },
+              {
+                "label": "狀態",
+                "value": "status",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "📊"
+                }
+              },
+              {
+                "label": "存取",
+                "value": "access",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🔑"
+                }
+              },
+              {
+                "label": "模型",
+                "value": "models",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🤖"
+                }
+              },
+              {
+                "label": "審查",
+                "value": "moderation",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🛡️"
+                }
+              },
+              {
+                "label": "功能與配額",
+                "value": "controls",
+                "default": true,
+                "emoji": {
+                  "id": null,
+                  "name": "🎛️"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

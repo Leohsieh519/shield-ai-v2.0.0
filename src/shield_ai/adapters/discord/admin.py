@@ -1,5 +1,5 @@
 """開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）、
-「🔑 存取」（#132）、「🛡️ 審查」（#138）與「🤖 模型」頁（05 §2、#90）。
+「🔑 存取」（#132）、「🛡️ 審查」（#138）、「🎛️ 功能與配額」（#132）與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
 - Owner 與 Developer 都能開；只限 Owner 的操作（緊急停止、指派 / 取消 Developer）在按鈕停用，
@@ -12,6 +12,8 @@
   （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
   `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Owner，
   處置 Developer 只限 Owner。
+- 功能與配額頁：目前只有功能旗標。全域 / 這個伺服器 / 指定頻道三層，每項功能設開 / 關 /
+  沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認，原因選填。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
@@ -39,6 +41,14 @@ from discord import app_commands, ui
 from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
+from shield_ai.adapters.discord.features import (
+    ADMIN_FEATURES,
+    Feature,
+    FlagLayer,
+    FlagRow,
+    load_flag_rows,
+    set_flag,
+)
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S, Page, Panel, PanelView, Role
 from shield_ai.control.access import (
@@ -51,6 +61,7 @@ from shield_ai.control.access import (
     BlockKind,
 )
 from shield_ai.control.access import Role as AccessRole
+from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import DAY, WEEK, counts
 from shield_ai.control.quotas import Period, TrialQuota
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
@@ -68,6 +79,7 @@ from shield_ai.storage.catalog import (
     NewProvider,
     ProviderRecord,
 )
+from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, QueuedEvent
 
 log = structlog.get_logger(__name__)
@@ -139,6 +151,19 @@ WARNING_DM = (
 NO_SANCTION_OWNER = "⛔ 不能對 Owner 處置。"
 NO_SANCTION_DEVELOPER = "⛔ 處置 Developer 只有 Owner 可以操作。"
 EXCERPT_GONE = "原文片段已經清空（超過 30 天，或使用者刪除了自己的資料），只剩分類與時間。"
+FLAG_LAYERS: dict[FlagLayer, str] = {"global": "全域", "guild": "這個伺服器", "channel": "指定頻道"}
+FLAG_CLOSER: dict[FlagLayer, str] = {"global": "全域", "guild": "這個伺服器", "channel": "這個頻道"}
+FLAG_CHANNEL_TYPES = [
+    discord.ChannelType.text,
+    discord.ChannelType.news,
+    discord.ChannelType.voice,
+    discord.ChannelType.forum,
+    discord.ChannelType.public_thread,
+    discord.ChannelType.private_thread,
+]
+FLAG_NO_TARGET = "請先在面板上選好要設定的頻道。"
+FLAG_VALUES: dict[str, bool | None] = {"on": True, "off": False, "inherit": None}
+"""🎛️ 附原因 Modal 的選單值。"""
 
 
 async def is_owner(interaction: discord.Interaction) -> bool:
@@ -228,6 +253,10 @@ class Home:
     """📊 狀態頁的統計。"""
     moderation: ModerationRepo
     """🛡️ 審查頁的事件佇列。"""
+    flags: LayeredFlags
+    """🎛️ 功能與配額頁：功能旗標的實際狀態與寫入。"""
+    flag_repo: FlagRepo
+    """🎛️ 讀某一層自己的設定（`LayeredFlags` 只回答「開不開」，不分是開還是沿用）。"""
 
     async def status(self) -> Status:
         return Status(await self.access.modes(), await self.quota.global_spend())
@@ -254,6 +283,52 @@ def home_text(status: Status) -> str:
         # 預算 0 就是停止服務（02 §3.4）
         share = f"（{spent / budget:.0%}）" if budget > 0 else "（預算是 0，已停止服務）"
         lines.append(f"- {_PERIOD[period]}：${spent:.4f} / ${budget:g}{share}")
+    return "\n".join(lines)
+
+
+def _flag_label(row: FlagRow) -> str:
+    f = row.feature
+    match row.status:
+        case "on":
+            state = "🟢 開"
+        case "off":
+            state = f"⛔ 關（{FLAG_CLOSER[row.layer]}）" if row.layer else "⛔ 關"
+        case _:
+            state = "🟡 部分關閉"
+    return f"{f.emoji} {f.label} · {state}"
+
+
+def _own_label(row: FlagRow, layer: FlagLayer) -> str:
+    """這一層自己對這項功能的設定。"""
+    if row.mixed:
+        return "各工具設定不同"
+    own = row.own[0]
+    if own is None:
+        return "沿用預設" if layer == "global" else "沿用上層"
+    if own:
+        return "開（覆蓋預設）" if layer == "global" else "開（等於沿用上層）"
+    return "關"
+
+
+def flags_text(
+    rows: Sequence[FlagRow],
+    layer: FlagLayer,
+    scope_id: int | None,
+    note: str = "",
+) -> str:
+    place = {
+        "global": "",
+        "guild": f"（`{scope_id}`）" if scope_id else "",
+        "channel": f"（<#{scope_id}> `{scope_id}`）" if scope_id else "（還沒選頻道）",
+    }[layer]
+    lines = ["## 🎛️ 功能與配額", "### 🚩 功能旗標", f"正在設定：**{FLAG_LAYERS[layer]}**{place}"]
+    if note:
+        lines.append(note)
+    lines += [f"- {_flag_label(row)} · 這層：{_own_label(row, layer)}" for row in rows]
+    lines.append(
+        "-# 狀態是這個地方的實際結果。下層只能關閉上層開著的功能，不能打開上層關掉的；"
+        "全域「開」可以蓋掉 `config/default.yaml` 預設的關。即時生效，每個變更都寫進稽核日誌。"
+    )
     return "\n".join(lines)
 
 
@@ -606,7 +681,7 @@ class _StaffOnly:
 
 
 class AdminPanel(_StaffOnly, PanelView):
-    """`/admin` 面板（D20）。目前有首頁、狀態、存取、模型四頁，其他頁之後加（#132）。"""
+    """`/admin` 面板（D20）。首頁、狀態、存取、模型、審查、功能與配額；其他頁之後加（#132）。"""
 
     def __init__(
         self, catalog: Catalog, discover: Discover, role: Role, home: Home, status: Status
@@ -622,6 +697,14 @@ class AdminPanel(_StaffOnly, PanelView):
         """🔑 存取頁的資料：切換到存取頁、每次變更、按 🔄 時讀。"""
         self.queue: ModerationQueue | None = None
         """🛡️ 審查頁的資料：切換到審查頁、選事件、處理之後、按 🔄 時讀。"""
+        self.flag_layer: FlagLayer = "global"
+        self.flag_guild: int | None = None
+        """開面板的伺服器；切換到功能與配額頁時從 interaction 讀。"""
+        self.flag_channel: int | None = None
+        self.flag_feature = ADMIN_FEATURES[0]
+        self.flag_rows: list[FlagRow] = []
+        """🎛️ 功能與配額頁的資料：切換到該頁、換層、選頻道、變更之後、按 🔄 時讀。"""
+        self.flag_note = ""
         self.render()
 
     def _access(self) -> AccessControl:
@@ -690,6 +773,9 @@ class AdminPanel(_StaffOnly, PanelView):
             self.lists = await self.load_lists()
         elif selected == "moderation":
             self.queue = await self.load_queue()
+        elif selected == "controls":
+            self.flag_guild, self.flag_note = interaction.guild_id, ""
+            await self.reload_flags()
         await super()._switch(interaction)
 
     def status_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -1036,6 +1122,187 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.send_message(text, ephemeral=True)
         await self.refresh()
 
+    def flag_target(self) -> tuple[FlagLayer, int] | None:
+        """正在設定的那一層與它的 ID；還沒選頻道、或不在伺服器裡時是 `None`。"""
+        match self.flag_layer:
+            case "global":
+                return "global", 0
+            case "guild":
+                return None if self.flag_guild is None else ("guild", self.flag_guild)
+            case _:
+                if self.flag_guild is None or self.flag_channel is None:
+                    return None
+                return "channel", self.flag_channel
+
+    async def reload_flags(self) -> None:
+        target = self.flag_target()
+        if target is None:
+            self.flag_rows = []
+            return
+        layer, scope_id = target
+        self.flag_rows = await load_flag_rows(
+            self.home.flags,
+            self.home.flag_repo,
+            layer,
+            scope_id,
+            guild_id=None if layer == "global" else self.flag_guild,
+            channel_id=scope_id if layer == "channel" else None,
+        )
+
+    def controls_page(self) -> list[ui.Item["AdminPanel"]]:
+        target = self.flag_target()
+        scope_id = target[1] if target and target[0] != "global" else None
+        items: list[ui.Item[AdminPanel]] = [
+            ui.TextDisplay(flags_text(self.flag_rows, self.flag_layer, scope_id, self.flag_note))
+        ]
+        layer = ui.Select[AdminPanel](
+            placeholder="要設定哪一層？",
+            options=[
+                discord.SelectOption(label=label, value=key, default=key == self.flag_layer)
+                for key, label in FLAG_LAYERS.items()
+            ],
+            custom_id=self.custom_id("flag_layer"),
+        )
+        layer.callback = self._flag_layer  # type: ignore[method-assign]
+        items.append(ui.ActionRow(layer))
+        if self.flag_layer == "channel":
+            channel = ui.ChannelSelect[AdminPanel](
+                placeholder="選頻道…",
+                channel_types=FLAG_CHANNEL_TYPES,
+                default_values=[
+                    discord.SelectDefaultValue(
+                        id=self.flag_channel, type=discord.SelectDefaultValueType.channel
+                    )
+                ]
+                if self.flag_channel
+                else [],
+                custom_id=self.custom_id("flag_channel"),
+            )
+            channel.callback = self._flag_channel  # type: ignore[method-assign]
+            items.append(ui.ActionRow(channel))
+        feature = ui.Select[AdminPanel](
+            placeholder="要設定哪一項功能？",
+            options=[
+                discord.SelectOption(
+                    label=f.label,
+                    value=f.key,
+                    emoji=f.emoji,
+                    default=f.key == self.flag_feature.key,
+                )
+                for f in ADMIN_FEATURES
+            ],
+            custom_id=self.custom_id("flag_feature"),
+        )
+        feature.callback = self._flag_feature  # type: ignore[method-assign]
+        items.append(ui.ActionRow(feature))
+        style, disabled = discord.ButtonStyle, target is None
+        inherit = "↩️ 沿用預設" if self.flag_layer == "global" else "↩️ 沿用上層"
+        buttons: list[tuple[str, str, discord.ButtonStyle, Callable[..., Awaitable[None]]]] = [
+            ("flag_off", "⛔ 關", style.danger, functools.partial(self._flag_set, False)),
+            ("flag_inherit", inherit, style.secondary, functools.partial(self._flag_set, None)),
+            ("flag_reason", "📝 附原因…", style.secondary, self._flag_reason),
+            ("flag_reload", "🔄 重新整理", style.secondary, self._flag_reload),
+        ]
+        if self.flag_layer == "global":
+            buttons.insert(
+                0, ("flag_on", "✅ 開", style.success, functools.partial(self._flag_set, True))
+            )
+        row = ui.ActionRow[AdminPanel]()
+        for action, label, color, callback in buttons:
+            button = ui.Button[AdminPanel](
+                label=label,
+                style=color,
+                custom_id=self.custom_id(action),
+                disabled=disabled and action != "flag_reload",
+            )
+            button.callback = callback  # type: ignore[method-assign, assignment]
+            row.add_item(button)
+        items.append(row)
+        return items
+
+    async def _flag_layer(self, interaction: discord.Interaction) -> None:
+        # 選單只有三個值；被偽造成別的值就留在原本那層
+        layer = _selected(interaction)
+        self.flag_layer = next((k for k in FLAG_LAYERS if k == layer), self.flag_layer)
+        self.flag_note = ""
+        await self.reload_flags()
+        await interaction.response.edit_message(view=self.render())
+
+    async def _flag_channel(self, interaction: discord.Interaction) -> None:
+        self.flag_channel = int(_selected(interaction))
+        self.flag_note = ""
+        await self.reload_flags()
+        await interaction.response.edit_message(view=self.render())
+
+    async def _flag_feature(self, interaction: discord.Interaction) -> None:
+        self.flag_feature = next(
+            (f for f in ADMIN_FEATURES if f.key == _selected(interaction)), self.flag_feature
+        )
+        await interaction.response.edit_message(view=self.render())
+
+    async def _flag_reload(self, interaction: discord.Interaction) -> None:
+        self.flag_note = ""
+        await self.reload_flags()
+        await interaction.response.edit_message(view=self.render())
+
+    async def _flag_set(self, value: bool | None, interaction: discord.Interaction) -> None:
+        await self.apply_flag(interaction, value, None)
+
+    async def _flag_reason(self, interaction: discord.Interaction) -> None:
+        if self.flag_target() is None:
+            await interaction.response.send_message(FLAG_NO_TARGET, ephemeral=True)
+            return
+        await interaction.response.send_modal(FlagReasonModal(self))
+
+    async def apply_flag(
+        self, interaction: discord.Interaction, value: bool | None, reason: str | None
+    ) -> None:
+        """設定正在編輯的那一層。**全域關閉**要二次確認（Leo 2026-12-12 決定），其他直接套用。
+
+        按鈕與 Modal 都走這裡；Modal 送出後也是更新面板那則訊息。
+        """
+        target = self.flag_target()
+        if target is None:
+            await interaction.response.send_message(FLAG_NO_TARGET, ephemeral=True)
+            return
+        pending = PendingFlag(self.flag_feature, *target, value, reason)
+        if pending.layer == "global" and value is False:
+            await interaction.response.send_message(view=FlagConfirm(self, pending), ephemeral=True)
+            return
+        await self.write_flag(interaction.user.id, pending)
+        await interaction.response.edit_message(view=self.render())
+
+    async def write_flag(self, actor_id: int, pending: "PendingFlag") -> None:
+        """寫入並重新讀；結果顯示在標題下面。"""
+        f = pending.feature
+        changed = await set_flag(
+            self.home.flags,
+            self.home.flag_repo,
+            f,
+            pending.layer,
+            pending.scope_id,
+            pending.enabled,
+            actor_id=actor_id,
+            reason=pending.reason,
+        )
+        log.info(
+            "admin_change",
+            user_id=actor_id,
+            action="flag_set",
+            layer=pending.layer,
+            scope_id=pending.scope_id,
+            feature=f.key,
+            enabled=pending.enabled,
+            changed=changed,
+        )
+        what = {True: "開", False: "關", None: "沿用上層"}[pending.enabled]
+        self.flag_note = (
+            f"✅ {f.emoji} {f.label}：{FLAG_LAYERS[pending.layer]}設成「{what}」。"
+            if changed
+            else f"{f.emoji} {f.label}：{FLAG_LAYERS[pending.layer]}本來就是「{what}」，沒有變更。"
+        )
+        await self.reload_flags()
+
     def models_page(self) -> list[ui.Item["AdminPanel"]]:
         add = ui.Button[AdminPanel](
             label="➕ 新增供應商",
@@ -1164,6 +1431,7 @@ ADMIN = Panel[AdminPanel](
         Page("access", "存取", "🔑", staff, AdminPanel.access_page),
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
         Page("moderation", "審查", "🛡️", staff, AdminPanel.moderation_page),
+        Page("controls", "功能與配額", "🎛️", staff, AdminPanel.controls_page),
     ),
 )
 
@@ -1255,6 +1523,92 @@ class DeveloperModal(_OwnerOnly, ui.Modal, title="指派 Developer"):
             await self._panel.done(interaction)
             return
         await interaction.response.send_message(f"<@{target}> {note}，沒有變更。", ephemeral=True)
+
+
+@dataclass(frozen=True, slots=True)
+class PendingFlag:
+    """要寫入的功能旗標變更。"""
+
+    feature: Feature
+    layer: FlagLayer
+    scope_id: int
+    enabled: bool | None
+    """None = 沿用上層。"""
+    reason: str | None
+
+
+class FlagConfirm(_StaffOnly, ui.LayoutView):
+    """全域關閉一項功能是危險操作：確認之後才寫入，所有伺服器與使用者都會立刻用不到。"""
+
+    def __init__(self, panel: AdminPanel, pending: PendingFlag) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel, self._pending = panel, pending
+        f = pending.feature
+        confirm = ui.Button[FlagConfirm](
+            label="⛔ 確定關閉", style=discord.ButtonStyle.danger, custom_id="admin:flag:confirm"
+        )
+        confirm.callback = self._confirm  # type: ignore[method-assign]
+        cancel = ui.Button[FlagConfirm](
+            label="取消", style=discord.ButtonStyle.secondary, custom_id="admin:flag:cancel"
+        )
+        cancel.callback = self._cancel  # type: ignore[method-assign]
+        text = f"### ⛔ 確定要全域關閉「{f.emoji} {f.label}」嗎？\n"
+        if pending.reason:
+            text += f"原因：{_clip(pending.reason, REASON_CHARS)}\n"
+        text += "-# 所有伺服器與使用者都會立刻用不到，下層也打不開；要恢復請在 /admin 再設成開。"
+        self.add_item(
+            ui.Container(
+                ui.TextDisplay(text), ui.ActionRow(confirm, cancel), accent_color=theme.RED
+            )
+        )
+
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        p = self._pending
+        await self._panel.write_flag(interaction.user.id, p)
+        await interaction.response.edit_message(
+            view=notice(f"⛔ 已全域關閉 {p.feature.emoji} {p.feature.label}。")
+        )
+        await self._panel.refresh()
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=notice("已取消，沒有變更。"))
+
+
+class FlagReasonModal(_StaffOnly, ui.Modal, title="附上原因"):
+    """按 📝 時才跳：選要設成什麼，原因可以不填（寫進稽核日誌）。直接按 ⛔ / ↩️ 不用填。"""
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+        labels = {"on": "開", "off": "關", "inherit": "沿用上層"}
+        if panel.flag_layer == "global":
+            labels["inherit"] = "沿用預設"
+        else:
+            del labels["on"]  # 下層設成開等於沿用上層，不用選
+        self.value = ui.Select[FlagReasonModal](
+            custom_id="admin:flag_value",
+            options=[discord.SelectOption(label=label, value=key) for key, label in labels.items()],
+        )
+        self.reason: ui.TextInput[FlagReasonModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌，可以不填）",
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=REASON_CHARS,
+        )
+        f = panel.flag_feature
+        self.add_item(
+            ui.Label(text=f"{f.label}：{FLAG_LAYERS[panel.flag_layer]}設成", component=self.value)
+        )
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        chosen = (self.value.values or [""])[0]
+        if chosen not in FLAG_VALUES:
+            await interaction.response.send_message("請選要設成什麼。", ephemeral=True)
+            return
+        await self._panel.apply_flag(
+            interaction, FLAG_VALUES[chosen], self.reason.value.strip() or None
+        )
 
 
 def _block_kind(select: ui.Select[Any]) -> BlockKind:

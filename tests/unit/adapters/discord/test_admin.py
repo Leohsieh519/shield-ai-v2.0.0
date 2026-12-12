@@ -23,6 +23,7 @@ from shield_ai.adapters.discord.admin import (
     DENIED,
     DEVELOPER_OWNER_ONLY,
     EXCERPT_GONE,
+    FLAG_NO_TARGET,
     NO_SANCTION_DEVELOPER,
     NO_SANCTION_OWNER,
     OWNER_ONLY,
@@ -37,6 +38,8 @@ from shield_ai.adapters.discord.admin import (
     CapabilityView,
     CooldownModal,
     DeveloperModal,
+    FlagConfirm,
+    FlagReasonModal,
     Home,
     KeysModal,
     KillConfirm,
@@ -45,6 +48,7 @@ from shield_ai.adapters.discord.admin import (
     ModelPick,
     ModerationQueue,
     Pending,
+    PendingFlag,
     PermanentBlockModal,
     ProviderModal,
     ProviderPick,
@@ -56,6 +60,7 @@ from shield_ai.adapters.discord.admin import (
     VendorPick,
     access_text,
     capability_summary,
+    flags_text,
     home_text,
     make_admin_command,
     moderation_text,
@@ -72,6 +77,7 @@ from shield_ai.adapters.discord.admin import (
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl, Role
+from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import counts
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.observability.status import ModelHealth, ModelStats, Space, StatusBoard, StatusReport
@@ -82,6 +88,7 @@ from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
@@ -89,6 +96,8 @@ from shield_ai.storage.usage import UsageRecord, UsageRepo
 SNAPSHOTS = Path(__file__).parent / "ui" / "snapshots"
 OWNER = 7
 DEV = 8
+GUILD = 77
+CHANNEL = 88
 NOW = datetime(2026, 12, 11, 4, tzinfo=UTC)  # 台灣時間 12:00
 IDLE = Status(
     {KILL_SWITCH: False, MAINTENANCE: False, BETA_MODE: False},
@@ -150,7 +159,11 @@ def home(
         clock=lambda: NOW,
     )
     board = StatusBoard(stats, usage_repo, disk_path=tmp_path, root=tmp_path, clock=lambda: NOW)
-    return Home(access, quota, board, ModerationRepo(db_sessions, master_key=MOD_KEY))
+    flag_repo = FlagRepo(db_sessions)
+    flags = LayeredFlags(flag_repo, defaults={"tools.create_file": False}, clock=lambda: NOW)
+    return Home(
+        access, quota, board, ModerationRepo(db_sessions, master_key=MOD_KEY), flags, flag_repo
+    )
 
 
 class FakeResponse:
@@ -175,8 +188,11 @@ class FakeResponse:
 
 
 class FakeInteraction:
-    def __init__(self, *, user_id: int = OWNER, values: list[str] | None = None) -> None:
+    def __init__(
+        self, *, user_id: int = OWNER, values: list[str] | None = None, guild_id: int | None = GUILD
+    ) -> None:
         self.user = SimpleNamespace(id=user_id)
+        self.guild_id = guild_id
         self.client = commands.Bot(
             command_prefix="!", intents=discord.Intents.none(), owner_id=OWNER
         )
@@ -2465,3 +2481,374 @@ def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
     panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     view = CapabilityView(panel, catalog.providers()[0], catalog.models()[0].id)
     _snapshot(view, "admin_capabilities.json")
+
+
+# ── 🎛️ 功能與配額：功能旗標（#132）──
+
+
+async def _flags_panel(
+    catalog: Catalog, home: Home, role: Any = "owner", layer: str = "global"
+) -> AdminPanel:
+    """切到功能與配額頁的面板（和真的一樣走 `_switch`，讀伺服器與旗標）。"""
+    panel = AdminPanel(catalog, no_discover, role, home, IDLE)
+    panel.origin = FakeInteraction()  # type: ignore[assignment]
+    await panel._switch(FakeInteraction(values=["controls"]))  # type: ignore[arg-type]
+    if layer != "global":
+        await panel._flag_layer(FakeInteraction(values=[layer]))  # type: ignore[arg-type]
+    return panel
+
+
+async def _pick_feature(panel: AdminPanel, key: str) -> None:
+    await panel._flag_feature(FakeInteraction(values=[key]))  # type: ignore[arg-type]
+
+
+async def _flag_audit(db: async_sessionmaker[AsyncSession]) -> list[Any]:
+    return [r for r in await _runtime_audit(db) if r[1] == "flag.set"]
+
+
+def _row(panel: AdminPanel, key: str) -> str:
+    return next(line for line in _text(panel).splitlines() if f"{key}" in line)
+
+
+def test_controls_page_visible_to_staff_only() -> None:
+    assert ADMIN.page("controls", "owner") and ADMIN.page("controls", "developer")
+    assert ADMIN.page("controls", "guild_admin") is None and ADMIN.page("controls", "user") is None
+
+
+async def test_switch_to_controls_shows_effective_state(catalog: Catalog, home: Home) -> None:
+    await home.flags.set("guild", GUILD, "tools.web_search", False, actor_id=OWNER, reason=None)
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    assert panel.flag_rows == []
+    switch = FakeInteraction(values=["controls"])
+    await panel._switch(switch)  # type: ignore[arg-type]
+    assert panel.page.key == "controls" and switch.response.edited == [panel]
+    # 全域層：伺服器關的不算；預設關的 create_file 顯示被全域關掉
+    text = _text(panel)
+    assert "正在設定：**全域**" in text
+    assert "🔎 網路搜尋 · 🟢 開 · 這層：沿用預設" in text
+    assert "📄 產生檔案 · ⛔ 關（全域） · 這層：沿用預設" in text
+    assert "🧠 記憶工具 · 🟢 開" in text  # 記憶工具另加一類
+    _snapshot(panel, "admin_controls.json")
+
+    # 伺服器層：看得到是這個伺服器關掉的
+    await panel._flag_layer(FakeInteraction(values=["guild"]))  # type: ignore[arg-type]
+    text = _text(panel)
+    assert f"正在設定：**這個伺服器**（`{GUILD}`）" in text
+    assert "🔎 網路搜尋 · ⛔ 關（這個伺服器） · 這層：關" in text
+    assert "📄 產生檔案 · ⛔ 關（全域） · 這層：沿用上層" in text
+
+
+async def test_guild_toggle_writes_with_audit(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _flags_panel(catalog, home, layer="guild")
+    await _pick_feature(panel, "search")
+    off = FakeInteraction()
+    with capture_logs() as logs:
+        await panel._flag_set(False, off)  # type: ignore[arg-type]
+    assert not await home.flags.enabled(
+        "tools.web_search", guild_id=GUILD, channel_id=None, user_id=None
+    )
+    assert await home.flags.enabled("tools.web_search", guild_id=99, channel_id=None, user_id=None)
+    assert off.response.edited == [panel]  # 沒有二次確認、沒有 Modal：直接套用
+    assert "✅ 🔎 網路搜尋：這個伺服器設成「關」。" in _text(panel)
+    assert "🔎 網路搜尋 · ⛔ 關（這個伺服器）" in _text(panel)
+    assert [(a, t) for _, a, t, *_ in await _flag_audit(db_sessions)] == [
+        ("flag.set", f"guild:{GUILD}:tools.web_search")
+    ]
+    assert logs[-1]["action"] == "flag_set" and logs[-1]["changed"] is True
+
+    # 沿用上層 = 刪掉設定
+    await panel._flag_set(None, FakeInteraction())  # type: ignore[arg-type]
+    assert await home.flags.enabled(
+        "tools.web_search", guild_id=GUILD, channel_id=None, user_id=None
+    )
+    assert "沿用上層」" in _text(panel)
+    rows = await _flag_audit(db_sessions)
+    assert [r[0] for r in rows] == [OWNER, OWNER] and rows[1][4] is None
+
+    # 已經是這個狀態：不寫稽核，只說明
+    await panel._flag_set(None, FakeInteraction())  # type: ignore[arg-type]
+    assert "本來就是「沿用上層」，沒有變更" in _text(panel)
+    assert len(await _flag_audit(db_sessions)) == 2
+
+
+async def test_audit_content_of_flag_set(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _flags_panel(catalog, home, layer="guild")
+    await _pick_feature(panel, "search")
+    await panel._flag_set(False, FakeInteraction(user_id=OWNER))  # type: ignore[arg-type]
+    assert await _flag_audit(db_sessions) == [
+        (OWNER, "flag.set", f"guild:{GUILD}:tools.web_search", None, False, None)
+    ]
+
+
+async def test_category_writes_every_tool_flag(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    # 記憶工具與生圖類別各有多個旗標：全部一起設
+    panel = await _flags_panel(catalog, home, layer="guild")
+    for key in ("memory", "image"):
+        await _pick_feature(panel, key)
+        await panel._flag_set(False, FakeInteraction())  # type: ignore[arg-type]
+    closed = {
+        t.split(":", 2)[2]
+        for _, _, t, *_ in await _flag_audit(db_sessions)
+        if t.startswith(f"guild:{GUILD}:")
+    }
+    assert closed == {
+        "tools.remember",
+        "tools.recall",
+        "tools.forget",
+        "tools.image_gen",
+        "tools.image_edit",
+    }
+
+
+async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, home: Home) -> None:
+    panel = await _flags_panel(catalog, home, layer="guild")
+    assert set(_buttons(panel)) == {"⛔ 關", "↩️ 沿用上層", "📝 附原因…", "🔄 重新整理"}
+    # 上層（全域預設）關掉的功能，伺服器層沿用上層仍然是關
+    assert "📄 產生檔案 · ⛔ 關（全域）" in _text(panel)
+    glob = await _flags_panel(catalog, home)
+    assert set(_buttons(glob)) == {"✅ 開", "⛔ 關", "↩️ 沿用預設", "📝 附原因…", "🔄 重新整理"}
+
+
+async def test_global_open_overrides_default(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _flags_panel(catalog, home)
+    await _pick_feature(panel, "files")
+    assert not await home.flags.enabled(
+        "tools.create_file", guild_id=None, channel_id=None, user_id=None
+    )
+    on = FakeInteraction()
+    await panel._flag_set(True, on)  # type: ignore[arg-type]
+    assert on.response.sent == [] and on.response.edited == [panel]  # 開不用確認
+    assert await home.flags.enabled(
+        "tools.create_file", guild_id=None, channel_id=None, user_id=None
+    )
+    assert "📄 產生檔案 · 🟢 開 · 這層：開（覆蓋預設）" in _text(panel)
+    assert [r[2:5] for r in await _flag_audit(db_sessions)] == [
+        ("global:0:tools.create_file", None, True)
+    ]
+    # 沿用預設：回到預設的關
+    await panel._flag_set(None, FakeInteraction())  # type: ignore[arg-type]
+    assert not await home.flags.enabled(
+        "tools.create_file", guild_id=None, channel_id=None, user_id=None
+    )
+
+
+async def test_global_close_needs_confirmation(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _flags_panel(catalog, home)
+    await _pick_feature(panel, "image")
+    click = FakeInteraction()
+    await panel._flag_set(False, click)  # type: ignore[arg-type]
+    confirm = click.response.sent[0][1]
+    assert isinstance(confirm, FlagConfirm) and click.response.sent_kwargs[0]["ephemeral"]
+    assert "全域關閉「🎨 生圖與修圖」" in _text(confirm)
+    assert within_limits(confirm)
+    _snapshot(confirm, "admin_flag_confirm.json")
+    # 還沒確認：什麼都沒寫
+    assert await _flag_audit(db_sessions) == []
+    assert await home.flags.enabled("tools.image_gen", guild_id=None, channel_id=None, user_id=None)
+
+    cancel = FakeInteraction()
+    await confirm._cancel(cancel)  # type: ignore[arg-type]
+    assert "沒有變更" in _text(cancel.response.edited[0])
+    assert await _flag_audit(db_sessions) == []
+
+    done = FakeInteraction()
+    await confirm._confirm(done)  # type: ignore[arg-type]
+    assert "已全域關閉 🎨 生圖與修圖" in _text(done.response.edited[0])
+    for key in ("tools.image_gen", "tools.image_edit"):
+        assert not await home.flags.enabled(key, guild_id=GUILD, channel_id=None, user_id=None)
+    assert [r[2] for r in await _flag_audit(db_sessions)] == [
+        "global:0:tools.image_gen",
+        "global:0:tools.image_edit",
+    ]
+    assert "🎨 生圖與修圖 · ⛔ 關（全域）" in _text(panel)
+    assert panel.origin.original  # type: ignore[attr-defined]  # 確認後主面板也更新
+
+
+async def test_non_global_close_is_applied_directly(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _flags_panel(catalog, home, layer="channel")
+    await panel._flag_channel(FakeInteraction(values=[str(CHANNEL)]))  # type: ignore[arg-type]
+    await _pick_feature(panel, "links")
+    click = FakeInteraction()
+    await panel._flag_set(False, click)  # type: ignore[arg-type]
+    assert click.response.sent == [] and click.response.edited == [panel]
+    assert not await home.flags.enabled(
+        "tools.fetch_url", guild_id=GUILD, channel_id=CHANNEL, user_id=None
+    )
+    assert await home.flags.enabled("tools.fetch_url", guild_id=GUILD, channel_id=89, user_id=None)
+    assert [r[2] for r in await _flag_audit(db_sessions)] == [f"channel:{CHANNEL}:tools.fetch_url"]
+
+
+async def test_channel_layer_needs_a_channel(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _flags_panel(catalog, home, layer="channel")
+    assert "還沒選頻道" in _text(panel)
+    buttons = _buttons(panel)
+    assert buttons["⛔ 關"].disabled and buttons["↩️ 沿用上層"].disabled
+    assert not buttons["🔄 重新整理"].disabled
+    # 按鈕停用只是外觀：伺服器端也要擋
+    click = FakeInteraction()
+    await panel._flag_set(False, click)  # type: ignore[arg-type]
+    assert click.response.sent == [(FLAG_NO_TARGET, None)]
+    modal_click = FakeInteraction()
+    await panel._flag_reason(modal_click)  # type: ignore[arg-type]
+    assert modal_click.response.sent == [(FLAG_NO_TARGET, None)] and not modal_click.response.modals
+    assert await _flag_audit(db_sessions) == []
+
+    # 選了頻道：顯示頻道在這個地方的實際狀態（伺服器關掉的，頻道沿用也是關）
+    await home.flags.set("guild", GUILD, "tools.web_search", False, actor_id=OWNER, reason=None)
+    await panel._flag_channel(FakeInteraction(values=[str(CHANNEL)]))  # type: ignore[arg-type]
+    text = _text(panel)
+    assert f"<#{CHANNEL}> `{CHANNEL}`" in text
+    assert "🔎 網路搜尋 · ⛔ 關（這個伺服器） · 這層：沿用上層" in text
+    select = next(c for c in panel.walk_children() if isinstance(c, discord.ui.ChannelSelect))
+    assert [d.id for d in select.default_values] == [CHANNEL]
+    _snapshot(panel, "admin_controls_channel.json")
+
+
+async def test_partial_close_is_shown(catalog: Catalog, home: Home) -> None:
+    await home.flags.set("global", 0, "tools.image_gen", False, actor_id=OWNER, reason=None)
+    panel = await _flags_panel(catalog, home)
+    line = _row(panel, "生圖與修圖")
+    assert "🟡 部分關閉" in line and "各工具設定不同" in line
+
+
+async def test_reason_modal_is_optional(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _flags_panel(catalog, home, layer="guild")
+    await _pick_feature(panel, "weather")
+    click = FakeInteraction()
+    await panel._flag_reason(click)  # type: ignore[arg-type]
+    modal = click.response.modals[0]
+    assert isinstance(modal, FlagReasonModal)
+    assert [o.value for o in modal.value.options] == ["off", "inherit"]
+    assert modal.reason.required is False
+
+    # 不填原因
+    modal.value._values = ["off"]
+    fill(modal, reason="  ")
+    submit = FakeInteraction()
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    assert submit.response.edited == [panel]
+    # 填原因
+    await panel._flag_set(None, FakeInteraction())  # type: ignore[arg-type]
+    modal.value._values = ["off"]
+    fill(modal, reason=" 伺服器要求 ")
+    await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+    reasons = [r[5] for r in await _flag_audit(db_sessions) if r[2].endswith("cwa_forecast")]
+    assert reasons == [None, None, "伺服器要求"]  # 關（無原因）、沿用（無原因）、關（有原因）
+
+    # 沒選要設成什麼：不寫
+    modal.value._values = []
+    bad = FakeInteraction()
+    await modal.on_submit(bad)  # type: ignore[arg-type]
+    assert bad.response.sent == [("請選要設成什麼。", None)]
+
+
+async def test_global_close_with_reason_goes_through_confirmation(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = await _flags_panel(catalog, home)
+    await _pick_feature(panel, "search")
+    modal = FlagReasonModal(panel)
+    assert [o.value for o in modal.value.options] == ["on", "off", "inherit"]
+    modal.value._values = ["off"]
+    fill(modal, reason="供應商出問題")
+    submit = FakeInteraction()
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    confirm = submit.response.sent[0][1]
+    assert isinstance(confirm, FlagConfirm) and "供應商出問題" in _text(confirm)
+    assert await _flag_audit(db_sessions) == []
+    await confirm._confirm(FakeInteraction())  # type: ignore[arg-type]
+    assert await _flag_audit(db_sessions) == [
+        (OWNER, "flag.set", "global:0:tools.web_search", None, False, "供應商出問題")
+    ]
+
+
+async def test_flag_actions_are_staff_only(catalog: Catalog, home: Home) -> None:
+    panel = await _flags_panel(catalog, home)
+    pending = PendingFlag(panel.flag_feature, "global", 0, False, None)
+    views = [panel, FlagConfirm(panel, pending), FlagReasonModal(panel)]
+    for view in views:
+        stranger = FakeInteraction(user_id=99)
+        assert not await view.interaction_check(stranger)  # type: ignore[arg-type]
+        assert stranger.response.sent == [(DENIED, None)]
+        assert await view.interaction_check(FakeInteraction())  # type: ignore[arg-type]
+
+    # Developer 可以；被取消 Developer 後立刻失效
+    await make_developer(home)
+    dev_panel = await _flags_panel(catalog, home, role="developer")
+    assert await dev_panel.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
+    revoked = FakeInteraction(user_id=DEV)
+    assert not await dev_panel.interaction_check(revoked)  # type: ignore[arg-type]
+    assert revoked.response.sent == [(DENIED, None)]
+
+
+async def test_developer_audit_actor(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await make_developer(home)
+    panel = await _flags_panel(catalog, home, role="developer", layer="guild")
+    await _pick_feature(panel, "search")
+    await panel._flag_set(False, FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert [r[0] for r in await _flag_audit(db_sessions)] == [DEV]
+
+
+async def test_reload_button_rereads_flags(catalog: Catalog, home: Home) -> None:
+    panel = await _flags_panel(catalog, home)
+    assert "🔎 網路搜尋 · 🟢 開" in _text(panel)
+    await home.flags.set("global", 0, "tools.web_search", False, actor_id=OWNER, reason=None)
+    reload = FakeInteraction()
+    await panel._flag_reload(reload)  # type: ignore[arg-type]
+    assert "🔎 網路搜尋 · ⛔ 關（全域）" in _text(panel) and reload.response.edited == [panel]
+
+
+async def test_forged_layer_and_feature_values_are_ignored(catalog: Catalog, home: Home) -> None:
+    panel = await _flags_panel(catalog, home, layer="guild")
+    await panel._flag_layer(FakeInteraction(values=["user"]))  # type: ignore[arg-type]
+    assert panel.flag_layer == "guild"
+    keep = panel.flag_feature
+    await panel._flag_feature(FakeInteraction(values=["nope"]))  # type: ignore[arg-type]
+    assert panel.flag_feature == keep
+
+
+async def test_controls_page_worst_case_within_limits(catalog: Catalog, home: Home) -> None:
+    # 頻道層、ID 最長、原因最長、各旗標設定不一樣：字數與元件數仍在上限內
+    big = 2**62
+    for key in ("tools.image_gen", "tools.remember", "tools.ncdr_alerts"):
+        await home.flags.set("global", 0, key, False, actor_id=OWNER, reason=None)
+    await home.flags.set("guild", big, "tools.web_search", False, actor_id=OWNER, reason=None)
+    for layer in ("global", "guild", "channel"):
+        panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+        panel.origin = FakeInteraction()  # type: ignore[assignment]
+        await panel._switch(FakeInteraction(values=["controls"], guild_id=big))  # type: ignore[arg-type]
+        await panel._flag_layer(FakeInteraction(values=[layer]))  # type: ignore[arg-type]
+        if layer == "channel":
+            await panel._flag_channel(FakeInteraction(values=[str(big + 1)]))  # type: ignore[arg-type]
+        panel.flag_note = "✅ " + "字" * 200
+        panel.render()
+        assert within_limits(panel), layer
+        rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
+        assert all(len(r.children) <= 5 for r in rows), layer
+    pending = PendingFlag(panel.flag_feature, "global", 0, False, "字" * 200)
+    confirm = FlagConfirm(panel, pending)
+    assert within_limits(confirm)
+
+
+def test_flags_text_without_rows_is_still_valid() -> None:
+    text = flags_text([], "channel", None)
+    assert "還沒選頻道" in text and text.startswith("## 🎛️ 功能與配額")

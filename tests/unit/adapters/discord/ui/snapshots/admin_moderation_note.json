@@ -149,6 +149,15 @@
                   "id": null,
                   "name": "🛡️"
                 }
+              },
+              {
+                "label": "功能與配額",
+                "value": "controls",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🎛️"
+                }
               }
             ]
           }
