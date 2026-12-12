@@ -96,6 +96,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         flags=services.flags,
         data=services.user_data,
         incognito=services.incognito,
+        reasoning=services.agent.reasoning,
     )
     handler = make_inbound_handler(
         services.agent,
