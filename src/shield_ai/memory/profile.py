@@ -4,19 +4,20 @@
 用預設值，也不寫進 context。
 
 記憶的三個開關在讀寫記憶的地方各自檢查（`reads_memory`、`writes_memory`、`learns`）。
-目前只有全域設定；「只套用在這個伺服器」、通知與隱私分頁要另外加欄位（#135）。
+稱呼與回答風格（`GUILD`）可以「只套用在這個伺服器」（`user_guild_profiles`，D21）：
+在那個伺服器裡，有設定的欄位蓋過全域設定；私訊永遠用全域設定。
 """
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from shield_ai.storage.models import UserProfile
+from shield_ai.storage.models import UserGuildProfile, UserProfile
 
 MAX_TEXT = 32
 """稱呼、城市、時區的字數上限。"""
@@ -36,6 +37,8 @@ MEMORY = ("memory_enabled", "auto_learn", "use_in_public")
 """🧠 記憶分頁的欄位。"""
 PRIVACY = ("retention_days", "incognito_default", "allow_quote")
 """🔒 隱私分頁的開關。"""
+GUILD = ("display_name", "tone", "length", "emoji", "cite_sources", "custom_style")
+"""可以「只套用在這個伺服器」的欄位（10 §3 套用範圍）。"""
 NOTIFY = ("notify_mode", "allow_dm")
 """🔔 通知分頁的欄位。"""
 EFFORTS = {"off": "關", "low": "低", "medium": "中", "high": "高"}
@@ -158,12 +161,43 @@ class ProfileStore:
         self._sessions = sessions
         self._clock = clock
 
-    async def get(self, user_id: int) -> Profile:
+    async def get(self, user_id: int, guild_id: int | None = None) -> Profile:
+        """`guild_id` 有值時，套上只套用在那個伺服器的設定（私訊傳 None）。"""
         async with self._sessions() as session:
             row = await session.get(UserProfile, user_id)
+        profile = Profile() if row is None else Profile(**{n: getattr(row, n) for n in FIELDS})
+        if guild_id is None:
+            return profile
+        return replace(profile, **await self.overrides(user_id, guild_id))
+
+    async def overrides(self, user_id: int, guild_id: int) -> dict[str, Any]:
+        """只套用在這個伺服器、有設定的欄位。"""
+        async with self._sessions() as session:
+            row = await session.get(UserGuildProfile, (user_id, guild_id))
         if row is None:
-            return Profile()
-        return Profile(**{name: getattr(row, name) for name in FIELDS})
+            return {}
+        return {n: v for n in GUILD if (v := getattr(row, n)) is not None}
+
+    async def update_guild(self, user_id: int, guild_id: int, **values: Any) -> Profile:
+        """改只套用在這個伺服器的欄位（None = 沿用全域）；都沒設定時刪掉這一列。
+
+        回傳套上覆寫後的設定。
+        """
+        unknown = set(values) - set(GUILD)
+        if unknown:
+            raise ValueError(f"這些設定不能只套用在伺服器：{sorted(unknown)}")
+        async with self._sessions.begin() as session:
+            row = await session.get(UserGuildProfile, (user_id, guild_id))
+            if row is None:
+                row = UserGuildProfile(user_id=user_id, guild_id=guild_id)
+            for name, value in values.items():
+                setattr(row, name, value)
+            row.updated_at = self._clock()
+            if any(getattr(row, n) is not None for n in GUILD):
+                session.add(row)
+            elif row in session:
+                await session.delete(row)
+        return await self.get(user_id, guild_id)
 
     async def exists(self, user_id: int) -> bool:
         """有沒有存過任何設定（第一次使用的判斷要一起看，11 §3.1）。"""

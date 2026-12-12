@@ -3,6 +3,7 @@
 - `/設定`：ephemeral 多頁面板（`ui/panel.py`），變更立即寫進 Profile，下一回合就套用。
   每一頁都有「↺ 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧰 功能、
   🧠 記憶、🔔 通知、🔒 隱私（匯出 / 刪除我的所有資料，刪除要二次確認）。
+  在伺服器裡開的面板，👤 基本、💬 回答可以切到「只套用在這個伺服器」（D21）。
 - 自訂指令會帶進每一回合的 context，存之前先經過內容審查；審查無法使用時不存（fail-closed）。
   擋下與警告和一般輸入一樣寫入審查事件（`target=input`，#138）。
 - `&設定`：前綴指令不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
@@ -40,6 +41,7 @@ from shield_ai.memory.profile import (
     DEFAULT_EFFORT,
     DEFAULT_LANGUAGE,
     EFFORTS,
+    GUILD,
     LANGUAGES,
     LENGTHS,
     MAX_CUSTOM,
@@ -83,6 +85,11 @@ BAD_TIMEZONE = "看不懂這個時區，請用像 `Asia/Taipei` 這樣的寫法�
 SAVED = "✅ 已儲存，下一次回答就會套用。其他設定（語氣、表情符號…）可以用 `/設定` 調整。"
 CUSTOM_BLOCKED = "⚠️ 自訂指令不符合使用規範，沒有儲存。"
 CUSTOM_UNAVAILABLE = "內容審查暫時無法使用，自訂指令沒有儲存，請稍後再試。"
+GUILD_MARK = "（這個伺服器）"
+GUILD_NOTE = (
+    "-# 🏠 正在設定只套用在這個伺服器的稱呼與回答風格，沒設定的沿用全部地方；"
+    "私訊永遠用全部地方的設定。語言、城市、時區、關於你的事、思考強度一律套用到全部地方。"
+)
 EMOJI = {"on": "可以使用", "off": "不要使用"}
 CITE = {"on": "附上", "off": "不用附"}
 
@@ -254,7 +261,8 @@ def _basic(view: "SettingsPanel") -> list[ui.Item[Any]]:
             "\n".join(
                 [
                     "## 👤 基本",
-                    f"・稱呼：{_show(p.display_name)}",
+                    *view.scope_note(),
+                    f"・稱呼：{_show(p.display_name)}{view.here('display_name')}",
                     f"・所在城市：{_show(p.city)}",
                     f"・時區：{_show(p.timezone)}",
                     f"・語言：{language}",
@@ -269,7 +277,7 @@ def _basic(view: "SettingsPanel") -> list[ui.Item[Any]]:
             p.language or DEFAULT_LANGUAGE,
             lambda v: view.save(language=None if v == DEFAULT_LANGUAGE else v),
         ),
-        ui.ActionRow(edit, view.reset_button(BASIC)),
+        ui.ActionRow(edit, *view.scope_button(), view.reset_button(BASIC)),
     ]
 
 
@@ -289,11 +297,13 @@ def _answer(view: "SettingsPanel") -> list[ui.Item[Any]]:
             "\n".join(
                 [
                     "## 💬 回答",
-                    f"・語氣：{TONES.get(p.tone or '', UNSET)}",
-                    f"・長度：{LENGTHS.get(p.length or '', UNSET)}",
-                    f"・表情符號：{_flag(p.emoji, EMOJI)}",
-                    f"・附上來源：{_flag(p.cite_sources, CITE)}",
-                    f"・自訂指令：{'已設定' if p.custom_about or p.custom_style else UNSET}",
+                    *view.scope_note(),
+                    f"・語氣：{TONES.get(p.tone or '', UNSET)}{view.here('tone')}",
+                    f"・長度：{LENGTHS.get(p.length or '', UNSET)}{view.here('length')}",
+                    f"・表情符號：{_flag(p.emoji, EMOJI)}{view.here('emoji')}",
+                    f"・附上來源：{_flag(p.cite_sources, CITE)}{view.here('cite_sources')}",
+                    f"・自訂指令：{'已設定' if p.custom_about or p.custom_style else UNSET}"
+                    f"{view.here('custom_style')}",
                     *_effort_line(view),
                     "-# 對話中臨時要求（例如「這題寫詳細一點」）時，以那次的要求為準。",
                 ]
@@ -320,6 +330,7 @@ def _answer(view: "SettingsPanel") -> list[ui.Item[Any]]:
         *_effort(view),
         ui.ActionRow(
             view.modal_button("custom", "自訂指令", "✏️", CustomModal),
+            *view.scope_button(),
             view.reset_button((*ANSWER, "reasoning_effort")),
         ),
     ]
@@ -579,6 +590,9 @@ class SettingsPanel(panel.PanelView):
         self.data = data
         self._incognito = incognito
         self.reasoning = reasoning
+        self.guild_scope = False
+        """👤 基本、💬 回答切到「只套用在這個伺服器」（只有在伺服器裡開的面板能切）。"""
+        self.overridden: set[str] = set()
 
     async def export(self, interaction: discord.Interaction) -> None:
         assert self.data is not None  # 沒有 data 時不會有按鈕
@@ -681,8 +695,51 @@ class SettingsPanel(panel.PanelView):
         return button
 
     async def save(self, **values: Any) -> None:
-        self.profile = await self._profiles.update(self._user_id, **values)
+        """切到這個伺服器時，`GUILD` 的欄位寫進伺服器設定，其他的照樣寫全域。"""
+        guild = {k: v for k, v in values.items() if k in GUILD} if self.guild_scope else {}
+        rest = {k: v for k, v in values.items() if k not in guild}
+        if rest:
+            await self._profiles.update(self._user_id, **rest)
+        if guild:
+            assert self._place[0] is not None  # 只有在伺服器裡才能切換範圍
+            await self._profiles.update_guild(self._user_id, self._place[0], **guild)
+        await self.reload()
         self._sync_incognito(values)
+
+    async def reload(self) -> None:
+        guild_id = self._place[0] if self.guild_scope else None
+        self.profile = await self._profiles.get(self._user_id, guild_id)
+        self.overridden = (
+            set(await self._profiles.overrides(self._user_id, guild_id)) if guild_id else set()
+        )
+
+    def here(self, name: str) -> str:
+        """只套用在這個伺服器的欄位後面加註。"""
+        return GUILD_MARK if name in self.overridden else ""
+
+    def scope_note(self) -> list[str]:
+        return [GUILD_NOTE] if self.guild_scope else []
+
+    def scope_button(self) -> list[ui.Button[Any]]:
+        """套用範圍的切換；私訊裡開的面板沒有（私訊永遠用全域設定）。"""
+        if self._place[0] is None:
+            return []
+        button = ui.Button[SettingsPanel](
+            label="只套用在這個伺服器" if self.guild_scope else "套用到全部地方",
+            emoji="🏠" if self.guild_scope else "🌐",
+            custom_id=self.custom_id("scope"),
+            style=discord.ButtonStyle.success
+            if self.guild_scope
+            else discord.ButtonStyle.secondary,
+        )
+
+        async def switch(interaction: discord.Interaction) -> None:
+            self.guild_scope = not self.guild_scope
+            await self.reload()
+            await interaction.response.edit_message(view=self.render())
+
+        button.callback = switch  # type: ignore[method-assign]
+        return [button]
 
     def _sync_incognito(self, values: dict[str, Any]) -> None:
         # 預設無痕只在啟動時讀 DB：改了要同步到記憶體裡的 `Incognito`
@@ -695,8 +752,12 @@ class SettingsPanel(panel.PanelView):
         )
 
         async def reset(interaction: discord.Interaction) -> None:
-            self.profile = await self._profiles.reset(self._user_id, names)
-            self._sync_incognito(dict.fromkeys(names))
+            if self.guild_scope:
+                # 只清掉這個伺服器的設定，回到沿用全部地方
+                await self.save(**dict.fromkeys(n for n in names if n in GUILD))
+            else:
+                self.profile = await self._profiles.reset(self._user_id, names)
+                self._sync_incognito(dict.fromkeys(names))
             await interaction.response.edit_message(view=self.render())
 
         button.callback = reset  # type: ignore[method-assign]
