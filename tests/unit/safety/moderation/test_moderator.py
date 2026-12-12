@@ -188,9 +188,19 @@ async def test_fail_open_passes_when_all_models_unavailable() -> None:
     verdict = await moderator.check("x")
     assert verdict.action is Action.ALLOW and verdict.provider == FAIL_OPEN
     assert verdict.categories == frozenset()
-    # 回答、空鏈也一樣
+    # 回答也一樣
     assert (await moderator.check("提問", response="回答")).provider == FAIL_OPEN
-    assert (await Moderator(lambda: [], fail_open=Switch()).check("x")).provider == FAIL_OPEN
+
+
+async def test_fail_open_does_not_cover_missing_models() -> None:
+    """沒有設定（或停用了全部）審查模型不是服務無法使用：照樣 fail-closed，也不問狀態。"""
+    switch = Switch()
+    moderator = Moderator(lambda: [], lambda: [], switch)
+    for response in (None, "回答"):
+        with pytest.raises(ModerationUnavailable):
+            await moderator.check("x", response=response)
+    assert (await moderator.check_image("image/png", b"x")).verdict is None
+    assert switch.asked == 0
 
 
 async def test_fail_open_off_or_missing_still_fails_closed() -> None:
