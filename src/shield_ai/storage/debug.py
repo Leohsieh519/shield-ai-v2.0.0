@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from math import ceil
 from typing import Any
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
@@ -81,6 +81,17 @@ def _parse(user_id: int, value: Any, now: datetime) -> DebugSession | None:
     return DebugSession(user_id, until, reason)
 
 
+async def _locked(session: AsyncSession, user_id: int) -> RuntimeSetting | None:
+    """取得寫入鎖後再讀狀態，到交易結束前別人都改不了。
+
+    SQLite 驅動到第一次**寫入**才開始交易；先讀再寫的話，兩個同時的操作會讀到同一個舊狀態。
+    所以先做一次不改內容的 UPDATE。
+    """
+    key = f"{KEY_PREFIX}{user_id}"
+    await session.execute(update(RuntimeSetting).where(RuntimeSetting.key == key).values(key=key))
+    return await session.get(RuntimeSetting, key)
+
+
 class DebugRepo:
     def __init__(self, sessions: async_sessionmaker[AsyncSession], *, retention_days: int) -> None:
         """`retention_days` 是對話保留天數的系統上限；使用者設得更短時用他自己的。"""
@@ -106,7 +117,7 @@ class DebugRepo:
         """開啟（已經開著時改成新的到期時間與原因）。"""
         value = {"until": until.isoformat(), "reason": reason}
         async with self._sessions.begin() as session:
-            row = await session.get(RuntimeSetting, f"{KEY_PREFIX}{user_id}")
+            row = await _locked(session, user_id)
             old = None if row is None else row.value
             await session.merge(
                 RuntimeSetting(
@@ -120,7 +131,7 @@ class DebugRepo:
     async def disable(self, user_id: int, *, actor_id: int, now: datetime) -> bool:
         """提前關閉；本來就沒開（或已到期）時不寫，回傳 False。"""
         async with self._sessions.begin() as session:
-            row = await session.get(RuntimeSetting, f"{KEY_PREFIX}{user_id}")
+            row = await _locked(session, user_id)
             if row is None or _parse(user_id, row.value, now) is None:
                 return False
             old = row.value
@@ -139,7 +150,7 @@ class DebugRepo:
         稽核寫不進去整個交易 rollback、丟出例外，不給看。稽核只記對話編號與頁數，不含原文。
         """
         async with self._sessions.begin() as session:
-            row = await session.get(RuntimeSetting, f"{KEY_PREFIX}{user_id}")
+            row = await _locked(session, user_id)
             enabled = None if row is None else _parse(user_id, row.value, now)
             if enabled is None:
                 return None

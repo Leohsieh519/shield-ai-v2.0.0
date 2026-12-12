@@ -184,15 +184,50 @@ async def test_disable_early_is_audited_and_stops_viewing(
     assert len(await _audit(db_sessions)) == 2
 
 
+def _pause_after_first_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """下一個操作讀完狀態後停一下：沒有先取得寫入鎖的話，同時進行的操作一定會插進來。"""
+    read, delays = AsyncSession.get, iter([0.2])
+
+    async def get(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        row = await read(self, *args, **kwargs)
+        await asyncio.sleep(next(delays, 0))
+        return row
+
+    monkeypatch.setattr(AsyncSession, "get", get)
+
+
 async def test_concurrent_disable_writes_one_audit(
-    debug: DebugMode, db_sessions: async_sessionmaker[AsyncSession]
+    debug: DebugMode,
+    db_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await debug.enable(TARGET, 2, actor_id=OWNER, reason="x")
+    _pause_after_first_read(monkeypatch)
     results = await asyncio.gather(
         debug.disable(TARGET, actor_id=OWNER), debug.disable(TARGET, actor_id=3)
     )
     assert sorted(results) == [False, True]
     assert [r[1] for r in await _audit(db_sessions)] == ["debug.on", "debug.off"]
+
+
+async def test_view_is_never_audited_after_a_concurrent_disable(
+    debug: DebugMode,
+    db_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """確認還開著之後，關閉要等這次查看寫完稽核；不會出現「已關閉之後又看了」。"""
+    await debug.enable(TARGET, 2, actor_id=OWNER, reason="x")
+    _pause_after_first_read(monkeypatch)
+
+    async def disable_midway() -> bool:
+        await asyncio.sleep(0.05)
+        return await debug.disable(TARGET, actor_id=OWNER)
+
+    shown, closed = await asyncio.gather(
+        debug.view(TARGET, conversation_id=None, page=0, actor_id=OWNER), disable_midway()
+    )
+    assert shown is not None and closed
+    assert [r[1] for r in await _audit(db_sessions)] == ["debug.on", "debug.view", "debug.off"]
 
 
 async def test_view_shows_only_user_and_assistant_messages_newest_page_first(
