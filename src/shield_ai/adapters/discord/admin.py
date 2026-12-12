@@ -6,8 +6,8 @@
   送出時也在伺服器端再檢查一次。
 - 首頁：緊急停止 / 維護模式的狀態與開關、全域今天與本月的費用 vs 預算。模式的寫入走
   `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止只限 Owner、要二次確認。
-- 存取頁：Developer 指派（只限 Owner）、黑名單與冷卻；封鎖要二次確認。寫入都走
-  `AccessControl`，和稽核日誌在同一個交易裡。
+- 存取頁：內測模式開關與內測名單、Developer 指派（只限 Owner）、黑名單與冷卻；封鎖要二次確認。
+  寫入都走 `AccessControl`，和稽核日誌在同一個交易裡。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
@@ -22,7 +22,7 @@ import functools
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -40,6 +40,7 @@ from shield_ai.control.access import (
     MAINTENANCE,
     TAIPEI,
     AccessControl,
+    BetaKind,
     BlockKind,
 )
 from shield_ai.control.access import Role as AccessRole
@@ -50,7 +51,7 @@ from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import VENDORS
-from shield_ai.storage.access import Block
+from shield_ai.storage.access import Beta, Block
 from shield_ai.storage.catalog import ModelRecord, NewModel, NewProvider, ProviderRecord
 
 log = structlog.get_logger(__name__)
@@ -93,6 +94,7 @@ NOTE_CHARS = 24
 """清單裡每一筆的原因最多顯示幾個字。"""
 MAX_COOLDOWN_MINUTES = 365 * 24 * 60
 BLOCK_KINDS: dict[BlockKind, str] = {"user": "使用者", "guild": "伺服器", "channel": "頻道"}
+BETA_KINDS: dict[BetaKind, str] = {"user": "使用者", "guild": "伺服器"}
 
 
 async def is_owner(interaction: discord.Interaction) -> bool:
@@ -241,6 +243,9 @@ class AccessLists:
     developers: list[int]
     blocks: list[Block]
     """目前有效的黑名單（永久與冷卻）。"""
+    beta: list[Beta] = field(default_factory=list)
+    """內測名單（使用者與伺服器）。"""
+    beta_mode: bool = False
 
 
 def _ref(kind: str, target_id: int) -> str:
@@ -267,10 +272,26 @@ def _block_line(block: Block) -> str:
     return " · ".join(parts)
 
 
+def _beta_line(entry: Beta) -> str:
+    ref = _ref(entry.kind, entry.target_id)
+    return f"{ref} · {_clip(' '.join(entry.note.split()), NOTE_CHARS)}" if entry.note else ref
+
+
 def access_text(lists: AccessLists) -> str:
     permanent = [b for b in lists.blocks if b.until is None]
     cooldown = [b for b in lists.blocks if b.until is not None]
-    lines = ["## 🔑 存取", f"### 👥 Developer（{len(lists.developers)}）"]
+    beta = {kind: [e for e in lists.beta if e.kind == kind] for kind in BETA_KINDS}
+    lines = [
+        "## 🔑 存取",
+        f"### 🔒 內測模式：{'**開啟中**' if lists.beta_mode else '關閉'}",
+        "-# 開啟時只有內測名單中的使用者、或名單中伺服器裡的人能用；Owner / Developer 不受限。",
+    ]
+    if lists.beta_mode and not lists.beta:
+        lines.append("⚠️ 名單是空的，現在沒有一般使用者能用。")
+    for kind, label in BETA_KINDS.items():
+        lines.append(f"### 🧪 內測{label}（{len(beta[kind])}）")
+        lines += _bullets([_beta_line(e) for e in beta[kind]], "沒有")
+    lines.append(f"### 👥 Developer（{len(lists.developers)}）")
     lines += _bullets(
         [_ref("user", i) for i in lists.developers], "還沒有指派（Owner 由 `OWNER_IDS` 決定）"
     )
@@ -550,7 +571,13 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.edit_message(view=self.render())
 
     async def load_lists(self) -> "AccessLists":
-        return AccessLists(await self.home.access.developers(), await self.home.access.blocks())
+        access = self.home.access
+        return AccessLists(
+            await access.developers(),
+            await access.blocks(),
+            await access.beta_list(),
+            (await access.modes())[BETA_MODE],
+        )
 
     async def reload_lists(self) -> None:
         self.lists = await self.load_lists()
@@ -561,6 +588,16 @@ class AdminPanel(_StaffOnly, PanelView):
         rows: list[ui.ActionRow[AdminPanel]] = []
         style = discord.ButtonStyle
         for buttons in (
+            (
+                (
+                    "beta_mode",
+                    "🔒 關閉內測模式" if self.lists.beta_mode else "🔒 開啟內測模式",
+                    style.secondary if self.lists.beta_mode else style.primary,
+                    self._beta_mode,
+                ),
+                ("beta_add", "➕ 加入內測名單", style.primary, self._beta_add),
+                ("beta_remove", "➖ 移出內測名單", style.secondary, self._beta_remove),
+            ),
             (
                 ("assign", "➕ 指派 Developer", style.primary, self._assign_developer),
                 ("unassign", "➖ 取消 Developer", style.secondary, self._unassign_developer),
@@ -595,6 +632,23 @@ class AdminPanel(_StaffOnly, PanelView):
             await interaction.response.send_message(DEVELOPER_OWNER_ONLY, ephemeral=True)
             return
         await interaction.response.send_modal(DeveloperModal(self, assign=assign))
+
+    async def _beta_mode(self, interaction: discord.Interaction) -> None:
+        """Owner / Developer 都能切換；不在 02 §3.0 的危險操作清單，所以不用二次確認。
+
+        按鈕上寫的是按下去的效果，所以依面板畫出來時的狀態決定開或關。
+        """
+        assert self.lists is not None
+        on = not self.lists.beta_mode
+        await self.home.access.set_runtime(BETA_MODE, on, actor_id=interaction.user.id, reason=None)
+        self.status = await self.home.status()  # 首頁也顯示內測模式
+        await self.done(interaction)
+
+    async def _beta_add(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(BetaAddModal(self))
+
+    async def _beta_remove(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(BetaRemoveModal(self))
 
     async def _block(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(BlockModal(self))
@@ -816,14 +870,84 @@ def _block_kind(select: ui.Select[Any]) -> BlockKind:
     return (select.values or ["user"])[0]  # type: ignore[return-value]
 
 
-def _kind_select(custom_id: str) -> ui.Select[Any]:
+def _beta_kind(select: ui.Select[Any]) -> BetaKind:
+    return (select.values or ["user"])[0]  # type: ignore[return-value]
+
+
+def _kind_select(custom_id: str, kinds: dict[Any, str] = BLOCK_KINDS) -> ui.Select[Any]:
     return ui.Select(
         custom_id=custom_id,
         options=[
             discord.SelectOption(label=label, value=kind, default=kind == "user")
-            for kind, label in BLOCK_KINDS.items()
+            for kind, label in kinds.items()
         ],
     )
+
+
+class BetaAddModal(_StaffOnly, ui.Modal, title="加入內測名單"):
+    """內測名單只用來決定內測期間誰能用 bot（F10）；原因寫進稽核日誌，也顯示在清單上。"""
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+        self.kind = _kind_select("admin:beta_add_kind", BETA_KINDS)
+        self.target_id: ui.TextInput[BetaAddModal] = ui.TextInput(label="ID", max_length=40)
+        self.reason: ui.TextInput[BetaAddModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌）",
+            style=discord.TextStyle.paragraph,
+            max_length=REASON_CHARS,
+        )
+        self.add_item(ui.Label(text="類型", component=self.kind))
+        self.add_item(self.target_id)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        kind, target = _beta_kind(self.kind), parse_id(self.target_id.value)
+        reason = self.reason.value.strip()
+        if target is None or not reason:
+            await interaction.response.send_message("請填 ID（數字）和原因。", ephemeral=True)
+            return
+        access = self._panel.home.access
+        if any(e.kind == kind and e.target_id == target for e in await access.beta_list()):
+            await interaction.response.send_message(
+                f"{BETA_KINDS[kind]} `{target}` 已經在內測名單上，沒有變更。", ephemeral=True
+            )
+            return
+        await access.add_beta(kind, target, actor_id=interaction.user.id, note=reason)
+        await self._panel.done(interaction)
+
+
+class BetaRemoveModal(_StaffOnly, ui.Modal, title="移出內測名單"):
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+        self.kind = _kind_select("admin:beta_remove_kind", BETA_KINDS)
+        self.target_id: ui.TextInput[BetaRemoveModal] = ui.TextInput(label="ID", max_length=40)
+        self.reason: ui.TextInput[BetaRemoveModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌，可以不填）",
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=REASON_CHARS,
+        )
+        self.add_item(ui.Label(text="類型", component=self.kind))
+        self.add_item(self.target_id)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        kind, target = _beta_kind(self.kind), parse_id(self.target_id.value)
+        if target is None:
+            await interaction.response.send_message("請填 ID（數字）。", ephemeral=True)
+            return
+        access = self._panel.home.access
+        if not any(e.kind == kind and e.target_id == target for e in await access.beta_list()):
+            await interaction.response.send_message(
+                f"{BETA_KINDS[kind]} `{target}` 不在內測名單上，沒有變更。", ephemeral=True
+            )
+            return
+        await access.remove_beta(
+            kind, target, actor_id=interaction.user.id, reason=self.reason.value.strip() or None
+        )
+        await self._panel.done(interaction)
 
 
 class BlockModal(_StaffOnly, ui.Modal, title="封鎖 / 冷卻"):

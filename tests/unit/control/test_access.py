@@ -170,6 +170,21 @@ async def test_lists_for_admin_page(control: AccessControl) -> None:
     assert await control.developers() == [DEV]
 
 
+async def test_beta_list(control: AccessControl) -> None:
+    assert await control.beta_list() == []
+    await control.add_beta("user", USER, actor_id=OWNER, note="朋友")
+    await control.add_beta("guild", GUILD, actor_id=OWNER, note=None)
+    await control.add_beta("user", OTHER, actor_id=OWNER, note=None)
+    await control.add_beta("user", USER, actor_id=OWNER, note="重複")  # 已在名單上，不變
+    await control.remove_beta("guild", GUILD, actor_id=OWNER, reason=None)
+    await control.add_beta("guild", OTHER_GUILD, actor_id=OWNER, note=None)
+    assert [(b.kind, b.target_id, b.note) for b in await control.beta_list()] == [
+        ("guild", OTHER_GUILD, None),
+        ("user", USER, "朋友"),
+        ("user", OTHER, None),
+    ]
+
+
 async def test_modes(control: AccessControl) -> None:
     assert await control.modes() == {KILL_SWITCH: False, MAINTENANCE: False, BETA_MODE: False}
     await control.set_runtime(MAINTENANCE, True, actor_id=OWNER, reason=None)

@@ -60,11 +60,13 @@ config/default.yaml（進版控的預設）
   - 寫入都走 `AccessControl.set_runtime`，和稽核日誌在同一個交易裡。
   - Owner 與 Developer 都能開 `/admin`（有 🔑 存取頁能指派 Developer 之後開放，Leo 2026-12-11 決定）；沒有角色的人收到「只有 Owner 和 Developer 可以使用」。每次操作都重新查角色，被取消 Developer 後開著的面板立刻失效。
 - 🔑 存取目前的實作（#132）：
-  - 一頁，由上而下：**Developer** 清單、**永久封鎖**、**冷卻中**（黑名單依 `until` 分開，冷卻顯示台灣時間到期）。每份清單最多列 8 筆，其餘寫「還有 N 筆沒有列出」；原因最多顯示 24 字。切換到這一頁、每次變更、按 🔄 時重新讀。
+  - 一頁，由上而下：**內測模式**狀態、**內測使用者**、**內測伺服器**、**Developer**、**永久封鎖**、**冷卻中**（黑名單依 `until` 分開，冷卻顯示台灣時間到期）。每份清單最多列 8 筆，其餘寫「還有 N 筆沒有列出」；原因最多顯示 24 字。最壞情況（每份清單都滿、ID 與原因都最長）文字約 3100 字，在 Components V2 的 4000 字內，測試有檢查。切換到這一頁、每次變更、按 🔄 時重新讀。
+  - **內測模式開關**（Owner / Developer 都能用）：按鈕依目前狀態顯示「開啟 / 關閉內測模式」，按一下就寫入 `runtime_settings.beta_mode`。不在危險操作清單上，所以不用二次確認，也沒有原因欄位（和維護模式一樣，稽核的原因是空的）。頁面上寫明開啟時只有內測名單中的使用者、或名單中伺服器裡的人能用，Owner / Developer 不受限；開著而名單是空的時，頁面會警告「現在沒有一般使用者能用」。
+  - **內測名單**（Owner / Developer 都能用）：「➕ 加入內測名單」Modal 選類型（使用者 / 伺服器）、填 ID（也接受 `<@id>`）與原因（必填，寫進稽核日誌，也是清單上顯示的備註）；「➖ 移出內測名單」Modal 填類型與 ID（原因可不填）。已經在名單上 / 不在名單上時只回訊息，不寫稽核。新增與移除都不用二次確認。
   - **指派 / 取消 Developer 只限 Owner**：Developer 看得到但兩個按鈕停用，按下去與送出 Modal 時伺服器端都會拒絕。Modal 填使用者 ID（也接受貼上 `<@id>`）與原因（必填，寫進稽核日誌）；已經是 Owner / Developer 或不是 Developer 時不變更。
   - **⛔ 封鎖 / 冷卻**（Owner / Developer 都能用）：Modal 選類型（使用者 / 伺服器 / 頻道）、填 ID、原因（必填）與冷卻分鐘數（1 到 525600，留空 = 永久）；送出後另開確認訊息（二次確認），按「確定封鎖」才寫進黑名單。已經在黑名單上時覆蓋。**不能封鎖 Owner / Developer**（避免被鎖在外面）。**解除封鎖**用 Modal 填類型與 ID（原因可不填），不用二次確認。
-  - 寫入都走 `AccessControl`（`add_blacklist`、`remove_blacklist`、`set_role`），和稽核日誌在同一個交易裡。
-  - 還沒做：**內測模式開關與內測名單**（`AccessControl.add_beta` / `remove_beta` 已經有，等下一個 PR 補上頁面）、**`code_exec` 使用名單**（目前沒有 `code_exec` 工具，P3 才做）。
+  - 寫入都走 `AccessControl`（`set_runtime`、`add_beta`、`remove_beta`、`add_blacklist`、`remove_blacklist`、`set_role`），和稽核日誌在同一個交易裡；清單用 `AccessControl.beta_list()` 讀。
+  - 還沒做：**`code_exec` 使用名單**（目前沒有 `code_exec` 工具，P3 才做）。
 - 📊 狀態目前的實作（#139）：
   - 先做一頁、沒有分頁：各模型最近 1 小時的呼叫數、錯誤數與錯誤率、平均延遲（成功呼叫到第一個 chunk）；今日費用的合計與各模型（`usage_events`，台灣時間，不含工具）；主機記憶體與磁碟。資料來自 `observability/status.py` 的 `StatusBoard`。
   - 沒有資料時顯示空狀態（「最近 1 小時沒有呼叫模型」「今天還沒有費用紀錄」，記憶體 / 磁碟讀不到時寫「讀不到」）。
