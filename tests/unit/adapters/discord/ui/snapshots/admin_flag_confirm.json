@@ -1,0 +1,32 @@
+[
+  {
+    "type": 17,
+    "accent_color": 15680580,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "### ⛔ 確定要全域關閉「🎨 生圖與修圖」嗎？\n-# 所有伺服器與使用者都會立刻用不到，下層也打不開；要恢復請在 /admin 再設成開。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 4,
+            "disabled": false,
+            "label": "⛔ 確定關閉",
+            "custom_id": "admin:flag:confirm"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "取消",
+            "custom_id": "admin:flag:cancel"
+          }
+        ]
+      }
+    ]
+  }
+]

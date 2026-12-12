@@ -128,7 +128,14 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         admin=make_admin_command(
             services.catalog,
             services.discover,
-            Home(services.access, services.quota, services.status, services.moderation),
+            Home(
+                services.access,
+                services.quota,
+                services.status,
+                services.moderation,
+                services.flags,
+                services.flag_repo,
+            ),
         ),
         model=make_model_command(services.catalog, services.quota.turns_today),
         on_incognito=services.incognito.toggle,
