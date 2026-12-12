@@ -85,6 +85,7 @@ async def test_builds_agent_with_memory(tmp_path: Path, monkeypatch: pytest.Monk
             "remember",
             "recall",
             "forget",
+            "discord_lookup",
             "plan",
             "ask_user",
         ]
@@ -102,6 +103,7 @@ async def test_web_search_only_with_exa_key(tmp_path: Path) -> None:
             "remember",
             "recall",
             "forget",
+            "discord_lookup",
             "plan",
             "ask_user",
         ]
@@ -120,6 +122,7 @@ async def test_cwa_tools_only_with_cwa_key(tmp_path: Path) -> None:
             "remember",
             "recall",
             "forget",
+            "discord_lookup",
             "plan",
             "ask_user",
         ]

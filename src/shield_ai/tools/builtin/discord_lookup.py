@@ -1,0 +1,72 @@
+"""`discord_lookup`：查 Discord 使用者、伺服器、頻道的公開資訊（06 §2.1、#215）。
+
+`tools/` 不能 import `discord`（01 §10），所以實際查詢由 `adapters/discord/directory.py` 提供。
+名稱是別人取的，結果一律標成不可信內容。
+"""
+
+import re
+from collections.abc import Awaitable, Callable
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+Target = Literal["user", "guild", "channel"]
+Lookup = Callable[[Target, int, ToolContext], Awaitable[str | None]]
+"""查一個對象；找不到、或提問者不能看時回 None（兩者不區分，不透露它存在）。"""
+
+LABELS: dict[Target, str] = {"user": "使用者", "guild": "伺服器", "channel": "頻道"}
+_ID_RE = re.compile(r"(?:<(?:@!?|#))?([0-9]{15,20})>?")
+NO_GUILD = "這裡是私訊，沒有伺服器可以查。"
+
+
+class DiscordLookupArgs(BaseModel):
+    target: Target = Field(description="要查的類型：user 使用者、guild 伺服器、channel 頻道")
+    id: str = Field(
+        default="",
+        description="Discord ID（純數字），或 <@ID>、<#ID>。"
+        "留空 = 提問者自己 / 目前的伺服器 / 目前的頻道",
+    )
+
+
+def _current(target: Target, ctx: ToolContext) -> int | None:
+    if target == "user":
+        return ctx.user.id
+    if target == "guild":
+        return ctx.scope.guild_id
+    return ctx.scope.thread_id or ctx.scope.channel_id
+
+
+def make_discord_lookup(lookup: Lookup) -> ToolSpec:
+    async def run(args: DiscordLookupArgs, ctx: ToolContext) -> ToolResult:
+        if args.target != "user" and ctx.scope.guild_id is None:
+            return ToolResult(NO_GUILD, is_error=True)
+        target_id = _current(args.target, ctx)
+        if text := args.id.strip():
+            match = _ID_RE.fullmatch(text)
+            if match is None:
+                return ToolResult("ID 格式不正確：要是 15 到 20 位數字。", is_error=True)
+            target_id = int(match[1])
+        assert target_id is not None
+        found = await lookup(args.target, target_id, ctx)
+        if found is None:
+            label = LABELS[args.target]
+            return ToolResult(
+                f"找不到{label} {target_id}。伺服器與頻道只能查目前的伺服器裡、提問者看得到的。",
+                is_error=True,
+            )
+        return ToolResult.untrusted(found, source="discord")
+
+    return ToolSpec(
+        name="discord_lookup",
+        description="查 Discord 使用者、目前的伺服器或頻道的公開資訊（名稱、ID、成員數、類型）。"
+        "只能用 ID 查，不能用名稱搜尋。只是閒聊提到人名時不要用；"
+        "<:名稱:ID> 是自訂表情符號，不是要查的對象。",
+        args_model=DiscordLookupArgs,
+        func=run,
+        risk=Risk.READ_EXTERNAL,
+        flag="tools.discord_lookup",
+        timeout_s=10,
+        parallel_safe=True,
+    )
