@@ -104,7 +104,7 @@ def test_page_text_chosen(catalog: Catalog) -> None:
 async def test_disabled_pref_falls_back(catalog: Catalog) -> None:
     pro = ids(catalog)["pro"]
     await catalog.set_user_pref(USER, pro)
-    await catalog.set_model_enabled(pro, False)
+    await catalog.set_model_enabled(pro, False, actor_id=1)
     text = page_text(catalog, pro, (0, 20))
     assert "**DeepSeek Flash**（預設）" in text and "DeepSeek Pro 目前停用" in text
     # Router 也一樣改用 default 角色
@@ -148,7 +148,7 @@ async def test_pick_then_router_uses_it(catalog: Catalog) -> None:
 async def test_pick_disabled_model_is_rejected(catalog: Catalog) -> None:
     picker = ModelPicker(catalog, None, (0, 20))
     pro = ids(catalog)["pro"]
-    await catalog.set_model_enabled(pro, False)  # 面板開著的時候被停用
+    await catalog.set_model_enabled(pro, False, actor_id=1)  # 面板開著的時候被停用
     i = interaction([str(pro)])
     await picker._picked(i)
     assert await catalog.user_pref(USER) is None

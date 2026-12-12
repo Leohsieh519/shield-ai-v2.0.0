@@ -169,15 +169,15 @@ async def test_moderation_from_role(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             "nvidia/llama-3.1-nemotron-safety-guard-8b-v3"
         ]
         nim = catalog.providers()[0]
-        await catalog.add_model(nim.id, NewModel("guard-b", "guard-b", "moderation"))
+        await catalog.add_model(nim.id, NewModel("guard-b", "guard-b", "moderation"), actor_id=1)
         first, second = (m.id for m in catalog.models(nim.id))
-        await catalog.set_role("moderation", [first, second])
+        await catalog.set_role("moderation", [first, second], actor_id=1)
         # 每次審查都建新的 ChatGuard，同時送審的上限仍依模型共用（#102）
         a, again = moderator._providers()[0], moderator._providers()[0]
         assert a is not again and a._limit is again._limit  # type: ignore[attr-defined]
         assert a._limit is not moderator._providers()[1]._limit  # type: ignore[attr-defined]
         # /admin 改了角色，不用重啟就換成新的鏈（#90）
-        await catalog.set_role("moderation", [second])
+        await catalog.set_role("moderation", [second], actor_id=1)
         assert [p.name for p in moderator._providers()] == ["guard-b"]
 
 

@@ -454,9 +454,13 @@ async def test_admin_registered_globally(catalog: Catalog, tmp_path: Path, home:
 async def add_models(catalog: Catalog) -> tuple[int, int, int]:
     """多加兩個 chat 模型與一個審查模型，回傳它們的 `models.id`。"""
     provider = catalog.providers()[0].id
-    r1 = await catalog.add_model(provider, NewModel("deepseek-reasoner", "R1", "chat"))
-    v3 = await catalog.add_model(provider, NewModel("deepseek-v3", "V3", "chat"))
-    guard = await catalog.add_model(provider, NewModel("guard", "Guard", "moderation"))
+    r1 = await catalog.add_model(
+        provider, NewModel("deepseek-reasoner", "R1", "chat"), actor_id=OWNER
+    )
+    v3 = await catalog.add_model(provider, NewModel("deepseek-v3", "V3", "chat"), actor_id=OWNER)
+    guard = await catalog.add_model(
+        provider, NewModel("guard", "Guard", "moderation"), actor_id=OWNER
+    )
     return r1, v3, guard
 
 
@@ -514,9 +518,9 @@ async def test_disabled_fallback_survives_edit(catalog: Catalog, home: Home) -> 
     r1, v3, _ = await add_models(catalog)
     view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
     await view._fallbacks("default", FakeInteraction(values=[str(r1), str(v3)]))  # type: ignore[arg-type]
-    await catalog.set_model_enabled(r1, False)
+    await catalog.set_model_enabled(r1, False, actor_id=OWNER)
     await view._fallbacks("default", FakeInteraction(values=[str(v3)]))  # type: ignore[arg-type]
-    await catalog.set_model_enabled(r1, True)
+    await catalog.set_model_enabled(r1, True, actor_id=OWNER)
     assert ids(catalog, "default") == ["deepseek-chat", "deepseek-v3", "deepseek-reasoner"]
 
 
@@ -577,7 +581,7 @@ async def test_probe_image_model(catalog_repo: CatalogRepo) -> None:
 
 async def test_probe_without_models(catalog: Catalog) -> None:
     provider = await catalog.add_provider(
-        NewProvider("qwen", "openai_chat", "https://q.example", "QWEN_API_KEYS", ())
+        NewProvider("qwen", "openai_chat", "https://q.example", "QWEN_API_KEYS", ()), actor_id=OWNER
     )
     record = catalog.provider(provider)
     assert record is not None
@@ -603,7 +607,8 @@ async def test_role_without_keys_not_saved(catalog: Catalog, home: Home) -> None
             "https://nim.example",
             "NIM_API_KEY",
             (NewModel("guard", "Guard", "moderation"),),
-        )
+        ),
+        actor_id=OWNER,
     )
     guard = catalog.models(provider)[0].id
     view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
@@ -622,10 +627,11 @@ async def _guarded(catalog: Catalog, *names: str) -> list[int]:
             "https://nim.example",
             "DS_KEYS",
             tuple(NewModel(n, n, "moderation") for n in names),
-        )
+        ),
+        actor_id=OWNER,
     )
     ids = [m.id for m in catalog.models(provider)]
-    await catalog.set_role("moderation", ids)
+    await catalog.set_role("moderation", ids, actor_id=OWNER)
     return ids
 
 
@@ -697,10 +703,107 @@ async def test_pasted_keys_survive_restart(catalog: Catalog, catalog_repo: Catal
     first = Catalog(catalog_repo, {"openai_chat": Echo}, environ={}, master_key=key)
     await first.reload()
     provider = first.providers()[0]
-    await first.set_keys(provider.id, ["sk-a"])
+    await first.set_keys(provider.id, ["sk-a"], actor_id=OWNER)
     again = Catalog(catalog_repo, {"openai_chat": Echo}, environ={}, master_key=key)
     await again.reload()
     assert again.key_pool(provider.id).acquire() == "sk-a"
+
+
+# ── 🤖 模型頁的稽核（#205）──
+
+
+async def test_model_page_writes_are_audited(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await make_developer(home)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    provider = catalog.providers()[0]
+
+    # ➕ 新增供應商（Modal）
+    modal = ProviderModal(panel)
+    fill(modal, name="qwen", base_url="https://dashscope.example/v1", key_env="QWEN_API_KEYS")
+    await modal.on_submit(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    # ➕ 新增模型
+    model_modal = ModelModal(panel, provider, None)
+    fill(model_modal, model_id="deepseek-v3", display_name="V3", prices="0.3 / 1.2 / 0.006")
+    await model_modal.on_submit(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    v3 = next(m for m in catalog.models() if m.model_id == "deepseek-v3")
+    # 角色
+    roles = RolesView(panel)
+    await roles._fallbacks("default", FakeInteraction(user_id=DEV, values=[]))  # type: ignore[arg-type]
+    await roles._fallbacks("default", FakeInteraction(user_id=DEV, values=[str(v3.id)]))  # type: ignore[arg-type]
+    # 啟用 / 停用
+    await panel._toggle(FakeInteraction(user_id=DEV, values=[f"m:{v3.id}"]))  # type: ignore[arg-type]
+    await panel._toggle(FakeInteraction(user_id=DEV, values=[f"p:{provider.id}"]))  # type: ignore[arg-type]
+
+    rows = (await _runtime_audit(db_sessions))[1:]  # 第一筆是指派 Developer
+    assert [r[:3] for r in rows] == [
+        (DEV, "provider.add", "provider:qwen"),
+        (DEV, "model.add", "model:deepseek/deepseek-v3"),
+        (DEV, "model.role", "role:default"),
+        (DEV, "model.enabled", "model:deepseek/deepseek-v3"),
+        (DEV, "provider.enabled", "provider:deepseek"),
+    ]
+    assert rows[0][3:] == (
+        None,
+        {
+            "adapter": "openai_chat",
+            "base_url": "https://dashscope.example/v1",
+            "key_ref": "QWEN_API_KEYS",
+            "models": [],
+        },
+        None,
+    )
+    # 第一次儲存沒有變更不寫，第二次加入備援才是變更
+    assert rows[2][3:] == (
+        ["deepseek/deepseek-chat"],
+        ["deepseek/deepseek-chat", "deepseek/deepseek-v3"],
+        None,
+    )
+    assert rows[3][3:] == (True, False, None)
+    assert rows[4][3:] == (True, False, None)
+
+
+async def test_vendor_add_is_audited(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    pick = VendorPick(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    await pick._picked(FakeInteraction(values=["qwen"]))  # type: ignore[arg-type]
+    rows = await _runtime_audit(db_sessions)
+    assert [r[:4] for r in rows] == [(OWNER, "provider.add", "provider:qwen", None)]
+    assert rows[0][4]["key_ref"] == "QWEN_API_KEYS"
+
+
+async def test_unchanged_role_save_is_not_audited(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    with capture_logs() as logs:
+        await view._fallbacks("default", FakeInteraction(values=[]))  # type: ignore[arg-type]
+    assert await _runtime_audit(db_sessions) == []
+    assert not [entry for entry in logs if entry["event"] == "admin_change"]
+
+
+async def test_key_paste_audits_only_that_keys_are_set(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    provider = catalog.providers()[0]
+    modal = KeysModal(AdminPanel(catalog, no_discover, "owner", home, IDLE), provider)
+    with capture_logs() as logs:
+        fill(modal, keys="sk-leak-aaaa1111,\nsk-leak-bbbb2222")
+        await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+        fill(modal, keys="")
+        await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+        await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]  # 已經是空的：沒有變更
+
+    rows = await _runtime_audit(db_sessions)
+    assert rows == [
+        (OWNER, "provider.key", "provider:deepseek", {"key": "unset"}, {"key": "set"}, None),
+        (OWNER, "provider.key", "provider:deepseek", {"key": "set"}, {"key": "unset"}, None),
+    ]
+    # 金鑰的值不進稽核，也不進日誌
+    assert "sk-leak" not in repr(rows) and "sk-leak" not in repr(logs)
+    assert [entry["action"] for entry in logs] == ["provider_keys_set", "provider_keys_set"]
 
 
 # ── 🏠 首頁（#132）──
@@ -2321,7 +2424,7 @@ async def test_capability_button_lists_providers_with_chat_models(
     guards = NewProvider(
         "guards", "openai_chat", "https://g", "G", (NewModel("g", "G", "moderation"),)
     )
-    await catalog.add_provider(guards)
+    await catalog.add_provider(guards, actor_id=OWNER)
     interaction = FakeInteraction()
     await panel._capabilities(interaction)  # type: ignore[arg-type]
     view = interaction.response.sent[0][1]
@@ -2335,7 +2438,9 @@ async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home
     provider = catalog.providers()[0]
     for i in range(60):
         model_id = await catalog.add_model(
-            provider.id, NewModel(f"model-{i}-" + "x" * 150, "模" * 100 + str(i), "chat", 1.5, 2.5)
+            provider.id,
+            NewModel(f"model-{i}-" + "x" * 150, "模" * 100 + str(i), "chat", 1.5, 2.5),
+            actor_id=OWNER,
         )
         await catalog.set_capability(model_id, "reasoning", "always", actor_id=OWNER)
         await catalog.set_capability(model_id, "vision", True, actor_id=OWNER)

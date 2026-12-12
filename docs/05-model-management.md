@@ -111,6 +111,20 @@ capabilities:
 
 **模型能力編輯（#132）**：「🧩 能力」→ 選供應商 → 選 chat 模型，用兩個選單改程式有在讀的能力：`reasoning`（不思考 `none` / 一律思考 `always` / 可切換 `toggle`）與 `vision`（看圖開 / 關）。選了就存：寫進 `models.capabilities_json`、寫稽核（`model.capability`，對象是 `model:<供應商>/<模型 ID>:<能力>`，舊值 → 新值，沒寫過的能力以預設比較，沒有變更不寫）、重新載入目錄，不用重啟，下一次回答就照新的能力送請求。模型列表每個模型後面顯示能力摘要，例如「💭 可切換 · 👁 看圖」。Owner 與 Developer 都能用。其他能力（`tools`、`max_output` 等）程式還沒有在讀，介面不提供。
 
+**稽核日誌（`audit_log`，#205）**：模型頁的每一種寫入都和 `audit_log` 寫在**同一個交易**（稽核寫不進去，變更也不生效），沒有實際變更就不寫稽核、不重新載入；原本只寫結構化日誌的操作照舊也寫日誌。`actor_id` 是按按鈕的人。
+
+| 操作 | action | target | 舊值 → 新值 |
+|---|---|---|---|
+| 新增供應商 | `provider.add` | `provider:<供應商>` | `null` → `{adapter, base_url, key_ref, models}`（`key_ref` 是環境變數名稱） |
+| 新增模型 | `model.add` | `model:<供應商>/<模型 ID>` | `null` → `{display_name, kind, price_in, price_out, price_cache_hit}` |
+| 啟用 / 停用供應商 | `provider.enabled` | `provider:<供應商>` | `true` → `false`（或相反） |
+| 啟用 / 停用模型 | `model.enabled` | `model:<供應商>/<模型 ID>` | `true` → `false`（或相反） |
+| 改角色（主要模型、備援） | `model.role` | `role:<角色>` | `["<供應商>/<模型 ID>", …]` → 同樣格式的新清單（新角色的舊值是 `[]`） |
+| 貼上 / 清掉金鑰 | `provider.key` | `provider:<供應商>` | `{"key": "set" \| "unset"}` → 同樣格式；**只記有沒有設定，不記金鑰的值與密文**。已經有金鑰時再貼上一次算更新（`set` → `set`），本來就沒有時清掉不算變更 |
+| 編輯能力 | `model.capability` | `model:<供應商>/<模型 ID>:<能力>` | 舊值 → 新值（見上「模型能力編輯」） |
+
+第一次啟動時從環境變數匯入目錄（`seed_if_empty`）沒有操作者，不寫稽核。
+
 ### 金鑰存放
 
 - **預設做法：環境變數參照**。新增供應商時只填 `key_env`（例如 `DEEPSEEK_API_KEYS`），金鑰本身放在 `.env` 或部署平台的 secrets。金鑰不會經過 Discord，也不會進 DB。
