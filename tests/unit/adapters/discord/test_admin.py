@@ -3703,7 +3703,7 @@ async def test_viewer_shows_untrusted_text_in_a_fence_and_audits_every_view(
         await viewer._pick(older)  # type: ignore[arg-type]
         assert older.response.edited == [viewer] and "第 1 / 2 頁" in _text(viewer)
         assert older.response.edited_kwargs[0]["allowed_mentions"].users is False
-        assert SECRET in _text(viewer) and "問4" not in _text(viewer)  # 新的一頁是最後 3 輪的尾端
+        assert "問4" in _text(viewer) and "問0" not in _text(viewer)  # 第 1 頁是最新的 3 輪
         assert _button(viewer, "較新").disabled and not _button(viewer, "較舊").disabled
         turn = FakeInteraction()
         await _button(viewer, "較舊").callback(turn)  # type: ignore[arg-type, misc]
