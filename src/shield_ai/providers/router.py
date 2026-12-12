@@ -22,6 +22,7 @@ from shield_ai.providers.base import (
     ChatChunk,
     ChatProvider,
     ChatRequest,
+    Effort,
     NoModelAvailable,
     ProviderError,
 )
@@ -51,6 +52,20 @@ class Choice:
     is_peak: Callable[[datetime], bool] = always_peak
     vision: bool = False
     """模型能不能直接看圖（目錄的能力 `vision`，#127）。"""
+    reasoning: str = "none"
+    """思考模式（能力 `reasoning`，05 §1）：`none` 不能設定、`always` 不能關、`toggle` 都可以。"""
+
+
+def effort_for(choice: Choice, requested: Effort | None) -> Effort | None:
+    """實際送給這個模型的思考強度（#115）。
+
+    `none` 能力的模型不送；`always` 的模型關不掉，使用者選「關」時送最低的 `low`。
+    """
+    if requested is None or choice.reasoning not in ("always", "toggle"):
+        return None
+    if requested == "none" and choice.reasoning == "always":
+        return "low"
+    return requested
 
 
 class CircuitBreaker:
@@ -134,7 +149,13 @@ class Router:
             if blind is not None and not choice.vision and any(m.images for m in request.messages):
                 sent = await blind(request)
             try:
-                async for chunk in choice.provider.stream(replace(sent, model=choice.model_id)):
+                params = replace(
+                    sent.params,
+                    reasoning_effort=effort_for(choice, sent.params.reasoning_effort),
+                )
+                async for chunk in choice.provider.stream(
+                    replace(sent, model=choice.model_id, params=params)
+                ):
                     if latency is None:
                         latency = self._clock() - begin
                     started = True
@@ -185,6 +206,7 @@ def catalog_source(
             ),
             is_peak=is_deepseek_peak if schedule == "deepseek" else always_peak,
             vision=bool(model.capabilities.get("vision", False)),
+            reasoning=str(model.capabilities.get("reasoning", "none")),
         )
 
     async def preferred(user_id: int) -> int | None:

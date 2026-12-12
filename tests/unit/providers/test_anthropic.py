@@ -424,3 +424,15 @@ async def test_invalid_json_is_retryable(serve: Any) -> None:
     with pytest.raises(ProviderError) as info:
         await collect(provider)
     assert info.value.retryable
+
+
+def test_effort_none_disables_thinking() -> None:
+    """思考強度「關」（#115）：明確關閉，不送 effort。"""
+    from shield_ai.providers.adapters.anthropic import build_payload
+
+    request = ChatRequest(
+        model="m", messages=(Message("user", "hi"),), params=GenParams(reasoning_effort="none")
+    )
+    body = build_payload(request)
+    assert body["thinking"] == {"type": "disabled"}
+    assert "output_config" not in body

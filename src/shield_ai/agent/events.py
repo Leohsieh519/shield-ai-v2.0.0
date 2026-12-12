@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from shield_ai.providers.base import Usage
+from shield_ai.providers.base import Effort, Usage
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +96,8 @@ class TurnCompleted:
     """實際回答的模型顯示名稱。"""
     fallback_from: str | None = None
     """改用備援模型時，原本選擇的模型（卡片 footer 要註明，05 §5）。"""
+    effort: Effort | None = None
+    """最後一步實際送給模型的思考強度；None 是沒送（模型不能設定）。footer 用（#115）。"""
     usage: Usage | None = None
     new_conversation: bool = False
     """這次回答開始了新的對話（沒有可接續的歷史）；卡片頁尾顯示「-# 🆕 新對話」（11 §2.1）。"""

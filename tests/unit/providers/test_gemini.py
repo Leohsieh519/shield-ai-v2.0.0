@@ -463,3 +463,15 @@ async def test_invalid_json_is_retryable(serve: Any) -> None:
     with pytest.raises(ProviderError) as info:
         await collect(provider)
     assert info.value.retryable
+
+
+def test_effort_none_uses_minimal_level() -> None:
+    """Gemini 3 沒辦法完全關閉思考：「關」送最低的 MINIMAL（#115）。"""
+    from shield_ai.providers.adapters.gemini import build_payload
+
+    request = ChatRequest(
+        model="m", messages=(Message("user", "hi"),), params=GenParams(reasoning_effort="none")
+    )
+    assert build_payload(request)["generationConfig"]["thinkingConfig"]["thinkingLevel"] == (
+        "MINIMAL"
+    )

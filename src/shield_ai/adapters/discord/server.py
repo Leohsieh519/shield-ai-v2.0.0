@@ -4,7 +4,8 @@
   （伺服器可以在整合設定裡把指令開放給別人）。
 - 「前綴」頁：最多 3 個自訂前綴，可以選擇是否保留預設的 `&`（11 §1.1）。
   `guild_settings.prefixes` 存的是這個伺服器**實際可用的全部前綴**，空的就是 `&`。
-- 「@回覆頻道」頁：在選定的頻道裡 `@Shield AI 內容` 等同 `&問 內容`（11 §1.4，`mention.py`）。
+- 「@回覆頻道」頁：在選定的頻道裡 `@Shield AI 內容` 等同 `&問 內容`（11 §1.4，`mention.py`）；
+  也可以關掉其他頻道的 D17 提示，關掉後其他頻道 @bot 不回應（11 §1.2，#140）。
 - 每則伺服器訊息都要查前綴，所以 `ServerSettings` 把設定快取在記憶體；bot 是單一程序，
   寫入時順便更新快取即可。
 """
@@ -112,6 +113,14 @@ class ServerSettings:
         await self._repo.set_reply_channels(guild_id, channel_ids, change=change, now=self._clock())
         self._cache.pop(guild_id, None)
 
+    async def mention_hint(self, guild_id: int) -> bool:
+        return (await self.config(guild_id)).mention_hint
+
+    async def set_mention_hint(self, guild_id: int, enabled: bool, actor_id: int) -> None:
+        change = Change(actor_id, "guild_mention_hint", f"guild:{guild_id}", None)
+        await self._repo.set_mention_hint(guild_id, enabled, change=change, now=self._clock())
+        self._cache.pop(guild_id, None)
+
 
 def can_manage(interaction: discord.Interaction) -> bool:
     return interaction.guild_id is not None and interaction.permissions.manage_guild
@@ -144,8 +153,14 @@ def prefix_text(prefixes: Sequence[str]) -> str:
     )
 
 
-def reply_text(channels: Sequence[int]) -> str:
+def reply_text(channels: Sequence[int], mention_hint: bool = True) -> str:
     shown = "、".join(f"<#{c}>" for c in channels) or "（沒有，任何頻道 @bot 都不會回答）"
+    others = (
+        "・其他頻道 @bot 時，會顯示一則 30 秒後自動刪除的提示，"
+        "告訴成員怎麼問（同一個人在同一個頻道 24 小時只提示一次）"
+        if mention_hint
+        else "・其他頻道 @bot 時不回應（提示已關閉）"
+    )
     return "\n".join(
         [
             "## 📣 @回覆頻道",
@@ -153,8 +168,7 @@ def reply_text(channels: Sequence[int]) -> str:
             "",
             "・在這些頻道裡 `@Shield AI 內容` 等同於 `&問 內容`",
             "・單純 @、或只回覆 bot 的訊息不會觸發",
-            "・其他頻道 @bot 時，會顯示一則 30 秒後自動刪除的提示，"
-            "告訴成員怎麼問（同一個人在同一個頻道 24 小時只提示一次）",
+            others,
         ]
     )
 
@@ -168,11 +182,13 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         guild_id: int,
         prefixes: Sequence[str],
         reply_channels: Sequence[int] = (),
+        mention_hint: bool = True,
     ) -> None:
         super().__init__(SERVER_PANEL, "guild_admin")
         self.settings, self.guild_id = settings, guild_id
         self.prefixes = tuple(prefixes)
         self.reply_channels = tuple(reply_channels)
+        self.mention_hint = mention_hint
 
     def reply_page(self) -> list[ui.Item["ServerPanel"]]:
         pick = ui.ChannelSelect["ServerPanel"](
@@ -184,7 +200,27 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
             default_values=[discord.Object(id=c) for c in self.reply_channels],
         )
         pick.callback = self._pick_channels  # type: ignore[method-assign]
-        return [ui.TextDisplay(reply_text(self.reply_channels)), ui.ActionRow(pick)]
+        hint = ui.Button["ServerPanel"](
+            label="其他頻道的提示：開" if self.mention_hint else "其他頻道的提示：關",
+            emoji="💡",
+            style=discord.ButtonStyle.success
+            if self.mention_hint
+            else discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("hint"),
+        )
+        hint.callback = self._toggle_hint  # type: ignore[method-assign]
+        return [
+            ui.TextDisplay(reply_text(self.reply_channels, self.mention_hint)),
+            ui.ActionRow(pick),
+            ui.ActionRow(hint),
+        ]
+
+    async def _toggle_hint(self, interaction: discord.Interaction) -> None:
+        await self.settings.set_mention_hint(
+            self.guild_id, not self.mention_hint, interaction.user.id
+        )
+        self.mention_hint = await self.settings.mention_hint(self.guild_id)
+        await interaction.response.edit_message(view=self.render())
 
     async def _pick_channels(self, interaction: discord.Interaction) -> None:
         data: dict[str, Any] = dict(interaction.data or {})
@@ -295,6 +331,7 @@ def make_server_command(settings: ServerSettings) -> app_commands.Command[Any, .
             guild_id,
             await settings.prefixes(guild_id),
             await settings.reply_channels(guild_id),
+            await settings.mention_hint(guild_id),
         )
         view.origin = interaction
         await interaction.response.send_message(view=view.render(), ephemeral=True)

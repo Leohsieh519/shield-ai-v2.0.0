@@ -136,7 +136,9 @@ def build_payload(request: ChatRequest) -> dict[str, Any]:
     if params.max_tokens is not None:
         generation["maxOutputTokens"] = params.max_tokens
     if params.reasoning_effort is not None:
-        generation["thinkingConfig"]["thinkingLevel"] = params.reasoning_effort.upper()
+        # Gemini 3 沒辦法完全關閉思考，「關」用最低的 MINIMAL
+        level = "minimal" if params.reasoning_effort == "none" else params.reasoning_effort
+        generation["thinkingConfig"]["thinkingLevel"] = level.upper()
     payload["generationConfig"] = generation
     return payload
 

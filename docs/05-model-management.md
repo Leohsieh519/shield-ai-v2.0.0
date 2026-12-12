@@ -95,6 +95,8 @@ capabilities:
   max_output: 32000
 ```
 
+**思考強度（#115）**：agent loop 每回合都送使用者 `/設定` 的強度（`none` / `low` / `medium` / `high`，預設 `high`，上限 `high`）。Router 依每個模型的 `reasoning` 調整（`router.effort_for`）：`none`（沒寫也是）不送、`always` 關不掉（「關」改送 `low`）、`toggle` 照送；備援模型各自調整。`none` 的送法：OpenAI 格式（Chat Completions、Responses）原樣送 `none`；Anthropic 送 `thinking: {type: "disabled"}`；Gemini 3 關不掉，送 `thinkingLevel: MINIMAL`。目前 `/admin` 還沒有編輯能力的介面，要在 `capabilities_json` 寫 `reasoning`。
+
 例如使用者選了不支援 vision 的模型又傳了圖片，Router 會自動把「看圖」這一步交給設定的 `vision` 預設模型，或者直接告知使用者，而不是丟一個錯誤出去。
 
 ## 2. 開發者面板（`/admin` →「模型」頁）
@@ -253,7 +255,7 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 對照官方文件與 openai-python 的型別（2026-12-10）。填 `OPENAI_API_KEYS` 後在 `/admin` 新增模型就能用（`openai_responses` 適配器，`POST /v1/responses`）：
 
 - **不用伺服器端狀態**：`store: false`、不送 `previous_response_id`，每次送完整歷史，和其他 `ChatProvider` 一樣。歷史裡的 tool call 轉成 `function_call` item（不帶 `fc_` 開頭的 item id），工具結果轉成 `function_call_output`。
-- **思考內容**：只有指定 `reasoning_effort` 時才送 `reasoning: {effort, summary: "auto"}`（不是思考模型時帶了會 400）。`response.reasoning_summary_text.delta` 拆到 `reasoning_delta`；思考 token 在 `usage.output_tokens_details.reasoning_tokens`。摘要文字不送回；同時送 `include: ["reasoning.encrypted_content"]`，`response.completed` 裡有密文的 reasoning item 放進 `Message.provider_meta`，同一回合的下一步原樣放回 input（排在這則 assistant 的 message / function_call 前面）。沒有密文的 reasoning item 不送回（`store: false` 時伺服器找不到，會 400）。**已知限制**：`include` 跟著 `reasoning` 只在指定 `reasoning_effort` 時才送（不是思考模型時帶了可能 400），目前沒有呼叫端設定 `reasoning_effort`，所以實際上還不會送回，每一步仍重新推理。
+- **思考內容**：只有指定 `reasoning_effort` 時才送 `reasoning: {effort, summary: "auto"}`（不是思考模型時帶了會 400）。`response.reasoning_summary_text.delta` 拆到 `reasoning_delta`；思考 token 在 `usage.output_tokens_details.reasoning_tokens`。摘要文字不送回；同時送 `include: ["reasoning.encrypted_content"]`，`response.completed` 裡有密文的 reasoning item 放進 `Message.provider_meta`，同一回合的下一步原樣放回 input（排在這則 assistant 的 message / function_call 前面）。沒有密文的 reasoning item 不送回（`store: false` 時伺服器找不到，會 400）。**已知限制**：`include` 跟著 `reasoning` 只在指定 `reasoning_effort` 時才送（不是思考模型時帶了可能 400）；模型的能力 `reasoning` 是 `none` 時不送，所以也不會送回。
 - **tool call**：`response.output_item.added`（`function_call`）帶 `call_id` 與名稱，之後是 `response.function_call_arguments.delta`；`index` 用 `output_index`。
 - **結束**：`response.completed` 帶用量，輸出裡有 `function_call` 時 `finish_reason` 是 `tool_calls`，否則是 `stop`。`response.incomplete` 的 `max_output_tokens` / `content_filter` 對應 `length` / `content_filter`，其他原因是不可重試的 `ProviderError`。`response.failed` 與 `error` 事件轉成 `ProviderError`，`server_error`、`rate_limit_exceeded` 可以重試。
 - **`max_output_tokens` 最小是 16**：`/admin` 的 🧪 測試送 1，適配器補到 16。
@@ -280,7 +282,7 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 - **串流用量**：文件說帶 `stream_options.include_usage` 時用量只在最後一個 chunk，但範例每個 chunk 都帶（累計值）。agent loop 會把每個 usage 加總，所以適配器只送出最後一個。
 - **`finish_reason`** 多了 `end_turn`，當成 `stop`（寫在通用的 `parse_chunk`）。
 - **`max_tokens` 已 deprecated**，改送 `max_completion_tokens`（只限制看得到的輸出，不含思考）。
-- **`reasoning_effort`**：可用的值依模型而定（例如 grok-4.3 是 `none` / `low` / `medium`，grok-4.5 之後是 `low` / `medium` / `high`）。目前沒有呼叫端設定它，照原樣送出。
+- **`reasoning_effort`**：可用的值依模型而定（例如 grok-4.3 是 `none` / `low` / `medium`，grok-4.5 之後是 `low` / `medium` / `high`）。照原樣送出；模型不接受 `none` 時，能力 `reasoning` 要設成 `always`（「關」會改送 `low`）。
 - **思考模型不支援 `presence_penalty`、`frequency_penalty`、`stop`**（送了回 400）。統一格式本來就沒有這些參數。
 - **還沒做**：即時搜尋 `search_parameters`。文件把整個 Chat Completions 標為 deprecated，搜尋改用 Responses API 的工具；需要時另開 Issue。
 - **已知限制**：除錯頁列出「金鑰錯誤」可能回 400，但沒寫錯誤內容的格式。KeyPool 只在 401 停用金鑰，所以錯誤的 xAI 金鑰不會自動停用，要在 `/admin` 移除。

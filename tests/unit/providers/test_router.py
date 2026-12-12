@@ -4,9 +4,16 @@ import pytest
 from sqlalchemy import update
 
 from shield_ai.observability.cost import Price, always_peak, is_deepseek_peak
-from shield_ai.providers.base import ChatChunk, ChatRequest, Message, ProviderError
+from shield_ai.providers.base import ChatChunk, ChatRequest, GenParams, Message, ProviderError
 from shield_ai.providers.catalog import Catalog
-from shield_ai.providers.router import OPEN_S, Choice, CircuitBreaker, Router, catalog_source
+from shield_ai.providers.router import (
+    OPEN_S,
+    Choice,
+    CircuitBreaker,
+    Router,
+    catalog_source,
+    effort_for,
+)
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.models import Model
 
@@ -214,3 +221,58 @@ async def test_vision_comes_from_capabilities(catalog_repo: CatalogRepo) -> None
     choices = await Router(catalog_source(c)).choices(1)
     # 能力沒寫 vision 就是 false
     assert [(x.name, x.vision) for x in choices] == [("Flash", True), ("O1", False)]
+
+
+class Seen:
+    def __init__(self) -> None:
+        self.efforts: list[str | None] = []
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        self.efforts.append(request.params.reasoning_effort)
+        yield ChatChunk(text_delta="ok")
+
+
+@pytest.mark.parametrize(
+    ("capability", "requested", "sent"),
+    [
+        ("none", "high", None),
+        ("toggle", "none", "none"),
+        ("toggle", "medium", "medium"),
+        ("always", "none", "low"),
+        ("always", "high", "high"),
+        ("toggle", None, None),
+    ],
+)
+def test_effort_follows_capability(
+    capability: str, requested: str | None, sent: str | None
+) -> None:
+    """#115：`none` 不送、`always` 關不掉（送 low）、`toggle` 照送。"""
+    choice = Choice("k", "m", "M", Seen(), reasoning=capability)
+    assert effort_for(choice, requested) == sent  # type: ignore[arg-type]
+
+
+async def test_stream_sends_effort_per_model() -> None:
+    """備援模型的能力不同時，各自調整送出的強度。"""
+    first, second = Scripted(500), Seen()
+    r = router(
+        Choice("a", "a", "A", first, reasoning="toggle"),
+        Choice("b", "b", "B", second, reasoning="none"),
+    )
+    request = ChatRequest(
+        model="", messages=REQUEST.messages, params=GenParams(reasoning_effort="high")
+    )
+    assert [c.name async for c, _ in r.stream(await r.choices(1), request)] == ["B"]
+    assert second.efforts == [None]
+
+
+async def test_reasoning_comes_from_capabilities(catalog_repo: CatalogRepo) -> None:
+    c = await catalog(catalog_repo)
+    async with catalog_repo._sessions.begin() as session:
+        await session.execute(
+            update(Model)
+            .where(Model.model_id == "flash")
+            .values(capabilities_json={"reasoning": "toggle"})
+        )
+    await c.reload()
+    choices = await Router(catalog_source(c)).choices(1)
+    assert [(x.name, x.reasoning) for x in choices] == [("Flash", "toggle"), ("O1", "none")]

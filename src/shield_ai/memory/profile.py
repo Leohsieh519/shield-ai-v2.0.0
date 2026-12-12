@@ -38,6 +38,10 @@ PRIVACY = ("retention_days", "incognito_default", "allow_quote")
 """🔒 隱私分頁的開關。"""
 NOTIFY = ("notify_mode", "allow_dm")
 """🔔 通知分頁的欄位。"""
+EFFORTS = {"off": "關", "low": "低", "medium": "中", "high": "高"}
+"""思考強度（#115）：上限 high，不開放 xhigh / max。"""
+DEFAULT_EFFORT = "high"
+"""沒設定（NULL）時的思考強度。"""
 RETENTION_DAYS = 30
 """對話保留天數的系統上限與預設（09 §4）；使用者只能選更短。"""
 RETENTION_CHOICES = {"7": "7 天", "30": "30 天", "0": "不保存（等於永遠無痕）"}
@@ -67,6 +71,7 @@ class Profile:
     allow_quote: bool | None = None
     notify_mode: str | None = None
     allow_dm: bool | None = None
+    reasoning_effort: str | None = None
 
 
 FIELDS = tuple(f.name for f in fields(Profile))
@@ -107,6 +112,12 @@ def keeps_history(profile: Profile) -> bool:
 def allows_quote(profile: Profile) -> bool:
     """別人回覆我的訊息時可以帶入（預設開，D16、11 §2.3 第 6 點）。"""
     return profile.allow_quote is not False
+
+
+def effort(profile: Profile) -> str:
+    """這位使用者的思考強度（`EFFORTS` 的鍵）；沒設定時是「高」。"""
+    value = profile.reasoning_effort
+    return value if value in EFFORTS else DEFAULT_EFFORT
 
 
 def profile_block(profile: Profile) -> str | None:

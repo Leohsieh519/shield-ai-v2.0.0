@@ -15,6 +15,7 @@ from sqlalchemy import (
     MetaData,
     Text,
     UniqueConstraint,
+    true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -332,7 +333,7 @@ class AuditLog(Base):
 
 
 class GuildSettings(Base):
-    """`/伺服器設定`：自訂前綴與 @回覆頻道（D3、D10、D17）。"""
+    """`/伺服器設定`：自訂前綴、@回覆頻道與 @ 提示開關（D3、D10、D17）。"""
 
     __tablename__ = "guild_settings"
 
@@ -341,6 +342,8 @@ class GuildSettings(Base):
     """自訂前綴；空的就用預設的 `&`（D9）。"""
     reply_channels: Mapped[list[int]] = mapped_column(JSON, default=list)
     """可以 @bot 回應的頻道 ID（D3）。"""
+    mention_hint: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    """沒開放的頻道 @bot 時是否顯示 D17 提示。"""
     updated_by: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 

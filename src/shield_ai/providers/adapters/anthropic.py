@@ -147,7 +147,9 @@ def build_payload(request: ChatRequest) -> dict[str, Any]:
             payload["tool_choice"] = {"type": "tool", "name": choice}
     if params.temperature is not None:
         payload["temperature"] = params.temperature
-    if params.reasoning_effort is not None:
+    if params.reasoning_effort == "none":
+        payload["thinking"] = {"type": "disabled"}
+    elif params.reasoning_effort is not None:
         # 新模型預設不回思考文字（display: omitted），要 summarized 才拿得到內容
         payload["thinking"] = {"type": "adaptive", "display": "summarized"}
         payload["output_config"] = {"effort": params.reasoning_effort}

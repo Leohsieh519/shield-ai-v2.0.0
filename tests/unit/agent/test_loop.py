@@ -1383,3 +1383,45 @@ async def test_record_failure_keeps_moderation_result() -> None:
     guard = GuardStub("台中", Category.VIOLENCE)
     warned = await run(FakeProvider(text("晴")), moderator=Moderator([guard]), violations=broken)
     assert isinstance(warned[-1], TurnCompleted)
+
+
+# ── 思考強度（#115）──
+
+
+async def thinking_turn(profiles: ProfileStore | None, capability: str) -> TurnCompleted:
+    provider = FakeProvider(text("好", usage=Usage(10, 5, 0, 3)))
+
+    async def source(user_id: int) -> tuple[Choice, ...]:
+        return (Choice("1", "m", "DeepSeek Flash", provider, reasoning=capability),)
+
+    loop = AgentLoop(Router(source), tools=[], system_prompt="你是輝盾", profiles=profiles)
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s")]
+    done = events[-1]
+    assert isinstance(done, TurnCompleted)
+    assert provider.requests[0].params.reasoning_effort == done.effort
+    return done
+
+
+async def test_effort_defaults_to_high_and_is_always_sent() -> None:
+    # 沒有設定也明確送 high，不交給模型預設（上限才有意義）
+    assert (await thinking_turn(None, "toggle")).effort == "high"
+
+
+async def test_user_effort_is_sent(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, reasoning_effort="off")
+    assert (await thinking_turn(profile_store, "toggle")).effort == "none"
+    # 關不掉的模型用最低的 low
+    assert (await thinking_turn(profile_store, "always")).effort == "low"
+
+
+async def test_effort_not_sent_to_models_without_reasoning(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, reasoning_effort="low")
+    assert (await thinking_turn(profile_store, "none")).effort is None
+
+
+async def test_reasoning_capability_of_current_model() -> None:
+    async def source(user_id: int) -> tuple[Choice, ...]:
+        return (Choice("1", "m", "M", FakeProvider(), reasoning="always"),)
+
+    loop = AgentLoop(Router(source), tools=[], system_prompt="你是輝盾")
+    assert await loop.reasoning(1) == "always"

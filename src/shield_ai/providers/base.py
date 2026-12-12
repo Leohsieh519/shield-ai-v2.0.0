@@ -74,12 +74,16 @@ class ToolSchema:
     """JSON Schema（由工具參數的 Pydantic model 產生）。"""
 
 
+Effort = Literal["none", "low", "medium", "high"]
+"""思考強度；上限 high（#115）。"""
+
+
 @dataclass(frozen=True, slots=True)
 class GenParams:
     temperature: float | None = None
     max_tokens: int | None = None
-    reasoning_effort: Literal["low", "medium", "high"] | None = None
-    """模型支援思考模式時才使用（能力 `reasoning`）。"""
+    reasoning_effort: Effort | None = None
+    """`None` 不送，交給模型預設；`none` 是關閉思考。Router 依模型能力 `reasoning` 調整（#115）。"""
 
 
 @dataclass(frozen=True, slots=True)
