@@ -1052,6 +1052,70 @@ async def test_typed_answers_are_moderated(session_repo: SessionRepo) -> None:
     assert await session_repo.peek_waiting("s1") is None  # 提問結束，不能再回答
 
 
+# ── 審查 fail-open（#132）：只放行「審查服務無法使用」──
+
+
+async def _on() -> bool:
+    return True
+
+
+async def test_fail_open_passes_input_and_answer_when_moderation_is_down() -> None:
+    provider = FakeProvider(text("晴天"))
+    guard = GuardStub()
+    guard.broken = True
+    events = await run(provider, moderator=Moderator([guard], fail_open=_on))
+    assert events == [TurnCompleted("晴天", model="Fake", usage=Usage(10, 5))]
+    assert guard.seen == ["台中天氣？"] and guard.answers == [("台中天氣？", "晴天")]
+
+
+async def test_fail_open_still_blocks_what_moderation_blocks() -> None:
+    provider = FakeProvider(text("不該被呼叫"))
+    events = await run(provider, moderator=Moderator([GuardStub("台中")], fail_open=_on))
+    assert events == [BLOCKED] and provider.requests == []
+    # 回答被擋也照擋
+    provider = FakeProvider(text("壞話"))
+    events = await run(provider, moderator=Moderator([GuardStub("壞話")], fail_open=_on))
+    assert events == [TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")]
+
+
+async def test_fail_open_off_is_fail_closed() -> None:
+    async def off() -> bool:
+        return False
+
+    guard = GuardStub()
+    guard.broken = True
+    events = await run(FakeProvider(text("x")), moderator=Moderator([guard], fail_open=off))
+    assert events == [TurnFailed("內容審查暫時無法使用，請稍後再試", retryable=True)]
+
+
+async def test_fail_open_writes_no_moderation_event() -> None:
+    # 沒有判定結果，不寫 `moderation_events`
+    class Log:
+        def __init__(self) -> None:
+            self.events: list[Any] = []
+
+        async def record(self, event: Any) -> None:
+            self.events.append(event)
+
+    log = Log()
+    guard = GuardStub()
+    guard.broken = True
+    await run(
+        FakeProvider(text("晴天")), moderator=Moderator([guard], fail_open=_on), violations=log
+    )
+    assert log.events == []
+
+
+async def test_fail_open_passes_typed_answers(session_repo: SessionRepo) -> None:
+    guard = GuardStub()
+    guard.broken = True
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)), text("好"))
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard], fail_open=_on))
+    await collect(agent.run_turn(INBOUND, session_id="s1"))
+    events = await collect(agent.resume("s1", {"period": "壞話", "ok": True}))
+    assert isinstance(events[-1], TurnCompleted)
+
+
 class UnreadableSessions(SessionRepo):
     async def take_waiting(self, session_id: str) -> None:
         raise OSError("database is locked")

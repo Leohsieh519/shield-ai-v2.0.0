@@ -104,6 +104,15 @@
                   "id": null,
                   "name": "🎛️"
                 }
+              },
+              {
+                "label": "系統",
+                "value": "system",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "⚙️"
+                }
               }
             ]
           }

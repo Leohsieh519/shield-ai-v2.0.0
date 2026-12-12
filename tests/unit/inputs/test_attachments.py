@@ -173,6 +173,25 @@ async def test_blocked_or_unchecked_image_is_withheld(
         assert inputs.take_blocked("s1") == ()
 
 
+async def test_fail_open_keeps_image_only_when_image_moderation_is_down(
+    base: str, session: aiohttp.ClientSession
+) -> None:
+    async def on() -> bool:
+        return True
+
+    down = ImageGuard(ModerationUnavailable("down"))
+    inputs = Inputs(session, moderator=Moderator([down], [down], on))
+    await inputs.prepare("s1", _inbound("看圖", _ref(f"{base}/p.png")))
+    assert inputs.take_images("s1") == ((1, ImagePart("image/png", FILES["/p.png"])),)
+    assert inputs.take_blocked("s1") == ()  # 不是違規，也沒有審查事件
+    # 判定擋下的照擋
+    blocked = ImageGuard((CategoryScore(Category.MINORS, 1.0),))
+    inputs = Inputs(session, moderator=Moderator([blocked], [blocked], on))
+    await inputs.prepare("s2", _inbound("", _ref(f"{base}/p.png")))
+    assert inputs.take_images("s2") == ()
+    assert [v.action for _, v in inputs.take_blocked("s2")] == [Action.BLOCK]
+
+
 async def test_limits_and_failures(base: str, session: aiohttp.ClientSession) -> None:
     inputs = Inputs(session)
     refs = [

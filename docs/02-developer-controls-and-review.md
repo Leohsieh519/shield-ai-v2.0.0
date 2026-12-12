@@ -55,7 +55,7 @@ config/default.yaml（進版控的預設）
 - 面板是 ephemeral，15 分鐘後按鈕失效；重新輸入 `/admin` 即可。
 - 下面各表的「面板頁」欄寫的是在面板的哪一頁操作。
 - 🏠 首頁目前的實作（#132）：
-  - 顯示緊急停止、維護模式、內測模式的狀態（`AccessControl.modes()`），以及全域今天、本月的花費 vs 預算（`TrialQuota.global_spend()`，台灣時間；預算 0 顯示「已停止服務」）。線上、佇列、記憶體 / 磁碟之後補。
+  - 顯示緊急停止、維護模式、內測模式的狀態（`AccessControl.modes()`），以及全域今天、本月的花費 vs 預算（`TrialQuota.global_spend()`，台灣時間；預算 0 顯示「已停止服務」）。線上、佇列、記憶體 / 磁碟之後補。審查 fail-open 開著時多一行警告（見下面「⚙️ 系統」）。
   - 🛑 緊急停止只限 Owner（Developer 看得到但按鈕停用，按下去也會被拒絕），開啟前另開確認訊息二次確認，按「確定停止」後跳 Modal 填原因（必填，最多 200 字，寫進稽核日誌；Modal 也只有 Owner 能送出）才真的停止；▶️ 解除不用確認。🛠️ 維護模式 Owner / Developer 都能切換。
   - 寫入都走 `AccessControl.set_runtime`，和稽核日誌在同一個交易裡。
   - Owner 與 Developer 都能開 `/admin`（有 🔑 存取頁能指派 Developer 之後開放，Leo 2026-12-11 決定）；沒有角色的人收到「只有 Owner 和 Developer 可以使用」。每次操作都重新查角色，被取消 Developer 後開著的面板立刻失效。
@@ -82,6 +82,14 @@ config/default.yaml（進版控的預設）
     - **預算設成 0（停止服務）要二次確認**（Leo 2026-12-12 決定；全域與伺服器預算都一樣）：另開確認訊息，按「確定設成 0」才寫入；其他（數值、次數 0、清空）直接套用。
     - 寫入走 `TrialQuota.set`，和稽核（`quota.set`，target `<對象>:<ID>:<key>`，全域的 ID 是 0，舊值 → 新值，刪除時新值是空）在同一個交易裡，沒變更不寫（頁面顯示「本來就是這樣，沒有變更」）。變更即時生效。
     - 為了列出所有覆寫，`QuotaRepo` 多一個唯讀的 `overrides()`；`Home` 多帶 `QuotaRepo` 與各 key 的預設（由設定組成）。
+- ⚙️ 系統目前的實作（#132，PR C：審查 fail-open）：
+  - **已做：審查 fail-open**（只限 Owner）。**重新載入 YAML 不做**：目前執行期沒有可以重新載入的 YAML（模型目錄在 DB，`config/default.yaml` / `settings.yaml` 是啟動設定，prompts 在程式裡），P3 有 Skills / Agents YAML 時再做；**Trace 查詢**是 P4；**除錯模式**是下一個 PR（PR D）。頁面上不放空殼，只在文字最後註明。
+  - 頁面顯示目前狀態（fail-closed，或「⚠️ 審查 fail-open 中，到 `月-日 時:分`（台灣時間）」加原因）與說明；Owner / Developer 都看得到。按鈕：沒開時「⚠️ 暫時 fail-open…」、開著時「✅ 恢復 fail-closed」，**Developer 看得到但按鈕停用，按下去與送出 Modal、按確認時伺服器端都會拒絕**（和緊急停止、指派 Developer 一樣）。切換到這一頁、按 🔄 時重新讀。
+  - **開啟**：Modal 填**原因（必填，最多 200 字）**與**時數（1 到 24 的整數）**，送出後另開確認訊息（二次確認，危險操作），按「確定開啟」才寫入；取消或沒按確認都不寫。時數不是 1 到 24 的整數、原因空白，都用 ephemeral 說明、不寫入。已經開著時再開 = 改成新的到期時間與原因（稽核有舊值）。
+  - **提前恢復**：「✅ 恢復 fail-closed」不用二次確認（回到安全的預設），但寫稽核；本來就是 fail-closed（或已到期）時只提示、不寫。**到期自動恢復**：到期時間在讀取時比對，不用排程；到期恢復沒有人操作，不寫稽核（稽核裡有開啟那一筆的到期時間）。
+  - 🏠 首頁在開著時多一行「⚠️ 審查 fail-open 中，到 `月-日 時:分`（台灣時間）」。時間帶月日是因為最長 24 小時，只寫 `HH:MM` 會分不出是今天還是明天。
+  - 狀態存在 `runtime_settings` 的 `moderation_fail_open`，值是 `{"until": ISO 時間（含時區）, "reason": 原因}`（提前恢復後是 `null`）；**不改 schema**。寫入走 `control/fail_open.py` 的 `ModerationFailOpen`，和稽核同一個交易，稽核 action：開啟 `moderation.fail_open`、提前恢復 `moderation.fail_closed`，target `runtime:moderation_fail_open`，開啟的原因在稽核的 `reason`。服務本身也檢查時數（1 到 24）與原因，不只靠 Modal。
+  - 放行的規則見 §4.3。
 - 🤖 模型的「🧩 能力」目前的實作（#132）：選供應商與 chat 模型後，用選單改 `reasoning`（不思考 / 一律思考 / 可切換）與 `vision`；Owner / Developer 都能用，每個互動在伺服器端重查角色。寫入走 `Catalog.set_capability`，和稽核（`model.capability`，舊值 → 新值）在同一個交易裡，沒有變更不寫，寫完重新載入目錄。其他頁面（模型新增、啟停、角色）目前仍只寫結構化日誌。
 - 🛡️ 審查目前的實作（#138，使用者審查佇列已完成）：
   - 只做**使用者審查佇列**。「Skill 與市集審核」分頁屬於 06 文件的範圍（P3），還沒有，也不放空殼。
@@ -203,6 +211,12 @@ Agent 最終輸出
 
 - 預設 **fail-closed**：審查服務無法使用時拒絕處理並告知使用者。
 - 開發者可暫時改為 fail-open，必須填寫原因、設定到期時間（最長 24 小時），到期自動恢復；全程寫稽核。
+- **fail-open 目前的實作（#132）**：
+  - **只限 Owner**，在 `/admin` 的「⚙️ 系統」頁開啟與提前恢復（§3.0）。
+  - **只放行「審查服務無法使用」**：`Moderator` 在**所有審查模型都失敗**、準備丟 `ModerationUnavailable` 時才問狀態；審查正常判定為擋下（`block`）的內容照擋，審查正常時根本不會去讀 fail-open 狀態。所有審查都經過 `Moderator`，所以**使用者輸入（含提問的自由輸入回答、附件 / 連結內容）、回答（含檔案內容）、生圖提示詞、圖片審查全部適用**。放行時回傳 `provider` 是 `fail_open` 的 `allow` 判定，呼叫端照一般的放行處理。
+  - **不放行的例外**：① `/設定` 的自訂指令（存下來之後每回合都會帶入，審查無法使用時照樣不存）；② 沒有設定 `moderation` 或 `moderation_image` 角色、或在 `/admin` 停用了全部審查模型（鏈是空的）：那是沒設定、不是服務無法使用，照樣拒絕回答、圖片照樣不交給模型。
+  - **fail-closed 優先**：讀不到 fail-open 狀態（DB 錯誤等）、值看不懂、沒有時區、已到期，一律當作 fail-closed（讀失敗記一筆 error log `moderation_fail_open_unreadable`）。
+  - **放行的紀錄**：每次放行記一筆結構化日誌 `moderation_fail_open_passed`（對象 `input` / `response` / `image`、字數或圖片大小，**不含原文與圖片內容**）；**不寫 `moderation_events`**（沒有判定結果，不會有審查事件、也不會自動冷卻）。
 
 ### 4.4 違規處理
 

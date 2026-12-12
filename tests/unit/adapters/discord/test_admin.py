@@ -23,6 +23,7 @@ from shield_ai.adapters.discord.admin import (
     DENIED,
     DEVELOPER_OWNER_ONLY,
     EXCERPT_GONE,
+    FAIL_OPEN_OWNER_ONLY,
     FLAG_NO_TARGET,
     NO_SANCTION_DEVELOPER,
     NO_SANCTION_OWNER,
@@ -38,6 +39,8 @@ from shield_ai.adapters.discord.admin import (
     CapabilityView,
     CooldownModal,
     DeveloperModal,
+    FailOpenConfirm,
+    FailOpenModal,
     FlagConfirm,
     FlagReasonModal,
     Home,
@@ -48,6 +51,7 @@ from shield_ai.adapters.discord.admin import (
     ModelPick,
     ModerationQueue,
     Pending,
+    PendingFailOpen,
     PendingFlag,
     PendingQuota,
     PermanentBlockModal,
@@ -91,8 +95,10 @@ from shield_ai.adapters.discord.quota_admin import (
     parse_quota_value,
     quota_text,
 )
+from shield_ai.adapters.discord.system_admin import fail_open_line, parse_hours, system_text
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl, Role
+from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import counts
 from shield_ai.control.quotas import (
@@ -203,6 +209,7 @@ def home(
         flag_repo,
         quota_repo,
         QUOTA_DEFAULTS,
+        ModerationFailOpen(AccessRepo(db_sessions), clock=lambda: NOW),
     )
 
 
@@ -3262,3 +3269,200 @@ async def test_controls_page_worst_case_with_quotas_within_limits(
     assert within_limits(confirm)
     modal = QuotaModal(panel)
     assert len(modal.children) <= 5 and len(modal.choice.options) <= 25
+
+
+# ── ⚙️ 系統：審查 fail-open（#132）──
+
+
+def _system_panel(catalog: Catalog, home: Home, role: Any = "owner") -> AdminPanel:
+    panel = AdminPanel(catalog, no_discover, role, home, IDLE)
+    panel.origin = FakeInteraction()  # type: ignore[assignment]
+    panel.page = ADMIN.page("system", role)  # type: ignore[assignment]
+    return panel.render()  # type: ignore[return-value]
+
+
+def _button(view: Any, label: str) -> discord.ui.Button[Any]:
+    return next(
+        c
+        for c in view.walk_children()
+        if isinstance(c, discord.ui.Button) and c.label is not None and label in c.label
+    )
+
+
+async def _fail_open_state(home: Home) -> FailOpen | None:
+    return await home.fail_open.status()
+
+
+def test_system_page_is_visible_to_staff_only() -> None:
+    assert ADMIN.page("system", "owner") and ADMIN.page("system", "developer")
+    assert ADMIN.page("system", "user") is None and ADMIN.page("system", "guild_admin") is None
+
+
+def test_parse_hours() -> None:
+    assert [parse_hours(t) for t in ("1", " 24 ", "08")] == [1, 24, 8]
+    for bad in ("", "0", "25", "-1", "1.5", "一", "二十", "1h"):
+        with pytest.raises(ValueError):
+            parse_hours(bad)
+
+
+def test_home_and_system_text_show_fail_open() -> None:
+    until = datetime(2026, 12, 11, 10, 30, tzinfo=UTC)  # 台灣時間 18:30
+    status = replace(IDLE, fail_open=FailOpen(until, "NIM 當機"))
+    assert "⚠️ 審查 fail-open 中，到 12-11 18:30（台灣時間）" in home_text(status)
+    assert "fail-open" not in home_text(IDLE)
+    on = system_text(status.fail_open)
+    assert fail_open_line(status.fail_open) in on and "原因：NIM 當機" in on  # type: ignore[arg-type]
+    assert "目前：fail-closed" in system_text(None)
+    assert "還沒做" in on  # 重新載入 YAML、除錯模式、Trace 查詢
+
+
+async def test_system_page_snapshots(catalog: Catalog, home: Home) -> None:
+    panel = _system_panel(catalog, home)
+    _snapshot(panel, "admin_system.json")
+    await home.fail_open.enable(2, actor_id=OWNER, reason="NIM 當機")
+    panel.status = await home.status()
+    panel.render()
+    _snapshot(panel, "admin_system_fail_open.json")
+    _snapshot(
+        FailOpenConfirm(panel, PendingFailOpen(2, "NIM 當機")), "admin_fail_open_confirm.json"
+    )
+
+
+async def test_fail_open_flow_needs_confirmation_and_is_audited(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = _system_panel(catalog, home)
+    assert not _button(panel, "暫時 fail-open").disabled
+    click = FakeInteraction()
+    await panel._fail_open(click)  # type: ignore[arg-type]
+    [modal] = click.response.modals
+    assert isinstance(modal, FailOpenModal) and modal.reason.required and modal.hours.required
+    assert modal.reason.max_length == 200
+
+    # 輸入驗證：時數不合法、原因空白，都不會走到確認
+    for hours, reason in (
+        ("0", "x"),
+        ("25", "x"),
+        ("1.5", "x"),
+        ("", "x"),
+        ("abc", "x"),
+        ("2", " "),
+    ):
+        bad = FakeInteraction()
+        fill(modal, hours=hours, reason=reason)
+        await modal.on_submit(bad)  # type: ignore[arg-type]
+        [(text, view)] = bad.response.sent
+        assert view is None and "沒有開啟" in str(text), (hours, reason)
+    assert await _fail_open_state(home) is None
+
+    submit = FakeInteraction()
+    fill(modal, hours="3", reason=" NIM 當機 ")
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    [(_, confirm)] = submit.response.sent
+    assert isinstance(confirm, FailOpenConfirm) and submit.response.sent_kwargs[0]["ephemeral"]
+    assert "3 小時" in _text(confirm) and "NIM 當機" in _text(confirm)
+    # 二次確認之前不寫
+    assert await _fail_open_state(home) is None and await _runtime_audit(db_sessions) == []
+
+    cancel = FakeInteraction()
+    await confirm._cancel(cancel)  # type: ignore[arg-type]
+    assert await _fail_open_state(home) is None and await _runtime_audit(db_sessions) == []
+
+    press = FakeInteraction()
+    await confirm._confirm(press)  # type: ignore[arg-type]
+    found = await _fail_open_state(home)
+    assert found == FailOpen(NOW + timedelta(hours=3), "NIM 當機")
+    assert "已開啟 fail-open，到 12-11 15:00（台灣時間）" in _text(press.response.edited[0])
+    value = {"until": found.until.isoformat(), "reason": "NIM 當機"}
+    assert await _runtime_audit(db_sessions) == [
+        (OWNER, "moderation.fail_open", "runtime:moderation_fail_open", None, value, "NIM 當機")
+    ]
+    # 主面板重新讀狀態並重畫：按鈕變成恢復，首頁也顯示警告
+    assert panel.status.fail_open == found and panel.origin.original == [panel]  # type: ignore[attr-defined]
+    assert _button(panel, "恢復 fail-closed") and "12-11 15:00" in _text(panel)
+    assert fail_open_line(found) in home_text(panel.status)
+
+
+async def test_fail_closed_restores_early_and_is_audited(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await home.fail_open.enable(5, actor_id=OWNER, reason="NIM 當機")
+    panel = _system_panel(catalog, home)
+    panel.status = await home.status()
+    panel.render()
+    click = FakeInteraction()
+    await panel._fail_closed(click)  # type: ignore[arg-type]
+    assert await _fail_open_state(home) is None and panel.status.fail_open is None
+    assert click.response.edited == [panel] and "已恢復 fail-closed" in _text(panel)
+    audit = await _runtime_audit(db_sessions)
+    assert [a[:3] for a in audit] == [
+        (OWNER, "moderation.fail_open", "runtime:moderation_fail_open"),
+        (OWNER, "moderation.fail_closed", "runtime:moderation_fail_open"),
+    ]
+    assert audit[1][4] is None
+    # 本來就是 fail-closed：只提示，不寫稽核
+    again = FakeInteraction()
+    await panel._fail_closed(again)  # type: ignore[arg-type]
+    assert "沒有變更" in _text(panel) and len(await _runtime_audit(db_sessions)) == 2
+
+
+async def test_fail_open_is_owner_only(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    await home.fail_open.enable(5, actor_id=OWNER, reason="NIM 當機")
+    panel = _system_panel(catalog, home, "developer")
+    panel.status = await home.status()
+    panel.render()
+    # Developer 看得到狀態，按鈕停用
+    assert "到 12-11 17:00" in _text(panel) and _button(panel, "恢復 fail-closed").disabled
+    off = _system_panel(catalog, home, "developer")
+    assert _button(off, "暫時 fail-open").disabled
+    # 按下去（伺服器端）也拒絕：不開 Modal、不恢復
+    dev = FakeInteraction(user_id=DEV)
+    await panel._fail_closed(dev)  # type: ignore[arg-type]
+    await panel._fail_open(dev)  # type: ignore[arg-type]
+    assert dev.response.sent == [(FAIL_OPEN_OWNER_ONLY, None)] * 2 and dev.response.modals == []
+    assert await _fail_open_state(home) is not None
+    # 確認訊息與 Modal 也只有 Owner 能按、能送出；沒有角色的人也不行
+    pending = PendingFailOpen(1, "x")
+    for stranger in (DEV, 99):
+        who = FakeInteraction(user_id=stranger)
+        assert not await FailOpenConfirm(panel, pending).interaction_check(who)  # type: ignore[arg-type]
+        assert not await FailOpenModal(panel).interaction_check(who)  # type: ignore[arg-type]
+    assert await FailOpenConfirm(panel, pending).interaction_check(FakeInteraction())  # type: ignore[arg-type]
+    # 一般使用者連面板本身都用不了
+    assert not await panel.interaction_check(FakeInteraction(user_id=99))  # type: ignore[arg-type]
+    # 沒有任何寫入
+    assert [a[1] for a in await _runtime_audit(db_sessions)] == ["moderation.fail_open"]
+
+
+async def test_switching_to_system_page_reads_the_current_state(
+    catalog: Catalog, home: Home
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    await home.fail_open.enable(1, actor_id=OWNER, reason="NIM 當機")  # 別人在別處開的
+    await panel._switch(FakeInteraction(user_id=DEV, values=["system"]))  # type: ignore[arg-type]
+    assert panel.page.key == "system" and "fail-open 中" in _text(panel)
+
+
+async def test_fail_open_expires_on_the_panel_clock(
+    catalog: Catalog, db_sessions: async_sessionmaker[AsyncSession], home: Home
+) -> None:
+    later = ModerationFailOpen(AccessRepo(db_sessions), clock=lambda: NOW + timedelta(hours=1))
+    await home.fail_open.enable(1, actor_id=OWNER, reason="x")
+    assert await later.status() is None  # 到期自動恢復，面板重新讀就看不到
+
+
+async def test_system_page_within_limits(catalog: Catalog, home: Home) -> None:
+    long = "字" * 200
+    await home.fail_open.enable(MAX_HOURS, actor_id=OWNER, reason=long)
+    panel = _system_panel(catalog, home)
+    panel.status = await home.status()
+    panel.system_note = "✅ " + "字" * 200
+    panel.render()
+    assert within_limits(panel)
+    rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
+    assert all(len(r.children) <= 5 for r in rows)
+    assert within_limits(FailOpenConfirm(panel, PendingFailOpen(MAX_HOURS, long)))
+    modal = FailOpenModal(panel)
+    assert len(modal.children) <= 5

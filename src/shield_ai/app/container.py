@@ -18,6 +18,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
+from shield_ai.control.fail_open import ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import StrikeRules, ViolationRecorder, hash_key
 from shield_ai.control.quotas import (
@@ -60,7 +61,7 @@ from shield_ai.providers.router import Choice, Router, catalog_source
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
-from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
@@ -147,6 +148,8 @@ class AgentServices:
     """`/admin` 功能與配額頁讀某一層自己的旗標設定（#132）。"""
     quota_repo: QuotaRepo
     """`/admin` 功能與配額頁列出配額覆寫（#132）。"""
+    fail_open: ModerationFailOpen
+    """`/admin` 系統頁的審查 fail-open 開關與首頁狀態（#132）。"""
 
 
 def quota_defaults(settings: Settings) -> dict[str, float]:
@@ -304,13 +307,14 @@ def _guards(
 
 
 def _moderator(
-    catalog: Catalog, http: aiohttp.ClientSession, *, required: bool
+    catalog: Catalog, http: aiohttp.ClientSession, fail_open: FailOpenCheck, *, required: bool
 ) -> Moderator | None:
     """依 `moderation` 角色建立審查器（#89）。之後在 `/admin` 改角色不用重啟（#90）。
 
     `required`（APP_ENV=production）時一律建立：沒有審查模型就 fail-closed、拒絕回答，
     不會悄悄沒有審查（02 §4.3）；bot 照常上線，Owner 可以在 `/admin` 補上（#104）。
     圖片審查用 `moderation_image` 角色；沒有設定時圖片一律不交給模型（#127）。
+    `fail_open`：所有審查模型都失敗時問 Owner 有沒有開 fail-open（#132）。
     """
     limits: dict[int, asyncio.Semaphore] = {}
     if not _guards(catalog, http, limits):
@@ -323,6 +327,7 @@ def _moderator(
     return Moderator(
         lambda: _guards(catalog, http, limits),
         lambda: _guards(catalog, http, limits, "moderation_image"),
+        fail_open,
     )
 
 
@@ -413,10 +418,14 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 drive = None
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
-            moderator = _moderator(catalog, http, required=settings.app_env == "production")
+            access_repo = AccessRepo(sessions)
+            fail_open = ModerationFailOpen(access_repo)
+            moderator = _moderator(
+                catalog, http, fail_open.active, required=settings.app_env == "production"
+            )
             inputs = Inputs(web, drive=drive, memory=memory, moderator=moderator)
             master_key = decode_key(settings.master_key)
-            access = AccessControl(AccessRepo(sessions), owner_ids=settings.owner_ids)
+            access = AccessControl(access_repo, owner_ids=settings.owner_ids)
             moderation_repo = ModerationRepo(sessions, master_key=master_key)
             violations = ViolationRecorder(
                 moderation_repo,
@@ -510,6 +519,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 moderation_repo,
                 flag_repo,
                 quota_repo,
+                fail_open,
             )
     finally:
         await engine.dispose()
