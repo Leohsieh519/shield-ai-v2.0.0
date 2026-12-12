@@ -1313,6 +1313,20 @@ async def test_moderation_view_decrypts_and_audits(
     assert not [e for e in logs if e["log_level"] in ("warning", "error")]
 
 
+@pytest.mark.parametrize("ticks", [3, 4, 5, 6, 7, 8, 11, 1000])
+async def test_moderation_view_fence_cannot_be_escaped(
+    catalog: Catalog, home: Home, ticks: int
+) -> None:
+    """#218：不管幾個反引號連在一起，圍欄都只有開頭和結尾兩個。"""
+    event_id = await _add_event(home, excerpt="`" * ticks)
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_pick(FakeInteraction(values=[str(event_id)]))  # type: ignore[arg-type]
+    click = FakeInteraction()
+    await panel._mod_view(click)  # type: ignore[arg-type]
+    ((_, view),) = click.response.sent
+    assert _text(view).count("```") == 2
+
+
 async def test_moderation_view_cleared_excerpt(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:

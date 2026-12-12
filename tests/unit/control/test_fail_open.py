@@ -1,5 +1,6 @@
 """審查 fail-open 的狀態（02 §4.3、#132）：到期、稽核、讀不到時 fail-closed。"""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -83,6 +84,29 @@ async def test_disable_early_is_audited(
     # 再按一次：本來就是 fail-closed，不寫
     assert not await fail_open.disable(actor_id=2)
     assert len(await _audit(db_sessions)) == 2
+
+
+async def test_concurrent_disable_writes_one_audit(
+    fail_open: ModerationFailOpen,
+    db_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#218：第一個讀完狀態後停一下，第二個要等它寫完，看到的是已經恢復。"""
+    await fail_open.enable(2, actor_id=OWNER, reason="x")
+    read, delays = AsyncSession.get, iter([0.2])
+
+    async def get(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        row = await read(self, *args, **kwargs)
+        await asyncio.sleep(next(delays, 0))
+        return row
+
+    monkeypatch.setattr(AsyncSession, "get", get)
+    results = await asyncio.gather(fail_open.disable(actor_id=1), fail_open.disable(actor_id=2))
+    assert sorted(results) == [False, True]
+    assert [r[1] for r in await _audit(db_sessions)] == [
+        "moderation.fail_open",
+        "moderation.fail_closed",
+    ]
 
 
 async def test_enable_again_replaces_the_previous_one(

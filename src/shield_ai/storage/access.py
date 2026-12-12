@@ -4,11 +4,12 @@
 一起成功、一起失敗（02 §2）；沒有實際變更時不寫。
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import or_, select, tuple_
+from sqlalchemy import or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
@@ -52,14 +53,31 @@ class AccessRepo:
             rows = await session.scalars(select(RuntimeSetting).where(RuntimeSetting.key.in_(keys)))
             return {row.key: row.value for row in rows}
 
-    async def set_runtime(self, key: str, value: Any, *, change: Change, now: datetime) -> None:
+    async def set_runtime(
+        self,
+        key: str,
+        value: Any,
+        *,
+        change: Change,
+        now: datetime,
+        only_if: Callable[[Any], bool] | None = None,
+    ) -> bool:
+        """`only_if` 用目前的值判斷還要不要寫；不寫時回傳 False，也不寫稽核。"""
         async with self._sessions.begin() as session:
+            # SQLite 驅動到第一次寫入才開始交易；先做一次不改內容的 UPDATE 取得寫入鎖，
+            # 下面讀到的才是最新的值，兩個同時的操作不會都以為自己是第一個
+            await session.execute(
+                update(RuntimeSetting).where(RuntimeSetting.key == key).values(key=key)
+            )
             row = await session.get(RuntimeSetting, key)
             old = None if row is None else row.value
+            if only_if is not None and not only_if(old):
+                return False
             await session.merge(
                 RuntimeSetting(key=key, value=value, updated_by=change.actor_id, updated_at=now)
             )
             add_audit(session, change, old, value, now)
+        return True
 
     # ── blacklist ──
 

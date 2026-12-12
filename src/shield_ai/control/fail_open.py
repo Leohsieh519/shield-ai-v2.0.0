@@ -14,6 +14,7 @@ target 是 `runtime:moderation_fail_open`。誰能操作（只限 Owner）由呼
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import structlog
 
@@ -47,7 +48,9 @@ class ModerationFailOpen:
 
     async def status(self) -> FailOpen | None:
         """目前有效的 fail-open；沒開、已到期、值看不懂時是 None。讀 DB 失敗會丟例外。"""
-        value = (await self._repo.runtime([FAIL_OPEN])).get(FAIL_OPEN)
+        return self._parse((await self._repo.runtime([FAIL_OPEN])).get(FAIL_OPEN))
+
+    def _parse(self, value: Any) -> FailOpen | None:
         if not isinstance(value, dict):
             return None
         try:
@@ -87,13 +90,10 @@ class ModerationFailOpen:
 
     async def disable(self, *, actor_id: int) -> bool:
         """提前恢復 fail-closed；本來就沒開（或已到期）時不寫，回傳 False。"""
-        if await self.status() is None:
-            return False
-        now = self._clock()
-        await self._repo.set_runtime(
+        return await self._repo.set_runtime(
             FAIL_OPEN,
             None,
             change=Change(actor_id, ACTION_CLOSED, f"runtime:{FAIL_OPEN}", None),
-            now=now,
+            now=self._clock(),
+            only_if=lambda value: self._parse(value) is not None,
         )
-        return True

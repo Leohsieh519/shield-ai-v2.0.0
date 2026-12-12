@@ -1131,7 +1131,8 @@ class AdminPanel(_StaffOnly, PanelView):
             return
         _audit(interaction, "moderation_view", moderation_event=event.id)
         # 外部使用者的內容：放進程式碼區塊、不觸發 @
-        body = text.replace("```", "``\u200b`")
+        # 相鄰的反引號之間都塞零寬空白：不管幾個連在一起，都湊不成三個
+        body = re.sub(r"(?<=`)(?=`)", "\u200b", text)
         shown = (
             f"### 👁 #{event.id} 原文\n```\n{body}\n```\n-# 使用者的內容（不可信），已寫進稽核日誌。"
         )
