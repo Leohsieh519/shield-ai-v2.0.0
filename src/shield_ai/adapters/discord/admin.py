@@ -22,6 +22,10 @@
   寫入 `runtime_settings`，和稽核（`moderation.fail_open`）同一個交易；「恢復 fail-closed」
   提前結束（`moderation.fail_closed`）。開啟中首頁與系統頁都顯示警告
   （`system_admin.py` 放驗證與頁面文字，`ModerationFailOpen` 放狀態）。
+- 系統頁的除錯模式（只限 Owner）：Modal 填使用者 ID、原因（必填）、時數（預設 1、最長 24）→
+  `runtime_settings` 的 `debug:<id>`；選使用者後「查看對話」開 ephemeral 的 `DebugViewer`，
+  **每次顯示**（含換頁、換對話）都和 `debug.view` 稽核同一個交易、重新確認沒到期，稽核寫不進去
+  就不給看；原文放進程式碼圍欄、標示不可信、關閉 mention，不進日誌（`DebugMode`）。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
@@ -68,13 +72,15 @@ from shield_ai.adapters.discord.quota_admin import (
     stops_service,
 )
 from shield_ai.adapters.discord.system_admin import (
-    REASON_CHARS as FAIL_OPEN_REASON_CHARS,
-)
-from shield_ai.adapters.discord.system_admin import (
+    DEBUG_LIST,
+    debug_text,
     fail_open_line,
     parse_hours,
     system_text,
     until_text,
+)
+from shield_ai.adapters.discord.system_admin import (
+    REASON_CHARS as FAIL_OPEN_REASON_CHARS,
 )
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S, Page, Panel, PanelView, Role
@@ -88,6 +94,7 @@ from shield_ai.control.access import (
     BlockKind,
 )
 from shield_ai.control.access import Role as AccessRole
+from shield_ai.control.debug_mode import DEFAULT_HOURS, DebugMode
 from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import DAY, WEEK, counts
@@ -107,6 +114,7 @@ from shield_ai.storage.catalog import (
     NewProvider,
     ProviderRecord,
 )
+from shield_ai.storage.debug import DebugPage, DebugSession
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
@@ -141,6 +149,10 @@ DENIED = "⛔ 只有 Owner 和 Developer 可以使用 /admin。"
 OWNER_ONLY = "⛔ 緊急停止只有 Owner 可以操作。"
 DEVELOPER_OWNER_ONLY = "⛔ 指派或取消 Developer 只有 Owner 可以操作。"
 FAIL_OPEN_OWNER_ONLY = "⛔ 審查 fail-open 只有 Owner 可以操作。"
+DEBUG_OWNER_ONLY = "⛔ 除錯模式只有 Owner 可以操作。"
+DEBUG_ENDED = "除錯模式已經到期或被關閉，不能查看。要看請重新開啟。"
+DEBUG_FAILED = "⛔ 讀取或寫稽核失敗，為了安全沒有顯示對話。"
+DEBUG_PICK = "請先在選單選一位使用者。"
 KILL_WARNING = (
     "### 🛑 確定要緊急停止嗎？\n"
     "所有人（包含 Owner / Developer）都只會收到「維護中」，直到 Owner 在 /admin 首頁解除。\n"
@@ -295,6 +307,8 @@ class Home:
     """🎛️ 每個配額 key 的預設（`config/default.yaml`），顯示用。"""
     fail_open: ModerationFailOpen
     """⚙️ 審查 fail-open 的狀態與寫入；首頁也顯示狀態。"""
+    debug: DebugMode
+    """⚙️ 除錯模式的開關與查看（只限 Owner）。"""
 
     async def status(self) -> Status:
         return Status(
@@ -754,6 +768,9 @@ class AdminPanel(_StaffOnly, PanelView):
         self.quota_note = ""
         self.system_note = ""
         """⚙️ 系統頁上方的結果訊息。"""
+        self.debug_sessions: list[DebugSession] = []
+        self.debug_user: int | None = None
+        """⚙️ 開著除錯模式的使用者（切換到系統頁、變更、按 🔄 時讀），與選單選到的那一位。"""
         self.render()
 
     def _access(self) -> AccessControl:
@@ -829,6 +846,7 @@ class AdminPanel(_StaffOnly, PanelView):
         elif selected == "system":
             self.system_note = ""
             self.status = await self.home.status()
+            await self.reload_debug()
         await super()._switch(interaction)
 
     def status_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -865,10 +883,91 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("system_refresh"),
         )
         refresh.callback = self._refresh_system  # type: ignore[method-assign]
-        return [
-            ui.TextDisplay(system_text(self.status.fail_open, self.system_note)),
+        items: list[ui.Item[AdminPanel]] = [
+            ui.TextDisplay(
+                system_text(self.status.fail_open, self.system_note, self.debug_sessions)
+            ),
             ui.ActionRow(toggle, refresh),
         ]
+        if self.debug_sessions:
+            pick = ui.Select[AdminPanel](
+                placeholder="選一位開著除錯模式的使用者…",
+                options=[
+                    discord.SelectOption(
+                        label=f"{d.user_id} · 到 {until_text(d.until)}",
+                        value=str(d.user_id),
+                        default=d.user_id == self.debug_user,
+                    )
+                    for d in self.debug_sessions[:DEBUG_LIST]
+                ],
+                custom_id=self.custom_id("debug_pick"),
+                disabled=owner_only,
+            )
+            pick.callback = self._debug_pick  # type: ignore[method-assign]
+            items.append(ui.ActionRow(pick))
+        buttons = [
+            ("debug_on", "🔍 開啟除錯模式…", discord.ButtonStyle.danger, self._debug_on, False),
+            ("debug_view", "👁 查看對話", discord.ButtonStyle.primary, self._debug_view, True),
+            ("debug_off", "⏹ 關閉除錯模式", discord.ButtonStyle.secondary, self._debug_off, True),
+        ]
+        row = ui.ActionRow[AdminPanel]()
+        for key, label, style, callback, needs_user in buttons:
+            button = ui.Button[AdminPanel](
+                label=label,
+                style=style,
+                custom_id=self.custom_id(key),
+                disabled=owner_only or (needs_user and self.debug_user is None),
+            )
+            button.callback = callback  # type: ignore[method-assign]
+            row.add_item(button)
+        items.append(row)
+        return items
+
+    async def reload_debug(self) -> None:
+        self.debug_sessions = await self.home.debug.active()
+        if self.debug_user not in {d.user_id for d in self.debug_sessions}:
+            self.debug_user = None
+
+    async def _debug_on(self, interaction: discord.Interaction) -> None:
+        """只限 Owner：按鈕對 Developer 停用，這裡在伺服器端再檢查一次。"""
+        if not await is_owner(interaction):
+            await interaction.response.send_message(DEBUG_OWNER_ONLY, ephemeral=True)
+            return
+        await interaction.response.send_modal(DebugOnModal(self))
+
+    async def _debug_pick(self, interaction: discord.Interaction) -> None:
+        if not await is_owner(interaction):
+            await interaction.response.send_message(DEBUG_OWNER_ONLY, ephemeral=True)
+            return
+        picked = _selected(interaction)
+        self.debug_user = int(picked) if picked.isdecimal() else None
+        await interaction.response.edit_message(view=self.render())
+
+    async def _debug_view(self, interaction: discord.Interaction) -> None:
+        if not await is_owner(interaction):
+            await interaction.response.send_message(DEBUG_OWNER_ONLY, ephemeral=True)
+        elif self.debug_user is None:
+            await interaction.response.send_message(DEBUG_PICK, ephemeral=True)
+        else:
+            await DebugViewer(self.home.debug, self.debug_user).show(interaction, first=True)
+
+    async def _debug_off(self, interaction: discord.Interaction) -> None:
+        if not await is_owner(interaction):
+            await interaction.response.send_message(DEBUG_OWNER_ONLY, ephemeral=True)
+            return
+        if self.debug_user is None:
+            await interaction.response.send_message(DEBUG_PICK, ephemeral=True)
+            return
+        target = self.debug_user
+        closed = await self.home.debug.disable(target, actor_id=interaction.user.id)
+        _audit(interaction, "debug_off", debug_user=target, changed=closed)
+        self.system_note = (
+            f"✅ 已關閉 <@{target}> 的除錯模式。"
+            if closed
+            else f"<@{target}> 的除錯模式本來就沒開（可能已經到期，或被別人關了），沒有變更。"
+        )
+        await self.reload_debug()
+        await interaction.response.edit_message(view=self.render())
 
     async def _fail_open(self, interaction: discord.Interaction) -> None:
         """只限 Owner（02 §3.0）：按鈕對 Developer 停用，這裡在伺服器端再檢查一次。"""
@@ -895,6 +994,7 @@ class AdminPanel(_StaffOnly, PanelView):
     async def _refresh_system(self, interaction: discord.Interaction) -> None:
         self.system_note = ""
         self.status = await self.home.status()
+        await self.reload_debug()
         await interaction.response.edit_message(view=self.render())
 
     async def enable_fail_open(self, actor_id: int, pending: "PendingFailOpen") -> FailOpen:
@@ -1754,6 +1854,134 @@ class FailOpenConfirm(_OwnerOnly, ui.LayoutView):
 
     async def _cancel(self, interaction: discord.Interaction) -> None:
         await interaction.response.edit_message(view=notice("已取消，沒有開啟 fail-open。"))
+
+
+class DebugOnModal(_OwnerOnly, ui.Modal, title="開啟除錯模式"):
+    """使用者 ID、原因（必填，寫進稽核日誌）與時數（預設 1、最長 24）；送出就開啟。"""
+
+    user_id: ui.TextInput["DebugOnModal"] = ui.TextInput(
+        label="使用者 ID", max_length=40, placeholder="123456789012345678"
+    )
+    reason: ui.TextInput["DebugOnModal"] = ui.TextInput(
+        label="原因（會寫進稽核日誌）",
+        style=discord.TextStyle.paragraph,
+        max_length=FAIL_OPEN_REASON_CHARS,
+    )
+    hours: ui.TextInput["DebugOnModal"] = ui.TextInput(
+        label=f"時數（1 到 {MAX_HOURS}，到期自動關閉）", max_length=2, default=str(DEFAULT_HOURS)
+    )
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        target = parse_id(self.user_id.value)
+        reason = self.reason.value.strip()
+        try:
+            hours = parse_hours(self.hours.value)
+        except ValueError as exc:
+            await interaction.response.send_message(f"⛔ {exc}，沒有開啟。", ephemeral=True)
+            return
+        if target is None or not reason:
+            await interaction.response.send_message(
+                "⛔ 請填使用者 ID（數字）和原因，沒有開啟。", ephemeral=True
+            )
+            return
+        panel = self._panel
+        found = await panel.home.debug.enable(
+            target, hours, actor_id=interaction.user.id, reason=reason
+        )
+        _audit(interaction, "debug_on", debug_user=target, hours=hours)
+        panel.debug_user = target
+        panel.system_note = (
+            f"🔍 已開啟 <@{target}> 的除錯模式，到 {until_text(found.until)}（台灣時間）。"
+        )
+        await panel.reload_debug()
+        await interaction.response.edit_message(view=panel.render())
+
+
+class DebugViewer(_OwnerOnly, ui.LayoutView):
+    """除錯模式查看某位使用者的對話（ephemeral）。**每次**顯示（含換頁、換對話）都重新確認
+    還沒到期並寫 `debug.view` 稽核，稽核寫不進去就不給看；原文只放進程式碼圍欄。
+    """
+
+    def __init__(self, debug: DebugMode, user_id: int) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._debug, self._user_id = debug, user_id
+
+    async def show(
+        self,
+        interaction: discord.Interaction,
+        *,
+        conversation_id: int | None = None,
+        page: int = 0,
+        first: bool = False,
+    ) -> None:
+        view: ui.LayoutView = self
+        try:
+            shown = await self._debug.view(
+                self._user_id,
+                conversation_id=conversation_id,
+                page=page,
+                actor_id=interaction.user.id,
+            )
+        except Exception as exc:
+            log.error("debug_view_failed", error=type(exc).__name__)  # 不記錯誤內容與原文
+            view = notice(DEBUG_FAILED)
+        else:
+            if shown is None:
+                view = notice(DEBUG_ENDED)
+            else:
+                _audit(interaction, "debug_view", debug_user=self._user_id, page=shown.page)
+                self._render(shown)
+        kwargs: dict[str, Any] = {"view": view, "allowed_mentions": discord.AllowedMentions.none()}
+        if first:
+            await interaction.response.send_message(ephemeral=True, **kwargs)
+        else:
+            await interaction.response.edit_message(**kwargs)
+
+    def _render(self, shown: "DebugPage") -> None:
+        self.clear_items()
+        items: list[ui.Item[DebugViewer]] = [ui.TextDisplay(debug_text(self._user_id, shown))]
+        if shown.conversations:
+            pick = ui.Select[DebugViewer](
+                placeholder="選對話…",
+                options=[
+                    discord.SelectOption(
+                        label=(
+                            f"#{c.id} · {c.last_active_at.astimezone(TAIPEI):%m-%d %H:%M}"
+                            f" · {c.messages} 則" + (" · 私訊" if c.guild_id is None else "")
+                        ),
+                        value=str(c.id),
+                        default=c.id == shown.conversation_id,
+                    )
+                    for c in shown.conversations
+                ],
+                custom_id="admin:debug:pick",
+            )
+            pick.callback = self._pick  # type: ignore[method-assign]
+            items.append(ui.ActionRow(pick))
+        older = ui.Button[DebugViewer](
+            label="◀ 較舊",
+            custom_id="admin:debug:older",
+            disabled=shown.page + 1 >= shown.pages,
+        )
+        newer = ui.Button[DebugViewer](
+            label="較新 ▶", custom_id="admin:debug:newer", disabled=shown.page == 0
+        )
+        older.callback = functools.partial(self._turn, shown, 1)  # type: ignore[method-assign]
+        newer.callback = functools.partial(self._turn, shown, -1)  # type: ignore[method-assign]
+        items.append(ui.ActionRow(older, newer))
+        for item in items:
+            self.add_item(item)
+
+    async def _pick(self, interaction: discord.Interaction) -> None:
+        picked = _selected(interaction)
+        await self.show(interaction, conversation_id=int(picked) if picked.isdecimal() else None)
+
+    async def _turn(self, shown: "DebugPage", step: int, interaction: discord.Interaction) -> None:
+        await self.show(interaction, conversation_id=shown.conversation_id, page=shown.page + step)
 
 
 class DeveloperModal(_OwnerOnly, ui.Modal, title="指派 Developer"):
