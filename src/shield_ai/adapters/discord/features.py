@@ -4,7 +4,8 @@
 使用者**只能關、不能開**上層關掉的：上層（全域、伺服器、頻道）關掉的類別顯示成灰色並寫出原因，
 不直接隱藏（10 §3）。
 
-`/admin` 的「🎛️ 功能與配額」頁（#132）用同一份分類，另外加上記憶工具（`ADMIN_FEATURES`），
+`/admin` 的「🎛️ 功能與配額」頁（#132）用同一份分類，
+另外加上記憶工具與 Discord 資訊（`ADMIN_FEATURES`），
 讀寫全域 / 伺服器 / 頻道三層；使用者層不在那裡改。
 
 這個模組不 import `discord`：面板在 `settings.py` 與 `admin.py`。
@@ -42,8 +43,9 @@ FEATURES = (
 MEMORY_TOOLS = Feature(
     "memory", "記憶工具", "🧠", ("tools.remember", "tools.recall", "tools.forget")
 )
-ADMIN_FEATURES = (*FEATURES, MEMORY_TOOLS)
-"""`/admin` 能管的功能：使用者的類別加上記憶工具。"""
+DISCORD_TOOLS = Feature("discord", "Discord 資訊", "ℹ️", ("tools.discord_lookup",))
+ADMIN_FEATURES = (*FEATURES, MEMORY_TOOLS, DISCORD_TOOLS)
+"""`/admin` 能管的功能：使用者的類別加上記憶工具與 Discord 資訊查詢。"""
 
 CLOSED_GLOBAL = "目前不開放"
 CLOSED_GUILD = "此伺服器已關閉"
