@@ -16,7 +16,7 @@
 4. 認領 Issue：把自己設為 Assignee，避免兩邊做同一件事。工作是依 Issue 動態分配，不固定誰負責哪個模組。
 5. 架構層級的變更先更新 `docs/DECISIONS.md` 或寫 ADR（`docs/adr/`）。
 6. 兩邊的協調（交接、請對方確認、卡住的地方）一律寫在 **Issue / PR 留言**。兩邊的 AI 開工前都會讀 Issue，留在個人對話裡的內容另一邊看不到。
-7. 每次開工，AI 會先跑 `scripts/pending.py`，回報：等你審查 / 核准的 PR、你的 PR 已核准但還沒合併（或核准被作廢、落後 `main`、CI 失敗）的、另一邊在 PR / Issue 上等你回覆的留言。推 commit、核准、合併、開始做 Issue 之前，AI 也會先看那個 PR / Issue 的最新留言。AI 可以依 `AGENTS.md` §5 的條件與「怎麼審查 PR」審查、核准另一位的 PR（先對照 Issue 的決定、在 PR 最新的 commit 跑檢查；有要修的地方用 Comment，不用 Request changes）；重要修改合併前會等你說「好」。
+7. 每次開工，AI 會先跑 `scripts/pending.py`，回報：等你審查 / 核准的 PR、你的 PR 已核准但還沒合併（或核准被作廢、落後 `main`、CI 失敗）的、另一邊在 PR / Issue 上等你回覆的留言。推 commit、核准、合併、開始做 Issue 之前，AI 也會先看那個 PR / Issue 的最新留言。AI 可以依 `AGENTS.md` §5 的條件與「怎麼審查 PR」審查、核准另一位的 PR（先對照 Issue 的決定、在 PR 最新的 commit 跑檢查；有要修的地方用 Comment，不用 Request changes）；重要修改合併前會等你說「好」（開 PR 時已勾「核准後可由另一邊合併」的除外）。
 
 ## 2. 開發環境（macOS 與 Windows 都適用）
 
@@ -76,7 +76,7 @@ scope 使用模組名稱：`agent`、`tools`、`providers`、`safety`、`memory`
 | 合併 | AI 設定自動合併（`gh pr merge --auto --squash`），CI 通過就合併 | 核准後，**作者這一邊的人類說「好」**，再由 AI 或人類合併 |
 | AI Code Review | 只有 Copilot 自動留的評論（當參考） | Copilot 評論當參考；更深入的 AI 審查由人類決定要不要做 |
 
-4. 只用 **Squash merge**，合併後自動刪除分支。重要修改核准後**不會自動合併**：作者這一邊的 AI 讓分支跟上 `main`、在跟上後的 commit 本機跑檢查、等 CI 通過、確認核准在最新的 commit 上，作者說「好」之後合併（固定步驟見 `AGENTS.md` §5）。PR 最多疊 2 層，從最底層往上合併；解衝突的 commit 要在 PR 留言說明保留了什麼；合併後在 Issue 更新進度。任何一位人類留 Request changes 或說「先不要合併」，AI 就停止合併。
+4. 只用 **Squash merge**，合併後自動刪除分支。重要修改核准後**不會自動合併**：作者這一邊的 AI 讓分支跟上 `main`、在跟上後的 commit 本機跑檢查、等 CI 通過、確認核准在最新的 commit 上，作者說「好」之後合併（固定步驟見 `AGENTS.md` §5）。開 PR 時作者可以事先授權：PR 範本勾「核准後可由另一邊合併」，另一邊核准後就直接合併；作者的 AI 開 PR 後會開啟監看，核准後通知你；AI 也會持續監看參與中的 PR / Issue 留言與 @ 你的訊息，回覆或回報給你。PR 最多疊 2 層，從最底層往上合併；解衝突的 commit 要在 PR 留言說明保留了什麼；合併後在 Issue 更新進度。任何一位人類留 Request changes 或說「先不要合併」，AI 就停止合併。
 5. CI 失敗由原本負責的 AI 修正；同一個失敗修兩次還不過就交給人類（`AGENTS.md` §6）。
 6. GitHub Copilot 會自動在 PR 留下審查評論。這些評論只當參考：AI 只修真的錯誤，不逐條照做，也不反覆要求重審（`AGENTS.md` §6）。
 
