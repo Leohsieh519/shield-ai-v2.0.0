@@ -10,13 +10,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
 
 from shield_ai.storage.access import Block
 from shield_ai.storage.audit import Change, add_audit
 from shield_ai.storage.models import Blacklist, ModerationEvent
-from shield_ai.storage.types import seal
+from shield_ai.storage.types import seal, unseal
 
 SYSTEM_ACTOR = 0
 """系統自動處置的稽核 `actor_id`（#138 的決定）。"""
@@ -49,6 +50,44 @@ class Strike:
     status: str
     categories: list[str]
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedEvent:
+    """`/admin` 審查頁顯示的事件：不含原文片段與雜湊（列表不解密）。"""
+
+    id: int
+    user_id: int
+    guild_id: int | None
+    channel_id: int
+    target: str
+    verdict: str
+    categories: list[str]
+    provider: str
+    status: str
+    created_at: datetime
+
+
+def _queued() -> Select[ModerationEvent]:
+    """列表與詳情不讀（也不解密）片段與雜湊。"""
+    return select(ModerationEvent).options(
+        defer(ModerationEvent.excerpt), defer(ModerationEvent.content_hash)
+    )
+
+
+def _event(row: ModerationEvent) -> QueuedEvent:
+    return QueuedEvent(
+        row.id,
+        row.user_id,
+        row.guild_id,
+        row.channel_id,
+        row.target,
+        row.verdict,
+        row.categories,
+        row.provider,
+        row.status,
+        row.created_at,
+    )
 
 
 class ModerationRepo:
@@ -92,6 +131,58 @@ class ModerationRepo:
                 .order_by(ModerationEvent.id)
             )
         return [Strike(*row) for row in rows]
+
+    async def pending(self, *, limit: int) -> tuple[list[QueuedEvent], int]:
+        """審查佇列：待處理的事件（新的在前，最多 `limit` 筆）與待處理的總數。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                _queued()
+                .where(ModerationEvent.status == "pending")
+                .order_by(ModerationEvent.id.desc())
+                .limit(limit)
+            )
+            events = [_event(row) for row in rows]
+            total = await session.scalar(
+                select(func.count()).where(ModerationEvent.status == "pending")
+            )
+        return events, int(total or 0)
+
+    async def get(self, event_id: int) -> QueuedEvent | None:
+        async with self._sessions() as session:
+            row = await session.scalar(_queued().where(ModerationEvent.id == event_id))
+            return None if row is None else _event(row)
+
+    async def resolve(
+        self, event_id: int, *, expected: str, status: str, change: Change, now: datetime
+    ) -> bool:
+        """把事件從 `expected` 改成 `status`（誤判 / 確認），和稽核在同一個交易裡。
+
+        兩個人同時處理同一筆時，只有第一個會更新到；回傳 `False` 代表已經被處理了。
+        """
+        async with self._sessions.begin() as session:
+            result = await session.execute(
+                update(ModerationEvent)
+                .where(ModerationEvent.id == event_id, ModerationEvent.status == expected)
+                .values(status=status, resolved_by=change.actor_id, resolved_at=now)
+            )
+            if not result.rowcount:  # type: ignore[attr-defined]
+                return False
+            add_audit(session, change, {"status": expected}, {"status": status}, now)
+        return True
+
+    async def view_excerpt(self, event_id: int, *, change: Change, now: datetime) -> str | None:
+        """解密原文片段給 Developer 看，和 `moderation.view` 稽核在同一個交易裡：
+        寫不進稽核就不給看。片段已清空（過期或使用者刪除資料）時回傳 `None`，不寫稽核。
+        """
+        async with self._sessions.begin() as session:
+            blob = await session.scalar(
+                select(ModerationEvent.excerpt).where(ModerationEvent.id == event_id)
+            )
+            if blob is None:
+                return None
+            text = unseal(self._key, blob)
+            add_audit(session, change, None, None, now)
+        return text
 
     async def cool_down(self, user_id: int, *, until: datetime, reason: str, now: datetime) -> bool:
         """自動冷卻：寫 `blacklist` 與稽核（`actor_id=0`）。回傳有沒有寫入。

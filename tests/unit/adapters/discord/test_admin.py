@@ -17,9 +17,12 @@ from shield_ai.adapters.discord.admin import (
     ADMIN,
     BETA_KINDS,
     BLOCK_KINDS,
+    CATEGORY_LABELS,
     DENIED,
     DEVELOPER_OWNER_ONLY,
+    EXCERPT_GONE,
     OWNER_ONLY,
+    RESOLVED_ELSEWHERE,
     AccessLists,
     AdminPanel,
     BetaAddModal,
@@ -34,6 +37,7 @@ from shield_ai.adapters.discord.admin import (
     KillReasonModal,
     ModelModal,
     ModelPick,
+    ModerationQueue,
     Pending,
     ProviderModal,
     ProviderPick,
@@ -45,6 +49,7 @@ from shield_ai.adapters.discord.admin import (
     capability_summary,
     home_text,
     make_admin_command,
+    moderation_text,
     page_text,
     parse_id,
     parse_minutes,
@@ -58,6 +63,7 @@ from shield_ai.adapters.discord.admin import (
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl, Role
+from shield_ai.control.moderation import counts
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.observability.status import ModelHealth, ModelStats, Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
@@ -65,8 +71,9 @@ from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import AccessRepo, Beta, Block
-from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
@@ -79,6 +86,7 @@ IDLE = Status(
     {"daily": (0.0, 5.0), "monthly": (0.0, 100.0)},
 )
 ENV = {"DS_KEYS": "sk-secret-1,sk-secret-2"}
+MOD_KEY = os.urandom(32)
 
 
 class Echo:
@@ -133,17 +141,19 @@ def home(
         clock=lambda: NOW,
     )
     board = StatusBoard(stats, usage_repo, disk_path=tmp_path, root=tmp_path, clock=lambda: NOW)
-    return Home(access, quota, board)
+    return Home(access, quota, board, ModerationRepo(db_sessions, master_key=MOD_KEY))
 
 
 class FakeResponse:
     def __init__(self) -> None:
         self.sent: list[tuple[str | None, Any]] = []
+        self.sent_kwargs: list[dict[str, Any]] = []
         self.edited: list[Any] = []
         self.modals: list[Any] = []
 
     async def send_message(self, content: str | None = None, **kwargs: Any) -> None:
         self.sent.append((content, kwargs.get("view")))
+        self.sent_kwargs.append(kwargs)
 
     async def edit_message(self, **kwargs: Any) -> None:
         self.edited.append(kwargs.get("view"))
@@ -868,6 +878,7 @@ def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
     panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
     panel.report = REPORT
     panel.lists = AccessLists([], [])
+    panel.queue = ModerationQueue([], 0)
     for page in ADMIN.pages_for("owner"):
         panel.page = page
         panel.render()
@@ -879,6 +890,261 @@ def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
 def test_status_page_visible_to_staff_only() -> None:
     assert ADMIN.page("status", "owner") and ADMIN.page("status", "developer")
     assert ADMIN.page("status", "guild_admin") is None and ADMIN.page("status", "user") is None
+
+
+# ── 🛡️ 審查（#138）──
+
+ALL_CATEGORIES = list(CATEGORY_LABELS)
+
+
+def _queued(event_id: int, **fields: Any) -> QueuedEvent:
+    base: dict[str, Any] = {
+        "id": event_id,
+        "user_id": 3,
+        "guild_id": 10,
+        "channel_id": 20,
+        "target": "input",
+        "verdict": "block",
+        "categories": ["hate", "threat"],
+        "provider": "stub",
+        "status": "pending",
+        "created_at": NOW - timedelta(hours=1),
+    }
+    return QueuedEvent(**(base | fields))
+
+
+async def _add_event(home: Home, **fields: Any) -> int:
+    base: dict[str, Any] = {
+        "user_id": 3,
+        "guild_id": 10,
+        "channel_id": 20,
+        "session_id": "s1",
+        "target": "input",
+        "verdict": "block",
+        "categories": ["hate", "threat"],
+        "provider": "stub",
+        "content_hash": "ab",
+        "excerpt": "不能出現在日誌的原文",
+        "status": "pending",
+        "created_at": NOW - timedelta(hours=1),
+    }
+    return await home.moderation.add(NewModerationEvent(**(base | fields)))
+
+
+async def _moderation_panel(
+    catalog: Catalog, home: Home, role: Any = "owner", user_id: int = OWNER
+) -> AdminPanel:
+    panel = AdminPanel(catalog, no_discover, role, home, IDLE)
+    panel.origin = FakeInteraction(user_id=user_id)  # type: ignore[assignment]
+    panel.page = ADMIN.page("moderation", "owner")  # type: ignore[assignment]
+    panel.queue = await panel.load_queue()
+    return panel.render()  # type: ignore[return-value]
+
+
+def test_moderation_page_visible_to_staff_only() -> None:
+    assert ADMIN.page("moderation", "owner") and ADMIN.page("moderation", "developer")
+    assert ADMIN.page("moderation", "guild_admin") is None
+    assert ADMIN.page("moderation", "user") is None
+
+
+def test_moderation_text() -> None:
+    assert "- 沒有待處理的事件" in moderation_text(ModerationQueue([], 0))
+    events = [_queued(12), _queued(11, target="image_prompt", categories=["sexual"])]
+    text = moderation_text(ModerationQueue(events, 10))
+    assert "### 待處理（10）" in text
+    assert "- `#12` · 12-11 11:00 · <@3> · 輸入 · 仇恨、威脅\n" in text  # 台灣時間
+    assert "- `#11` · 12-11 11:00 · <@3> · 生圖提示詞 · 性內容\n" in text
+    assert "還有 8 筆沒有列出" in text and "詳情" not in text
+
+
+async def test_moderation_queue_lists_pending_newest_first(catalog: Catalog, home: Home) -> None:
+    first = await _add_event(home)
+    await _add_event(home, status="logged", verdict="warn", excerpt=None)
+    await _add_event(home, status="false_positive")
+    third = await _add_event(home, target="response")
+    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    switch = FakeInteraction(values=["moderation"])
+    await panel._switch(switch)  # type: ignore[arg-type]
+    assert panel.page.key == "moderation" and switch.response.edited == [panel]
+    assert panel.queue is not None and panel.queue.total == 2
+    assert [e.id for e in panel.queue.events] == [third, first]
+    text = _text(panel)
+    assert f"`#{third}` · 12-11 11:00 · <@3> · 回答" in text and "logged" not in text
+    assert "不能出現在日誌的原文" not in text  # 列表不讀原文
+
+
+async def test_moderation_queue_truncates(catalog: Catalog, home: Home) -> None:
+    for _ in range(11):
+        await _add_event(home)
+    panel = await _moderation_panel(catalog, home)
+    assert len(panel.queue.events) == 8 and panel.queue.total == 11  # type: ignore[union-attr]
+    assert "### 待處理（11）" in _text(panel) and "還有 3 筆沒有列出" in _text(panel)
+    assert len(_buttons(panel)) == 1  # 沒選事件時只有 🔄
+
+
+async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> None:
+    await _add_event(home, created_at=NOW - timedelta(days=3))  # 7 天內
+    await _add_event(home, status="false_positive")  # 誤判不算
+    await _add_event(home, target="response")  # 回答被擋，沒確認前不算
+    target = await _add_event(home)  # 24 小時內
+    await home.access.add_blacklist(
+        "user", 3, actor_id=OWNER, reason=None, until=NOW + timedelta(hours=2)
+    )
+    panel = await _moderation_panel(catalog, home)
+    pick = FakeInteraction(values=[str(target)])
+    await panel._mod_pick(pick)  # type: ignore[arg-type]
+    text = _text(panel)
+    assert f"### #{target} 詳情" in text and "<@3> `3` · 地方：<#20>" in text
+    assert "時間：2026-12-11 11:00（台灣時間）" in text and "審查模型：`stub`" in text
+    assert "24 小時內 1 次、7 天內 2 次" in text and f"冷卻到 {NOW_TW}" in text
+    assert set(_buttons(panel)) == {"✅ 誤判", "⚠️ 確認", "👁 顯示原文", "🔄 重新整理"}
+    # 私訊沒有頻道；永久封鎖
+    dm = await _add_event(home, guild_id=None)
+    await home.access.add_blacklist("user", 3, actor_id=OWNER, reason=None, until=None)
+    await panel._mod_pick(FakeInteraction(values=[str(dm)]))  # type: ignore[arg-type]
+    assert "地方：私訊" in _text(panel) and "⛔ 永久封鎖中" in _text(panel)
+
+
+async def test_moderation_snapshot(catalog: Catalog, home: Home) -> None:
+    await _add_event(home, created_at=NOW - timedelta(days=2))
+    event_id = await _add_event(home, target="response", categories=["violence", "minors"])
+    panel = await _moderation_panel(catalog, home)
+    panel.queue = await panel.load_queue(event_id)
+    _snapshot(panel.render(), "admin_moderation.json")
+
+
+async def test_moderation_page_within_limits(catalog: Catalog, home: Home) -> None:
+    # 8 筆、分類全部、審查模型名稱最長、選到的使用者 ID 最大時，仍在 Components V2 的上限內
+    big = 2**62
+    events = [
+        _queued(
+            10**9 + i,
+            user_id=big + i,
+            channel_id=big,
+            target=["input", "response", "image_prompt"][i % 3],
+            categories=ALL_CATEGORIES,
+            provider="m" * 200,
+        )
+        for i in range(8)
+    ]
+    block = Block("user", big, "字" * 200, NOW + timedelta(hours=1))
+    panel = await _moderation_panel(catalog, home)
+    panel.queue = ModerationQueue(events, 10**6, events[0], (999, 9999), block)
+    panel.render()
+    assert within_limits(panel)
+    rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
+    assert all(len(r.children) <= 5 for r in rows)
+    assert (
+        len(next(c for c in panel.walk_children() if isinstance(c, discord.ui.Select)).options) == 8
+    )
+
+
+@pytest.mark.parametrize(
+    ("press", "status", "counted"),
+    [("_mod_false", "false_positive", False), ("_mod_confirm", "confirmed", True)],
+)
+async def test_moderation_resolve(
+    catalog: Catalog,
+    home: Home,
+    db_sessions: async_sessionmaker[AsyncSession],
+    press: str,
+    status: str,
+    counted: bool,
+) -> None:
+    other = await _add_event(home, user_id=4)
+    event_id = await _add_event(home, target="response")
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_pick(FakeInteraction(values=[str(event_id)]))  # type: ignore[arg-type]
+    click = FakeInteraction()
+    await getattr(panel, press)(click)
+    # 處理完從佇列消失，沒選事件；其他事件不受影響
+    assert click.response.edited == [panel] and panel.queue.selected is None  # type: ignore[union-attr]
+    assert [e.id for e in panel.queue.events] == [other]  # type: ignore[union-attr]
+    stored = await home.moderation.get(event_id)
+    assert stored is not None and stored.status == status
+    strikes = [
+        s for s in await home.moderation.recent(3, since=NOW - timedelta(days=7)) if counts(s)
+    ]
+    assert bool(strikes) is counted
+    assert (await _runtime_audit(db_sessions)) == [
+        (
+            OWNER,
+            "moderation.resolve",
+            f"moderation_event:{event_id}",
+            {"status": "pending"},
+            {"status": status},
+            None,
+        )
+    ]
+
+
+async def test_moderation_resolve_already_resolved(catalog: Catalog, home: Home) -> None:
+    event_id = await _add_event(home)
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_pick(FakeInteraction(values=[str(event_id)]))  # type: ignore[arg-type]
+    # 另一位 Developer 先處理了
+    await home.moderation.resolve(
+        event_id,
+        expected="pending",
+        status="confirmed",
+        change=Change(DEV, "moderation.resolve", f"moderation_event:{event_id}", None),
+        now=NOW,
+    )
+    click = FakeInteraction()
+    await panel._mod_false(click)  # type: ignore[arg-type]
+    assert click.response.sent[0][0] == RESOLVED_ELSEWHERE and not click.response.edited
+    assert panel.origin.original == [panel]  # type: ignore[attr-defined]
+    assert panel.queue.total == 0  # type: ignore[union-attr]
+    stored = await home.moderation.get(event_id)
+    assert stored is not None and stored.status == "confirmed"  # 沒有被蓋掉
+
+
+async def test_moderation_view_decrypts_and_audits(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    secret = "壞字句 ``` @everyone"
+    event_id = await _add_event(home, excerpt=secret)
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_pick(FakeInteraction(values=[str(event_id)]))  # type: ignore[arg-type]
+    assert (await _runtime_audit(db_sessions)) == []  # 選事件不解密、不寫稽核
+    click = FakeInteraction()
+    with capture_logs() as logs:
+        await panel._mod_view(click)  # type: ignore[arg-type]
+    ((_, view),), (kwargs,) = click.response.sent, click.response.sent_kwargs
+    shown = _text(view)
+    assert "壞字句" in shown and "@everyone" in shown and shown.count("```") == 2  # 圍欄被擋掉
+    assert kwargs["ephemeral"] is True and kwargs["allowed_mentions"].everyone is False
+    # 稽核與日誌都沒有原文
+    audit = await _runtime_audit(db_sessions)
+    assert audit == [(OWNER, "moderation.view", f"moderation_event:{event_id}", None, None, None)]
+    assert "壞字句" not in str(logs) and "壞字句" not in str(audit)
+    assert not [e for e in logs if e["log_level"] in ("warning", "error")]
+
+
+async def test_moderation_view_cleared_excerpt(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    event_id = await _add_event(home)
+    await home.moderation.forget_user(3)  # 使用者刪除自己的資料
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_pick(FakeInteraction(values=[str(event_id)]))  # type: ignore[arg-type]
+    click = FakeInteraction()
+    await panel._mod_view(click)  # type: ignore[arg-type]
+    assert click.response.sent[0][0] == EXCERPT_GONE
+    assert await _runtime_audit(db_sessions) == []  # 沒看到原文就不寫 view 稽核
+
+
+async def test_moderation_is_staff_only(catalog: Catalog, home: Home) -> None:
+    await make_developer(home)
+    panel = await _moderation_panel(catalog, home, "developer", DEV)
+    assert await panel.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    # 一般使用者（包含被偽造的互動）在伺服器端被擋，按鈕不會執行
+    stranger = FakeInteraction(user_id=99)
+    assert not await panel.interaction_check(stranger)  # type: ignore[arg-type]
+    assert stranger.response.sent == [(DENIED, None)]
+    # 被取消 Developer 之後，開著的面板立刻失效
+    await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
+    assert not await panel.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
 
 
 async def test_switch_to_status_and_refresh(

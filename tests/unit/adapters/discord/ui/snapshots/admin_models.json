@@ -138,6 +138,15 @@
                   "id": null,
                   "name": "🤖"
                 }
+              },
+              {
+                "label": "審查",
+                "value": "moderation",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🛡️"
+                }
               }
             ]
           }

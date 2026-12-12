@@ -130,6 +130,8 @@ class AgentServices:
     """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
     conversations: ConversationRepo
     """每日清理超過保留期限的對話（09 §4、`/設定` 的保留天數）。"""
+    moderation: ModerationRepo
+    """`/admin` 審查頁的事件佇列（#138）。"""
 
 
 def _images(catalog: Catalog) -> list[ImageProvider]:
@@ -471,6 +473,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 violations,
                 StatusBoard(stats, usage),
                 conversations,
+                moderation_repo,
             )
     finally:
         await engine.dispose()

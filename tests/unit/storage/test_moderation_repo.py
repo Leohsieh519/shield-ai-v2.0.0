@@ -1,11 +1,13 @@
 """`ModerationRepo`（#138）：片段加密、到期清空、刪除我的資料只清片段、匯出不含片段。"""
 
 import os
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.models import ModerationEvent
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent
 from shield_ai.storage.types import unseal
@@ -85,3 +87,54 @@ async def test_export_user_has_metadata_only(
             "status": "pending",
         }
     ]
+
+
+async def test_pending_is_newest_first_without_excerpt(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    repo = ModerationRepo(db_sessions, master_key=KEY)
+    first = await repo.add(event())
+    await repo.add(replace(event(excerpt=None), status="logged"))
+    ids = [first] + [await repo.add(event(user_id=n)) for n in range(2, 5)]
+    queue, total = await repo.pending(limit=2)
+    assert [e.id for e in queue] == [ids[3], ids[2]] and total == 4  # 已記錄的不進佇列
+    assert not hasattr(queue[0], "excerpt") and not hasattr(queue[0], "content_hash")
+    assert (await repo.get(first)) == (await repo.pending(limit=10))[0][-1]
+    assert await repo.get(999) is None
+
+
+def change(event_id: int, action: str = "moderation.resolve") -> Change:
+    return Change(7, action, f"moderation_event:{event_id}", None)
+
+
+async def test_resolve_only_once_and_audited(db_sessions: async_sessionmaker[AsyncSession]) -> None:
+    repo = ModerationRepo(db_sessions, master_key=KEY)
+    event_id = await repo.add(event())
+    args = {"expected": "pending", "change": change(event_id), "now": NOW}
+    assert await repo.resolve(event_id, status="false_positive", **args)  # type: ignore[arg-type]
+    # 第二個人也從「待處理」處理：沒更新到，不蓋掉、也不多寫稽核
+    assert not await repo.resolve(event_id, status="confirmed", **args)  # type: ignore[arg-type]
+    (row,) = await rows(db_sessions)
+    assert (row.status, row.resolved_by, row.resolved_at) == ("false_positive", 7, NOW)
+    (audit,) = await AuditRepo(db_sessions).recent(10)
+    assert (audit.action, audit.target, audit.old, audit.new) == (
+        "moderation.resolve",
+        f"moderation_event:{event_id}",
+        {"status": "pending"},
+        {"status": "false_positive"},
+    )
+
+
+async def test_view_excerpt_audits_without_content(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    repo = ModerationRepo(db_sessions, master_key=KEY)
+    event_id = await repo.add(event(excerpt="祕密原文"))
+    view = change(event_id, "moderation.view")
+    assert await repo.view_excerpt(event_id, change=view, now=NOW) == "祕密原文"
+    (audit,) = await AuditRepo(db_sessions).recent(10)
+    assert audit.action == "moderation.view" and "祕密原文" not in repr(vars(audit))
+    # 片段清空後沒有東西可看，也不寫稽核
+    await repo.forget_user(1)
+    assert await repo.view_excerpt(event_id, change=view, now=NOW) is None
+    assert len(await AuditRepo(db_sessions).recent(10)) == 1
