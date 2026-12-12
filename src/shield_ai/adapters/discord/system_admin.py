@@ -1,19 +1,26 @@
-"""`/admin` 的「⚙️ 系統」頁（#132）：目前只有審查 fail-open 的部分。
+"""`/admin` 的「⚙️ 系統」頁（#132）：審查 fail-open 與除錯模式。
 
 這裡是不依賴 `discord` 的部分：時數驗證與頁面文字。面板、Modal 與二次確認在 `admin.py`。
-寫入走 `ModerationFailOpen`（和稽核同一個交易），這個模組只讀。
+寫入走 `ModerationFailOpen`、`DebugMode`（都和稽核同一個交易），這個模組只讀。
 
 還沒做的項目（02 §3.0）：**重新載入 YAML**（目前沒有執行期可重新載入的 YAML：模型目錄在 DB，
-Skills / Agents 的 YAML 是 P3）、**除錯模式**（下一個 PR）、**Trace 查詢**（P4）。
+Skills / Agents 的 YAML 是 P3）、**Trace 查詢**（P4）。
 """
 
+import re
+from collections.abc import Sequence
 from datetime import datetime
 
 from shield_ai.control.access import TAIPEI
 from shield_ai.control.fail_open import MAX_HOURS, FailOpen
+from shield_ai.storage.debug import DebugPage, DebugSession
 
 REASON_CHARS = 200
 SHOWN_REASON_CHARS = 120
+DEBUG_LIST = 10
+"""系統頁列出幾位開著除錯模式的使用者（也是選單的上限），其餘寫「還有 N 位」。"""
+MESSAGE_CHARS = 500
+"""除錯查看時，每則訊息最多顯示幾個字（跳脫圍欄之後算，一頁才不會超過 Discord 的字數上限）。"""
 
 
 def parse_hours(text: str) -> int:
@@ -34,7 +41,9 @@ def fail_open_line(fail_open: FailOpen) -> str:
     return f"⚠️ 審查 fail-open 中，到 {until_text(fail_open.until)}（台灣時間）"
 
 
-def system_text(fail_open: FailOpen | None, note: str = "") -> str:
+def system_text(
+    fail_open: FailOpen | None, note: str = "", debug: Sequence[DebugSession] = ()
+) -> str:
     lines = ["## ⚙️ 系統", "### 審查 fail-open"]
     if note:
         lines.append(note)
@@ -51,5 +60,44 @@ def system_text(fail_open: FailOpen | None, note: str = "") -> str:
         f"最長 {MAX_HOURS} 小時，到期自動恢復；審查正常判定擋下的內容照擋。"
         "每次放行都記在日誌，開啟與提前恢復寫進稽核。只有 Owner 能操作。"
     )
-    lines.append("-# 重新載入 YAML（P3）、除錯模式、Trace 查詢（P4）還沒做。")
+    lines.append("### 除錯模式")
+    for d in debug[:DEBUG_LIST]:
+        reason = d.reason if len(d.reason) <= 60 else d.reason[:59] + "…"
+        lines.append(f"- <@{d.user_id}>：到 {until_text(d.until)}（台灣時間）｜{reason}")
+    if len(debug) > DEBUG_LIST:
+        lines.append(f"- 還有 {len(debug) - DEBUG_LIST} 位沒有列出")
+    if not debug:
+        lines.append("- 目前沒有開啟")
+    lines.append(
+        f"-# 開啟後最長 {MAX_HOURS} 小時（預設 1 小時），Owner 能在時效內查看這位使用者"
+        "最近的對話（只有使用者與 bot 的訊息）；每次查看都寫稽核，不通知對方，不寫進日誌。"
+        "只看得到還在保留期限內的對話，已刪除與 `/無痕` 的本來就沒有。只有 Owner 能操作。"
+    )
+    lines.append("-# 重新載入 YAML（P3）、Trace 查詢（P4）還沒做。")
     return "\n".join(lines)
+
+
+def debug_text(user_id: int, shown: DebugPage) -> str:
+    """除錯查看的內容：使用者的原文是不可信的外部內容，放進程式碼圍欄並跳脫圍欄。"""
+    head = f"### 🔍 除錯：<@{user_id}>"
+    if shown.conversation_id is None:
+        return (
+            f"{head}\n這位使用者沒有保留中的對話（已刪除、`/無痕`、不保存或超過保留期限）。\n"
+            "-# 這次查看已寫進稽核日誌。"
+        )
+    lines = []
+    for m in shown.messages:
+        who = "使用者" if m.role == "user" else "bot"
+        # 先跳脫圍欄再截斷，長度上限才算得準
+        # 相鄰的反引號之間都塞零寬空白：不管幾個連在一起，都湊不成三個
+        text = re.sub(r"(?<=`)(?=`)", "\u200b", m.content)
+        if len(text) > MESSAGE_CHARS:
+            text = text[: MESSAGE_CHARS - 1] + "…"
+        lines.append(f"[{m.created_at.astimezone(TAIPEI):%m-%d %H:%M} {who}] {text}")
+    body = "\n".join(lines)
+    return (
+        f"{head}｜對話 #{shown.conversation_id}｜第 {shown.page + 1} / {shown.pages} 頁"
+        f"（第 1 頁是最新的）\n```\n{body}\n```\n"
+        f"-# 使用者的內容（不可信），每次查看都寫稽核；除錯模式到 {until_text(shown.until)}"
+        "（台灣時間）。"
+    )
