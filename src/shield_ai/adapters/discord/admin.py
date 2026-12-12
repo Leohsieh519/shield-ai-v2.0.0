@@ -30,7 +30,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 import discord
@@ -1475,7 +1475,7 @@ class Sanction:
 
 
 class CooldownModal(_StaffOnly, ui.Modal, title="⏳ 冷卻"):
-    """人工冷卻：分鐘數與原因都必填；現在是永久封鎖時，先問過才改成冷卻（#138）。"""
+    """人工冷卻：分鐘數與原因都必填；會蓋掉永久封鎖或縮短現有冷卻時，先問過（#138）。"""
 
     def __init__(self, panel: AdminPanel, event: QueuedEvent) -> None:
         super().__init__()
@@ -1502,12 +1502,17 @@ class CooldownModal(_StaffOnly, ui.Modal, title="⏳ 冷卻"):
             await interaction.response.send_message("請填冷卻分鐘數和原因。", ephemeral=True)
             return
         panel, event = self._panel, self._event
-        blocks = await panel.home.access.blocks()
-        permanent = any(
-            b.kind == "user" and b.target_id == event.user_id and b.until is None for b in blocks
+        access = panel.home.access
+        current = next(
+            (b for b in await access.blocks() if b.kind == "user" and b.target_id == event.user_id),
+            None,
         )
-        if permanent:
-            confirm = SanctionConfirm(panel, Sanction(event, minutes, reason), override=True)
+        until = access.now() + timedelta(minutes=minutes)
+        if current is not None and (current.until is None or current.until > until):
+            # 會蓋掉永久封鎖，或把現有較長的冷卻縮短：先問過（#138）
+            confirm = SanctionConfirm(
+                panel, Sanction(event, minutes, reason), replaces=current.until or "permanent"
+            )
             await interaction.response.send_message(view=confirm, ephemeral=True)
             return
         done, text = await panel.sanction(interaction, event, minutes, reason)
@@ -1532,23 +1537,40 @@ class PermanentBlockModal(_StaffOnly, ui.Modal, title="⛔ 封鎖"):
         if not reason:
             await interaction.response.send_message("請填原因。", ephemeral=True)
             return
-        confirm = SanctionConfirm(self._panel, Sanction(self._event, None, reason), override=False)
+        confirm = SanctionConfirm(self._panel, Sanction(self._event, None, reason))
         await interaction.response.send_message(view=confirm, ephemeral=True)
 
 
 class SanctionConfirm(_StaffOnly, ui.LayoutView):
-    """永久封鎖的二次確認，以及人工冷卻要蓋掉永久封鎖時的確認；按了才寫入。"""
+    """永久封鎖的二次確認，以及人工冷卻要蓋掉永久封鎖、縮短現有冷卻時的確認；按了才寫入。
 
-    def __init__(self, panel: AdminPanel, sanction: Sanction, *, override: bool) -> None:
+    `replaces`：冷卻要取代的現狀，`"permanent"` 或現有冷卻的結束時間；永久封鎖時是 `None`。
+    """
+
+    def __init__(
+        self,
+        panel: AdminPanel,
+        sanction: Sanction,
+        *,
+        replaces: Literal["permanent"] | datetime | None = None,
+    ) -> None:
         super().__init__(timeout=TIMEOUT_S)
         self._panel, self._sanction = panel, sanction
         event = sanction.event
         who = f"<@{event.user_id}> `{event.user_id}`"
-        if override:
+        if replaces == "permanent":
             title = "### ⚠️ 目前是永久封鎖，確定改成冷卻？"
             how = f"冷卻 {sanction.minutes} 分鐘"
             tail = "原本的永久封鎖會被取代，冷卻結束後他就能再使用。"
             label = "確定改成冷卻"
+        elif isinstance(replaces, datetime):
+            title = "### ⚠️ 目前的冷卻比較長，確定縮短？"
+            how = f"冷卻 {sanction.minutes} 分鐘"
+            tail = (
+                f"原本冷卻到 {replaces.astimezone(TAIPEI):%Y-%m-%d %H:%M}（台灣時間），"
+                "會被取代成較短的冷卻。"
+            )
+            label = "確定縮短冷卻"
         else:
             title = "### ⛔ 確定要永久封鎖嗎？"
             how = "永久封鎖"
