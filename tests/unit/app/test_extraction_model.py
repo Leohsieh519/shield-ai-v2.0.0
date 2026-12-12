@@ -43,7 +43,7 @@ async def test_fast_role_then_default(catalog_repo: CatalogRepo) -> None:
     # 還沒設定 fast：用 default（第一次啟動只會建 default）
     assert await complete(1, "s", messages) == "flash"
     lite = next(m.id for m in catalog.models() if m.model_id == "lite")
-    await catalog.set_role("fast", [lite])
+    await catalog.set_role("fast", [lite], actor_id=1)
     assert await complete(1, "s", messages) == "lite"
     assert [(r.purpose, r.session_id, r.model) for r in repo.records] == [
         ("memory", "s", "flash"),

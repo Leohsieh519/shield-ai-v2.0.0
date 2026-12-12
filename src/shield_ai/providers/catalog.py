@@ -230,34 +230,66 @@ class Catalog:
         """使用者可以選的模型：可以使用的聊天模型。"""
         return tuple(m for m in self._models.values() if m.kind == "chat" and self.usable(m))
 
-    # ── 修改（`/admin`，#90）：寫進 DB 後重新載入 ──
+    # ── 修改（`/admin`，#90）：寫進 DB（和稽核同一個交易）後重新載入 ──
+    # 稽核的 action 與 target 見 docs/05 §2；沒有變更時不寫稽核、不重新載入。
 
-    async def add_provider(self, provider: NewProvider) -> int:
+    def _change(self, actor_id: int, action: str, target: str) -> Change:
+        return Change(actor_id, action, target, None)
+
+    def _provider_target(self, provider_id: int) -> str:
+        return f"provider:{self._providers[provider_id].name}"
+
+    def _model_target(self, model_id: int) -> str:
+        model = self._models[model_id]
+        return f"model:{self._providers[model.provider_id].name}/{model.model_id}"
+
+    async def add_provider(self, provider: NewProvider, *, actor_id: int) -> int:
         if provider.adapter not in self._adapters:
             raise UnknownAdapter(f"不支援的適配器：{provider.adapter}")
-        provider_id = await self._repo.add_provider(provider)
+        change = self._change(actor_id, "provider.add", f"provider:{provider.name}")
+        provider_id = await self._repo.add_provider(provider, change=change, now=self._clock())
         await self.reload()
         return provider_id
 
-    async def add_model(self, provider_id: int, model: NewModel) -> int:
-        model_id = await self._repo.add_model(provider_id, model)
+    async def add_model(self, provider_id: int, model: NewModel, *, actor_id: int) -> int:
+        target = f"model:{self._providers[provider_id].name}/{model.model_id}"
+        change = self._change(actor_id, "model.add", target)
+        model_id = await self._repo.add_model(provider_id, model, change=change, now=self._clock())
         await self.reload()
         return model_id
 
-    async def set_provider_enabled(self, provider_id: int, enabled: bool) -> None:
-        await self._repo.set_provider_enabled(provider_id, enabled)
-        await self.reload()
+    async def set_provider_enabled(self, provider_id: int, enabled: bool, *, actor_id: int) -> bool:
+        change = self._change(actor_id, "provider.enabled", self._provider_target(provider_id))
+        changed = await self._repo.set_provider_enabled(
+            provider_id, enabled, change=change, now=self._clock()
+        )
+        if changed:
+            await self.reload()
+        return changed
 
-    async def set_keys(self, provider_id: int, keys: Sequence[str]) -> None:
-        """存 Owner 在 `/admin` 貼上的金鑰（`MASTER_KEY` 加密）；空的 = 清掉。改了不用重啟。"""
+    async def set_keys(self, provider_id: int, keys: Sequence[str], *, actor_id: int) -> bool:
+        """存 Owner 在 `/admin` 貼上的金鑰（`MASTER_KEY` 加密）；空的 = 清掉。改了不用重啟。
+
+        稽核（`provider.key`）只記有沒有設定金鑰，不記金鑰；回傳有沒有實際變更。
+        """
         assert self._master_key is not None
         sealed = seal(self._master_key, ",".join(keys)) if keys else None
-        await self._repo.set_provider_keys(provider_id, sealed)
-        await self.reload()
+        change = self._change(actor_id, "provider.key", self._provider_target(provider_id))
+        changed = await self._repo.set_provider_keys(
+            provider_id, sealed, change=change, now=self._clock()
+        )
+        if changed:
+            await self.reload()
+        return changed
 
-    async def set_model_enabled(self, model_id: int, enabled: bool) -> None:
-        await self._repo.set_model_enabled(model_id, enabled)
-        await self.reload()
+    async def set_model_enabled(self, model_id: int, enabled: bool, *, actor_id: int) -> bool:
+        change = self._change(actor_id, "model.enabled", self._model_target(model_id))
+        changed = await self._repo.set_model_enabled(
+            model_id, enabled, change=change, now=self._clock()
+        )
+        if changed:
+            await self.reload()
+        return changed
 
     async def set_capability(
         self, model_id: int, key: str, value: str | bool, *, actor_id: int
@@ -266,9 +298,7 @@ class Catalog:
 
         `model_id` 是 `models.id`。沒有變更時不寫稽核、不重新載入。
         """
-        model = self._models[model_id]
-        target = f"model:{self._providers[model.provider_id].name}/{model.model_id}:{key}"
-        change = Change(actor_id, "model.capability", target, None)
+        change = self._change(actor_id, "model.capability", f"{self._model_target(model_id)}:{key}")
         changed = await self._repo.set_capability(
             model_id, key, value, change=change, now=self._clock()
         )
@@ -276,9 +306,15 @@ class Catalog:
             await self.reload()
         return changed
 
-    async def set_role(self, role: str, chain: Sequence[int]) -> None:
-        """`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援；不能是空的。"""
+    async def set_role(self, role: str, chain: Sequence[int], *, actor_id: int) -> bool:
+        """`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援；不能是空的。
+
+        回傳有沒有實際變更。
+        """
         if not chain:
             raise ValueError("角色至少要有一個模型")
-        await self._repo.set_role(role, chain)
-        await self.reload()
+        change = self._change(actor_id, "model.role", f"role:{role}")
+        changed = await self._repo.set_role(role, chain, change=change, now=self._clock())
+        if changed:
+            await self.reload()
+        return changed

@@ -189,7 +189,7 @@ async def test_user_preference_comes_first(catalog_repo: CatalogRepo) -> None:
 
     choices = await Router(catalog_source(c, preference=prefers_pro)).choices(1)
     assert [x.name for x in choices] == ["Pro", "Flash", "O1"]
-    await c.set_model_enabled(ids(c)["pro"], False)  # 停用的偏好略過
+    await c.set_model_enabled(ids(c)["pro"], False, actor_id=1)  # 停用的偏好略過
     choices = await Router(catalog_source(c, preference=prefers_pro)).choices(1)
     assert [x.name for x in choices] == ["Flash", "O1"]
 

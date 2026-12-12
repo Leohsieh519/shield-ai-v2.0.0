@@ -1,9 +1,14 @@
 from datetime import UTC, datetime
+from typing import Any
 
+import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.storage import catalog as catalog_storage
 from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider
+from shield_ai.storage.models import AuditLog
 
 CHAT = NewProvider(
     name="api.deepseek.com",
@@ -98,3 +103,48 @@ async def test_set_capability_writes_audit_in_same_transaction(
         (7, "none", "toggle", now),
         (7, False, True, now),
     ]
+
+
+async def test_writes_roll_back_when_audit_fails(
+    catalog_repo: CatalogRepo,
+    db_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 05 §2：模型頁的每次變更都要有稽核。稽核寫不進去時，變更也不能生效（#205）。
+    await catalog_repo.seed_if_empty([CHAT, GUARD], ROLES)
+    flash = (await catalog_repo.models())[0]
+    chat = (await catalog_repo.providers())[0]
+    change = Change(7, "x", "x", None)
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    before = (
+        await catalog_repo.providers(),
+        await catalog_repo.models(),
+        await catalog_repo.roles(),
+    )
+
+    def broken_audit(session: AsyncSession, change: Change, old: Any, new: Any, at: Any) -> None:
+        session.add(AuditLog(actor_id=None, action=change.action, target=change.target, at=at))
+
+    monkeypatch.setattr(catalog_storage, "add_audit", broken_audit)
+    new_provider = NewProvider("qwen", "openai_chat", "https://q", "QWEN_KEYS", (GUARD.models[0],))
+    writes = [
+        catalog_repo.add_provider(new_provider, change=change, now=now),
+        catalog_repo.add_model(chat.id, NewModel("v4", "V4", "chat"), change=change, now=now),
+        catalog_repo.set_provider_enabled(chat.id, False, change=change, now=now),
+        catalog_repo.set_provider_keys(chat.id, b"sealed", change=change, now=now),
+        catalog_repo.set_model_enabled(flash.id, False, change=change, now=now),
+        catalog_repo.set_capability(flash.id, "vision", True, change=change, now=now),
+        catalog_repo.set_role("default", [flash.id + 1], change=change, now=now),
+    ]
+    for write in writes:
+        with pytest.raises(IntegrityError):
+            await write
+    monkeypatch.undo()
+
+    after = (
+        await catalog_repo.providers(),
+        await catalog_repo.models(),
+        await catalog_repo.roles(),
+    )
+    assert after == before
+    assert await AuditRepo(db_sessions).recent(10) == []

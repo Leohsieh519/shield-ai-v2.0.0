@@ -1125,13 +1125,17 @@ class AdminPanel(_StaffOnly, PanelView):
                 interaction, lambda m: m.provider_id == item_id
             ):
                 return
-            await self.catalog.set_provider_enabled(item_id, not p.enabled)
-            _audit(interaction, "provider_enabled", provider=p.name, enabled=not p.enabled)
+            if await self.catalog.set_provider_enabled(
+                item_id, not p.enabled, actor_id=interaction.user.id
+            ):
+                _audit(interaction, "provider_enabled", provider=p.name, enabled=not p.enabled)
         elif kind == "m" and (m := self.catalog.model(item_id)) is not None:
             if m.enabled and await self._stops_moderation(interaction, lambda x: x.id == item_id):
                 return
-            await self.catalog.set_model_enabled(item_id, not m.enabled)
-            _audit(interaction, "model_enabled", model=m.model_id, enabled=not m.enabled)
+            if await self.catalog.set_model_enabled(
+                item_id, not m.enabled, actor_id=interaction.user.id
+            ):
+                _audit(interaction, "model_enabled", model=m.model_id, enabled=not m.enabled)
         await interaction.response.edit_message(view=self.render())
 
     async def _stops_moderation(
@@ -1702,9 +1706,9 @@ class RolesView(_StaffOnly, ui.LayoutView):
                 ephemeral=True,
             )
             return
-        await catalog.set_role(role, chain)
-        models = [m.model_id for i in chain if (m := catalog.model(i)) is not None]
-        _audit(interaction, "role_set", role=role, models=models)
+        if await catalog.set_role(role, chain, actor_id=interaction.user.id):
+            models = [m.model_id for i in chain if (m := catalog.model(i)) is not None]
+            _audit(interaction, "role_set", role=role, models=models)
         await interaction.response.edit_message(view=self.render())
         await self._panel.refresh()
 
@@ -1845,7 +1849,7 @@ class ProviderModal(_StaffOnly, ui.Modal, title="新增供應商"):
             return
         try:
             await self._panel.catalog.add_provider(
-                NewProvider(name, ADAPTER, base_url, key_env, ())
+                NewProvider(name, ADAPTER, base_url, key_env, ()), actor_id=interaction.user.id
             )
         except IntegrityError:
             await interaction.response.send_message(f"已經有叫「{name}」的供應商。", ephemeral=True)
@@ -1955,7 +1959,8 @@ class VendorPick(_StaffOnly, ui.LayoutView):
                 vendor.key_env,
                 (),
                 extra={"price_schedule": vendor.price_schedule},
-            )
+            ),
+            actor_id=interaction.user.id,
         )
         _audit(interaction, "provider_added", provider=vendor.name, key_env=vendor.key_env)
         await self._panel.refresh()
@@ -2067,8 +2072,10 @@ class KeysModal(_StaffOnly, ui.Modal, title="貼上金鑰"):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         keys = split_keys(self.keys.value)
-        await self._panel.catalog.set_keys(self._provider.id, keys)
-        _audit(interaction, "provider_keys_set", provider=self._provider.name, count=len(keys))
+        if await self._panel.catalog.set_keys(
+            self._provider.id, keys, actor_id=interaction.user.id
+        ):
+            _audit(interaction, "provider_keys_set", provider=self._provider.name, count=len(keys))
         name = self._provider.name
         text = (
             f"✅ **{name}**：已存 {len(keys)} 把（{masked(keys)}），不用重啟就能用。"
@@ -2135,7 +2142,9 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
             cache_hit,
         )
         try:
-            await self._panel.catalog.add_model(self._provider.id, model)
+            await self._panel.catalog.add_model(
+                self._provider.id, model, actor_id=interaction.user.id
+            )
         except IntegrityError:
             await interaction.response.send_message(
                 "這個供應商底下已經有這個模型。", ephemeral=True

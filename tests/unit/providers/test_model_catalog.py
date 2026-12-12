@@ -1,10 +1,15 @@
+import os
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.providers.base import ChatChunk, ChatRequest, Message
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
+from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 
 ENV = {"DEEPSEEK_KEYS": "sk-ds-1,sk-ds-2", "NIM_KEY": "nvapi-1"}
@@ -78,7 +83,7 @@ async def test_reload_sees_new_model(catalog_repo: CatalogRepo) -> None:
     other = Catalog(catalog_repo, {"openai_chat": EchoProvider}, environ=ENV)
     await other.reload()
     deepseek = catalog.providers()[0].id
-    new_id = await catalog.add_model(deepseek, NewModel("chat-v4", "V4", "chat"))
+    new_id = await catalog.add_model(deepseek, NewModel("chat-v4", "V4", "chat"), actor_id=1)
     assert catalog.model(new_id) is not None
     assert [m.model_id for m in catalog.models(deepseek)] == ["flash", "pro", "chat-v4"]
     # 另一個實例（例如 bot 本身）要重新載入才看得到
@@ -91,41 +96,41 @@ async def test_disabled_models_and_providers_drop_out_of_roles(
     catalog_repo: CatalogRepo,
 ) -> None:
     catalog = await make(catalog_repo)
-    await catalog.set_model_enabled(ids(catalog)["flash"], False)
+    await catalog.set_model_enabled(ids(catalog)["flash"], False, actor_id=1)
     assert [m.model_id for m in catalog.role("default")] == ["pro"]
     assert not catalog.model(ids(catalog)["flash"]).enabled  # type: ignore[union-attr]
-    await catalog.set_provider_enabled(catalog.providers()[0].id, False)
+    await catalog.set_provider_enabled(catalog.providers()[0].id, False, actor_id=1)
     assert catalog.role("default") == ()
-    await catalog.set_provider_enabled(catalog.providers()[0].id, True)
-    await catalog.set_model_enabled(ids(catalog)["flash"], True)
+    await catalog.set_provider_enabled(catalog.providers()[0].id, True, actor_id=1)
+    await catalog.set_model_enabled(ids(catalog)["flash"], True, actor_id=1)
     assert [m.model_id for m in catalog.role("default")] == ["flash", "pro"]
 
 
 async def test_set_role(catalog_repo: CatalogRepo) -> None:
     catalog = await make(catalog_repo)
     flash, pro = ids(catalog)["flash"], ids(catalog)["pro"]
-    await catalog.set_role("default", [pro, flash])
-    await catalog.set_role("fast", [flash])
+    await catalog.set_role("default", [pro, flash], actor_id=1)
+    await catalog.set_role("fast", [flash], actor_id=1)
     assert [m.model_id for m in catalog.role("default")] == ["pro", "flash"]
     assert [m.model_id for m in catalog.role("fast")] == ["flash"]
     with pytest.raises(ValueError):
-        await catalog.set_role("fast", [])
+        await catalog.set_role("fast", [], actor_id=1)
 
 
 async def test_add_provider(catalog_repo: CatalogRepo) -> None:
     catalog = await make(catalog_repo)
     qwen = NewProvider("qwen", "openai_chat", "https://qwen.example", "QWEN_KEYS", ())
-    provider_id = await catalog.add_provider(qwen)
+    provider_id = await catalog.add_provider(qwen, actor_id=1)
     assert catalog.provider(provider_id) is not None
     assert len(catalog.key_pool(provider_id)) == 0  # 環境變數還沒設
     with pytest.raises(IntegrityError):
-        await catalog.add_provider(qwen)  # 名稱重複
+        await catalog.add_provider(qwen, actor_id=1)  # 名稱重複
 
 
 async def test_unknown_adapter_is_rejected(catalog_repo: CatalogRepo) -> None:
     catalog = await make(catalog_repo)
     with pytest.raises(UnknownAdapter):
-        await catalog.add_provider(NewProvider("claude", "nope", "https://x", "K", ()))
+        await catalog.add_provider(NewProvider("claude", "nope", "https://x", "K", ()), actor_id=1)
     assert [p.name for p in catalog.providers()] == ["deepseek", "nim"]
 
 
@@ -134,7 +139,7 @@ async def test_reload_keeps_key_state(catalog_repo: CatalogRepo) -> None:
     catalog = await make(catalog_repo)
     deepseek = catalog.providers()[0].id
     catalog.key_pool(deepseek).report("sk-ds-1", 401)
-    await catalog.set_model_enabled(ids(catalog)["pro"], False)
+    await catalog.set_model_enabled(ids(catalog)["pro"], False, actor_id=1)
     assert {catalog.key_pool(deepseek).acquire() for _ in range(3)} == {"sk-ds-2"}
 
 
@@ -161,7 +166,172 @@ async def test_image_provider(catalog_repo: CatalogRepo) -> None:
     assert urls == ["https://img/agnes/ag-1/agnes-image", "https://img/agnes/ag-2/agnes-image"]
     assert [m.model_id for m in catalog.chat_models()] == ["flash", "pro"]
     gemini = await catalog.add_provider(
-        NewProvider("g", "gemini", "https://g", "G_KEY", models=(NewModel("i", "i", "image"),))
+        NewProvider("g", "gemini", "https://g", "G_KEY", models=(NewModel("i", "i", "image"),)),
+        actor_id=1,
     )
     with pytest.raises(UnknownAdapter):
         catalog.image_provider(catalog.models(gemini)[0])
+
+
+# ── 稽核（#205）：每種寫入和稽核同一個交易；沒變更不寫、不重新載入 ──
+
+NOW = datetime(2026, 12, 12, tzinfo=UTC)
+
+
+async def audited(repo: CatalogRepo) -> Catalog:
+    await repo.seed_if_empty(
+        [CHAT, GUARD],
+        {"default": [("deepseek", "flash"), ("deepseek", "pro")], "moderation": [("nim", "guard")]},
+    )
+    catalog = Catalog(
+        repo,
+        {"openai_chat": EchoProvider},
+        environ=ENV,
+        master_key=os.urandom(32),
+        clock=lambda: NOW,
+    )
+    await catalog.reload()
+    return catalog
+
+
+async def audit_rows(db: async_sessionmaker[AsyncSession]) -> list[Any]:
+    rows = await AuditRepo(db).recent(50)
+    return [(r.actor_id, r.action, r.target, r.old, r.new, r.reason, r.at) for r in reversed(rows)]
+
+
+async def test_provider_and_model_adds_are_audited(
+    catalog_repo: CatalogRepo, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    catalog = await audited(catalog_repo)
+    qwen = NewProvider(
+        "qwen", "openai_chat", "https://q.example", "QWEN_KEYS", (NewModel("q-max", "Q", "chat"),)
+    )
+    await catalog.add_provider(qwen, actor_id=7)
+    deepseek = catalog.providers()[0].id
+    await catalog.add_model(deepseek, NewModel("v4", "V4", "chat", 0.3, 1.2, 0.006), actor_id=8)
+
+    assert await audit_rows(db_sessions) == [
+        (
+            7,
+            "provider.add",
+            "provider:qwen",
+            None,
+            {
+                "adapter": "openai_chat",
+                "base_url": "https://q.example",
+                "key_ref": "QWEN_KEYS",
+                "models": ["q-max"],
+            },
+            None,
+            NOW,
+        ),
+        (
+            8,
+            "model.add",
+            "model:deepseek/v4",
+            None,
+            {
+                "display_name": "V4",
+                "kind": "chat",
+                "price_in": 0.3,
+                "price_out": 1.2,
+                "price_cache_hit": 0.006,
+            },
+            None,
+            NOW,
+        ),
+    ]
+
+
+async def test_failed_adds_are_not_audited(
+    catalog_repo: CatalogRepo, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    catalog = await audited(catalog_repo)
+    with pytest.raises(IntegrityError):
+        await catalog.add_provider(CHAT, actor_id=7)  # 名稱重複
+    with pytest.raises(IntegrityError):
+        await catalog.add_model(
+            catalog.providers()[0].id, NewModel("flash", "x", "chat"), actor_id=7
+        )
+    with pytest.raises(UnknownAdapter):
+        await catalog.add_provider(NewProvider("claude", "nope", "https://x", "K", ()), actor_id=7)
+    assert await audit_rows(db_sessions) == []
+
+
+async def test_enable_and_disable_are_audited_only_when_changed(
+    catalog_repo: CatalogRepo,
+    db_sessions: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    catalog = await audited(catalog_repo)
+    flash, deepseek = ids(catalog)["flash"], catalog.providers()[0].id
+    reloads = 0
+    real = catalog.reload
+
+    async def counting() -> None:
+        nonlocal reloads
+        reloads += 1
+        await real()
+
+    monkeypatch.setattr(catalog, "reload", counting)
+
+    assert await catalog.set_model_enabled(flash, False, actor_id=9)
+    assert not await catalog.set_model_enabled(flash, False, actor_id=9)
+    assert await catalog.set_provider_enabled(deepseek, False, actor_id=9)
+    assert not await catalog.set_provider_enabled(deepseek, False, actor_id=9)
+    assert await catalog.set_provider_enabled(deepseek, True, actor_id=9)
+    assert not await catalog.set_model_enabled(ids(catalog)["pro"], True, actor_id=9)  # 本來就啟用
+
+    assert reloads == 3  # 沒變更不重新載入
+    assert await audit_rows(db_sessions) == [
+        (9, "model.enabled", "model:deepseek/flash", True, False, None, NOW),
+        (9, "provider.enabled", "provider:deepseek", True, False, None, NOW),
+        (9, "provider.enabled", "provider:deepseek", False, True, None, NOW),
+    ]
+
+
+async def test_role_changes_are_audited_only_when_changed(
+    catalog_repo: CatalogRepo, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    catalog = await audited(catalog_repo)
+    flash, pro, guard = (ids(catalog)[m] for m in ("flash", "pro", "guard"))
+    assert not await catalog.set_role("default", [flash, pro], actor_id=9)  # 沒變
+    assert await catalog.set_role("default", [pro, flash], actor_id=9)  # 換順序
+    assert await catalog.set_role("fast", [flash], actor_id=9)  # 新角色
+    assert await catalog.set_role("moderation", [guard], actor_id=9) is False
+    assert [m.model_id for m in catalog.role("default")] == ["pro", "flash"]
+
+    assert await audit_rows(db_sessions) == [
+        (
+            9,
+            "model.role",
+            "role:default",
+            ["deepseek/flash", "deepseek/pro"],
+            ["deepseek/pro", "deepseek/flash"],
+            None,
+            NOW,
+        ),
+        (9, "model.role", "role:fast", [], ["deepseek/flash"], None, NOW),
+    ]
+
+
+async def test_key_changes_audit_only_whether_keys_are_set(
+    catalog_repo: CatalogRepo, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    catalog = await audited(catalog_repo)
+    deepseek = catalog.providers()[0].id
+    assert not await catalog.set_keys(deepseek, [], actor_id=7)  # 本來就沒有，清掉不算變更
+    assert await catalog.set_keys(deepseek, ["sk-secret-1", "sk-secret-2"], actor_id=7)
+    assert await catalog.set_keys(deepseek, ["sk-secret-3"], actor_id=8)  # 更新
+    assert await catalog.set_keys(deepseek, [], actor_id=8)
+    assert catalog.stored_keys(deepseek) == []
+
+    rows = await audit_rows(db_sessions)
+    unset, key = {"key": "unset"}, {"key": "set"}
+    assert rows == [
+        (7, "provider.key", "provider:deepseek", unset, key, None, NOW),
+        (8, "provider.key", "provider:deepseek", key, key, None, NOW),
+        (8, "provider.key", "provider:deepseek", key, unset, None, NOW),
+    ]
+    # 金鑰的值（和密文）不能進稽核
+    assert "sk-secret" not in repr(rows)

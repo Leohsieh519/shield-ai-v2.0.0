@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
@@ -126,8 +126,11 @@ class CatalogRepo:
                 )
         return True
 
-    async def add_provider(self, p: NewProvider) -> int:
-        """新增供應商與它的模型，回傳 `providers.id`。名稱重複時丟 `IntegrityError`。"""
+    async def add_provider(self, p: NewProvider, *, change: Change, now: datetime) -> int:
+        """新增供應商與它的模型，回傳 `providers.id`。名稱重複時丟 `IntegrityError`。
+
+        和稽核在同一個交易裡；稽核只記放金鑰的環境變數名稱，不記金鑰。
+        """
         async with self._sessions.begin() as session:
             provider = Provider(
                 name=p.name,
@@ -140,33 +143,76 @@ class CatalogRepo:
             await session.flush()
             for order, m in enumerate(p.models):
                 await _add_model(session, provider.id, m, order)
+            new = {
+                "adapter": p.adapter,
+                "base_url": p.base_url,
+                "key_ref": p.key_ref,
+                "models": [m.model_id for m in p.models],
+            }
+            add_audit(session, change, None, new, now)
             return provider.id
 
-    async def add_model(self, provider_id: int, m: NewModel) -> int:
-        """在供應商底下新增模型（排在最後），回傳 `models.id`。"""
+    async def add_model(
+        self, provider_id: int, m: NewModel, *, change: Change, now: datetime
+    ) -> int:
+        """在供應商底下新增模型（排在最後），回傳 `models.id`；和稽核在同一個交易裡。"""
         async with self._sessions.begin() as session:
             last = await session.scalar(
                 select(func.max(Model.sort_order)).where(Model.provider_id == provider_id)
             )
-            return await _add_model(session, provider_id, m, 0 if last is None else last + 1)
+            model_id = await _add_model(session, provider_id, m, 0 if last is None else last + 1)
+            new = {
+                "display_name": m.display_name,
+                "kind": m.kind,
+                "price_in": m.price_in,
+                "price_out": m.price_out,
+                "price_cache_hit": m.price_cache_hit,
+            }
+            add_audit(session, change, None, new, now)
+            return model_id
 
-    async def set_provider_enabled(self, provider_id: int, enabled: bool) -> None:
+    async def set_provider_enabled(
+        self, provider_id: int, enabled: bool, *, change: Change, now: datetime
+    ) -> bool:
+        """啟用 / 停用供應商，回傳有沒有實際變更；和稽核在同一個交易裡，沒有變更就不寫。"""
         async with self._sessions.begin() as session:
-            await session.execute(
-                update(Provider).where(Provider.id == provider_id).values(enabled=enabled)
-            )
+            row = await session.get(Provider, provider_id)
+            assert row is not None
+            if row.enabled == enabled:
+                return False
+            row.enabled = enabled
+            add_audit(session, change, not enabled, enabled, now)
+            return True
 
-    async def set_provider_keys(self, provider_id: int, sealed: bytes | None) -> None:
-        """存 `/admin` 貼上的金鑰（已加密）；None = 清掉。"""
-        async with self._sessions.begin() as session:
-            await session.execute(
-                update(Provider).where(Provider.id == provider_id).values(key_encrypted=sealed)
-            )
+    async def set_provider_keys(
+        self, provider_id: int, sealed: bytes | None, *, change: Change, now: datetime
+    ) -> bool:
+        """存 `/admin` 貼上的金鑰（已加密）；None = 清掉。回傳有沒有實際變更。
 
-    async def set_model_enabled(self, model_id: int, enabled: bool) -> None:
-        """`model_id` 是 `models.id`。"""
+        和稽核在同一個交易裡。稽核只記「有沒有設定」，不記金鑰的值（也不記密文）：
+        原本沒有、也沒有要存的就是沒有變更；已經有金鑰時再存一次算更新，會寫稽核。
+        """
         async with self._sessions.begin() as session:
-            await session.execute(update(Model).where(Model.id == model_id).values(enabled=enabled))
+            row = await session.get(Provider, provider_id)
+            assert row is not None
+            if row.key_encrypted is None and sealed is None:
+                return False
+            add_audit(session, change, _key_state(row.key_encrypted), _key_state(sealed), now)
+            row.key_encrypted = sealed
+            return True
+
+    async def set_model_enabled(
+        self, model_id: int, enabled: bool, *, change: Change, now: datetime
+    ) -> bool:
+        """啟用 / 停用模型，回傳有沒有實際變更。`model_id` 是 `models.id`；和稽核在同一個交易裡。"""
+        async with self._sessions.begin() as session:
+            row = await session.get(Model, model_id)
+            assert row is not None
+            if row.enabled == enabled:
+                return False
+            row.enabled = enabled
+            add_audit(session, change, not enabled, enabled, now)
+            return True
 
     async def set_capability(
         self, model_id: int, key: str, value: str | bool, *, change: Change, now: datetime
@@ -186,11 +232,20 @@ class CatalogRepo:
             add_audit(session, change, old, value, now)
             return True
 
-    async def set_role(self, role: str, chain: Sequence[int]) -> None:
-        """設定全域角色：`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援。"""
+    async def set_role(
+        self, role: str, chain: Sequence[int], *, change: Change, now: datetime
+    ) -> bool:
+        """設定全域角色，回傳有沒有實際變更；和稽核在同一個交易裡，沒有變更就不寫。
+
+        `chain` 是 `models.id`，第一個是主要模型，其餘依序是備援。
+        稽核的舊值 / 新值是 `供應商/模型 ID` 的清單（和稽核的對象同樣的寫法）。
+        """
         first, *rest = chain
         async with self._sessions.begin() as session:
             row = await session.get(ModelRole, (role, GLOBAL, 0))
+            old = [] if row is None else [row.model_id, *row.fallback_ids]
+            if old == list(chain):
+                return False
             if row is None:
                 session.add(
                     ModelRole(
@@ -199,6 +254,9 @@ class CatalogRepo:
                 )
             else:
                 row.model_id, row.fallback_ids = first, rest
+            refs = await _model_refs(session, [*old, *chain])
+            add_audit(session, change, [refs[i] for i in old], [refs[i] for i in chain], now)
+            return True
 
     async def user_pref(self, user_id: int) -> int | None:
         """使用者在全域選的模型（`models.id`）；設定介面是 `/模型`（#91）。"""
@@ -282,3 +340,18 @@ async def _add_model(session: AsyncSession, provider_id: int, m: NewModel, order
     session.add(model)
     await session.flush()
     return model.id
+
+
+def _key_state(sealed: bytes | None) -> dict[str, str]:
+    """稽核只記有沒有設定金鑰，絕不記金鑰（或密文）。"""
+    return {"key": "unset" if sealed is None else "set"}
+
+
+async def _model_refs(session: AsyncSession, ids: Sequence[int]) -> dict[int, str]:
+    """`models.id` → `供應商/模型 ID`（稽核對象的寫法）。"""
+    rows = await session.execute(
+        select(Model.id, Provider.name, Model.model_id)
+        .join(Provider, Provider.id == Model.provider_id)
+        .where(Model.id.in_(ids))
+    )
+    return {i: f"{provider}/{model}" for i, provider, model in rows}
