@@ -4,8 +4,10 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from shield_ai.app.container import agent_services, catalog_seed, key_env
+from shield_ai.adapters.discord.quota_admin import QUOTA_KEYS
+from shield_ai.app.container import agent_services, catalog_seed, key_env, quota_defaults
 from shield_ai.app.settings import Settings
+from shield_ai.control.quotas import DAILY_BUDGET, DAILY_TURNS
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.storage.catalog import (
@@ -278,3 +280,10 @@ def test_vendors_are_consistent() -> None:
         assert v.base_url.startswith("https://")
     ready = {v.name for v in VENDORS if v.adapter is not None}
     assert set(STARTER_MODELS) <= ready
+
+
+def test_quota_defaults_cover_every_quota_key(tmp_path: Path) -> None:
+    # `/admin` 功能與配額頁顯示的預設：每個能設定的 key 都要有，值來自設定
+    defaults = quota_defaults(_settings(tmp_path, quota_daily_turns_per_user=7))
+    assert set(defaults) == {item.key for item in QUOTA_KEYS}
+    assert defaults[DAILY_TURNS] == 7 and defaults[DAILY_BUDGET] == 3.0

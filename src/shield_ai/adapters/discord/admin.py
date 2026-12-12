@@ -12,8 +12,10 @@
   （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
   `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Owner，
   處置 Developer 只限 Owner。
-- 功能與配額頁：目前只有功能旗標。全域 / 這個伺服器 / 指定頻道三層，每項功能設開 / 關 /
-  沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認，原因選填。
+- 功能與配額頁：功能旗標與配額與預算。旗標是全域 / 這個伺服器 / 指定頻道三層，每項功能設
+  開 / 關 / 沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認。配額與預算
+  列出預設與覆寫，Modal 設定（`TrialQuota.set`，和稽核同一個交易；留空 = 刪除覆寫），預算設成 0
+  要二次確認（`quota_admin.py` 放驗證與頁面文字）。原因都是選填。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
@@ -49,6 +51,16 @@ from shield_ai.adapters.discord.features import (
     load_flag_rows,
     set_flag,
 )
+from shield_ai.adapters.discord.quota_admin import (
+    QUOTA_CHOICES,
+    QuotaKey,
+    QuotaView,
+    choice_label,
+    format_value,
+    parse_quota_value,
+    quota_text,
+    stops_service,
+)
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S, Page, Panel, PanelView, Role
 from shield_ai.control.access import (
@@ -63,7 +75,7 @@ from shield_ai.control.access import (
 from shield_ai.control.access import Role as AccessRole
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import DAY, WEEK, counts
-from shield_ai.control.quotas import Period, TrialQuota
+from shield_ai.control.quotas import Period, QuotaScope, TrialQuota
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
@@ -81,6 +93,7 @@ from shield_ai.storage.catalog import (
 )
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, QueuedEvent
+from shield_ai.storage.quotas import QuotaRepo
 
 log = structlog.get_logger(__name__)
 
@@ -257,6 +270,10 @@ class Home:
     """🎛️ 功能與配額頁：功能旗標的實際狀態與寫入。"""
     flag_repo: FlagRepo
     """🎛️ 讀某一層自己的設定（`LayeredFlags` 只回答「開不開」，不分是開還是沿用）。"""
+    quota_repo: QuotaRepo
+    """🎛️ 配額與預算：列出所有覆寫、寫入前讀目前的值。"""
+    quota_defaults: Mapping[str, float]
+    """🎛️ 每個配額 key 的預設（`config/default.yaml`），顯示用。"""
 
     async def status(self) -> Status:
         return Status(await self.access.modes(), await self.quota.global_spend())
@@ -705,6 +722,9 @@ class AdminPanel(_StaffOnly, PanelView):
         self.flag_rows: list[FlagRow] = []
         """🎛️ 功能與配額頁的資料：切換到該頁、換層、選頻道、變更之後、按 🔄 時讀。"""
         self.flag_note = ""
+        self.quota = QuotaView()
+        """🎛️ 配額與預算的資料：和旗標一起讀。"""
+        self.quota_note = ""
         self.render()
 
     def _access(self) -> AccessControl:
@@ -774,8 +794,9 @@ class AdminPanel(_StaffOnly, PanelView):
         elif selected == "moderation":
             self.queue = await self.load_queue()
         elif selected == "controls":
-            self.flag_guild, self.flag_note = interaction.guild_id, ""
+            self.flag_guild, self.flag_note, self.quota_note = interaction.guild_id, "", ""
             await self.reload_flags()
+            await self.reload_quotas()
         await super()._switch(interaction)
 
     def status_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -1218,7 +1239,65 @@ class AdminPanel(_StaffOnly, PanelView):
             button.callback = callback  # type: ignore[method-assign, assignment]
             row.add_item(button)
         items.append(row)
+        items += self.quota_items()
         return items
+
+    def quota_items(self) -> list[ui.Item["AdminPanel"]]:
+        edit = ui.Button[AdminPanel](
+            label="✏️ 設定配額…",
+            style=discord.ButtonStyle.primary,
+            custom_id=self.custom_id("quota_edit"),
+        )
+        edit.callback = self._quota_edit  # type: ignore[method-assign]
+        return [
+            ui.TextDisplay(quota_text(self.quota, self.home.quota_defaults, self.quota_note)),
+            ui.ActionRow(edit),
+        ]
+
+    async def _quota_edit(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(QuotaModal(self))
+
+    async def reload_quotas(self) -> None:
+        self.quota = QuotaView(
+            await self.home.quota_repo.overrides(), await self.home.quota.global_spend()
+        )
+
+    async def apply_quota(self, interaction: discord.Interaction, pending: "PendingQuota") -> None:
+        """設定一項配額。**預算設成 0（停止服務）**要二次確認（Leo 2026-12-12），其他直接套用。"""
+        if stops_service(pending.item, pending.value):
+            await interaction.response.send_message(
+                view=QuotaConfirm(self, pending), ephemeral=True
+            )
+            return
+        await self.write_quota(interaction.user.id, pending)
+        await interaction.response.edit_message(view=self.render())
+
+    async def write_quota(self, actor_id: int, pending: "PendingQuota") -> None:
+        """寫入並重新讀；結果顯示在配額區塊上方。"""
+        p = pending
+        target = (p.scope, p.scope_id)
+        old = (await self.home.quota_repo.values([p.item.key], [target])).get((*target, p.item.key))
+        await self.home.quota.set(
+            p.scope, p.scope_id, p.item.key, p.value, actor_id=actor_id, reason=p.reason
+        )
+        log.info(
+            "admin_change",
+            user_id=actor_id,
+            action="quota_set",
+            scope=p.scope,
+            scope_id=p.scope_id,
+            key=p.item.key,
+            value=p.value,
+            changed=old != p.value,
+        )
+        what = (
+            "改回預設（刪除覆寫）" if p.value is None else f"設成 {format_value(p.item, p.value)}"
+        )
+        place = choice_label(p.scope, p.item) + ("" if p.scope == "global" else f" `{p.scope_id}`")
+        self.quota_note = (
+            f"✅ {place}：{what}。" if old != p.value else f"{place}：本來就是這樣，沒有變更。"
+        )
+        await self.reload_quotas()
 
     async def _flag_layer(self, interaction: discord.Interaction) -> None:
         # 選單只有三個值；被偽造成別的值就留在原本那層
@@ -1241,8 +1320,9 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.edit_message(view=self.render())
 
     async def _flag_reload(self, interaction: discord.Interaction) -> None:
-        self.flag_note = ""
+        self.flag_note = self.quota_note = ""
         await self.reload_flags()
+        await self.reload_quotas()
         await interaction.response.edit_message(view=self.render())
 
     async def _flag_set(self, value: bool | None, interaction: discord.Interaction) -> None:
@@ -1609,6 +1689,121 @@ class FlagReasonModal(_StaffOnly, ui.Modal, title="附上原因"):
         await self._panel.apply_flag(
             interaction, FLAG_VALUES[chosen], self.reason.value.strip() or None
         )
+
+
+@dataclass(frozen=True, slots=True)
+class PendingQuota:
+    """要寫入的配額變更。"""
+
+    scope: QuotaScope
+    scope_id: int
+    """全域是 0。"""
+    item: QuotaKey
+    value: float | None
+    """None = 刪除覆寫、改回預設。"""
+    reason: str | None
+
+
+class QuotaConfirm(_StaffOnly, ui.LayoutView):
+    """預算設成 0 = 停止服務，是危險操作：確認之後才寫入。"""
+
+    def __init__(self, panel: AdminPanel, pending: PendingQuota) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel, self._pending = panel, pending
+        confirm = ui.Button[QuotaConfirm](
+            label="⛔ 確定設成 0", style=discord.ButtonStyle.danger, custom_id="admin:quota:confirm"
+        )
+        confirm.callback = self._confirm  # type: ignore[method-assign]
+        cancel = ui.Button[QuotaConfirm](
+            label="取消", style=discord.ButtonStyle.secondary, custom_id="admin:quota:cancel"
+        )
+        cancel.callback = self._cancel  # type: ignore[method-assign]
+        place = choice_label(pending.scope, pending.item) + (
+            "" if pending.scope == "global" else f" `{pending.scope_id}`"
+        )
+        text = f"### ⛔ 確定要把「{place}」設成 0 嗎？\n"
+        if pending.reason:
+            text += f"原因：{_clip(pending.reason, REASON_CHARS)}\n"
+        who = "所有人" if pending.scope == "global" else "那個伺服器裡的人"
+        text += (
+            f"-# 預算 0 = 停止服務：{who}從下一個回合起都會收到額度用完的訊息，"
+            "直到調高預算或刪除覆寫。"
+        )
+        self.add_item(
+            ui.Container(
+                ui.TextDisplay(text), ui.ActionRow(confirm, cancel), accent_color=theme.RED
+            )
+        )
+
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        p = self._pending
+        await self._panel.write_quota(interaction.user.id, p)
+        await interaction.response.edit_message(
+            view=notice(f"⛔ 已把 {choice_label(p.scope, p.item)} 設成 0（停止服務）。")
+        )
+        await self._panel.refresh()
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=notice("已取消，沒有變更。"))
+
+
+class QuotaModal(_StaffOnly, ui.Modal, title="設定配額"):
+    """選項目（全域或某種對象）、填對象 ID 與數值；數值留空 = 刪除覆寫，原因選填。"""
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+        self.choice = ui.Select[QuotaModal](
+            custom_id="admin:quota_choice",
+            options=[
+                discord.SelectOption(label=choice_label(scope, item), value=value)
+                for value, (scope, item) in QUOTA_CHOICES.items()
+            ],
+        )
+        self.target: ui.TextInput[QuotaModal] = ui.TextInput(
+            label="對象 ID（全域不用填；也可以貼上 <@…>、<#…>）",
+            required=False,
+            max_length=40,
+        )
+        self.amount: ui.TextInput[QuotaModal] = ui.TextInput(
+            label="數值（0 = 不限制；預算 0 = 停止服務；留空 = 改回預設）",
+            required=False,
+            max_length=12,
+        )
+        self.reason: ui.TextInput[QuotaModal] = ui.TextInput(
+            label="原因（會寫進稽核日誌，可以不填）",
+            style=discord.TextStyle.paragraph,
+            required=False,
+            max_length=REASON_CHARS,
+        )
+        self.add_item(ui.Label(text="要設定哪一項", component=self.choice))
+        self.add_item(self.target)
+        self.add_item(self.amount)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        picked = QUOTA_CHOICES.get((self.choice.values or [""])[0])
+        if picked is None:
+            await interaction.response.send_message("⛔ 請選要設定哪一項。", ephemeral=True)
+            return
+        scope, item = picked
+        target = self.target.value.strip()
+        if scope == "global":
+            scope_id = 0
+            error = "全域不用填對象 ID，請留空。" if target else None
+        else:
+            scope_id = parse_id(target) or 0
+            error = None if scope_id else f"請填{choice_label(scope, item)}要套用的對象 ID。"
+        value: float | None = None
+        try:
+            value = parse_quota_value(item, self.amount.value)
+        except ValueError as exc:
+            error = error or str(exc)
+        if error:
+            await interaction.response.send_message(f"⛔ {error}", ephemeral=True)
+            return
+        pending = PendingQuota(scope, scope_id, item, value, self.reason.value.strip() or None)
+        await self._panel.apply_quota(interaction, pending)
 
 
 def _block_kind(select: ui.Select[Any]) -> BlockKind:
