@@ -79,6 +79,20 @@ async def test_prompt_is_moderated_and_fails_closed() -> None:
     assert painter.calls == []  # 沒通過審查就不送出
 
 
+async def test_fail_open_passes_prompt_only_when_moderation_is_down() -> None:
+    async def on() -> bool:
+        return True
+
+    painter = Painter()
+    tool = make_image_gen(lambda: [painter], Moderator([Guard(broken=True)], fail_open=on))
+    result = await tool.func(ImageGenArgs(prompt="貓"), CTX)
+    assert not result.is_error and painter.calls == [("貓", None)]
+    # 審查正常判定擋下的照擋
+    tool = make_image_gen(lambda: [painter], Moderator([Guard("禁")], fail_open=on))
+    blocked = await tool.func(ImageGenArgs(prompt="禁止的東西"), CTX)
+    assert blocked.is_error and len(painter.calls) == 1
+
+
 async def test_falls_back_on_retryable_error() -> None:
     first = Painter(error=ProviderError("HTTP 503", status=503, retryable=True))
     second = Painter("https://cdn/b.png")

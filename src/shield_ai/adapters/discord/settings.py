@@ -193,7 +193,8 @@ def make_screen(moderator: Moderator | None, violations: ViolationLog | None = N
         if moderator is None or not text.strip():
             return None
         try:
-            verdict = await moderator.check(text)
+            # 自訂指令存下來之後每回合都會帶入：fail-open 期間也不放行（02 §4.3）
+            verdict = await moderator.check(text, allow_fail_open=False)
         except ModerationUnavailable:
             return CUSTOM_UNAVAILABLE
         if verdict.action is Action.ALLOW:

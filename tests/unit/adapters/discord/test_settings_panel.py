@@ -277,6 +277,21 @@ async def test_custom_instructions_are_screened(profile_store: ProfileStore) -> 
     assert guard.seen == [] and (await profile_store.get(1)).custom_about is None
 
 
+async def test_custom_instructions_are_not_passed_by_fail_open(
+    profile_store: ProfileStore,
+) -> None:
+    """自訂指令存下來之後每回合都會帶入：審查 fail-open 期間也照樣不存（#132）。"""
+
+    async def on() -> bool:
+        return True
+
+    guard = FakeGuard(down=True)
+    screen = make_screen(Moderator([guard], fail_open=on))
+    down = await submit_custom(await panel(profile_store, "answer", screen=screen), "別的", "")
+    assert down.followup.sent == [(CUSTOM_UNAVAILABLE, True)]
+    assert (await profile_store.get(1)).custom_about is None
+
+
 class Violations:
     def __init__(self, penalty: Penalty | None = None) -> None:
         self.events: list[ModerationEvent] = []

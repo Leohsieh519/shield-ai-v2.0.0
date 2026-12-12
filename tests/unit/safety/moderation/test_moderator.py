@@ -163,3 +163,107 @@ async def test_image_bytes_not_logged() -> None:
         await Moderator([FakeProvider("text", ())], providers).check_image("image/png", IMAGE)
     assert "secret-image-bytes" not in str(logs)
     assert any(e["event"] == "moderation_checked" and e["target"] == "image" for e in logs)
+
+
+# ── fail-open（#132）：只放行「審查服務無法使用」 ──
+
+
+class Switch:
+    """`FailOpenCheck` 的替身：`on` 開著就放行。"""
+
+    def __init__(self, on: bool = True) -> None:
+        self.on = on
+        self.asked = 0
+
+    async def __call__(self) -> bool:
+        self.asked += 1
+        return self.on
+
+
+FAIL_OPEN = "fail_open"
+
+
+async def test_fail_open_passes_when_all_models_unavailable() -> None:
+    moderator = Moderator([FakeProvider("a", None)], fail_open=Switch())
+    verdict = await moderator.check("x")
+    assert verdict.action is Action.ALLOW and verdict.provider == FAIL_OPEN
+    assert verdict.categories == frozenset()
+    # 回答、空鏈也一樣
+    assert (await moderator.check("提問", response="回答")).provider == FAIL_OPEN
+    assert (await Moderator(lambda: [], fail_open=Switch()).check("x")).provider == FAIL_OPEN
+
+
+async def test_fail_open_off_or_missing_still_fails_closed() -> None:
+    with pytest.raises(ModerationUnavailable):
+        await Moderator([FakeProvider("a", None)], fail_open=Switch(on=False)).check("x")
+    with pytest.raises(ModerationUnavailable):
+        await Moderator([FakeProvider("a", None)]).check("x")
+
+
+async def test_fail_open_does_not_override_a_block() -> None:
+    switch = Switch()
+    blocked = FakeProvider("a", (CategoryScore(Category.MINORS, 1.0),))
+    verdict = await Moderator([blocked], fail_open=switch).check("x")
+    assert verdict.action is Action.BLOCK and verdict.provider == "a"
+    # 審查正常運作時根本不會去問狀態
+    assert switch.asked == 0
+
+
+async def test_fail_open_uses_backup_before_passing() -> None:
+    backup = FakeProvider("b", (CategoryScore(Category.HATE, 0.9),))
+    verdict = await Moderator([FakeProvider("a", None), backup], fail_open=Switch()).check("x")
+    assert verdict.action is Action.BLOCK and verdict.provider == "b"
+
+
+async def test_fail_open_can_be_refused_per_call() -> None:
+    # `/設定` 的自訂指令存下來之後每回合都會帶入，fail-open 期間也不放行
+    switch = Switch()
+    with pytest.raises(ModerationUnavailable):
+        await Moderator([FakeProvider("a", None)], fail_open=switch).check(
+            "x", allow_fail_open=False
+        )
+    assert switch.asked == 0
+
+
+async def test_fail_open_logs_each_pass_without_content() -> None:
+    moderator = Moderator([FakeProvider("a", None)], fail_open=Switch())
+    with capture_logs() as logs:
+        await moderator.check("秘密的使用者輸入")
+        await moderator.check("秘密提問", response="秘密回答")
+    passed = [e for e in logs if e["event"] == "moderation_fail_open_passed"]
+    assert [e["target"] for e in passed] == ["input", "response"]
+    assert "秘密" not in str(logs)
+
+
+async def test_fail_open_passes_image_when_models_unavailable() -> None:
+    broken = [FakeImageProvider("a", None)]
+    moderator = Moderator([FakeProvider("text", ())], broken, Switch())
+    with capture_logs() as logs:
+        check = await moderator.check_image("image/png", IMAGE)
+    assert check.allowed and check.reason is None
+    assert check.verdict is not None and check.verdict.provider == FAIL_OPEN
+    assert check.verdict.action is Action.ALLOW
+    assert any(e["event"] == "moderation_fail_open_passed" and e["target"] == "image" for e in logs)
+    assert "secret-image-bytes" not in str(logs)
+
+
+async def test_fail_open_image_block_still_blocks() -> None:
+    blocked = FakeImageProvider("b", (CategoryScore(Category.SEXUAL, 1.0),))
+    switch = Switch()
+    check = await Moderator([FakeProvider("text", ())], [blocked], switch).check_image(
+        "image/png", IMAGE
+    )
+    assert not check.allowed and check.reason == IMAGE_BLOCKED and switch.asked == 0
+
+
+async def test_fail_open_does_not_pass_unconfigured_image_moderation() -> None:
+    # 沒有設定圖片審查模型是沒設定，不是服務無法使用：照樣不放行
+    switch = Switch()
+    check = await Moderator([FakeProvider("text", ())], (), switch).check_image("image/png", IMAGE)
+    assert not check.allowed and check.reason == IMAGE_NOT_CONFIGURED and switch.asked == 0
+
+
+async def test_fail_open_image_off_fails_closed() -> None:
+    moderator = Moderator([FakeProvider("t", ())], [FakeImageProvider("a", None)], Switch(False))
+    check = await moderator.check_image("image/png", IMAGE)
+    assert not check.allowed and check.reason == IMAGE_UNAVAILABLE

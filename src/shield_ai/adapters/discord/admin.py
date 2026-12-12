@@ -1,5 +1,6 @@
 """開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）、
-「🔑 存取」（#132）、「🛡️ 審查」（#138）、「🎛️ 功能與配額」（#132）與「🤖 模型」頁（05 §2、#90）。
+「🔑 存取」（#132）、「🛡️ 審查」（#138）、「🎛️ 功能與配額」（#132）、「⚙️ 系統」（#132）
+與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
 - Owner 與 Developer 都能開；只限 Owner 的操作（緊急停止、指派 / 取消 Developer）在按鈕停用，
@@ -16,6 +17,11 @@
   開 / 關 / 沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認。配額與預算
   列出預設與覆寫，Modal 設定（`TrialQuota.set`，和稽核同一個交易；留空 = 刪除覆寫），預算設成 0
   要二次確認（`quota_admin.py` 放驗證與頁面文字）。原因都是選填。
+- 系統頁：審查 fail-open，只限 Owner（按鈕對 Developer 停用，按下去與送出 Modal 時
+  伺服器端都會拒絕）。「暫時 fail-open」Modal 填原因（必填）與時數（1 到 24）→ 二次確認 →
+  寫入 `runtime_settings`，和稽核（`moderation.fail_open`）同一個交易；「恢復 fail-closed」
+  提前結束（`moderation.fail_closed`）。開啟中首頁與系統頁都顯示警告
+  （`system_admin.py` 放驗證與頁面文字，`ModerationFailOpen` 放狀態）。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
@@ -61,6 +67,15 @@ from shield_ai.adapters.discord.quota_admin import (
     quota_text,
     stops_service,
 )
+from shield_ai.adapters.discord.system_admin import (
+    REASON_CHARS as FAIL_OPEN_REASON_CHARS,
+)
+from shield_ai.adapters.discord.system_admin import (
+    fail_open_line,
+    parse_hours,
+    system_text,
+    until_text,
+)
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S, Page, Panel, PanelView, Role
 from shield_ai.control.access import (
@@ -73,6 +88,7 @@ from shield_ai.control.access import (
     BlockKind,
 )
 from shield_ai.control.access import Role as AccessRole
+from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import DAY, WEEK, counts
 from shield_ai.control.quotas import Period, QuotaScope, TrialQuota
@@ -124,6 +140,7 @@ MAX_OPTIONS = 25
 DENIED = "⛔ 只有 Owner 和 Developer 可以使用 /admin。"
 OWNER_ONLY = "⛔ 緊急停止只有 Owner 可以操作。"
 DEVELOPER_OWNER_ONLY = "⛔ 指派或取消 Developer 只有 Owner 可以操作。"
+FAIL_OPEN_OWNER_ONLY = "⛔ 審查 fail-open 只有 Owner 可以操作。"
 KILL_WARNING = (
     "### 🛑 確定要緊急停止嗎？\n"
     "所有人（包含 Owner / Developer）都只會收到「維護中」，直到 Owner 在 /admin 首頁解除。\n"
@@ -254,6 +271,8 @@ class Status:
     """`AccessControl.modes()`：緊急停止、維護模式、內測模式。"""
     spend: dict[Period, tuple[float, float]]
     """`TrialQuota.global_spend()`：今天、本月的 `(花費, 預算)`，USD。"""
+    fail_open: FailOpen | None = None
+    """審查 fail-open 開著時的到期時間與原因；沒開（或已到期）是 None。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,9 +293,15 @@ class Home:
     """🎛️ 配額與預算：列出所有覆寫、寫入前讀目前的值。"""
     quota_defaults: Mapping[str, float]
     """🎛️ 每個配額 key 的預設（`config/default.yaml`），顯示用。"""
+    fail_open: ModerationFailOpen
+    """⚙️ 審查 fail-open 的狀態與寫入；首頁也顯示狀態。"""
 
     async def status(self) -> Status:
-        return Status(await self.access.modes(), await self.quota.global_spend())
+        return Status(
+            await self.access.modes(),
+            await self.quota.global_spend(),
+            await self.fail_open.status(),
+        )
 
 
 def home_text(status: Status) -> str:
@@ -295,6 +320,8 @@ def home_text(status: Status) -> str:
     lines.append(
         "- 🔒 內測模式：**開啟中**，只開放給內測名單" if modes[BETA_MODE] else "- 🔒 內測模式：關閉"
     )
+    if status.fail_open is not None:
+        lines.append(f"- **{fail_open_line(status.fail_open)}**")
     lines.append("### 費用（全域，台灣時間）")
     for period, (spent, budget) in status.spend.items():
         # 預算 0 就是停止服務（02 §3.4）
@@ -725,6 +752,8 @@ class AdminPanel(_StaffOnly, PanelView):
         self.quota = QuotaView()
         """🎛️ 配額與預算的資料：和旗標一起讀。"""
         self.quota_note = ""
+        self.system_note = ""
+        """⚙️ 系統頁上方的結果訊息。"""
         self.render()
 
     def _access(self) -> AccessControl:
@@ -797,6 +826,9 @@ class AdminPanel(_StaffOnly, PanelView):
             self.flag_guild, self.flag_note, self.quota_note = interaction.guild_id, "", ""
             await self.reload_flags()
             await self.reload_quotas()
+        elif selected == "system":
+            self.system_note = ""
+            self.status = await self.home.status()
         await super()._switch(interaction)
 
     def status_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -808,6 +840,78 @@ class AdminPanel(_StaffOnly, PanelView):
         )
         refresh.callback = self._refresh_status  # type: ignore[method-assign]
         return [ui.TextDisplay(status_text(self.report)), ui.ActionRow(refresh)]
+
+    def system_page(self) -> list[ui.Item["AdminPanel"]]:
+        owner_only = self.role != "owner"
+        if self.status.fail_open is None:
+            toggle = ui.Button[AdminPanel](
+                label="⚠️ 暫時 fail-open…",
+                style=discord.ButtonStyle.danger,
+                custom_id=self.custom_id("fail_open"),
+                disabled=owner_only,
+            )
+            toggle.callback = self._fail_open  # type: ignore[method-assign]
+        else:
+            toggle = ui.Button[AdminPanel](
+                label="✅ 恢復 fail-closed",
+                style=discord.ButtonStyle.success,
+                custom_id=self.custom_id("fail_closed"),
+                disabled=owner_only,
+            )
+            toggle.callback = self._fail_closed  # type: ignore[method-assign]
+        refresh = ui.Button[AdminPanel](
+            label="🔄 重新整理",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("system_refresh"),
+        )
+        refresh.callback = self._refresh_system  # type: ignore[method-assign]
+        return [
+            ui.TextDisplay(system_text(self.status.fail_open, self.system_note)),
+            ui.ActionRow(toggle, refresh),
+        ]
+
+    async def _fail_open(self, interaction: discord.Interaction) -> None:
+        """只限 Owner（02 §3.0）：按鈕對 Developer 停用，這裡在伺服器端再檢查一次。"""
+        if not await is_owner(interaction):
+            await interaction.response.send_message(FAIL_OPEN_OWNER_ONLY, ephemeral=True)
+            return
+        await interaction.response.send_modal(FailOpenModal(self))
+
+    async def _fail_closed(self, interaction: discord.Interaction) -> None:
+        """提前恢復 fail-closed：回到安全的預設，不用二次確認，但寫稽核。"""
+        if not await is_owner(interaction):
+            await interaction.response.send_message(FAIL_OPEN_OWNER_ONLY, ephemeral=True)
+            return
+        closed = await self.home.fail_open.disable(actor_id=interaction.user.id)
+        _audit(interaction, "moderation_fail_closed", changed=closed)
+        self.system_note = (
+            "✅ 已恢復 fail-closed。"
+            if closed
+            else "本來就是 fail-closed（可能已經到期，或被別人恢復了），沒有變更。"
+        )
+        self.status = await self.home.status()
+        await interaction.response.edit_message(view=self.render())
+
+    async def _refresh_system(self, interaction: discord.Interaction) -> None:
+        self.system_note = ""
+        self.status = await self.home.status()
+        await interaction.response.edit_message(view=self.render())
+
+    async def enable_fail_open(self, actor_id: int, pending: "PendingFailOpen") -> FailOpen:
+        """寫入（和稽核同一個交易）並重新讀狀態；結果顯示在系統頁上方。"""
+        found = await self.home.fail_open.enable(
+            pending.hours, actor_id=actor_id, reason=pending.reason
+        )
+        log.info(
+            "admin_change",
+            user_id=actor_id,
+            action="moderation_fail_open",
+            hours=pending.hours,
+            until=found.until.isoformat(),
+        )
+        self.system_note = f"⚠️ 已開啟 fail-open，到 {until_text(found.until)}（台灣時間）。"
+        self.status = await self.home.status()
+        return found
 
     async def _refresh_status(self, interaction: discord.Interaction) -> None:
         self.report = await self.home.board.report()
@@ -1512,6 +1616,7 @@ ADMIN = Panel[AdminPanel](
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
         Page("moderation", "審查", "🛡️", staff, AdminPanel.moderation_page),
         Page("controls", "功能與配額", "🎛️", staff, AdminPanel.controls_page),
+        Page("system", "系統", "⚙️", staff, AdminPanel.system_page),
     ),
 )
 
@@ -1569,6 +1674,85 @@ class KillReasonModal(_OwnerOnly, ui.Modal, title="緊急停止"):
             view=notice("🛑 已緊急停止。要恢復時在首頁按「▶️ 解除緊急停止」。")
         )
         await self._panel.reload()
+
+
+@dataclass(frozen=True, slots=True)
+class PendingFailOpen:
+    """要開啟的審查 fail-open。"""
+
+    hours: int
+    reason: str
+
+
+class FailOpenModal(_OwnerOnly, ui.Modal, title="暫時 fail-open"):
+    """原因（必填，寫進稽核日誌）與時數；送出後還要二次確認才會寫入。"""
+
+    reason: ui.TextInput["FailOpenModal"] = ui.TextInput(
+        label="原因（會寫進稽核日誌）",
+        style=discord.TextStyle.paragraph,
+        max_length=FAIL_OPEN_REASON_CHARS,
+    )
+    hours: ui.TextInput["FailOpenModal"] = ui.TextInput(
+        label=f"時數（1 到 {MAX_HOURS}，到期自動恢復）", max_length=2, placeholder="1"
+    )
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        reason = self.reason.value.strip()
+        try:
+            hours = parse_hours(self.hours.value)
+        except ValueError as exc:
+            await interaction.response.send_message(f"⛔ {exc}，沒有開啟。", ephemeral=True)
+            return
+        if not reason:
+            await interaction.response.send_message("⛔ 請填原因，沒有開啟。", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            view=FailOpenConfirm(self._panel, PendingFailOpen(hours, reason)), ephemeral=True
+        )
+
+
+class FailOpenConfirm(_OwnerOnly, ui.LayoutView):
+    """審查 fail-open 的二次確認（02 §3.0）：按「確定開啟」才寫入。"""
+
+    def __init__(self, panel: AdminPanel, pending: PendingFailOpen) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel, self._pending = panel, pending
+        confirm = ui.Button[FailOpenConfirm](
+            label="⚠️ 確定開啟",
+            style=discord.ButtonStyle.danger,
+            custom_id="admin:fail_open:confirm",
+        )
+        confirm.callback = self._confirm  # type: ignore[method-assign]
+        cancel = ui.Button[FailOpenConfirm](
+            label="取消", style=discord.ButtonStyle.secondary, custom_id="admin:fail_open:cancel"
+        )
+        cancel.callback = self._cancel  # type: ignore[method-assign]
+        text = (
+            f"### ⚠️ 確定要暫時 fail-open {pending.hours} 小時嗎？\n"
+            f"原因：{_clip(pending.reason, FAIL_OPEN_REASON_CHARS)}\n"
+            "-# 這段時間裡，只要**所有審查模型都無法使用**，輸入、回答、生圖提示詞與圖片"
+            "就不經審查直接放行；審查正常判定擋下的內容照擋。"
+            "時間到會自動恢復，也可以在 ⚙️ 系統頁提前恢復。"
+        )
+        self.add_item(
+            ui.Container(
+                ui.TextDisplay(text), ui.ActionRow(confirm, cancel), accent_color=theme.RED
+            )
+        )
+
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        found = await self._panel.enable_fail_open(interaction.user.id, self._pending)
+        await interaction.response.edit_message(
+            view=notice(f"⚠️ 已開啟 fail-open，到 {until_text(found.until)}（台灣時間）。")
+        )
+        await self._panel.refresh()
+
+    async def _cancel(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=notice("已取消，沒有開啟 fail-open。"))
 
 
 class DeveloperModal(_OwnerOnly, ui.Modal, title="指派 Developer"):
