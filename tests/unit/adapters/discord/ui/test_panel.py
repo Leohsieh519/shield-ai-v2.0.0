@@ -29,14 +29,14 @@ def home(view: Demo) -> list[ui.Item[Any]]:
 
 
 def secret(view: Demo) -> list[ui.Item[Any]]:
-    return [ui.TextDisplay("只有 Owner 看得到")]
+    return [ui.TextDisplay("只有 Developer 看得到")]
 
 
 DEMO = Panel[Demo](
     "demo",
     (
         Page("home", "首頁", "🏠", lambda role: True, home),
-        Page("secret", "系統", "⚙️", lambda role: role == "owner", secret),
+        Page("secret", "系統", "⚙️", lambda role: role == "developer", secret),
     ),
 )
 
@@ -91,31 +91,31 @@ def test_encode_rejects_bad_fields() -> None:
 
 
 def test_pages_visible_by_role() -> None:
-    assert [p.key for p in DEMO.pages_for("owner")] == ["home", "secret"]
+    assert [p.key for p in DEMO.pages_for("developer")] == ["home", "secret"]
     assert [p.key for p in DEMO.pages_for("user")] == ["home"]
     assert DEMO.page("secret", "user") is None
-    assert DEMO.page("nope", "owner") is None
+    assert DEMO.page("nope", "developer") is None
 
 
 def test_menu_lists_only_visible_pages() -> None:
-    assert switch_options(Demo("owner")) == [("home", True), ("secret", False)]
+    assert switch_options(Demo("developer")) == [("home", True), ("secret", False)]
     assert switch_options(Demo("user")) == [("home", True)]
 
 
 def test_view_is_components_v2_with_timeout() -> None:
-    view = Demo("owner")
+    view = Demo("developer")
     assert view.timeout == 14 * 60  # interaction 15 分鐘後就不能編輯
     text = components(view)
     assert "sa:1:panel:demo:home.go" in text and "sa:1:panel:demo:home.page" in text
 
 
 async def test_switch_page() -> None:
-    view = Demo("owner")
+    view = Demo("developer")
     interaction = pick("secret")
     await view._switch(interaction)
     assert interaction.response.edited == [view]
     assert view.page.key == "secret"
-    assert "只有 Owner 看得到" in components(view)
+    assert "只有 Developer 看得到" in components(view)
     assert switch_options(view) == [("home", False), ("secret", True)]
     assert "sa:1:panel:demo:secret.page" in components(view)
 
@@ -125,11 +125,11 @@ async def test_switch_to_hidden_page_stays() -> None:
     view = Demo("user")
     await view._switch(pick("secret"))
     assert view.page.key == "home"
-    assert "只有 Owner 看得到" not in components(view)
+    assert "只有 Developer 看得到" not in components(view)
 
 
 async def test_refresh_edits_original_response() -> None:
-    view = Demo("owner")
+    view = Demo("developer")
     edits: list[Any] = []
 
     async def edit_original_response(**kwargs: Any) -> None:

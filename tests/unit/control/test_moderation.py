@@ -226,9 +226,8 @@ async def test_staff_is_recorded_but_not_cooled(
     db_sessions: async_sessionmaker[AsyncSession],
 ) -> None:
     minors = event(Action.BLOCK, "x", categories=frozenset({Category.MINORS}))
-    for role in (Role.OWNER, Role.DEVELOPER):
-        assert await recorder(db_sessions, role=role).record(minors) is None
-    assert len(await rows(db_sessions)) == 2
+    assert await recorder(db_sessions, role=Role.DEVELOPER).record(minors) is None
+    assert len(await rows(db_sessions)) == 1
     assert await blacklist(db_sessions) == []
 
 

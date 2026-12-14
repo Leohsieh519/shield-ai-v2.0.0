@@ -19,7 +19,7 @@ from shield_ai.adapters.discord.ui import ids, theme
 
 log = structlog.get_logger(__name__)
 
-Role = Literal["owner", "developer", "guild_admin", "user"]
+Role = Literal["developer", "guild_admin", "user"]
 """暫時的角色型別；`control/access.py` 的 `Role` 定好後改用那個（#118）。"""
 
 TIMEOUT_S = 14 * 60

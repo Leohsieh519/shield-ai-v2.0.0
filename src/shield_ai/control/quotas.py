@@ -6,7 +6,7 @@
   `global` 那一列改所有人的預設，`user` / `channel` / `guild` 那一列只改那一個對象。
   伺服器預算沒有預設（不限），要設定了才有。
 - 回合開始前檢查；超過就不呼叫模型。
-- 預算達 80% 時呼叫 `on_budget_warning`（每個預算每個期間一次；私訊 Owner 之後做，
+- 預算達 80% 時呼叫 `on_budget_warning`（每個預算每個期間一次；私訊 Developer 之後做，
   目前記 warning）；達 100% 停止服務（降級到 `fast` 要等 Router）。
 - 速率限制只放記憶體（01 §8：單一行程），重啟後重新計算。
 - 每日工具使用次數（使用者、伺服器）：工具每次實際執行寫一筆 `usage_events`
@@ -110,7 +110,7 @@ class TrialQuota:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        """`on_budget_warning` 不能拋例外，要做的事（例如私訊 Owner）自己排成背景工作。"""
+        """`on_budget_warning` 不能拋例外，要做的事（例如私訊 Developer）自己排成背景工作。"""
         self._repo = repo
         self._overrides = overrides
         self._defaults: dict[str, float] = {

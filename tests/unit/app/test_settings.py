@@ -145,7 +145,7 @@ def test_repo_default_yaml_is_valid() -> None:
 
 
 def test_owner_ids_comma_separated(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 02 §1：Owner 由 OWNER_IDS 指定（#104）
+    # 02 §1：Developer 由 OWNER_IDS 指定（#104）
     _required(monkeypatch)
     assert load_settings().owner_ids == []
     monkeypatch.setenv("OWNER_IDS", "111, 222,")

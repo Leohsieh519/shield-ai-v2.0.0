@@ -48,7 +48,7 @@ def dumped(view: Any) -> str:
 
 def test_every_page_is_visible_to_everyone() -> None:
     help_ = help_panel(("&",))
-    for role in ("owner", "developer", "guild_admin", "user"):
+    for role in ("developer", "guild_admin", "user"):
         assert [p.key for p in help_.pages_for(role)] == PAGES
 
 

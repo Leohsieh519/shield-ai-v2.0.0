@@ -58,7 +58,7 @@ def system_text(
     lines.append(
         f"- 開啟後，**所有審查模型都無法使用**時改成放行（輸入、回答、生圖提示詞、圖片），"
         f"最長 {MAX_HOURS} 小時，到期自動恢復；審查正常判定擋下的內容照擋。"
-        "每次放行都記在日誌，開啟與提前恢復寫進稽核。只有 Owner 能操作。"
+        "每次放行都記在日誌，開啟與提前恢復寫進稽核。"
     )
     lines.append("### 除錯模式")
     for d in debug[:DEBUG_LIST]:
@@ -69,9 +69,9 @@ def system_text(
     if not debug:
         lines.append("- 目前沒有開啟")
     lines.append(
-        f"-# 開啟後最長 {MAX_HOURS} 小時（預設 1 小時），Owner 能在時效內查看這位使用者"
+        f"-# 開啟後最長 {MAX_HOURS} 小時（預設 1 小時），Developer 能在時效內查看這位使用者"
         "最近的對話（只有使用者與 bot 的訊息）；每次查看都寫稽核，不通知對方，不寫進日誌。"
-        "只看得到還在保留期限內的對話，已刪除與 `/無痕` 的本來就沒有。只有 Owner 能操作。"
+        "只看得到還在保留期限內的對話，已刪除與 `/無痕` 的本來就沒有。"
     )
     lines.append("-# 重新載入 YAML（P3）、Trace 查詢（P4）還沒做。")
     return "\n".join(lines)

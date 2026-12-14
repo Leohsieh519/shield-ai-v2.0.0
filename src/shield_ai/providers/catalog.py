@@ -206,7 +206,7 @@ class Catalog:
         return unseal(self._master_key, provider.key_encrypted).split(",")
 
     def stored_keys(self, provider_id: int) -> list[str]:
-        """Owner 在 `/admin` 貼上的金鑰（顯示末四碼用）。"""
+        """Developer 在 `/admin` 貼上的金鑰（顯示末四碼用）。"""
         return self._stored(self._providers[provider_id])
 
     def env_keys(self, key_env: str) -> int:
@@ -268,7 +268,7 @@ class Catalog:
         return changed
 
     async def set_keys(self, provider_id: int, keys: Sequence[str], *, actor_id: int) -> bool:
-        """存 Owner 在 `/admin` 貼上的金鑰（`MASTER_KEY` 加密）；空的 = 清掉。改了不用重啟。
+        """存 Developer 在 `/admin` 貼上的金鑰（`MASTER_KEY` 加密）；空的 = 清掉。改了不用重啟。
 
         稽核（`provider.key`）只記有沒有設定金鑰，不記金鑰；回傳有沒有實際變更。
         """

@@ -103,7 +103,7 @@ class ShieldBot(commands.Bot):
         reply_channels: ReplyChannels = no_reply_channels,
         mention_hint: MentionHint = hint_on,
     ) -> None:
-        """`admin` 是全域指令（D19，2026-12-12 修改）：誰都看得到，不是 Owner / Developer
+        """`admin` 是全域指令（D19，2026-12-12 修改）：誰都看得到，不是 Developer
         的人用了會收到拒絕訊息。
 
         `owner_ids` 是 `OWNER_IDS`（02 §1），`is_owner()` 依它判斷；
