@@ -1,3 +1,4 @@
+import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from shield_ai.observability.status import (
+    DISK_LIMIT_BYTES,
     STATS_WINDOW_S,
     ModelStats,
     Space,
@@ -134,7 +136,7 @@ async def test_cost_today_by_model(usage_repo: UsageRepo, tmp_path: Path) -> Non
     assert report.cost_today_by_model == {"flash": pytest.approx(0.75), "pro": pytest.approx(1.0)}
     assert report.cost_today_usd == pytest.approx(1.75)
     assert report.memory is None  # tmp_path 底下沒有 /proc、cgroup
-    assert report.disk is not None and report.disk.total_bytes > 0
+    assert report.disk is not None and report.disk.total_bytes == DISK_LIMIT_BYTES
 
 
 def write(root: Path, name: str, text: str) -> None:
@@ -160,3 +162,40 @@ def test_unreadable_host_info_is_none(tmp_path: Path) -> None:
     write(tmp_path, "proc/meminfo", "壞掉的內容\n")
     assert memory_usage(tmp_path) is None
     assert disk_usage(tmp_path / "不存在") is None
+
+
+def test_disk_usage_counts_only_the_folder(tmp_path: Path) -> None:
+    """#223：是 bot 資料夾的大小，不是整顆硬碟；包含子資料夾，不跟著符號連結走到外面。"""
+    home, outside = tmp_path / "home", tmp_path / "outside"
+    (home / "data").mkdir(parents=True)
+    outside.mkdir()
+    empty = disk_usage(home)
+    assert empty is not None and empty.used_bytes == 0
+    (home / "a.bin").write_bytes(b"x" * 100_000)
+    (home / "data" / "b.bin").write_bytes(b"x" * 200_000)
+    (outside / "big.bin").write_bytes(b"x" * 5_000_000)
+    try:
+        (home / "folder").symlink_to(outside, target_is_directory=True)
+        (home / "file").symlink_to(outside / "big.bin")
+    except OSError:
+        pass  # Windows 沒有開發人員模式時不能建立符號連結
+    found = disk_usage(home)
+    assert found is not None and found.total_bytes == 512 * 2**20
+    assert 300_000 <= found.used_bytes < 1_000_000
+
+
+def test_disk_usage_skips_files_deleted_during_the_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "gone").write_bytes(b"x" * 50_000)
+    (tmp_path / "kept").write_bytes(b"x" * 50_000)
+    real = os.lstat
+
+    def lstat(path: str) -> os.stat_result:
+        if str(path).endswith("gone"):
+            raise FileNotFoundError(path)
+        return real(path)
+
+    monkeypatch.setattr("shield_ai.observability.status.os.lstat", lstat)
+    found = disk_usage(tmp_path)
+    assert found is not None and 50_000 <= found.used_bytes < 100_000
