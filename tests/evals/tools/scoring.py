@@ -31,6 +31,8 @@ class Sample:
     """第一步可以呼叫的工具；空的代表不該呼叫任何工具。"""
     args: Mapping[str, Mapping[str, str | list[str]]] = field(default_factory=dict)
     """`{工具: {參數: 子字串或子字串清單（任一個）}}`：至少一個該工具的呼叫要符合。"""
+    allow: tuple[str, ...] = ()
+    """可以順便呼叫、不算錯的工具（例如天氣題並行查特報，Leo 2026-12-16）。"""
     calls: int = 1
     """`expect` 裡的工具至少要呼叫幾次（parallel 用）。"""
     all: bool = False
@@ -55,6 +57,7 @@ def parse(raw: Mapping[str, Any]) -> Sample:
         text=raw["text"],
         expect=tuple(raw["expect"]),
         args=raw.get("args", {}),
+        allow=tuple(raw.get("allow", ())),
         calls=raw.get("calls", 1),
         all=raw.get("all", False),
         lang=raw.get("lang"),
@@ -94,7 +97,7 @@ def grade(sample: Sample, calls: Sequence[Call], text: str) -> str | None:
         return None
     if not used:
         return "該用工具，卻直接回答"
-    extra = sorted({c.name for c in used} - set(sample.expect))
+    extra = sorted({c.name for c in used} - set(sample.expect) - set(sample.allow))
     if extra:
         return f"用了不該用的 {', '.join(extra)}"
     if sum(c.name in sample.expect for c in used) < sample.calls:
