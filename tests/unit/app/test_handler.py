@@ -472,7 +472,7 @@ async def test_auto_learning_runs_after_answer_and_shows_next_time(
     replies: list[str | Exception] = [
         RuntimeError("擷取模型掛了"),
         '{"memories": [{"content": "在學 Rust", "category": "fact", "sensitive": false,'
-        ' "about_user": true, "confidence": 0.9}]}',
+        ' "about_user": true, "kind": "direct"}]}',
     ]
     seen: list[str] = []
 

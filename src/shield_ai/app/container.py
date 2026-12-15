@@ -511,6 +511,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     incognito=incognito,
                     writes=writes,
                     profiles=profiles,
+                    conversations=memory,
                 ),
                 profiles,
                 UserData(sessions, moderation_repo),

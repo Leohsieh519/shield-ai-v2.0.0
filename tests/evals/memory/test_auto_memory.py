@@ -28,7 +28,7 @@ def candidate(content: str, **overrides: Any) -> dict[str, Any]:
         "category": "fact",
         "sensitive": False,
         "about_user": True,
-        "confidence": 0.95,
+        "kind": "direct",
         "replaces": None,
     }
     return base | overrides
@@ -131,3 +131,12 @@ async def test_failure_leaves_nothing(memory_store: MemoryStore) -> None:
     bot.model.replies.append("抱歉，我無法輸出 JSON")
     await bot.turn("我在學 Rust")
     assert await bot.contents() == [] and bot.learner.counts["failed"] == 1
+
+
+async def test_inferred_and_one_off_are_not_stored(memory_store: MemoryStore) -> None:
+    """推測的要等待確認區（#221 第二個 PR），一次性的不記。"""
+    bot = Learner(memory_store)
+    bot.model.says(candidate("可能是學生", kind="inferred"), candidate("今天很累", kind="one_off"))
+    await bot.turn("考完試了，今天好累")
+    assert await bot.contents() == []
+    assert bot.learner.counts["inferred"] == 1 and bot.learner.counts["one_off"] == 1

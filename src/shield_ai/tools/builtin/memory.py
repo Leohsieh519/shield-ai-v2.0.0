@@ -132,7 +132,9 @@ def make_memory_tools(
         ToolSpec(
             name="remember",
             description="使用者明確要求記住某件關於他自己的事時呼叫（例如「記住我不吃辣」）。"
-            "只記使用者本人的事，不要記其他人的個人資料；使用者沒有要求時不要呼叫。",
+            "只記使用者本人的事，不要記其他人的個人資料；使用者沒有要求時不要呼叫。"
+            "聊天中對使用者以後有用的事（稱呼、所在地、偏好等）回答後會自動記住，"
+            "不要請使用者說「記住」。",
             args_model=RememberArgs,
             func=remember,
             risk=Risk.WRITE,
