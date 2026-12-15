@@ -222,7 +222,7 @@
 
 需要看實際內容來改善擷取 prompt 時，**只能使用自願提供的樣本**：使用者在「不要記」之後可以點「回報這次記錯了」，回報的內容才會進入審查佇列。
 
-**目前實作（#137）**：先只計數，`/admin` 的頁面在 #132。`AutoLearner.counts` 累計每次擷取的結果（`saved`、`sensitive`、`third_party`、`low_confidence`、`duplicate`、`full`、`failed`），每次擷取記一行 `memory_extraction` 日誌（只有次數，沒有內容）。「不要記 / 復原率」用 `memory_events` 算：自動擷取的 `create` 事件 actor 是 `system`，按「不要記」或「復原」記成 `reject`。
+**目前實作（#137）**：先只計數，`/admin` 的頁面在 #132。`AutoLearner.counts` 累計每次擷取的結果（`saved`、`sensitive`、`third_party`、`inferred`、`one_off`、`duplicate`、`full`、`failed`），每次擷取記一行 `memory_extraction` 日誌（只有次數，沒有內容）。「不要記 / 復原率」用 `memory_events` 算：自動擷取的 `create` 事件 actor 是 `system`，按「不要記」或「復原」記成 `reject`。
 
 ## 9. 資料表
 
