@@ -3,10 +3,12 @@
 - 各模型的延遲與錯誤率：`Router` 每次呼叫模型後寫進 `ModelStats`。只放記憶體
   （01 §8：單一行程），保留**最近 1 小時**，重啟後歸零。
 - 今日費用：`usage_events` 從台灣時間今天 00:00 起加總（和 `control/quotas.py` 的「一天」相同）。
-- 主機記憶體與磁碟：只用標準函式庫，讀不到就是 `None`。
+- 主機記憶體與磁碟：只用標準函式庫，讀不到就是 `None`。磁碟是 bot 資料夾的大小，
+  不是整顆硬碟的用量（#223）。
 """
 
-import shutil
+import asyncio
+import os
 import time
 from collections import deque
 from collections.abc import Callable
@@ -18,6 +20,8 @@ from shield_ai.control.quotas import TAIPEI
 from shield_ai.storage.usage import UsageRepo
 
 STATS_WINDOW_S = 3600.0
+DISK_LIMIT_BYTES = 512 * 2**20
+"""託管主機的儲存額度 512 MiB，程式、相依、資料都算在內（09 §4、H1）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,12 +113,24 @@ def memory_usage(root: Path = Path("/")) -> Space | None:
 
 
 def disk_usage(path: Path) -> Space | None:
-    """`path` 所在磁碟的用量；讀不到回傳 `None`。"""
-    try:
-        usage = shutil.disk_usage(path)
-    except OSError:
+    """`path` 資料夾裡所有檔案佔用的空間，上限是主機的額度；資料夾不存在回傳 `None`。
+
+    不用 `shutil.disk_usage`：在容器裡讀到的是底下整顆硬碟，包含其他客戶的用量（#223）。
+    不跟著符號連結走；掃描途中被刪掉、讀不到的檔案略過。會讀很多檔案，要在執行緒裡呼叫。
+    """
+    if not path.is_dir():
         return None
-    return Space(usage.used, usage.total)
+    used = 0
+    for folder, _, names in os.walk(path):
+        for name in names:
+            try:
+                info = os.lstat(os.path.join(folder, name))
+            except OSError:
+                continue
+            # 實際佔用的區塊；Windows 沒有 `st_blocks`，用檔案大小
+            blocks: int | None = getattr(info, "st_blocks", None)
+            used += info.st_size if blocks is None else blocks * 512
+    return Space(used, DISK_LIMIT_BYTES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,5 +171,5 @@ class StatusBoard:
             cost_today_usd=sum(by_model.values()),
             cost_today_by_model=by_model,
             memory=memory_usage(self._root),
-            disk=disk_usage(self._disk_path),
+            disk=await asyncio.to_thread(disk_usage, self._disk_path),
         )
