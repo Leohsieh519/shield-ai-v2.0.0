@@ -19,19 +19,15 @@ from shield_ai.adapters.discord.admin import (
     ADMIN,
     BETA_KINDS,
     BLOCK_KINDS,
+    BUILTIN_DEVELOPER,
     CATEGORY_LABELS,
     DEBUG_ENDED,
     DEBUG_FAILED,
-    DEBUG_OWNER_ONLY,
     DEBUG_PICK,
     DENIED,
-    DEVELOPER_OWNER_ONLY,
     EXCERPT_GONE,
-    FAIL_OPEN_OWNER_ONLY,
     FLAG_NO_TARGET,
     NO_SANCTION_DEVELOPER,
-    NO_SANCTION_OWNER,
-    OWNER_ONLY,
     RESOLVED_ELSEWHERE,
     WARNING_DM,
     AccessLists,
@@ -287,8 +283,8 @@ def test_page_text(catalog: Catalog) -> None:
 
 
 def test_panel_snapshot(catalog: Catalog, home: Home) -> None:
-    view = AdminPanel(catalog, no_discover, "owner", home, IDLE)
-    view.page = ADMIN.page("models", "owner")  # type: ignore[assignment]
+    view = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    view.page = ADMIN.page("models", "developer")  # type: ignore[assignment]
     view.render()
     actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
     path = SNAPSHOTS / "admin_models.json"
@@ -328,7 +324,7 @@ async def test_non_owner_is_denied(catalog: Catalog, home: Home) -> None:
     await command.callback(stranger)  # type: ignore[arg-type, call-arg]
     assert stranger.response.sent == [(DENIED, None)]
     # 面板上的按鈕也要檢查（面板被轉貼或別人點到）
-    assert not await AdminPanel(catalog, no_discover, "owner", home, IDLE).interaction_check(
+    assert not await AdminPanel(catalog, no_discover, "developer", home, IDLE).interaction_check(
         FakeInteraction(user_id=99)
     )  # type: ignore[arg-type]
 
@@ -343,7 +339,7 @@ async def test_owner_gets_ephemeral_panel(catalog: Catalog, home: Home) -> None:
 
 
 async def test_toggle_model_and_audit(catalog: Catalog, home: Home) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     model = catalog.models()[0]
     interaction = FakeInteraction(values=[f"m:{model.id}"])
     with capture_logs() as logs:
@@ -355,7 +351,7 @@ async def test_toggle_model_and_audit(catalog: Catalog, home: Home) -> None:
 
 
 async def test_add_provider(catalog: Catalog, home: Home) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     modal = ProviderModal(panel)
     fill(modal, name="qwen", base_url="https://dashscope.example/v1", key_env="QWEN_API_KEYS")
     interaction = FakeInteraction()
@@ -383,7 +379,7 @@ async def test_add_provider(catalog: Catalog, home: Home) -> None:
 async def test_add_provider_rejects(
     catalog: Catalog, base_url: str, key_env: str, message: str, home: Home
 ) -> None:
-    modal = ProviderModal(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    modal = ProviderModal(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     fill(modal, name="x", base_url=base_url, key_env=key_env)
     interaction = FakeInteraction()
     await modal.on_submit(interaction)  # type: ignore[arg-type]
@@ -397,7 +393,7 @@ async def test_explore_then_add_model(catalog: Catalog, home: Home) -> None:
     async def discover(provider: ProviderRecord) -> list[Discovered]:
         return found
 
-    panel = AdminPanel(catalog, discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, discover, "developer", home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     provider = catalog.providers()[0]
 
@@ -429,7 +425,7 @@ async def test_explore_failure_allows_manual(catalog: Catalog, home: Home) -> No
     async def broken(provider: ProviderRecord) -> list[Discovered]:
         raise ProviderError("供應商回應 HTTP 401", status=401, retryable=False)
 
-    panel = AdminPanel(catalog, broken, "owner", home, IDLE)
+    panel = AdminPanel(catalog, broken, "developer", home, IDLE)
     provider = catalog.providers()[0]
     picked = FakeInteraction(values=[str(provider.id)])
     await ProviderPick(panel, [provider])._picked(picked)  # type: ignore[arg-type]
@@ -440,7 +436,7 @@ async def test_explore_failure_allows_manual(catalog: Catalog, home: Home) -> No
 async def test_add_model_kind_is_selected(catalog: Catalog, home: Home) -> None:
     # 種類改成用選的，不用打字（#104）
     modal = ModelModal(
-        AdminPanel(catalog, no_discover, "owner", home, IDLE), catalog.providers()[0], None
+        AdminPanel(catalog, no_discover, "developer", home, IDLE), catalog.providers()[0], None
     )
     assert [o.value for o in modal.kind.options if o.default] == ["chat"]
     fill(modal, model_id="g", display_name="G", prices="0/0")
@@ -452,7 +448,7 @@ async def test_add_model_kind_is_selected(catalog: Catalog, home: Home) -> None:
 def test_guard_model_defaults_to_moderation(catalog: Catalog, home: Home) -> None:
     found = Discovered("nvidia/llama-3.1-nemotron-safety-guard-8b-v3")
     modal = ModelModal(
-        AdminPanel(catalog, no_discover, "owner", home, IDLE), catalog.providers()[0], found
+        AdminPanel(catalog, no_discover, "developer", home, IDLE), catalog.providers()[0], found
     )
     assert [o.value for o in modal.kind.options if o.default] == ["moderation"]
 
@@ -475,7 +471,7 @@ def test_vendor_options(catalog: Catalog) -> None:
 
 
 async def test_vendor_without_keys(catalog: Catalog, home: Home) -> None:
-    pick = VendorPick(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    pick = VendorPick(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     interaction = FakeInteraction(values=["qwen"])
     with capture_logs() as logs:
         await pick._picked(interaction)  # type: ignore[arg-type]
@@ -500,7 +496,7 @@ async def test_vendor_with_keys_lists_models(
         assert provider.name == "qwen"
         return [Discovered("qwen-max")]
 
-    pick = VendorPick(AdminPanel(catalog, discover, "owner", home, IDLE))
+    pick = VendorPick(AdminPanel(catalog, discover, "developer", home, IDLE))
     interaction = FakeInteraction(values=["qwen"])
     await pick._picked(interaction)  # type: ignore[arg-type]
     view = interaction.original[0]
@@ -509,7 +505,7 @@ async def test_vendor_with_keys_lists_models(
 
 
 async def test_vendor_custom_opens_modal(catalog: Catalog, home: Home) -> None:
-    pick = VendorPick(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    pick = VendorPick(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     interaction = FakeInteraction(values=["custom"])
     await pick._picked(interaction)  # type: ignore[arg-type]
     assert isinstance(interaction.response.modals[0], ProviderModal)
@@ -558,7 +554,7 @@ async def test_role_options_match_kind(catalog: Catalog) -> None:
 
 async def test_roles_snapshot(catalog: Catalog, home: Home) -> None:
     await add_models(catalog)
-    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
     path = SNAPSHOTS / "admin_roles.json"
     if os.environ.get("UPDATE_SNAPSHOTS"):
@@ -568,7 +564,7 @@ async def test_roles_snapshot(catalog: Catalog, home: Home) -> None:
 
 async def test_set_primary_keeps_fallbacks(catalog: Catalog, home: Home) -> None:
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     interaction = FakeInteraction(values=[str(v3)])
     with capture_logs() as logs:
         await view._fallbacks("default", interaction)  # type: ignore[arg-type]
@@ -589,7 +585,7 @@ async def test_set_primary_keeps_fallbacks(catalog: Catalog, home: Home) -> None
 
 async def test_fallbacks_follow_catalog_order(catalog: Catalog, home: Home) -> None:
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     await view._fallbacks("default", FakeInteraction(values=[str(v3), str(r1)]))  # type: ignore[arg-type]
     assert ids(catalog, "default") == ["deepseek-chat", "deepseek-reasoner", "deepseek-v3"]
 
@@ -597,7 +593,7 @@ async def test_fallbacks_follow_catalog_order(catalog: Catalog, home: Home) -> N
 async def test_disabled_fallback_survives_edit(catalog: Catalog, home: Home) -> None:
     # 暫時停用的備援不在選單裡，改角色時不能被洗掉
     r1, v3, _ = await add_models(catalog)
-    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     await view._fallbacks("default", FakeInteraction(values=[str(r1), str(v3)]))  # type: ignore[arg-type]
     await catalog.set_model_enabled(r1, False, actor_id=OWNER)
     await view._fallbacks("default", FakeInteraction(values=[str(v3)]))  # type: ignore[arg-type]
@@ -606,7 +602,7 @@ async def test_disabled_fallback_survives_edit(catalog: Catalog, home: Home) -> 
 
 
 async def test_moderation_role_shows_missing_models(catalog: Catalog, home: Home) -> None:
-    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     assert "`moderation`：沒有可用的 moderation 模型" in json.dumps(
         view.to_components(),  # type: ignore[no-untyped-call]
         ensure_ascii=False,
@@ -670,7 +666,7 @@ async def test_probe_without_models(catalog: Catalog) -> None:
 
 
 async def test_test_flow_shows_result_above_picker(catalog: Catalog, home: Home) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     pick = ProviderPick(panel, list(catalog.providers()), purpose="test")
     interaction = FakeInteraction(values=[str(catalog.providers()[0].id)])
     await pick._picked(interaction)  # type: ignore[arg-type]
@@ -692,7 +688,7 @@ async def test_role_without_keys_not_saved(catalog: Catalog, home: Home) -> None
         actor_id=OWNER,
     )
     guard = catalog.models(provider)[0].id
-    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     interaction = FakeInteraction(values=[str(guard)])
     await view._primary("moderation", interaction)  # type: ignore[arg-type]
     assert catalog.role("moderation") == ()
@@ -719,7 +715,7 @@ async def _guarded(catalog: Catalog, *names: str) -> list[int]:
 async def test_toggle_last_moderation_model_refused(catalog: Catalog, home: Home) -> None:
     # #102：停用最後一個審查模型，bot 會拒絕所有訊息（fail-closed），所以不停用
     (guard,) = await _guarded(catalog, "guard")
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     interaction = FakeInteraction(values=[f"m:{guard}"])
     await panel._toggle(interaction)  # type: ignore[arg-type]
     assert catalog.model(guard).enabled  # type: ignore[union-attr]
@@ -731,7 +727,7 @@ async def test_toggle_moderation_provider_refused(catalog: Catalog, home: Home) 
     await _guarded(catalog, "guard-a", "guard-b")
     nim = catalog.providers()[-1]
     interaction = FakeInteraction(values=[f"p:{nim.id}"])
-    await AdminPanel(catalog, no_discover, "owner", home, IDLE)._toggle(interaction)  # type: ignore[arg-type]
+    await AdminPanel(catalog, no_discover, "developer", home, IDLE)._toggle(interaction)  # type: ignore[arg-type]
     assert catalog.provider(nim.id).enabled  # type: ignore[union-attr]
     assert interaction.response.sent
 
@@ -739,7 +735,7 @@ async def test_toggle_moderation_provider_refused(catalog: Catalog, home: Home) 
 async def test_toggle_moderation_model_with_backup(catalog: Catalog, home: Home) -> None:
     # 還有備援的話照常停用；重新啟用也不擋
     first, _ = await _guarded(catalog, "guard-a", "guard-b")
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     for enabled in (False, True):
         interaction = FakeInteraction(values=[f"m:{first}"])
         await panel._toggle(interaction)  # type: ignore[arg-type]
@@ -748,8 +744,8 @@ async def test_toggle_moderation_model_with_backup(catalog: Catalog, home: Home)
 
 
 async def test_paste_keys(catalog: Catalog, catalog_repo: CatalogRepo, home: Home) -> None:
-    # 🔑 Owner 貼上金鑰：加密存 DB，和 .env 的一起輪替，不用重啟（05 §2、#104）
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    # 🔑 Developer 貼上金鑰：加密存 DB，和 .env 的一起輪替，不用重啟（05 §2、#104）
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     provider = catalog.providers()[0]
     pick = ProviderPick(panel, [provider], purpose="keys")
     opened = FakeInteraction(values=[str(provider.id)])
@@ -848,7 +844,7 @@ async def test_model_page_writes_are_audited(
 async def test_vendor_add_is_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    pick = VendorPick(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    pick = VendorPick(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     await pick._picked(FakeInteraction(values=["qwen"]))  # type: ignore[arg-type]
     rows = await _runtime_audit(db_sessions)
     assert [r[:4] for r in rows] == [(OWNER, "provider.add", "provider:qwen", None)]
@@ -858,7 +854,7 @@ async def test_vendor_add_is_audited(
 async def test_unchanged_role_save_is_not_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    view = RolesView(AdminPanel(catalog, no_discover, "owner", home, IDLE))
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     with capture_logs() as logs:
         await view._fallbacks("default", FakeInteraction(values=[]))  # type: ignore[arg-type]
     assert await _runtime_audit(db_sessions) == []
@@ -869,7 +865,7 @@ async def test_key_paste_audits_only_that_keys_are_set(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     provider = catalog.providers()[0]
-    modal = KeysModal(AdminPanel(catalog, no_discover, "owner", home, IDLE), provider)
+    modal = KeysModal(AdminPanel(catalog, no_discover, "developer", home, IDLE), provider)
     with capture_logs() as logs:
         fill(modal, keys="sk-leak-aaaa1111,\nsk-leak-bbbb2222")
         await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
@@ -903,7 +899,7 @@ async def test_home_is_first_page_and_reads_status(
 ) -> None:
     await usage_repo.add(UsageRecord(1, None, "s", "m", "chat", 1, 1, 0, 0, 1.25, NOW))
     await home.access.set_runtime(MAINTENANCE, True, actor_id=OWNER, reason=None)
-    panel = AdminPanel(catalog, no_discover, "owner", home, await home.status())
+    panel = AdminPanel(catalog, no_discover, "developer", home, await home.status())
     assert panel.page.key == "home"
     text = home_text(panel.status)
     assert "維護模式：**開啟中**" in text and "緊急停止：關閉" in text
@@ -929,7 +925,7 @@ async def _runtime_audit(db: async_sessionmaker[AsyncSession]) -> list[Any]:
 async def test_kill_switch_needs_confirmation(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     click = FakeInteraction()
     await panel._kill(click)  # type: ignore[arg-type]
@@ -972,23 +968,29 @@ async def test_kill_switch_needs_confirmation(
     assert resume.response.edited == [panel]
 
 
-async def test_kill_switch_owner_only(catalog: Catalog, home: Home) -> None:
+async def test_assigned_developer_can_use_the_kill_switch(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """#222：在 /admin 指派的 Developer 也能緊急停止，一樣要二次確認。"""
+    await make_developer(home)
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    components = json.dumps(panel.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
-    kill = next(
-        c
-        for c in panel.walk_children()
-        if isinstance(c, discord.ui.Button) and c.label == "🛑 緊急停止"
-    )
-    assert kill.disabled and "開啟維護模式" in components
+    assert not _buttons(panel)["🛑 緊急停止"].disabled
     click = FakeInteraction(user_id=DEV)
     await panel._kill(click)  # type: ignore[arg-type]
-    assert click.response.sent == [(OWNER_ONLY, None)]
-    assert not (await home.access.modes())[KILL_SWITCH]
-    # 確認訊息本身也只有 Owner 能按
-    assert not await KillConfirm(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
-    # 填原因的 Modal 也只有 Owner 能送出
-    assert not await KillReasonModal(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert isinstance(click.response.sent[0][1], KillConfirm)
+    assert not (await home.access.modes())[KILL_SWITCH]  # 還沒確認
+    modal = KillReasonModal(panel)
+    for view in (panel, KillConfirm(panel), modal):
+        assert await view.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+        assert not await view.interaction_check(FakeInteraction(user_id=99))  # type: ignore[arg-type]
+    fill(modal, reason="事故")
+    await modal.on_submit(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert (await home.access.modes())[KILL_SWITCH]
+    assert (await _runtime_audit(db_sessions))[-1][:3] == (
+        DEV,
+        "runtime.set",
+        "runtime:kill_switch",
+    )
 
 
 async def test_maintenance_toggle_is_audited(
@@ -1023,9 +1025,9 @@ REPORT = StatusReport(
 
 
 def _status_panel(catalog: Catalog, home: Home, report: StatusReport) -> AdminPanel:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     panel.report = report
-    panel.page = ADMIN.page("status", "owner")  # type: ignore[assignment]
+    panel.page = ADMIN.page("status", "developer")  # type: ignore[assignment]
     panel.render()
     return panel
 
@@ -1068,11 +1070,11 @@ def test_status_page_within_limits(catalog: Catalog, home: Home) -> None:
 
 def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
     # 每一頁：一列最多 5 個按鈕、字數與元件數在上限內
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     panel.report = REPORT
     panel.lists = AccessLists([], [])
     panel.queue = ModerationQueue([], 0)
-    for page in ADMIN.pages_for("owner"):
+    for page in ADMIN.pages_for("developer"):
         panel.page = page
         panel.render()
         assert within_limits(panel), page.key
@@ -1081,7 +1083,7 @@ def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
 
 
 def test_status_page_visible_to_staff_only() -> None:
-    assert ADMIN.page("status", "owner") and ADMIN.page("status", "developer")
+    assert ADMIN.page("status", "developer")
     assert ADMIN.page("status", "guild_admin") is None and ADMIN.page("status", "user") is None
 
 
@@ -1125,17 +1127,17 @@ async def _add_event(home: Home, **fields: Any) -> int:
 
 
 async def _moderation_panel(
-    catalog: Catalog, home: Home, role: Any = "owner", user_id: int = OWNER
+    catalog: Catalog, home: Home, role: Any = "developer", user_id: int = OWNER
 ) -> AdminPanel:
     panel = AdminPanel(catalog, no_discover, role, home, IDLE)
     panel.origin = FakeInteraction(user_id=user_id)  # type: ignore[assignment]
-    panel.page = ADMIN.page("moderation", "owner")  # type: ignore[assignment]
+    panel.page = ADMIN.page("moderation", "developer")  # type: ignore[assignment]
     panel.queue = await panel.load_queue()
     return panel.render()  # type: ignore[return-value]
 
 
 def test_moderation_page_visible_to_staff_only() -> None:
-    assert ADMIN.page("moderation", "owner") and ADMIN.page("moderation", "developer")
+    assert ADMIN.page("moderation", "developer")
     assert ADMIN.page("moderation", "guild_admin") is None
     assert ADMIN.page("moderation", "user") is None
 
@@ -1155,7 +1157,7 @@ async def test_moderation_queue_lists_pending_newest_first(catalog: Catalog, hom
     await _add_event(home, status="logged", verdict="warn", excerpt=None)
     await _add_event(home, status="false_positive")
     third = await _add_event(home, target="response")
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     switch = FakeInteraction(values=["moderation"])
     await panel._switch(switch)  # type: ignore[arg-type]
     assert panel.page.key == "moderation" and switch.response.edited == [panel]
@@ -1403,7 +1405,7 @@ async def _picked(
     home: Home,
     *,
     user_id: int = 3,
-    role: Any = "owner",
+    role: Any = "developer",
     actor: int = OWNER,
     **fields: Any,
 ) -> tuple[AdminPanel, int]:
@@ -1575,7 +1577,7 @@ async def test_block_needs_second_confirmation(
     assert await _blocked(home) == [] and await _runtime_audit(db_sessions) == []
     stored = await home.moderation.get(event_id)
     assert stored is not None and stored.status == "pending"
-    # 確認訊息只有 Owner / Developer 能按
+    # 確認訊息只有 Developer 能按
     assert not await confirm.interaction_check(FakeInteraction(user_id=99))  # type: ignore[arg-type]
 
     cancel = FakeInteraction()
@@ -1726,41 +1728,25 @@ async def _press(panel: AdminPanel, action: str, who: int = OWNER) -> FakeIntera
 
 
 @pytest.mark.parametrize("action", ["_mod_warn", "_mod_cooldown", "_mod_block"])
-async def test_sanction_of_owner_is_refused(
+async def test_sanction_of_developer_is_refused(
     catalog: Catalog,
     home: Home,
     db_sessions: async_sessionmaker[AsyncSession],
     dm: FakeUser,
     action: str,
 ) -> None:
-    await make_developer(home)
-    audits = len(await _runtime_audit(db_sessions))
-    for role, actor in (("owner", OWNER), ("developer", DEV)):
-        panel, event_id = await _picked(catalog, home, user_id=OWNER, role=role, actor=actor)
-        click = await _press(panel, action, actor)
-        assert click.response.sent == [(NO_SANCTION_OWNER, None)] and not click.response.modals
-    assert dm.sent == [] and await _blocked(home, OWNER) == []
-    assert len(await _runtime_audit(db_sessions)) == audits
-    stored = await home.moderation.get(event_id)
-    assert stored is not None and stored.status == "pending"
-
-
-@pytest.mark.parametrize("action", ["_mod_warn", "_mod_cooldown", "_mod_block"])
-async def test_sanction_of_developer_is_owner_only(
-    catalog: Catalog, home: Home, dm: FakeUser, action: str
-) -> None:
+    """#222：不管是主機設定的還是指派的 Developer，都要先取消指派才能處置。"""
     await make_developer(home)
     await make_developer(home, 9)
-    # Developer 處置 Developer：伺服器端拒絕
-    panel, _ = await _picked(catalog, home, user_id=9, role="developer", actor=DEV)
-    click = await _press(panel, action, DEV)
-    assert click.response.sent == [(NO_SANCTION_DEVELOPER, None)] and not click.response.modals
-    assert dm.sent == [] and await _blocked(home, 9) == []
-    # Owner 可以
-    panel, _ = await _picked(catalog, home, user_id=9)
-    click = await _press(panel, action)
-    assert not [m for m, _ in click.response.sent if m == NO_SANCTION_DEVELOPER]
-    assert click.response.modals or dm.sent
+    audits = len(await _runtime_audit(db_sessions))
+    for target, actor in ((OWNER, DEV), (9, OWNER), (9, DEV)):
+        panel, event_id = await _picked(catalog, home, user_id=target, actor=actor)
+        click = await _press(panel, action, actor)
+        assert click.response.sent == [(NO_SANCTION_DEVELOPER, None)]
+        assert not click.response.modals and await _blocked(home, target) == []
+        stored = await home.moderation.get(event_id)
+        assert stored is not None and stored.status == "pending"
+    assert dm.sent == [] and len(await _runtime_audit(db_sessions)) == audits
 
 
 async def test_sanction_checks_target_again_on_submit(catalog: Catalog, home: Home) -> None:
@@ -1817,7 +1803,7 @@ async def test_switch_to_status_and_refresh(
     (cgroup / "memory.max").write_text(str(512 * MiB))
     stats.record("1:deepseek-chat", "DeepSeek", ok=True, latency_s=0.5)
     await usage_repo.add(UsageRecord(1, None, "s", "deepseek-chat", "chat", 1, 1, 0, 0, 0.5, NOW))
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     assert panel.report is None  # 開面板時不讀，切到狀態頁才讀
 
     # 從首頁切到狀態頁：先讀統計再畫
@@ -1888,15 +1874,31 @@ async def test_developer_can_use_model_page_views(catalog: Catalog, home: Home) 
     assert not await panel.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
 
 
-async def test_owner_only_actions_stay_owner_only(catalog: Catalog, home: Home) -> None:
+async def test_every_dangerous_action_rechecks_the_role(catalog: Catalog, home: Home) -> None:
+    """#222：指派的 Developer 有全部權限；被取消之後，開著的畫面立刻全部失效。"""
     await make_developer(home)
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    # 緊急停止的確認與原因 Modal，Developer 都不能按 / 送出
-    assert not await KillConfirm(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
-    assert not await KillReasonModal(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
-    assert not await DeveloperModal(panel, assign=True).interaction_check(
-        FakeInteraction(user_id=DEV)  # type: ignore[arg-type]
-    )
+    pending = PendingFailOpen(1, "x")
+    views = [
+        panel,
+        KillConfirm(panel),
+        KillReasonModal(panel),
+        DeveloperModal(panel, assign=True),
+        DeveloperModal(panel, assign=False),
+        FailOpenModal(panel),
+        FailOpenConfirm(panel, pending),
+        DebugOnModal(panel),
+        DebugViewer(panel, 500),
+    ]
+    for view in views:
+        assert await view.interaction_check(FakeInteraction(user_id=OWNER))  # type: ignore[arg-type]
+        assert await view.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+        stranger = FakeInteraction(user_id=99)
+        assert not await view.interaction_check(stranger)  # type: ignore[arg-type]
+        assert stranger.response.sent == [(DENIED, None)]
+    await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
+    for view in views:
+        assert not await view.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
 
 
 # ── 🔑 存取（#132）──
@@ -1904,11 +1906,11 @@ async def test_owner_only_actions_stay_owner_only(catalog: Catalog, home: Home) 
 NOW_TW = "2026-12-11 14:00"  # NOW 的台灣時間 12:00 之後兩小時
 
 
-def _access_panel(catalog: Catalog, home: Home, role: Any = "owner") -> AdminPanel:
+def _access_panel(catalog: Catalog, home: Home, role: Any = "developer") -> AdminPanel:
     panel = AdminPanel(catalog, no_discover, role, home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     panel.lists = AccessLists([], [])
-    panel.page = ADMIN.page("access", "owner")  # type: ignore[assignment]
+    panel.page = ADMIN.page("access", "developer")  # type: ignore[assignment]
     return panel
 
 
@@ -1917,7 +1919,7 @@ def _buttons(view: Any) -> dict[str, Any]:
 
 
 def test_access_page_visible_to_staff_only() -> None:
-    assert ADMIN.page("access", "owner") and ADMIN.page("access", "developer")
+    assert ADMIN.page("access", "developer")
     assert ADMIN.page("access", "guild_admin") is None and ADMIN.page("access", "user") is None
 
 
@@ -1999,7 +2001,7 @@ async def test_switch_to_access_reads_lists(catalog: Catalog, home: Home) -> Non
     await home.access.add_beta("user", 5, actor_id=OWNER, note="朋友")
     await home.access.add_beta("guild", 100, actor_id=OWNER, note=None)
     await home.access.set_runtime(BETA_MODE, True, actor_id=OWNER, reason=None)
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     assert panel.lists is None
     switch = FakeInteraction(values=["access"])
     await panel._switch(switch)  # type: ignore[arg-type]
@@ -2016,29 +2018,29 @@ async def test_switch_to_access_reads_lists(catalog: Catalog, home: Home) -> Non
     assert "冷卻中（0）" in _text(panel)
 
 
-async def test_developer_assignment_is_owner_only(catalog: Catalog, home: Home) -> None:
+async def test_assigned_developer_can_assign_but_not_remove_builtin(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
     await make_developer(home)
-    panel = _access_panel(catalog, home, "developer")
+    panel = _access_panel(catalog, home)
     panel.render()
     buttons = _buttons(panel)
-    assert buttons["➕ 指派 Developer"].disabled and buttons["➖ 取消 Developer"].disabled
-    assert not buttons["⛔ 封鎖 / 冷卻"].disabled and not buttons["解除封鎖"].disabled
-    # 按鈕停用之外，伺服器端也擋（按鈕被偽造的 interaction 按下去）
-    for callback in (panel._assign_developer, panel._unassign_developer):
-        click = FakeInteraction(user_id=DEV)
-        await callback(click)  # type: ignore[arg-type]
-        assert click.response.sent == [(DEVELOPER_OWNER_ONLY, None)] and not click.response.modals
-    # Modal 本身也只有 Owner 能送出
-    modal = DeveloperModal(panel, assign=True)
-    assert not await modal.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
-    assert await home.access.developers() == [DEV]
-
-    owner = _access_panel(catalog, home)
-    owner.render()
-    assert not _buttons(owner)["➕ 指派 Developer"].disabled
-    click = FakeInteraction()
-    await owner._assign_developer(click)  # type: ignore[arg-type]
-    assert isinstance(click.response.modals[0], DeveloperModal)
+    assert not buttons["➕ 指派 Developer"].disabled and not buttons["➖ 取消 Developer"].disabled
+    click = FakeInteraction(user_id=DEV)
+    await panel._assign_developer(click)  # type: ignore[arg-type]
+    assign = click.response.modals[0]
+    fill(assign, user_id="9", reason="加入團隊")
+    await assign.on_submit(FakeInteraction(user_id=DEV))
+    assert sorted(await home.access.developers()) == [DEV, 9]
+    # `OWNER_IDS` 裡的人不能取消：不然所有人都可能進不了面板
+    audits = len(await _runtime_audit(db_sessions))
+    remove = DeveloperModal(panel, assign=False)
+    fill(remove, user_id=str(OWNER), reason="離開")
+    refused = FakeInteraction(user_id=DEV)
+    await remove.on_submit(refused)  # type: ignore[arg-type]
+    assert BUILTIN_DEVELOPER in refused.response.sent[0][0]  # type: ignore[operator]
+    assert await home.access.role(OWNER) == Role.DEVELOPER
+    assert len(await _runtime_audit(db_sessions)) == audits
 
 
 async def test_assign_and_unassign_developer(
@@ -2062,8 +2064,8 @@ async def test_assign_and_unassign_developer(
     assert await home.access.developers() == [DEV] and done.response.edited == [panel]
     assert panel.lists and panel.lists.developers == [DEV] and "<@8> `8`" in _text(panel)
 
-    # 已經是 Developer / Owner：不重複寫稽核
-    for target, note in ((DEV, "已經是 Developer"), (OWNER, "已經是 Owner")):
+    # 已經是 Developer：不重複寫稽核
+    for target, note in ((DEV, "已經是 Developer"), (OWNER, "已經是 Developer")):
         fill(modal, user_id=str(target), reason="再指派一次")
         again = FakeInteraction()
         await modal.on_submit(again)  # type: ignore[arg-type]
@@ -2123,7 +2125,7 @@ async def test_block_needs_confirmation(
             "洗版",
         )
     ]
-    # 確認訊息只有 Owner / Developer 能按
+    # 確認訊息只有 Developer 能按
     assert not await confirm.interaction_check(FakeInteraction(user_id=99))  # type: ignore[arg-type]
 
 
@@ -2155,8 +2157,8 @@ async def test_block_rejects_bad_input(catalog: Catalog, home: Home) -> None:
         ({"target_id": "3", "reason": " ", "minutes": ""}, "原因"),
         ({"target_id": "3", "reason": "r", "minutes": "0"}, "冷卻分鐘數"),
         ({"target_id": "3", "reason": "r", "minutes": "abc"}, "冷卻分鐘數"),
-        ({"target_id": str(DEV), "reason": "r", "minutes": ""}, "不能封鎖 Owner 或 Developer"),
-        ({"target_id": str(OWNER), "reason": "r", "minutes": ""}, "不能封鎖 Owner 或 Developer"),
+        ({"target_id": str(DEV), "reason": "r", "minutes": ""}, "不能封鎖 Developer"),
+        ({"target_id": str(OWNER), "reason": "r", "minutes": ""}, "不能封鎖 Developer"),
     ]
     for values, note in cases:
         modal = BlockModal(panel)
@@ -2240,13 +2242,12 @@ def test_access_text_beta() -> None:
     assert access_text(many).count("還有 22 筆沒有列出") == 1
 
 
-@pytest.mark.parametrize("role", ["owner", "developer"])
+@pytest.mark.parametrize("user", [OWNER, DEV])
 async def test_beta_mode_toggle(
-    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession], role: Any
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession], user: int
 ) -> None:
-    user = OWNER if role == "owner" else DEV
     await make_developer(home)
-    panel = _access_panel(catalog, home, role)
+    panel = _access_panel(catalog, home)
     panel.render()
     assert not _buttons(panel)["🔒 開啟內測模式"].disabled
     # 不是二次確認：按一下就寫入，首頁的狀態也一起更新
@@ -2255,7 +2256,7 @@ async def test_beta_mode_toggle(
     assert (await home.access.modes())[BETA_MODE] and on.response.edited == [panel]
     assert panel.status.modes[BETA_MODE] and panel.lists and panel.lists.beta_mode
     assert "內測模式：**開啟中**" in _text(panel) and "🔒 關閉內測模式" in _buttons(panel)
-    # 開著而且名單是空的：一般使用者進不來，Owner / Developer 不受限
+    # 開著而且名單是空的：一般使用者進不來，Developer 不受限
     assert not (await home.access.check(3, None, 1)).allowed
     assert (await home.access.check(DEV, None, 1)).allowed
 
@@ -2425,7 +2426,7 @@ async def _edit_capability(
 async def test_edit_capabilities_saves_audits_and_reloads(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     provider, model = catalog.providers()[0], catalog.models()[0]
     assert "· 💭" not in page_text(catalog)
@@ -2468,7 +2469,7 @@ async def test_edit_capabilities_saves_audits_and_reloads(
 async def test_unchanged_capability_is_not_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     provider, model = catalog.providers()[0], catalog.models()[0]
     with capture_logs() as logs:
         # 沒寫過的能力選回預設值：沒有變更，不寫稽核、不寫日誌，DB 也不留空值
@@ -2495,7 +2496,7 @@ async def test_developer_can_edit_capabilities(catalog: Catalog, home: Home) -> 
 
 
 async def test_capability_view_is_staff_only(catalog: Catalog, home: Home) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     provider = catalog.providers()[0]
     for view in (
         CapabilityView(panel, provider),
@@ -2515,7 +2516,7 @@ async def test_capability_view_is_staff_only(catalog: Catalog, home: Home) -> No
 async def test_capability_button_lists_providers_with_chat_models(
     catalog: Catalog, home: Home
 ) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     guards = NewProvider(
         "guards", "openai_chat", "https://g", "G", (NewModel("g", "G", "moderation"),)
     )
@@ -2539,8 +2540,8 @@ async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home
         )
         await catalog.set_capability(model_id, "reasoning", "always", actor_id=OWNER)
         await catalog.set_capability(model_id, "vision", True, actor_id=OWNER)
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
-    panel.page = ADMIN.page("models", "owner")  # type: ignore[assignment]
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    panel.page = ADMIN.page("models", "developer")  # type: ignore[assignment]
     panel.render()
     assert len(page_text(catalog)) <= 3500 and within_limits(panel)
 
@@ -2557,7 +2558,7 @@ async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home
 
 
 def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     view = CapabilityView(panel, catalog.providers()[0], catalog.models()[0].id)
     _snapshot(view, "admin_capabilities.json")
 
@@ -2566,7 +2567,7 @@ def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
 
 
 async def _flags_panel(
-    catalog: Catalog, home: Home, role: Any = "owner", layer: str = "global"
+    catalog: Catalog, home: Home, role: Any = "developer", layer: str = "global"
 ) -> AdminPanel:
     """切到功能與配額頁的面板（和真的一樣走 `_switch`，讀伺服器與旗標）。"""
     panel = AdminPanel(catalog, no_discover, role, home, IDLE)
@@ -2590,13 +2591,13 @@ def _row(panel: AdminPanel, key: str) -> str:
 
 
 def test_controls_page_visible_to_staff_only() -> None:
-    assert ADMIN.page("controls", "owner") and ADMIN.page("controls", "developer")
+    assert ADMIN.page("controls", "developer")
     assert ADMIN.page("controls", "guild_admin") is None and ADMIN.page("controls", "user") is None
 
 
 async def test_switch_to_controls_shows_effective_state(catalog: Catalog, home: Home) -> None:
     await home.flags.set("guild", GUILD, "tools.web_search", False, actor_id=OWNER, reason=None)
-    panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     assert panel.flag_rows == []
     switch = FakeInteraction(values=["controls"])
     await panel._switch(switch)  # type: ignore[arg-type]
@@ -2925,7 +2926,7 @@ async def test_controls_page_worst_case_within_limits(catalog: Catalog, home: Ho
         await home.flags.set("global", 0, key, False, actor_id=OWNER, reason=None)
     await home.flags.set("guild", big, "tools.web_search", False, actor_id=OWNER, reason=None)
     for layer in ("global", "guild", "channel"):
-        panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+        panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
         panel.origin = FakeInteraction()  # type: ignore[assignment]
         await panel._switch(FakeInteraction(values=["controls"], guild_id=big))  # type: ignore[arg-type]
         await panel._flag_layer(FakeInteraction(values=[layer]))  # type: ignore[arg-type]
@@ -3284,7 +3285,7 @@ async def test_controls_page_worst_case_with_quotas_within_limits(
     for key in ("tools.image_gen", "tools.remember", "tools.ncdr_alerts"):
         await home.flags.set("global", 0, key, False, actor_id=OWNER, reason=None)
     for layer in ("global", "guild", "channel"):
-        panel = AdminPanel(catalog, no_discover, "owner", home, IDLE)
+        panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
         panel.origin = FakeInteraction()  # type: ignore[assignment]
         await panel._switch(FakeInteraction(values=["controls"], guild_id=big))  # type: ignore[arg-type]
         await panel._flag_layer(FakeInteraction(values=[layer]))  # type: ignore[arg-type]
@@ -3306,7 +3307,7 @@ async def test_controls_page_worst_case_with_quotas_within_limits(
 # ── ⚙️ 系統：審查 fail-open（#132）──
 
 
-def _system_panel(catalog: Catalog, home: Home, role: Any = "owner") -> AdminPanel:
+def _system_panel(catalog: Catalog, home: Home, role: Any = "developer") -> AdminPanel:
     panel = AdminPanel(catalog, no_discover, role, home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     panel.page = ADMIN.page("system", role)  # type: ignore[assignment]
@@ -3326,7 +3327,7 @@ async def _fail_open_state(home: Home) -> FailOpen | None:
 
 
 def test_system_page_is_visible_to_staff_only() -> None:
-    assert ADMIN.page("system", "owner") and ADMIN.page("system", "developer")
+    assert ADMIN.page("system", "developer")
     assert ADMIN.page("system", "user") is None and ADMIN.page("system", "guild_admin") is None
 
 
@@ -3438,34 +3439,27 @@ async def test_fail_closed_restores_early_and_is_audited(
     assert "沒有變更" in _text(panel) and len(await _runtime_audit(db_sessions)) == 2
 
 
-async def test_fail_open_is_owner_only(
+async def test_assigned_developer_can_use_fail_open(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    await home.fail_open.enable(5, actor_id=OWNER, reason="NIM 當機")
-    panel = _system_panel(catalog, home, "developer")
+    await make_developer(home)
+    off = _system_panel(catalog, home)
+    assert not _button(off, "暫時 fail-open").disabled
+    click = FakeInteraction(user_id=DEV)
+    await off._fail_open(click)  # type: ignore[arg-type]
+    assert isinstance(click.response.modals[0], FailOpenModal)
+    assert await _fail_open_state(home) is None  # 還沒填原因、沒確認
+    await home.fail_open.enable(5, actor_id=DEV, reason="NIM 當機")
+    panel = _system_panel(catalog, home)
     panel.status = await home.status()
     panel.render()
-    # Developer 看得到狀態，按鈕停用
-    assert "到 12-11 17:00" in _text(panel) and _button(panel, "恢復 fail-closed").disabled
-    off = _system_panel(catalog, home, "developer")
-    assert _button(off, "暫時 fail-open").disabled
-    # 按下去（伺服器端）也拒絕：不開 Modal、不恢復
-    dev = FakeInteraction(user_id=DEV)
-    await panel._fail_closed(dev)  # type: ignore[arg-type]
-    await panel._fail_open(dev)  # type: ignore[arg-type]
-    assert dev.response.sent == [(FAIL_OPEN_OWNER_ONLY, None)] * 2 and dev.response.modals == []
-    assert await _fail_open_state(home) is not None
-    # 確認訊息與 Modal 也只有 Owner 能按、能送出；沒有角色的人也不行
-    pending = PendingFailOpen(1, "x")
-    for stranger in (DEV, 99):
-        who = FakeInteraction(user_id=stranger)
-        assert not await FailOpenConfirm(panel, pending).interaction_check(who)  # type: ignore[arg-type]
-        assert not await FailOpenModal(panel).interaction_check(who)  # type: ignore[arg-type]
-    assert await FailOpenConfirm(panel, pending).interaction_check(FakeInteraction())  # type: ignore[arg-type]
-    # 一般使用者連面板本身都用不了
-    assert not await panel.interaction_check(FakeInteraction(user_id=99))  # type: ignore[arg-type]
-    # 沒有任何寫入
-    assert [a[1] for a in await _runtime_audit(db_sessions)] == ["moderation.fail_open"]
+    assert not _button(panel, "恢復 fail-closed").disabled
+    await panel._fail_closed(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert await _fail_open_state(home) is None
+    assert [a[:2] for a in (await _runtime_audit(db_sessions))[1:]] == [
+        (DEV, "moderation.fail_open"),
+        (DEV, "moderation.fail_closed"),
+    ]
 
 
 async def test_switching_to_system_page_reads_the_current_state(
@@ -3534,7 +3528,7 @@ async def _debug_home(
 
 
 async def _debug_panel(
-    catalog: Catalog, home: Home, role: Any = "owner", *, load: bool = True
+    catalog: Catalog, home: Home, role: Any = "developer", *, load: bool = True
 ) -> AdminPanel:
     panel = _system_panel(catalog, home, role)
     if load:
@@ -3633,36 +3627,27 @@ async def test_debug_on_flow_validates_and_is_audited(
     assert MAX_HOURS == 24
 
 
-async def test_debug_mode_is_owner_only_on_the_server(
+async def test_assigned_developer_can_use_debug_mode(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    await home.debug.enable(TARGET, 2, actor_id=OWNER, reason="x")
-    panel = await _debug_panel(catalog, home, "developer")
-    panel.debug_user = TARGET
-    panel.render()
-    # Developer 看得到狀態，所有控制項停用
-    assert f"<@{TARGET}>" in _text(panel)
-    assert all(_button(panel, t).disabled for t in ("開啟除錯模式", "查看對話", "關閉除錯模式"))
-    [pick] = _debug_selects(panel)
-    assert pick.disabled
-    # 偽造的互動（按鈕沒停用也一樣）：伺服器端拒絕，沒有 Modal、沒有查看、沒有寫入
-    dev = FakeInteraction(user_id=DEV, values=[str(TARGET)])
-    for handler in (panel._debug_on, panel._debug_pick, panel._debug_view, panel._debug_off):
-        await handler(dev)  # type: ignore[arg-type]
-    assert dev.response.sent == [(DEBUG_OWNER_ONLY, None)] * 4
-    assert dev.response.modals == [] and dev.response.edited == []
-    assert [a[1] for a in await _runtime_audit(db_sessions)] == ["debug.on"]
-    assert await home.debug.active()
-    # Modal 與查看畫面只有 Owner 能送出、能按（`interaction_check` 在 `on_submit` 之前）
-    viewer = DebugViewer(home.debug, TARGET)
-    for stranger in (DEV, 99):
-        who = FakeInteraction(user_id=stranger)
-        assert not await DebugOnModal(panel).interaction_check(who)  # type: ignore[arg-type]
-        assert not await viewer.interaction_check(who)  # type: ignore[arg-type]
-    assert await DebugOnModal(panel).interaction_check(FakeInteraction())  # type: ignore[arg-type]
-    assert await viewer.interaction_check(FakeInteraction())  # type: ignore[arg-type]
-    # 一般使用者連面板都用不了
-    assert not await panel.interaction_check(FakeInteraction(user_id=99))  # type: ignore[arg-type]
+    await make_developer(home)
+    await home.debug.enable(TARGET, 2, actor_id=DEV, reason="x")
+    panel = await _debug_panel(catalog, home)
+    await panel._debug_pick(FakeInteraction(user_id=DEV, values=[str(TARGET)]))  # type: ignore[arg-type]
+    assert not any(_button(panel, t).disabled for t in ("開啟除錯模式", "查看對話", "關閉除錯模式"))
+    view = FakeInteraction(user_id=DEV)
+    await panel._debug_view(view)  # type: ignore[arg-type]
+    viewer = view.response.sent[0][1]
+    assert isinstance(viewer, DebugViewer)
+    # 查看畫面每次按都重查角色：被取消之後不能再換頁
+    await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
+    late = FakeInteraction(user_id=DEV)
+    assert not await viewer.interaction_check(late)  # type: ignore[arg-type]
+    assert late.response.sent == [(DENIED, None)]
+    # 查看寫在實際操作的人名下
+    assert (DEV, "debug.view", f"user:{TARGET}") in [
+        a[:3] for a in await _runtime_audit(db_sessions)
+    ]
 
 
 async def test_pick_view_and_off_need_a_selection(catalog: Catalog, home: Home) -> None:

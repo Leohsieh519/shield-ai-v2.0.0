@@ -153,7 +153,7 @@ class AgentServices:
     fail_open: ModerationFailOpen
     """`/admin` 系統頁的審查 fail-open 開關與首頁狀態（#132）。"""
     debug_mode: DebugMode
-    """`/admin` 系統頁的除錯模式：Owner 在時效內查看單一使用者的對話（#132）。"""
+    """`/admin` 系統頁的除錯模式：Developer 在時效內查看單一使用者的對話（#132）。"""
 
 
 def quota_defaults(settings: Settings) -> dict[str, float]:
@@ -316,9 +316,9 @@ def _moderator(
     """依 `moderation` 角色建立審查器（#89）。之後在 `/admin` 改角色不用重啟（#90）。
 
     `required`（APP_ENV=production）時一律建立：沒有審查模型就 fail-closed、拒絕回答，
-    不會悄悄沒有審查（02 §4.3）；bot 照常上線，Owner 可以在 `/admin` 補上（#104）。
+    不會悄悄沒有審查（02 §4.3）；bot 照常上線，Developer 可以在 `/admin` 補上（#104）。
     圖片審查用 `moderation_image` 角色；沒有設定時圖片一律不交給模型（#127）。
-    `fail_open`：所有審查模型都失敗時問 Owner 有沒有開 fail-open（#132）。
+    `fail_open`：所有審查模型都失敗時問 Developer 有沒有開 fail-open（#132）。
     """
     limits: dict[int, asyncio.Semaphore] = {}
     if not _guards(catalog, http, limits):

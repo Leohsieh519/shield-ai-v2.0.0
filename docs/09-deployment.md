@@ -47,7 +47,7 @@
 | 附件處理緩衝 | 最多 ~15 MB | 附件大小上限 + 串流轉送 |
 | 瀏覽器（Obscura 子行程，1 個 session） | ~30–40 MB，硬上限 120 MB | `--worker-max-rss`；超過就結束 session 並回報（08 文件 §4.1） |
 | **穩態目標** | **≤ 250 MB** | — |
-| **警戒線** | **400 MB** | 超過就拒絕新任務並私訊 Owner |
+| **警戒線** | **400 MB** | 超過就拒絕新任務並私訊 Developer |
 | **硬上限** | **512 MB** | 超過會被主機強制終止（OOM） |
 
 **v2 實測**（Phase 0，#18）：
@@ -118,10 +118,10 @@ bot = Bot(
 |---|---|
 | 資料庫檔案 | `/home/container/data/shield.db`。`data/` 列在 `.gitignore`，啟動時的 `git pull` 不會碰到它 |
 | 容量控制 | 對話內容保留 30 天；審查事件的原文片段保留 30 天（每天台灣時間 04:30 清理，事件本身永久保留，#138）；統計彙總後刪除明細；每位使用者記憶上限（10 文件 §8） |
-| 容量警示 | DB 超過 110 MB 警告 Owner；超過 140 MB 停止寫入非必要資料（例如工具紀錄明細）。依據見本節的儲存預算 |
+| 容量警示 | DB 超過 110 MB 警告 Developer；超過 140 MB 停止寫入非必要資料（例如工具紀錄明細）。依據見本節的儲存預算 |
 | 備份 | 每天在一個讀取交易裡用 `iterdump()` 串流匯出 SQL → 壓縮 → 用 `BACKUP_KEY` 加密 → 分段上傳 **Cloudflare R2**（免費額度內），保留 7 份；只需要對外連線。**不用** online backup / `VACUUM INTO`，因為那會先在磁碟上產生一份完整副本 |
 | 部署前檢查 | 已確認主機儲存會保留（H3）；第一次部署時仍實際重新部署一次驗證 DB 路徑正確 |
-| 金鑰管理（H11） | 兩把金鑰分開：`MASTER_KEY` 加密鑰匙圈、profile、存 DB 的 API key；`BACKUP_KEY` 只加密 R2 備份。兩把都只存在主機的 `.env`，Owner 另外離線保存一份。備份裡的鑰匙圈仍是用 `MASTER_KEY` 加密的，所以**兩把都要有**才能完整還原。測試主機與正式主機用**不同**的金鑰 |
+| 金鑰管理（H11） | 兩把金鑰分開：`MASTER_KEY` 加密鑰匙圈、profile、存 DB 的 API key；`BACKUP_KEY` 只加密 R2 備份。兩把都只存在主機的 `.env`，管理主機的人另外離線保存一份。備份裡的鑰匙圈仍是用 `MASTER_KEY` 加密的，所以**兩把都要有**才能完整還原。測試主機與正式主機用**不同**的金鑰 |
 | 金鑰更換 | `MASTER_KEY` 每把加密資料都帶金鑰版本號；更換時新資料用新金鑰，背景工作把舊資料逐批重新加密，完成後才移除舊金鑰。懷疑外洩時先在 `/admin` 首頁按緊急停止，再更換 |
 | 文字壓縮 | 大型文字欄位（對話內容、工具輸出、記憶原文、任務快照）用 SQLAlchemy 自訂欄位型別 `CompressedText` 存：**超過 200 bytes 才壓縮**，資料前面加 1 byte 格式標記（`0`=原文、`1`=zlib），之後要換 zstd 只要加新標記，舊資料照樣讀得到。先用標準函式庫的 zlib，不增加相依 |
 | 壓縮與加密的順序 | 一律**先壓縮再加密**（`EncryptedCompressed` 型別）：鑰匙圈、瀏覽器 profile、加密保存的審查原文都適用。加密後的資料無法再壓縮 |
@@ -156,7 +156,7 @@ v1 現在整個目錄只佔 80.6 MiB（程式 + 相依 + 資料）。主機是 P
 | 暫存、日誌、備份暫存檔 | ~30 MB |
 | **留給 DB** | **約 165 MB** |
 
-→ DB 容量警示：**超過 110 MB 警告 Owner、超過 140 MB 停止寫入非必要資料**。P0 部署後依實際磁碟用量再調。
+→ DB 容量警示：**超過 110 MB 警告 Developer、超過 140 MB 停止寫入非必要資料**。P0 部署後依實際磁碟用量再調。
 → **pip 快取**：主機的 HOME 就是 `/home/container`，pip 預設會把下載快取留在 `.cache/pip`，每次重啟都會累積。repo 放 `pip.conf` 不夠（pip 不讀目前目錄），所以 `main.py` 第一次啟動時寫入 `/home/container/.config/pip/pip.conf`（`no-cache-dir = true`），並刪掉既有的 `.cache/pip`。
 → **Obscura / agent-browser 升級**：舊版 150 MB + 新版 150 MB 同時存在會超過預算。所以升級時**先刪舊版再下載**（下載直接串流解壓到 `bin/.staging/`，邊下載邊算 SHA256，不留壓縮檔；比對不符就刪掉），升級期間瀏覽器暫停。
 → 每日備份用串流（匯出、壓縮、加密、上傳一路接著做），不在磁碟上留一份完整副本（見上表「備份」）。
@@ -233,9 +233,9 @@ ComputeBackend（介面）
 | 只跑我們自己的程式 | 執行的是 repo 裡審查過的腳本；模型只提供資料（例如分鏡 JSON）。**不讓 Discord 使用者直接操作執行環境**，也不在上面提供任何網頁服務（Colab 條款禁止） |
 | 600 秒切斷 | 單次 `execute_code` 超過 600 秒會回 `DEADLINE_EXCEEDED`，但程式繼續跑；用同一個 `executionId` 重新呼叫接回 |
 | 檔案傳輸 | 經由執行環境的 contents API，每次請求上限 50 MB，更大就分塊；token 約 1 小時過期 |
-| 授權 | 維護者 Google 帳號的 OAuth refresh token，scope 只開 `colaboratory`，加上一個 GCP quota 專案。token 加密存放，只有 Owner 能更新 |
+| 授權 | 維護者 Google 帳號的 OAuth refresh token，scope 只開 `colaboratory`，加上一個 GCP quota 專案。token 加密存放，只有 Developer 能更新 |
 | 用完就刪 | 每個任務結束一定 `delete_runtime`；另有排程每 10 分鐘檢查一次，清掉沒被刪的執行環境 |
-| 額度 | 每月運算單元有限：每個任務記錄消耗量，接近月額度時只保留給開發者，並私訊 Owner |
+| 額度 | 每月運算單元有限：每個任務記錄消耗量，接近月額度時只保留給開發者，並私訊 Developer |
 | 不能用時 | Colab 失敗或額度用完 → 回覆「影片 / OCR 功能暫時無法使用」，**不自動改用 InstaBox**（避免把 InstaBox 每日啟動次數耗光） |
 
 **文件驗證結果（2026-12-04，查 Colab MCP reference、Google Cloud MCP 驗證文件、Colab FAQ、付費服務條款）**：

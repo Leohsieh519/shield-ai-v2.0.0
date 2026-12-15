@@ -70,7 +70,9 @@ CASES = [
         beta=(("user", USER),),
         blocks={("user", USER): PERMANENT},
     ),
-    Case("Owner 也會被黑名單擋下", "你已被停止使用", user=OWNER, blocks={("user", OWNER): None}),
+    Case(
+        "Developer 也會被黑名單擋下", "你已被停止使用", user=OWNER, blocks={("user", OWNER): None}
+    ),
     # 內測模式：使用者名單或伺服器名單其中一個有就可以
     Case("內測：名單是空的也擋（v1 是全部放行）", BETA_REPLY, modes=(BETA_MODE,)),
     Case("內測：使用者在名單", None, modes=(BETA_MODE,), beta=(("user", USER),)),
@@ -86,13 +88,13 @@ CASES = [
     ),
     Case("內測：私訊、使用者在名單", None, guild=None, modes=(BETA_MODE,), beta=(("user", USER),)),
     Case("內測關閉時名單不影響", None, beta=(("guild", OTHER_GUILD),)),
-    # Owner / Developer 不用在內測名單中
-    Case("內測：Owner 不在名單", None, user=OWNER, modes=(BETA_MODE,)),
+    # Developer 不用在內測名單中
+    Case("內測：主機設定的 Developer 不在名單", None, user=OWNER, modes=(BETA_MODE,)),
     Case("內測：Developer 不在名單", None, user=DEV, modes=(BETA_MODE,)),
     Case("內測：Developer 私訊、不在名單", None, user=DEV, guild=None, modes=(BETA_MODE,)),
     # 緊急停止：所有人都只看到「維護中」
     Case("緊急停止：一般使用者", MAINTENANCE_REPLY, modes=(KILL_SWITCH,)),
-    Case("緊急停止：Owner", MAINTENANCE_REPLY, user=OWNER, modes=(KILL_SWITCH,)),
+    Case("緊急停止：主機設定的 Developer", MAINTENANCE_REPLY, user=OWNER, modes=(KILL_SWITCH,)),
     Case("緊急停止：Developer", MAINTENANCE_REPLY, user=DEV, modes=(KILL_SWITCH,)),
     Case(
         "緊急停止：在內測名單也擋",
@@ -100,9 +102,9 @@ CASES = [
         modes=(KILL_SWITCH, BETA_MODE),
         beta=(("user", USER),),
     ),
-    # 維護模式：只有 Owner / Developer 能用
+    # 維護模式：只有 Developer 能用
     Case("維護：一般使用者", MAINTENANCE_REPLY, modes=(MAINTENANCE,)),
-    Case("維護：Owner", None, user=OWNER, modes=(MAINTENANCE,)),
+    Case("維護：主機設定的 Developer", None, user=OWNER, modes=(MAINTENANCE,)),
     Case("維護：Developer", None, user=DEV, modes=(MAINTENANCE,)),
     Case("維護 + 內測：Developer 不在名單", None, user=DEV, modes=(MAINTENANCE, BETA_MODE)),
     Case(
@@ -141,7 +143,9 @@ async def test_mode_turned_off(control: AccessControl) -> None:
 
 
 async def test_roles(control: AccessControl) -> None:
-    assert await control.role(OWNER) == Role.OWNER
+    # 主機設定的也是 Developer，而且不能取消（#222）
+    assert await control.role(OWNER) == Role.DEVELOPER
+    assert control.is_builtin(OWNER) and not control.is_builtin(DEV)
     assert await control.role(DEV) == Role.USER
     await control.set_role(DEV, Role.DEVELOPER, actor_id=OWNER, reason="加入團隊")
     assert await control.role(DEV) == Role.DEVELOPER

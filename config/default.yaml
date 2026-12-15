@@ -40,7 +40,7 @@ flags: {}
 # 使用者輸入被審查擋下算一次違規（Developer 標成「確認」的事件也算，「誤判」不算）：
 # 24 小時內達到第一個門檻冷卻 moderation_cooldown_minutes 分鐘；
 # 7 天內達到第二個門檻、或任何一次兒少相關，冷卻 moderation_long_cooldown_hours 小時。
-# 永久封鎖只能由人在 /admin 決定；Owner / Developer 不會被自動冷卻
+# 永久封鎖只能由人在 /admin 決定；Developer 不會被自動冷卻
 moderation_strike_limit_24h: 3
 moderation_cooldown_minutes: 60
 moderation_strike_limit_7d: 6

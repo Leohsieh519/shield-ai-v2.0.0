@@ -1,8 +1,8 @@
-"""除錯模式（02 §3.0、§6、#132）：Owner 在時效內查看單一使用者的對話。
+"""除錯模式（02 §3.0、§6、#132）：Developer 在時效內查看單一使用者的對話。
 
 狀態與查看都在 `storage/debug.py`（同一個交易寫稽核）；這裡管時效與輸入驗證。
 稽核的 action：`debug.on`、`debug.off`、`debug.view`，target `user:<id>`，不含對話原文。
-誰能操作（只限 Owner）由呼叫端檢查，**每次**查看都要查。
+誰能操作由呼叫端檢查，**每次**查看都要查。
 """
 
 from collections.abc import Callable
