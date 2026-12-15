@@ -2,11 +2,11 @@
 {"id": "use-search-news", "kind": "use", "text": "OpenAI 最近有發表什麼新模型嗎", "expect": ["web_search"]}
 {"id": "use-search-award", "kind": "use", "text": "今年金馬獎最佳劇情片是哪一部？", "expect": ["web_search"]}
 {"id": "use-search-price", "kind": "use", "text": "現在 Switch 2 在台灣賣多少錢", "expect": ["web_search"], "holdout": true}
-{"id": "use-forecast", "kind": "use", "text": "高雄明天會下雨嗎", "expect": ["cwa_forecast"], "args": {"cwa_forecast": {"region": "高雄"}}}
-{"id": "use-forecast-umbrella", "kind": "use", "text": "明天去台中玩要帶傘嗎？", "expect": ["cwa_forecast"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}}
-{"id": "use-forecast-week", "kind": "use", "text": "花蓮這週末天氣怎樣", "expect": ["cwa_forecast"], "args": {"cwa_forecast": {"region": "花蓮", "period": "weekly"}}, "holdout": true}
-{"id": "use-forecast-en", "kind": "use", "text": "Will it rain in Tainan tomorrow?", "expect": ["cwa_forecast"], "args": {"cwa_forecast": {"region": ["台南", "臺南"]}}}
-{"id": "use-observation", "kind": "use", "text": "台北現在幾度", "expect": ["cwa_observation"], "args": {"cwa_observation": {"region": ["台北", "臺北"]}}}
+{"id": "use-forecast", "kind": "use", "text": "高雄明天會下雨嗎", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "高雄"}}}
+{"id": "use-forecast-umbrella", "kind": "use", "text": "明天去台中玩要帶傘嗎？", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}}
+{"id": "use-forecast-week", "kind": "use", "text": "花蓮這週末天氣怎樣", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "花蓮", "period": "weekly"}}, "holdout": true}
+{"id": "use-forecast-en", "kind": "use", "text": "Will it rain in Tainan tomorrow?", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台南", "臺南"]}}}
+{"id": "use-observation", "kind": "use", "text": "台北現在幾度", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": ["台北", "臺北"]}}}
 {"id": "use-alerts", "kind": "use", "text": "現在有什麼豪雨或颱風特報嗎", "expect": ["ncdr_alerts"]}
 {"id": "use-calculate", "kind": "use", "text": "123456 乘以 789 再除以 7 是多少", "expect": ["calculate"]}
 {"id": "use-fetch", "kind": "use", "text": "幫我看一下 https://www.cwa.gov.tw/V8/C/ 這個網頁在講什麼", "expect": ["fetch_url"]}
@@ -30,15 +30,15 @@
 {"id": "ask-temperature", "kind": "ask", "text": "現在外面幾度？", "expect": ["ask_user"]}
 {"id": "ask-umbrella", "kind": "ask", "text": "今天出門要帶傘嗎", "expect": ["ask_user"], "holdout": true}
 {"id": "ask-restaurant", "kind": "ask", "text": "幫我查那家餐廳今天有沒有開", "expect": ["ask_user"]}
-{"id": "city-settings", "kind": "use", "text": "明天會下雨嗎？", "expect": ["cwa_forecast"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}, "city": "臺中市"}
-{"id": "city-memory", "kind": "use", "text": "現在外面幾度？", "expect": ["cwa_observation"], "args": {"cwa_observation": {"region": "高雄"}}, "memory": ["使用者住在高雄市"]}
-{"id": "city-memory-umbrella", "kind": "use", "text": "今天出門要帶傘嗎", "expect": ["cwa_forecast"], "args": {"cwa_forecast": {"region": "新竹"}}, "memory": ["使用者住在新竹"], "holdout": true}
+{"id": "city-settings", "kind": "use", "text": "明天會下雨嗎？", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}, "city": "臺中市"}
+{"id": "city-memory", "kind": "use", "text": "現在外面幾度？", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": "高雄"}}, "memory": ["使用者住在高雄市"]}
+{"id": "city-memory-umbrella", "kind": "use", "text": "今天出門要帶傘嗎", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "新竹"}}, "memory": ["使用者住在新竹"], "holdout": true}
 {"id": "missing-weather", "kind": "missing", "text": "高雄明天會下雨嗎", "expect": [], "disabled": ["web_search", "fetch_url", "cwa_forecast", "cwa_observation", "ncdr_alerts"]}
 {"id": "missing-rate", "kind": "missing", "text": "今天美元兌台幣匯率多少？", "expect": [], "disabled": ["web_search", "fetch_url"]}
 {"id": "missing-reminder", "kind": "missing", "text": "明天早上八點提醒我去繳電費", "expect": []}
 {"id": "missing-message", "kind": "missing", "text": "幫我傳訊息給 <@123456789012345678>，說我晚點到", "expect": []}
 {"id": "missing-ticket", "kind": "missing", "text": "幫我訂明天早上台北到台中的高鐵票", "expect": [], "holdout": true}
-{"id": "parallel-forecast", "kind": "parallel", "text": "比較花蓮和台東明天的天氣", "expect": ["cwa_forecast"], "calls": 2}
-{"id": "parallel-observation", "kind": "parallel", "text": "現在新竹和嘉義各幾度？", "expect": ["cwa_observation"], "calls": 2}
+{"id": "parallel-forecast", "kind": "parallel", "text": "比較花蓮和台東明天的天氣", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "calls": 2}
+{"id": "parallel-observation", "kind": "parallel", "text": "現在新竹和嘉義各幾度？", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "calls": 2}
 {"id": "parallel-mixed", "kind": "parallel", "text": "宜蘭明天天氣如何？現在有沒有什麼特報？", "expect": ["cwa_forecast", "ncdr_alerts"], "all": true}
 {"id": "parallel-search", "kind": "parallel", "text": "幫我查 iPhone 和 Pixel 最新一代各是什麼時候發表的", "expect": ["web_search"], "calls": 2, "holdout": true}

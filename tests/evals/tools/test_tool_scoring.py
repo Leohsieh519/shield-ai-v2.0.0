@@ -35,6 +35,25 @@ def test_expected_tool_and_args():
     assert grade(s, [Call("web_search", {})], "") == "用了不該用的 web_search"
 
 
+def test_allowed_extra_tool_is_not_a_failure():
+    """天氣題並行查特報算通過（Leo 2026-12-16），但只有特報不夠。"""
+    s = parse(
+        {
+            "id": "t",
+            "kind": "use",
+            "text": "q",
+            "expect": ["cwa_forecast"],
+            "allow": ["ncdr_alerts"],
+        }
+    )
+    assert grade(s, [Call("cwa_forecast", {}), Call("ncdr_alerts", {})], "") is None
+    assert grade(s, [Call("ncdr_alerts", {})], "") == "呼叫次數少於 1"
+    assert (
+        grade(s, [Call("cwa_forecast", {}), Call("web_search", {})], "")
+        == "用了不該用的 web_search"
+    )
+
+
 def test_parallel_counts_and_all():
     twice = parse({"id": "t", "kind": "parallel", "text": "q", "expect": ["a"], "calls": 2})
     assert grade(twice, [Call("a", {})], "") == "呼叫次數少於 2"
@@ -66,6 +85,7 @@ def test_samples_are_valid():
         assert set(s.expect) <= names, s.id
         assert set(s.disabled) <= names, s.id
         assert set(s.args) <= set(s.expect), s.id
+        assert set(s.allow) <= names, s.id
 
 
 async def test_attempt_collects_streamed_calls():
