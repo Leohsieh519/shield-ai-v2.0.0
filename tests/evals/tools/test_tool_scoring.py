@@ -1,0 +1,100 @@
+"""工具選擇評測的評分規則（#233）。評測本身打真實 API，不在 CI 跑；這裡確認評分沒算錯。"""
+
+import json
+from pathlib import Path
+
+from scoring import Call, grade, language, parse
+
+
+def test_no_tool_expected():
+    s = parse({"id": "t", "kind": "avoid", "text": "q", "expect": [], "lang": "zh"})
+    assert grade(s, [], "這是答案") is None
+    assert grade(s, [Call("web_search", {})], "") == "不該用工具，卻用了 web_search"
+    assert grade(s, [], "This is the answer") == "回答語言不是 zh"
+
+
+def test_plan_is_not_a_tool_use():
+    s = parse({"id": "t", "kind": "avoid", "text": "q", "expect": []})
+    assert grade(s, [Call("plan", {})], "好") is None
+
+
+def test_expected_tool_and_args():
+    s = parse(
+        {
+            "id": "t",
+            "kind": "use",
+            "text": "q",
+            "expect": ["cwa_forecast"],
+            "args": {"cwa_forecast": {"region": ["台中", "臺中"]}},
+        }
+    )
+    assert grade(s, [Call("cwa_forecast", {"region": "臺中市"})], "") is None
+    assert grade(s, [Call("cwa_forecast", {"region": "Taichung"})], "") == "cwa_forecast 的參數不對"
+    assert grade(s, [Call("cwa_forecast", {})], "") == "cwa_forecast 的參數不對"
+    assert grade(s, [], "明天會下雨") == "該用工具，卻直接回答"
+    assert grade(s, [Call("web_search", {})], "") == "用了不該用的 web_search"
+
+
+def test_parallel_counts_and_all():
+    twice = parse({"id": "t", "kind": "parallel", "text": "q", "expect": ["a"], "calls": 2})
+    assert grade(twice, [Call("a", {})], "") == "呼叫次數少於 2"
+    assert grade(twice, [Call("a", {}), Call("a", {})], "") is None
+    both = parse({"id": "t", "kind": "parallel", "text": "q", "expect": ["a", "b"], "all": True})
+    assert grade(both, [Call("a", {})], "") == "少了 b"
+    assert grade(both, [Call("a", {}), Call("b", {})], "") is None
+
+
+def test_language():
+    assert language("明天會下雨，記得帶傘") == "zh"
+    assert language("It will rain tomorrow.") == "en"
+    assert language("Python 的 list 是可變的") == "zh"
+    assert language("👍") is None
+
+
+def test_samples_are_valid():
+    """題目檔的每一行都讀得懂，期望的工具名稱都存在，id 不重複。"""
+    lines = Path(__file__).with_name("samples.jsonl").read_text("utf-8").splitlines()
+    samples = [parse(json.loads(line)) for line in lines if line]
+    names = {
+        "web_search", "fetch_url", "calculate", "current_time", "create_file", "read_attachment",
+        "ncdr_alerts", "cwa_forecast", "cwa_observation", "image_gen", "image_edit",
+        "remember", "recall", "forget", "discord_lookup", "plan", "ask_user",
+    }  # fmt: skip
+    assert len({s.id for s in samples}) == len(samples)
+    for s in samples:
+        assert s.kind in {"use", "avoid", "ask", "missing", "parallel"}, s.id
+        assert set(s.expect) <= names, s.id
+        assert set(s.disabled) <= names, s.id
+        assert set(s.args) <= set(s.expect), s.id
+
+
+async def test_attempt_collects_streamed_calls():
+    """串流的 tool call 片段依 index 串起來再評分；拿掉的工具不送給模型。"""
+    from run import attempt
+
+    from shield_ai.providers.base import ChatChunk, ToolCallDelta, Usage
+
+    seen = []
+
+    class Fake:
+        async def stream(self, request):
+            seen.append({s.name for s in request.tools})
+            yield ChatChunk(tool_call_delta=ToolCallDelta(0, "c1", "cwa_forecast", '{"reg'))
+            yield ChatChunk(tool_call_delta=ToolCallDelta(0, arguments_delta='ion": "臺中市"}'))
+            yield ChatChunk(usage=Usage(100, 20))
+
+    s = parse(
+        {
+            "id": "t",
+            "kind": "use",
+            "text": "台中明天會下雨嗎",
+            "expect": ["cwa_forecast"],
+            "args": {"cwa_forecast": {"region": "臺中"}},
+            "disabled": ["web_search"],
+        }
+    )
+    result = await attempt(Fake(), "m", "high", s)  # type: ignore[arg-type]
+    assert result.failure is None
+    assert result.calls == (Call("cwa_forecast", {"region": "臺中市"}),)
+    assert (result.tokens_in, result.tokens_out) == (100, 20)
+    assert "web_search" not in seen[0] and "cwa_forecast" in seen[0]

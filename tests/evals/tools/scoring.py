@@ -1,0 +1,107 @@
+"""工具選擇評測的評分（#233）：只看模型第一步的決定，不執行工具。
+
+`run.py` 打真實 API；這裡是純函式，`test_tool_scoring.py` 在 CI 驗證評分本身是對的。
+"""
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+IGNORED = frozenset({"plan"})
+"""`plan` 是 Agent 整理步驟用的，不算「用了工具」，評分時略過。"""
+
+_CJK = re.compile(r"[一-鿿]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+@dataclass(frozen=True, slots=True)
+class Call:
+    name: str
+    args: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Sample:
+    id: str
+    kind: str
+    """use 該用、avoid 不該用、ask 該先問、missing 缺工具、parallel 多個呼叫。"""
+    text: str
+    expect: tuple[str, ...]
+    """第一步可以呼叫的工具；空的代表不該呼叫任何工具。"""
+    args: Mapping[str, Mapping[str, str | list[str]]] = field(default_factory=dict)
+    """`{工具: {參數: 子字串或子字串清單（任一個）}}`：至少一個該工具的呼叫要符合。"""
+    calls: int = 1
+    """`expect` 裡的工具至少要呼叫幾次（parallel 用）。"""
+    all: bool = False
+    """`expect` 的每個工具都要出現（parallel 用）。"""
+    lang: str | None = None
+    """直接回答時的語言：zh 或 en。"""
+    city: str | None = None
+    """`/設定` 的所在城市。"""
+    memory: tuple[str, ...] = ()
+    """長期記憶（`<user_memory>`）。"""
+    earlier: tuple[tuple[str, str], ...] = ()
+    disabled: tuple[str, ...] = ()
+    """這題拿掉的工具（缺工具的情境）。"""
+    holdout: bool = False
+    """保留題：調整說明時不看，只在最後確認用（`--holdout`）。"""
+
+
+def parse(raw: Mapping[str, Any]) -> Sample:
+    return Sample(
+        id=raw["id"],
+        kind=raw["kind"],
+        text=raw["text"],
+        expect=tuple(raw["expect"]),
+        args=raw.get("args", {}),
+        calls=raw.get("calls", 1),
+        all=raw.get("all", False),
+        lang=raw.get("lang"),
+        city=raw.get("city"),
+        memory=tuple(raw.get("memory", ())),
+        earlier=tuple((q, a) for q, a in raw.get("earlier", ())),
+        disabled=tuple(raw.get("disabled", ())),
+        holdout=raw.get("holdout", False),
+    )
+
+
+def _matches(call: Call, wanted: Mapping[str, str | list[str]]) -> bool:
+    for param, options in wanted.items():
+        value = str(call.args.get(param) or "")
+        choices = [options] if isinstance(options, str) else options
+        if not any(c in value for c in choices):
+            return False
+    return True
+
+
+def language(text: str) -> str | None:
+    """中文字比英文字母多就是 zh，反過來是 en；都沒有時無法判斷。"""
+    cjk, latin = len(_CJK.findall(text)), len(_LATIN.findall(text))
+    if cjk == latin == 0:
+        return None
+    return "zh" if cjk * 3 >= latin else "en"
+
+
+def grade(sample: Sample, calls: Sequence[Call], text: str) -> str | None:
+    """通過時回傳 None，否則回傳原因。"""
+    used = [c for c in calls if c.name not in IGNORED]
+    if not sample.expect:
+        if used:
+            return f"不該用工具，卻用了 {', '.join(c.name for c in used)}"
+        if sample.lang and language(text) not in (sample.lang, None):
+            return f"回答語言不是 {sample.lang}"
+        return None
+    if not used:
+        return "該用工具，卻直接回答"
+    extra = sorted({c.name for c in used} - set(sample.expect))
+    if extra:
+        return f"用了不該用的 {', '.join(extra)}"
+    if sum(c.name in sample.expect for c in used) < sample.calls:
+        return f"呼叫次數少於 {sample.calls}"
+    if sample.all and set(sample.expect) - {c.name for c in used}:
+        return f"少了 {', '.join(sorted(set(sample.expect) - {c.name for c in used}))}"
+    for tool, wanted in sample.args.items():
+        if not any(c.name == tool and _matches(c, wanted) for c in used):
+            return f"{tool} 的參數不對"
+    return None
