@@ -32,7 +32,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import structlog
@@ -109,6 +109,24 @@ log = structlog.get_logger(__name__)
 
 _EFFORTS: dict[str, Effort] = {"off": "none", "low": "low", "medium": "medium", "high": "high"}
 """`/設定` 的思考強度 → 送給模型的 `reasoning_effort`。"""
+
+TAIWAN = timezone(timedelta(hours=8), "Asia/Taipei")
+_WEEKDAYS = "一二三四五六日"
+
+
+def today_block(now: datetime) -> str:
+    """今天的日期（台灣時間）。沒有日期時模型會先呼叫 `current_time`（#233 的基準評測）。
+
+    只到日期、不含時間：一天變一次。
+    """
+    local = now.astimezone(TAIWAN)
+    return (
+        f"今天是 {local:%Y-%m-%d}（星期{_WEEKDAYS[local.weekday()]}，台灣時間）。"
+        "「明天」「這週」「今年」照這個日期算，不用另外查；"
+        "需要現在的時間（幾點）才用 current_time。"
+        "訓練資料之後發生的事（新聞、價格、近況）要用工具查，不要憑記憶回答。"
+    )
+
 
 MAX_INPUT_CHARS = 50_000
 """輸入長度上限（01 §6.1 的快速規則）。更長的文件交給 Phase 2 的輸入管線分段讀取。"""
@@ -337,7 +355,8 @@ class AgentLoop:
             turn = Turn(inbound, [], loaded)
             turn.images = tuple(self._images(session_id)) if self._images else ()
             turn.messages = [
-                Message("system", self._system),
+                # 日期接在固定的 system prompt 最後：前面的部分和工具清單仍然命中快取（05 §7）
+                Message("system", f"{self._system}\n\n{today_block(self._clock())}"),
                 *([settings] if settings else []),
                 *([remembered] if remembered else []),
                 *history,

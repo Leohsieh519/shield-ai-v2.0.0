@@ -24,7 +24,7 @@ from shield_ai.agent.events import (
     TurnFailed,
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop
+from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop, today_block
 from shield_ai.agent.planner import Planner
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.profile import Profile, ProfileStore
@@ -150,6 +150,16 @@ async def test_plain_answer() -> None:
     assert "你是輝盾" in request.messages[0].content
     assert UNTRUSTED_NOTICE in request.messages[0].content
     assert request.messages[1].content == "台中天氣？"
+
+
+async def test_system_prompt_ends_with_today_in_taiwan() -> None:
+    """沒有日期時模型會先呼叫 current_time（#233）。UTC 12/16 20:00 在台灣是 12/17。"""
+    provider = FakeProvider(text("晴"))
+    await run(provider, clock=lambda: datetime(2026, 12, 16, 20, 0, tzinfo=UTC))
+    system = provider.requests[0].messages[0].content
+    assert system.startswith("你是輝盾")
+    assert system.endswith(today_block(datetime(2026, 12, 16, 20, 0, tzinfo=UTC)))
+    assert "今天是 2026-12-17（星期四，台灣時間）" in system
 
 
 async def test_applies_user_settings(profile_store: ProfileStore) -> None:
