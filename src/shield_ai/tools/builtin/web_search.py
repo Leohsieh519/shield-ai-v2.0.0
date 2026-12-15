@@ -23,8 +23,8 @@ TIMEOUT_S = 15
 
 
 class WebSearchArgs(BaseModel):
-    query: str = Field(min_length=1, max_length=500, description="搜尋關鍵字或問題")
-    max_results: int = Field(default=5, ge=1, le=10, description="最多幾筆結果")
+    query: str = Field(min_length=1, max_length=500, description="Search keywords or question")
+    max_results: int = Field(default=5, ge=1, le=10, description="Maximum number of results")
 
 
 def _clip(text: str, limit: int) -> str:
@@ -108,8 +108,9 @@ def make_web_search(
     return ToolSpec(
         name="web_search",
         description=(
-            "搜尋網路上的即時資訊，回傳標題、網址與摘錄。需要最新資料、不確定的事實，"
-            "或要找來源時使用；要讀某個結果的全文，再用 fetch_url 讀那個網址。"
+            "Search the web for current information; returns titles, URLs and snippets. Use it "
+            "for news, prices, recent events, facts you are unsure of, or to find sources. To read "
+            "a result in full, call fetch_url on its URL."
         ),
         args_model=WebSearchArgs,
         func=run,

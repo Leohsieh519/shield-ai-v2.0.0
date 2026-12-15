@@ -31,12 +31,14 @@ CSV_PREVIEW_ROWS = 20
 
 
 class ReadAttachmentArgs(BaseModel):
-    id: int = Field(ge=1, description="附件編號，例如 [附件 1] 就填 1")
+    id: int = Field(ge=1, description="Attachment number, e.g. 1 for [附件 1]")
     offset: int = Field(
-        default=0, ge=0, description="從第幾個字開始讀；讀下一段時使用上次結果提供的值"
+        default=0,
+        ge=0,
+        description="Character offset to start from; use the value the previous result gives",
     )
     page: int | None = Field(
-        default=None, ge=1, description="只有 PDF 能用：從第幾頁開始讀（會忽略 offset）"
+        default=None, ge=1, description="PDF only: page to start from (ignores offset)"
     )
 
 
@@ -127,9 +129,10 @@ def make_read_attachment(
     return ToolSpec(
         name="read_attachment",
         description=(
-            "讀取使用者附上的檔案或連結內容（訊息裡的「[附件 N]」，之前回合的也可以）。"
-            "內容很長時只回傳一段，結果會說明下一段的 offset；只讀回答需要的部分。"
-            "PDF 每頁開頭標有〔第 N 頁〕，可以用 page 直接跳到某一頁。"
+            "Read a file or link the user attached ([附件 N] in the message, earlier turns "
+            "included). Long content comes back in parts; the result gives the offset of the next "
+            "part. Read only what the answer needs. PDF pages start with 〔第 N 頁〕; use page to "
+            "jump to one."
         ),
         args_model=ReadAttachmentArgs,
         func=run,

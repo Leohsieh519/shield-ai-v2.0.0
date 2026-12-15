@@ -34,12 +34,12 @@ _NAME_PATTERN = rf"^[A-Za-z0-9][A-Za-z0-9_\-.]{{0,59}}\.({'|'.join(EXTENSIONS)})
 class CreateFileArgs(BaseModel):
     filename: str = Field(
         description=(
-            "檔名，只能用英文字母、數字、底線、連字號與點，例如 report.md、data.csv。"
-            f"副檔名可用：{'、'.join(EXTENSIONS)}"
+            "File name: letters, digits, underscore, hyphen and dot only, e.g. report.md, "
+            f"data.csv. Allowed extensions: {', '.join(EXTENSIONS)}"
         ),
         pattern=_NAME_PATTERN,
     )
-    content: str = Field(description="檔案的完整內容（UTF-8 文字）", max_length=MAX_CONTENT_CHARS)
+    content: str = Field(description="Full file content (UTF-8 text)", max_length=MAX_CONTENT_CHARS)
 
 
 def make_create_file() -> ToolSpec:
@@ -55,8 +55,8 @@ def make_create_file() -> ToolSpec:
     return ToolSpec(
         name="create_file",
         description=(
-            "產生一個文字檔（程式碼、報告、表格等）附在回答上。"
-            "內容很長、使用者要下載、或是程式碼檔案時使用。"
+            "Attach a text file (code, report, table...) to the answer. Use it for long "
+            "content, files the user wants to download, or code files."
         ),
         args_model=CreateFileArgs,
         func=run,

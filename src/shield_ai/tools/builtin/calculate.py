@@ -71,8 +71,8 @@ class CalcError(Exception):
 class CalculateArgs(BaseModel):
     expression: str = Field(
         description=(
-            "數學算式，例如 `(3 + 4) * 2`、`2 ** 10`、`sqrt(2)`、`log(100, 10)`。"
-            "支援 + - * / // % **、括號、常見數學函式與 pi、e"
+            "Math expression, e.g. `(3 + 4) * 2`, `2 ** 10`, `sqrt(2)`, `log(100, 10)`. "
+            "Supports + - * / // % **, parentheses, common math functions, pi and e"
         )
     )
 
@@ -184,8 +184,9 @@ def make_calculate() -> ToolSpec:
     return ToolSpec(
         name="calculate",
         description=(
-            "精確計算數學算式。需要算數字時（加總、百分比、次方、開根號、三角函式、"
-            "對數、階乘等）請用這個工具，不要心算。"
+            "Evaluate a math expression exactly: sums of many numbers, percentages, powers, "
+            "roots, trigonometry, logarithms, factorials. Arithmetic you can do in your head "
+            "does not need it."
         ),
         args_model=CalculateArgs,
         func=run,

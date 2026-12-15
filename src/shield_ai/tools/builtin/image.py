@@ -41,13 +41,15 @@ class ImageGenArgs(BaseModel):
     prompt: str = Field(
         min_length=1,
         max_length=MAX_PROMPT_CHARS,
-        description="要畫的內容，具體描述主體、風格、構圖、顏色",
+        description="What to draw: subject, style, composition, colors",
     )
 
 
 class ImageEditArgs(BaseModel):
-    id: int = Field(ge=1, description="要修改的圖片附件編號，例如 [附件 1] 就填 1")
-    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS, description="要怎麼修改這張圖")
+    id: int = Field(ge=1, description="Attachment number of the image to edit, e.g. 1 for [附件 1]")
+    prompt: str = Field(
+        min_length=1, max_length=MAX_PROMPT_CHARS, description="How to change the image"
+    )
 
 
 def _error(message: str) -> ToolResult:
@@ -122,7 +124,8 @@ def make_image_gen(
 
     return ToolSpec(
         name="image_gen",
-        description="依文字描述畫一張新圖片，附在回答上。使用者要求畫圖、產生圖片時使用。",
+        description="Draw a new image from a text description and attach it to the answer. "
+        "Use it when the user asks for a picture.",
         args_model=ImageGenArgs,
         func=run,
         risk=Risk.WRITE,
@@ -159,8 +162,8 @@ def make_image_edit(
     return ToolSpec(
         name="image_edit",
         description=(
-            "修改使用者這一回合上傳的圖片（訊息裡的「[附件 N]」），結果附在回答上。"
-            "例如換背景、改風格、加減物件。"
+            "Edit an image the user uploaded this turn ([附件 N] in the message) and attach the "
+            "result, e.g. change the background or style, add or remove objects."
         ),
         args_model=ImageEditArgs,
         func=run,

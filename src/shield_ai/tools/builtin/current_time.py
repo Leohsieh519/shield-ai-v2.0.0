@@ -37,7 +37,8 @@ def make_current_time(now: Callable[[], datetime] = lambda: datetime.now(UTC)) -
 
     return ToolSpec(
         name="current_time",
-        description="取得現在的日期、星期與時間（台灣時間）。回答和今天、現在、日期有關的問題前先呼叫。",
+        description="Current time of day in Taiwan. Today's date is already in the system prompt; "
+        "call this only when the exact time matters.",
         args_model=CurrentTimeArgs,
         func=run,
         risk=Risk.NONE,

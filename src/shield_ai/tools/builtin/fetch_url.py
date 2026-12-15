@@ -32,9 +32,11 @@ _BLOCKED_STATUS = {401, 403, 429, 503}
 
 
 class FetchUrlArgs(BaseModel):
-    url: str = Field(description="要讀取的完整網址（http 或 https）")
+    url: str = Field(description="Full URL to read (http or https)")
     offset: int = Field(
-        default=0, ge=0, description="從第幾個字開始讀；讀下一段時使用上次結果提供的值"
+        default=0,
+        ge=0,
+        description="Character offset to start from; use the value the previous result gives",
     )
 
 
@@ -148,8 +150,8 @@ def make_fetch_url(session: aiohttp.ClientSession) -> ToolSpec:
     return ToolSpec(
         name="fetch_url",
         description=(
-            "讀取一個已知網址的網頁或文字內容。適合已經知道網址、頁面是一般網頁的情況；"
-            "查資料請先用搜尋。內容很長時只回傳一段，結果會說明下一段的 offset。"
+            "Read the page or text at a known URL. To find information, search first. Long "
+            "content comes back in parts; the result gives the offset of the next part."
         ),
         args_model=FetchUrlArgs,
         func=run,
