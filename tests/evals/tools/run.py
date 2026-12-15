@@ -30,7 +30,7 @@ import aiohttp
 from scoring import Call, Sample, grade, parse
 
 from shield_ai.agent.ask_user import ASK_RULES, ask_user_tool
-from shield_ai.agent.loop import UNTRUSTED_NOTICE
+from shield_ai.agent.loop import UNTRUSTED_NOTICE, today_block
 from shield_ai.agent.planner import Planner
 from shield_ai.app.container import SYSTEM_PROMPT
 from shield_ai.memory.profile import Profile, profile_block
@@ -89,7 +89,7 @@ def tools() -> list[ToolSpec]:
 SCHEMAS = tuple(
     ToolSchema(t.name, t.description, t.args_model.model_json_schema()) for t in tools()
 )
-SYSTEM = f"{SYSTEM_PROMPT}\n\n{ASK_RULES}\n\n{UNTRUSTED_NOTICE}"
+SYSTEM = f"{SYSTEM_PROMPT}\n\n{ASK_RULES}\n\n{UNTRUSTED_NOTICE}\n\n{today_block(datetime.now(UTC))}"
 
 
 def messages(sample: Sample) -> tuple[Message, ...]:

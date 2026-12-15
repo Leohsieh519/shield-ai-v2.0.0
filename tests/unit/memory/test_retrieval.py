@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.retrieval import (
+    BASIC_ITEMS,
     MAX_ITEMS,
     MemoryRetriever,
     context_block,
@@ -82,3 +83,27 @@ async def test_relevant_hides_dm_only_in_guild_and_counts_use(memory_store: Memo
     assert await retriever.relevant(2, DM, "晚餐吃什麼") == []
     [used] = await memory_store.recent(1, visibilities=(ANYWHERE,), limit=1)
     assert used.use_count == 2
+
+
+async def test_basic_memories_always_come_first(memory_store: MemoryStore) -> None:
+    """「明天會下雨嗎」和「住高雄」沒有共同的詞，所在地仍然要帶入（#233）。"""
+    await memory_store.add(1, "住高雄", category="basic", visibility=ANYWHERE)
+    await memory_store.add(1, "私訊才能說的基本資料", category="basic", visibility=DM_ONLY)
+    for i in range(6):
+        await memory_store.add(1, f"明天要做的事 {i}", category="fact", visibility=ANYWHERE)
+    retriever = MemoryRetriever(memory_store)
+
+    picked = [m.content for m in await retriever.relevant(1, GUILD, "明天會下雨嗎")]
+    assert picked[0] == "住高雄"
+    assert len(picked) == MAX_ITEMS
+    assert "私訊才能說的基本資料" not in picked
+    assert "私訊才能說的基本資料" in [m.content for m in await retriever.relevant(1, DM, "早安")]
+
+
+async def test_basic_memories_are_capped(memory_store: MemoryStore) -> None:
+    for i in range(BASIC_ITEMS + 2):
+        await memory_store.add(1, f"基本 {i}", category="basic", visibility=ANYWHERE)
+    await memory_store.add(1, "喜歡貓咪", category="preference", visibility=ANYWHERE)
+    picked = [m.content for m in await MemoryRetriever(memory_store).relevant(1, DM, "貓咪")]
+    assert sum(c.startswith("基本") for c in picked[:BASIC_ITEMS]) == BASIC_ITEMS
+    assert "喜歡貓咪" in picked
