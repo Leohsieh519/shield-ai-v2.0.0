@@ -542,6 +542,34 @@ async def test_no_auto_learning_when_remembered_explicitly(memory_store: MemoryS
     assert called == []
 
 
+async def test_learning_does_not_see_the_replied_card(memory_store: MemoryStore) -> None:
+    """#231：回覆自己較舊的卡片時，回答模型看得到那張卡，擷取只看得到使用者打的字。"""
+    seen: list[str] = []
+
+    async def complete(user_id: int, session_id: str, messages: Any) -> str:
+        seen.append(messages[-1].content)
+        return '{"memories": []}'
+
+    writes = TurnWrites()
+    learner = AutoLearner(memory_store, complete, incognito=Incognito(), writes=writes)
+    agent = FakeAgent([TurnCompleted(text="有插座", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        writes=writes,
+        learner=learner,
+        last_answer=LastAnswer("別的回答"),
+    )
+    card = CardBranch(1, running=False, question="推薦咖啡廳", answer="我住在高雄的咖啡廳")
+    await handle(inbound(Scope(channel_id=10)), branch=card)
+    await asyncio.gather(*learner._tasks)
+    assert "我住在高雄的咖啡廳" in agent.inbounds[0].text
+    [turn] = seen
+    assert "台中天氣？" in turn and "我住在高雄" not in turn and "之前的回答" not in turn
+
+
 class Forks:
     def __init__(self) -> None:
         self.calls: list[tuple[int, Scope, str, str]] = []
