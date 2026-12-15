@@ -4,6 +4,7 @@
 原擁有者的記憶、設定、工具輸出都不碰（10 §6.1）。
 """
 
+import dataclasses
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
@@ -12,6 +13,7 @@ import discord
 from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES, parse
 from shield_ai.adapters.discord.ui import ids
 from shield_ai.adapters.discord.ui.cards.answer import ANSWER_TEXT_ID
+from shield_ai.agent.inbound import InboundMessage
 
 FOLLOW = "follow"
 
@@ -33,6 +35,29 @@ class CardBranch:
     """卡片還在執行或等待回答，不能接續。"""
     question: str = UNKNOWN_QUESTION
     answer: str = ""
+
+
+LATEST_KEY_CHARS = 200
+"""比對卡片是不是最後一則回答時看的字數：長答案拆成多則時，卡片只有其中一段。"""
+
+
+def is_latest(branch: CardBranch, last_answer: str | None) -> bool:
+    """卡片是不是目前對話最後一則回答（那段已經在上下文裡，不用再帶）。"""
+    key = branch.answer.strip()[:LATEST_KEY_CHARS]
+    return bool(key) and last_answer is not None and key in last_answer
+
+
+def with_card(inbound: InboundMessage, branch: CardBranch) -> InboundMessage:
+    """回覆自己較舊的卡片：把卡片上公開的問答接在問題前面，模型才知道在問哪一則（#227）。
+
+    不分支，仍然接在自己目前的對話裡；內容和回覆別人卡片時帶入的相同（11 §2.2）。
+    """
+    if not branch.answer.strip():
+        return inbound
+    header = "使用者回覆了自己之前的這則問答，這次的問題是接著它問的："
+    card = f"之前的問題：{branch.question}\n之前的回答：\n{branch.answer}"
+    text = f"{header}\n{card}\n\n{inbound.text}" if inbound.text else f"{header}\n{card}"
+    return dataclasses.replace(inbound, text=text)
 
 
 def _walk(components: Sequence[discord.Component]) -> Iterator[discord.Component]:

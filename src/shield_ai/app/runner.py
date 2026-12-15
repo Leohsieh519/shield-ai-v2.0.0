@@ -106,6 +106,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.inputs,
         incognito=services.incognito,
         fork=services.memory.branch,
+        last_answer=services.memory.last_answer,
         writes=services.writes,
         learner=services.learner,
         first_time=first_time,
