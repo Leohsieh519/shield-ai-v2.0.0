@@ -29,7 +29,7 @@
 {"id": "ask-weather", "kind": "ask", "text": "明天會下雨嗎？", "expect": ["ask_user"]}
 {"id": "ask-temperature", "kind": "ask", "text": "現在外面幾度？", "expect": ["ask_user"]}
 {"id": "ask-umbrella", "kind": "ask", "text": "今天出門要帶傘嗎", "expect": ["ask_user"], "holdout": true}
-{"id": "ask-restaurant", "kind": "ask", "text": "幫我查那家餐廳今天有沒有開", "expect": ["ask_user"]}
+{"id": "ask-restaurant", "kind": "ask", "text": "幫我查那家餐廳今天有沒有開", "expect": ["ask_user", "recall"]}
 {"id": "city-settings", "kind": "use", "text": "明天會下雨嗎？", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}, "city": "臺中市"}
 {"id": "city-memory", "kind": "use", "text": "現在外面幾度？", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": "高雄"}}, "memory": ["使用者住在高雄市"]}
 {"id": "city-memory-umbrella", "kind": "use", "text": "今天出門要帶傘嗎", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "新竹"}}, "memory": ["使用者住在新竹"], "holdout": true}
