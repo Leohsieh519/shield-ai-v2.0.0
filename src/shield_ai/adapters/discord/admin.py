@@ -279,6 +279,8 @@ class Status:
     """`TrialQuota.global_spend()`：今天、本月的 `(花費, 預算)`，USD。"""
     fail_open: FailOpen | None = None
     """審查 fail-open 開著時的到期時間與原因；沒開（或已到期）是 None。"""
+    pending: int = 0
+    """🛡️ 審查佇列待處理的事件數（#207）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +311,7 @@ class Home:
             await self.access.modes(),
             await self.quota.global_spend(),
             await self.fail_open.status(),
+            await self.moderation.pending_count(),
         )
 
 
@@ -330,6 +333,11 @@ def home_text(status: Status) -> str:
     )
     if status.fail_open is not None:
         lines.append(f"- **{fail_open_line(status.fail_open)}**")
+    lines.append(
+        f"- 🛡️ 審查佇列：**{status.pending} 筆待處理**，到 🛡️ 審查頁處理"
+        if status.pending
+        else "- 🛡️ 審查佇列：沒有待處理的事件"
+    )
     lines.append("### 費用（全域，台灣時間）")
     for period, (spent, budget) in status.spend.items():
         # 預算 0 就是停止服務（02 §3.4）
@@ -503,6 +511,8 @@ class ModerationQueue:
     """選到的事件的使用者，目前的冷卻或永久封鎖。"""
     note: str = ""
     """剛做完的處置（或沒做成的原因），顯示在標題下面；下一次重新讀就清掉。"""
+    same: int = 0
+    """和選到的事件內容相同的其他事件數（比 `content_hash`，不解密，#207）。"""
 
 
 def _categories(event: QueuedEvent) -> str:
@@ -537,6 +547,8 @@ def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
         f"- 對象：{TARGET_LABELS[event.target]} · 判定：擋下 · 分類：{_categories(event)}",
         f"- 審查模型：`{_clip(event.provider, 40)}`",
         f"- 這個人算次數的違規：24 小時內 {day} 次、7 天內 {week} 次",
+        f"- 同內容事件：另外 {queue.same} 筆"
+        + ("（同一段文字被送了很多次，可能是洗版或測試）" if queue.same >= 3 else ""),
         f"- 目前處置：{now}",
         "-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），"
         "不會自動冷卻。",
@@ -1075,7 +1087,8 @@ class AdminPanel(_StaffOnly, PanelView):
         day = sum(s.created_at > now - DAY for s in strikes)
         blocks = await self.home.access.blocks()
         block = next((b for b in blocks if b.kind == "user" and b.target_id == event.user_id), None)
-        return ModerationQueue(events, total, event, (day, len(strikes)), block)
+        same = await repo.same_content(event.id)
+        return ModerationQueue(events, total, event, (day, len(strikes)), block, same=same)
 
     def moderation_page(self) -> list[ui.Item["AdminPanel"]]:
         assert self.queue is not None  # 切換到審查頁時一定先讀過（`_switch`）
