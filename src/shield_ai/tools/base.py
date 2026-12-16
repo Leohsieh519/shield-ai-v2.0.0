@@ -1,9 +1,10 @@
 """工具的共用型別（docs/01-architecture.md §5.2、§6.2、§6.3）。
 
-`@tool` 裝飾器與 `ToolRegistry` 在 tools 的 Issue 實作。
+`ToolRegistry` 見 #233 的第 2 個 PR。
 """
 
 import html
+import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -65,9 +66,18 @@ ToolFunc = Callable[[Any, ToolContext], Awaitable[ToolResult]]
 
 
 @dataclass(frozen=True, slots=True)
+class ToolExample:
+    """送給模型的使用範例：什麼情況、帶什麼參數（#233）。"""
+
+    situation: str
+    args: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
 class ToolSpec:
     name: str
     description: str
+    """一句話說這個工具做什麼（英文）。送給模型的完整說明見 `prompt`。"""
     args_model: type[BaseModel]
     """參數的 Pydantic model；JSON Schema 由它產生，不手寫。"""
     func: ToolFunc
@@ -78,3 +88,27 @@ class ToolSpec:
     """對應的功能旗標，例如 `tools.web_search`。"""
     timeout_s: float = 20
     parallel_safe: bool = False
+    when_to_use: str = ""
+    """遇到什麼情況用（英文，「Use when…」的內容；不寫「MUST」）。"""
+    when_not_to_use: str = ""
+    """什麼情況不用、改用哪個工具。"""
+    examples: tuple[ToolExample, ...] = ()
+    """1–5 個範例。各家 API 不一定有範例欄位，所以接在說明後面送出。"""
+
+    @property
+    def prompt(self) -> str:
+        """送給模型的說明：`description` + 使用時機 + 範例，由欄位組合，不手寫一大段（#233）。"""
+        parts = [self.description]
+        if self.when_to_use:
+            parts.append(f"Use when: {self.when_to_use}")
+        if self.when_not_to_use:
+            parts.append(f"Do not use when: {self.when_not_to_use}")
+        if self.examples:
+            parts.append(
+                "Examples:\n"
+                + "\n".join(
+                    f"- {e.situation} → {json.dumps(e.args, ensure_ascii=False)}"
+                    for e in self.examples
+                )
+            )
+        return "\n\n".join(parts)

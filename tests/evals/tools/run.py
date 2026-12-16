@@ -86,9 +86,7 @@ def tools() -> list[ToolSpec]:
     ]
 
 
-SCHEMAS = tuple(
-    ToolSchema(t.name, t.description, t.args_model.model_json_schema()) for t in tools()
-)
+SCHEMAS = tuple(ToolSchema(t.name, t.prompt, t.args_model.model_json_schema()) for t in tools())
 SYSTEM = f"{SYSTEM_PROMPT}\n\n{ASK_RULES}\n\n{UNTRUSTED_NOTICE}\n\n{today_block(datetime.now(UTC))}"
 
 

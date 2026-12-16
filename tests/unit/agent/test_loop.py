@@ -659,6 +659,15 @@ async def test_disabled_tool_is_not_offered() -> None:
     assert [t.name for t in provider.requests[0].tools] == ["a", "c", "d"]
 
 
+async def test_model_gets_composed_tool_prompt() -> None:
+    """#233：送給模型的工具說明是 `ToolSpec.prompt`（說明 + 使用時機 + 範例）。"""
+    provider = FakeProvider(text("好"))
+    tool = dataclasses.replace(make_tool("a"), when_to_use="the user asks.")
+    await run(provider, [tool])
+    assert provider.requests[0].tools[0].description == tool.prompt
+    assert tool.prompt.endswith("\n\nUse when: the user asks.")
+
+
 async def test_flags_are_checked_for_the_inbound_scope() -> None:
     flags = FakeFlags()
     message = InboundMessage("discord", UserRef(7, "Leo"), Scope(channel_id=2, guild_id=9), "hi")

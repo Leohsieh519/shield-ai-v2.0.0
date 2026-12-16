@@ -226,6 +226,7 @@ async def web_search(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
 ```
 
 - JSON Schema 由 Pydantic 自動產生，**不再手寫 `tools.json`**。
+- `ToolSpec` 的 `description` 只寫一句話說做什麼；另有 `when_to_use`、`when_not_to_use`、`examples`（`ToolExample`：情境 + 參數，1–5 個），都有預設值。送給模型的說明是 `ToolSpec.prompt`，由這些欄位組合（說明 → Use when → Do not use when → Examples），範例接在說明後面送，不依賴各家 API 的範例欄位（#233）。
 - `ToolRegistry` 啟動時自動發現所有 `@tool`；依旗標 / 使用者偏好 / 頻道設定過濾。
 - 工具不知道 Discord 存在；需要 Discord 資料時透過 `ctx.services.platform`。
 - 工具要附檔案或圖片時放在 `ToolResult.files`（`FileProduced`）：主迴圈審查檔案內容後送出事件，回答完成時附在回答卡上；模型只看到工具回傳的文字。
