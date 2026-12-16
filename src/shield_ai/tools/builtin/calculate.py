@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -188,14 +188,10 @@ def make_calculate() -> ToolSpec:
         name="calculate",
         description="Evaluate a math expression exactly.",
         when_to_use=(
-            "the arithmetic is error-prone: sums of many numbers, large multiplications or "
-            "divisions, percentages, powers, roots, trigonometry, logarithms, factorials."
+            "error-prone arithmetic: many numbers, large values, percentages, powers, roots, "
+            "trigonometry, logarithms, factorials."
         ),
-        when_not_to_use="arithmetic you can do in your head, e.g. 3 + 5.",
-        examples=(
-            ToolExample("「1999 元打 85 折再加 5% 稅」", {"expression": "1999 * 0.85 * 1.05"}),
-            ToolExample("「2 的 64 次方是多少」", {"expression": "2 ** 64"}),
-        ),
+        when_not_to_use="arithmetic you can do in your head.",
         args_model=CalculateArgs,
         func=run,
         risk=Risk.NONE,

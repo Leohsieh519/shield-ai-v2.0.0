@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel, Field
 
 from shield_ai.agent.events import FileProduced
-from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -60,17 +60,7 @@ def make_create_file() -> ToolSpec:
     return ToolSpec(
         name="create_file",
         description="Attach a text file (code, report, table...) to the answer.",
-        when_to_use=(
-            "the user wants a file to download, or the content is long code, data or a report "
-            "better delivered as a file."
-        ),
-        when_not_to_use="short answers that fit in the message. Images: use image_gen.",
-        examples=(
-            ToolExample(
-                "「把這份名單整理成 CSV 給我」",
-                {"filename": "members.csv", "content": "姓名,電話\n..."},
-            ),
-        ),
+        when_to_use="the user wants a file to download, or the content is long code or data.",
         args_model=CreateFileArgs,
         func=run,
         risk=Risk.WRITE,

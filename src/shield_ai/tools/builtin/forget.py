@@ -38,7 +38,7 @@ def make_forget(
     return ToolSpec(
         name="forget",
         description="Delete a memory by ID.",
-        when_to_use="the user asks you to forget something. Use recall first if the ID is unknown.",
+        when_to_use="the user asks you to forget something; use recall first if the ID is unknown.",
         examples=(
             ToolExample(
                 "「忘掉我住高雄這件事」, and <user_memory> has [#5] 使用者住在高雄", {"id": 5}

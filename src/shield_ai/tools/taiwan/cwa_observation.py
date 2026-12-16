@@ -15,7 +15,7 @@ import aiohttp
 import structlog
 from pydantic import BaseModel, Field
 
-from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.taiwan.cwa import CWA_BASE_URL, CwaClient, CwaError, parse_time
 from shield_ai.tools.taiwan.places import MAJOR_CITIES, match_counties, normalize, same_town
 
@@ -166,15 +166,10 @@ def make_cwa_observation(
             "(temperature, weather, rainfall, humidity, wind)."
         ),
         when_to_use=(
-            "the user asks about conditions right now, e.g. 'how hot is it now', 'is it raining "
-            "now'. A district name shared by several cities (中山區, 信義區) is ambiguous: "
-            "ask which city."
+            "conditions right now. A district name shared by several cities (中山區, 信義區) is "
+            "ambiguous: ask which city."
         ),
         when_not_to_use="forecasts: use cwa_forecast.",
-        examples=(
-            ToolExample("「淡水現在有下雨嗎」", {"region": "淡水區"}),
-            ToolExample("「桃園現在幾度」", {"region": "桃園市"}),
-        ),
         args_model=CwaObservationArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,

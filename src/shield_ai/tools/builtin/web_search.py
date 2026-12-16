@@ -12,7 +12,7 @@ import aiohttp
 import structlog
 from pydantic import BaseModel, Field
 
-from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -112,19 +112,10 @@ def make_web_search(
         name="web_search",
         description="Search the web; returns titles, URLs and snippets.",
         when_to_use=(
-            "the answer depends on current or changing information: news, prices, releases, recent "
-            "events, schedules, or facts you are unsure of; also to find sources. To read a result "
-            "in full, call fetch_url on its URL."
+            "news, prices, recent events or facts you are unsure of. Read a result in full with "
+            "fetch_url."
         ),
-        when_not_to_use=(
-            "stable knowledge (concepts, code, history), casual chat or writing tasks: answer "
-            "directly. Taiwan weather and weather warnings: use cwa_forecast, cwa_observation or "
-            "ncdr_alerts."
-        ),
-        examples=(
-            ToolExample("「最新的 Python 是哪一版」", {"query": "Python latest release"}),
-            ToolExample("「這週有什麼科技新聞」", {"query": "科技新聞 本週"}),
-        ),
+        when_not_to_use="stable knowledge. Taiwan weather and warnings: use cwa_* or ncdr_alerts.",
         args_model=WebSearchArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,

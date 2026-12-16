@@ -138,11 +138,9 @@ def make_read_attachment(
             "earlier turns included)."
         ),
         when_to_use=(
-            "the answer needs the content of an attachment. Long content comes back in parts; the "
-            "result gives the offset of the next part. Read only what the answer needs. PDF pages "
-            "start with 〔第 N 頁〕; use page to jump to one."
+            "the answer needs its content. Long content comes in parts; the result gives the next "
+            "offset. PDF pages start with 〔第 N 頁〕; use page to jump. Read only what you need."
         ),
-        when_not_to_use="changing an uploaded image: use image_edit.",
         examples=(ToolExample("「[附件 1] 第 3 頁在講什麼」", {"id": 1, "page": 3}),),
         args_model=ReadAttachmentArgs,
         func=run,

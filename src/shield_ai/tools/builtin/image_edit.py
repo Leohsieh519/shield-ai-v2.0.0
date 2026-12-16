@@ -15,7 +15,7 @@ from shield_ai.inputs.files import MAX_IMAGE_BYTES
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ViolationLog
-from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.builtin.image import (
     MAX_PROMPT_CHARS,
     TIMEOUT_S,
@@ -83,16 +83,8 @@ def make_image_edit(
             "Edit an image the user uploaded this turn ([附件 N] in the message) and attach the "
             "result."
         ),
-        when_to_use=(
-            "the user wants to change an uploaded image: background, style, adding or removing "
-            "objects."
-        ),
-        when_not_to_use=(
-            "no image was uploaded this turn: ask the user to upload it. New images: use image_gen."
-        ),
-        examples=(
-            ToolExample("「把 [附件 1] 的背景換成星空」", {"id": 1, "prompt": "把背景換成星空"}),
-        ),
+        when_to_use="changing an uploaded image: background, style, adding or removing objects.",
+        when_not_to_use="no image was uploaded this turn: ask for one.",
         args_model=ImageEditArgs,
         func=run,
         risk=Risk.WRITE,

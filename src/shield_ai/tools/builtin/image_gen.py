@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ViolationLog
-from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.builtin.image import (
     MAX_PROMPT_CHARS,
     TIMEOUT_S,
@@ -41,14 +41,8 @@ def make_image_gen(
     return ToolSpec(
         name="image_gen",
         description="Draw a new image from a text description and attach it to the answer.",
-        when_to_use="the user asks for a picture, illustration or drawing.",
-        when_not_to_use="changing an image the user uploaded: use image_edit.",
-        examples=(
-            ToolExample(
-                "「畫一隻在海邊衝浪的柴犬，水彩風」",
-                {"prompt": "柴犬在海邊衝浪，水彩風格，明亮的色調"},
-            ),
-        ),
+        when_to_use="the user asks for a picture.",
+        when_not_to_use="editing an uploaded image: use image_edit.",
         args_model=ImageGenArgs,
         func=run,
         risk=Risk.WRITE,

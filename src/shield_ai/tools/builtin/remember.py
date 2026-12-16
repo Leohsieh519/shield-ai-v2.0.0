@@ -65,15 +65,11 @@ def make_remember(
 
     return ToolSpec(
         name="remember",
-        description="Save something about the user to long-term memory.",
-        when_to_use=(
-            "the user explicitly asks you to remember something about themself, e.g. 'remember I "
-            "don't eat spicy food'."
-        ),
+        description="Save a fact about the user to long-term memory.",
+        when_to_use="the user explicitly asks you to remember something about themself.",
         when_not_to_use=(
-            "the user did not ask: things useful later (name, city, preferences...) are saved "
-            'automatically after the answer, so do not ask the user to say "remember". Other '
-            "people's personal data. Reminders (not supported)."
+            "the user did not ask: useful facts are saved automatically after the answer, so do not"
+            ' ask them to say "remember". Other people\'s personal data. Reminders.'
         ),
         examples=(
             ToolExample(

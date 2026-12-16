@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
-from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -42,14 +42,8 @@ def make_current_time(now: Callable[[], datetime] = lambda: datetime.now(UTC)) -
     return ToolSpec(
         name="current_time",
         description="Current time of day in Taiwan.",
-        when_to_use=(
-            "the exact time matters, e.g. what time it is now in Taiwan or another time zone."
-        ),
-        when_not_to_use=(
-            "you only need today's date or weekday: it is already in the system prompt. Questions "
-            "about today's news or prices: search directly."
-        ),
-        examples=(ToolExample("「現在倫敦幾點」", {}),),
+        when_to_use="the exact time matters.",
+        when_not_to_use="you only need today's date or weekday: it is in the system prompt.",
         args_model=CurrentTimeArgs,
         func=run,
         risk=Risk.NONE,

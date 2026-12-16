@@ -133,11 +133,10 @@ def make_cwa_forecast(
             "Taiwan weather forecast by county / city, from the Central Weather Administration."
         ),
         when_to_use=(
-            "the user asks about the weather today, tomorrow, this weekend or next week, the chance"
-            " of rain, or whether to bring an umbrella. period=36h for today or tomorrow (includes "
-            "chance of rain), period=weekly for the weekend or next week."
+            "weather from today to next week, chance of rain, whether to bring an umbrella. "
+            "period=36h for today or tomorrow, weekly for the weekend or next week."
         ),
-        when_not_to_use="current conditions (temperature now, raining now): use cwa_observation.",
+        when_not_to_use="current conditions: use cwa_observation.",
         examples=(
             ToolExample("「屏東明天會下雨嗎」", {"region": "屏東縣", "period": "36h"}),
             ToolExample("「下週台南天氣如何」", {"region": "臺南市", "period": "weekly"}),
