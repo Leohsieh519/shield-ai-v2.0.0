@@ -3,6 +3,7 @@
 - `36h`：今明 36 小時（F-C0032-001），有天氣、溫度、舒適度、降雨機率。
 - `weekly`：一週（F-C0032-005），只有天氣與溫度。
 - 縣市名稱的解析沿用 v1：台 / 臺都可以，可以只打一部分（「臺北」「屏東」）；沒填 = 六都。
+  英文（Taichung）與簡體字也可以（`places`）。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
@@ -19,14 +20,7 @@ from shield_ai.tools.taiwan.cwa import (
     CwaError,
     parse_time,
 )
-
-ALL_REGIONS = (
-    "臺北市", "新北市", "桃園市", "臺中市", "臺南市", "高雄市",
-    "基隆市", "新竹市", "新竹縣", "苗栗縣", "彰化縣", "南投縣",
-    "雲林縣", "嘉義市", "嘉義縣", "屏東縣", "宜蘭縣", "花蓮縣",
-    "臺東縣", "澎湖縣", "金門縣", "連江縣",
-)  # fmt: skip
-MAJOR_CITIES = ("臺北市", "新北市", "桃園市", "臺中市", "臺南市", "高雄市")
+from shield_ai.tools.taiwan.places import ALL_REGIONS, MAJOR_CITIES, match_counties
 
 # 期間 → (路徑, 額外參數, 快取秒數)
 DATASETS: dict[str, tuple[str, dict[str, str], float]] = {
@@ -57,10 +51,7 @@ def match_regions(query: str | None) -> list[str]:
     """v1 的規則：完全相符優先，否則找包含這段文字的縣市。"""
     if not query:
         return list(MAJOR_CITIES)
-    norm = query.strip().replace("台", "臺")
-    if norm in ALL_REGIONS:
-        return [norm]
-    return [region for region in ALL_REGIONS if norm in region]
+    return match_counties(query)
 
 
 def _span(slot: dict[str, Any]) -> str:
