@@ -30,6 +30,7 @@
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
@@ -112,6 +113,14 @@ _EFFORTS: dict[str, Effort] = {"off": "none", "low": "low", "medium": "medium", 
 
 TAIWAN = timezone(timedelta(hours=8), "Asia/Taipei")
 _WEEKDAYS = "一二三四五六日"
+
+
+NEXT_STEP = "換別的方法，或直接根據已知的資訊回答。"
+"""通用的工具錯誤後面接這句，模型才知道下一步（#233 提案第 5 節）。"""
+
+
+def _secs(seconds: float) -> str:
+    return f"{seconds:.1f}s"
 
 
 def today_block(now: datetime) -> str:
@@ -480,6 +489,8 @@ class AgentLoop:
             # 供應商要原樣送回的資料（思考簽章等）：放進 assistant 訊息，只有產生它的適配器會讀
             meta: ProviderMeta | None = None
             step_usage: Usage | None = None
+            started = time.monotonic()
+            first: float | None = None
             # `used` 在迴圈之後才用（記錄用量、footer）
             async for used, chunk in self._router.stream(  # noqa: B007
                 choices, request, blind=lambda r: self._blind(turn, session_id, r)
@@ -487,6 +498,10 @@ class AgentLoop:
                 if session_id in self._cancelled:
                     yield TurnFailed("已停止")
                     return
+                if first is None and (
+                    chunk.text_delta or chunk.reasoning_delta or chunk.tool_call_delta
+                ):
+                    first = time.monotonic() - started
                 if chunk.text_delta:
                     text.append(chunk.text_delta)
                     # 有輸出審查時先不顯示：審查通過才在 TurnCompleted 一次送出（#84 決定 A）
@@ -500,6 +515,7 @@ class AgentLoop:
                     meta = chunk.provider_meta
                 if chunk.usage:
                     step_usage = _add(step_usage, chunk.usage)
+            model_s = time.monotonic() - started
             turn.answer.extend(text)
             if used is not None and used.key != choices[0].key:
                 fallback_from = choices[0].name
@@ -535,7 +551,17 @@ class AgentLoop:
                     provider_meta=meta,
                 )
             )
+            step_log = {
+                "step": step,
+                "model": used.model_id if used is not None else None,
+                "first_token": _secs(first) if first is not None else None,
+                "model_time": _secs(model_s),
+                "input_tokens": step_usage.input_tokens if step_usage else None,
+                "cached_tokens": step_usage.cached_tokens if step_usage else None,
+                "output_tokens": step_usage.output_tokens if step_usage else None,
+            }
             if not calls:
+                log.info("agent_step", **step_log)
                 final = "".join(turn.answer)
                 # 空白回答不用審查（有些審查服務遇到空內容會回錯誤，變成誤擋）
                 if final.strip() and (
@@ -573,8 +599,19 @@ class AgentLoop:
             runnable = [p for p in prepared if p is not ask]
             await self._limit_tools(runnable, inbound)
             plan_before = self._planner.get(session_id) if self._planner is not None else ()
-            async for event in self._execute(runnable, ctx, results):
+            durations: dict[str, float] = {}
+            async for event in self._execute(runnable, ctx, results, durations):
                 yield event
+            # 一步一行：哪裡慢（第一個字、整步、各工具）直接看主控台就知道（提案第 7 節）
+            log.info(
+                "agent_step",
+                **step_log,
+                tools=[
+                    f"{p.call.name} {_secs(durations.get(p.call.id, 0))}"
+                    + ("" if not results[p.call.id].is_error else " 失敗")
+                    for p in runnable
+                ],
+            )
             messages.extend(
                 Message("tool", results[p.call.id].content, tool_call_id=p.call.id)
                 for p in runnable
@@ -895,23 +932,37 @@ class AgentLoop:
                 p.error = reason
 
     async def _execute(
-        self, prepared: list[_Prepared], ctx: ToolContext, results: dict[str, ToolResult]
+        self,
+        prepared: list[_Prepared],
+        ctx: ToolContext,
+        results: dict[str, ToolResult],
+        durations: dict[str, float],
     ) -> AsyncIterator[AgentEvent]:
-        """`parallel_safe` 的工具一起並行，其餘依序執行；結果寫進 `results`。"""
+        """`parallel_safe` 的工具一起並行，其餘依序執行。
+
+        結果寫進 `results`，耗時寫進 `durations`。
+        """
         parallel = [p for p in prepared if p.spec is not None and p.spec.parallel_safe]
         serial = [p for p in prepared if p.spec is None or not p.spec.parallel_safe]
         for p in parallel:
             yield ToolCallStarted(p.call.id, p.call.name, p.shown_args)
-        done = await asyncio.gather(*(self._run(p, ctx) for p in parallel))
+        done = await asyncio.gather(*(self._run(p, ctx, durations) for p in parallel))
         for p, result in zip(parallel, done, strict=True):
             results[p.call.id] = result
             yield self._finished(p, result)
         for p in serial:
             yield ToolCallStarted(p.call.id, p.call.name, p.shown_args)
-            results[p.call.id] = await self._run(p, ctx)
+            results[p.call.id] = await self._run(p, ctx, durations)
             yield self._finished(p, results[p.call.id])
 
-    async def _run(self, p: _Prepared, ctx: ToolContext) -> ToolResult:
+    async def _run(self, p: _Prepared, ctx: ToolContext, durations: dict[str, float]) -> ToolResult:
+        started = time.monotonic()
+        try:
+            return await self._call(p, ctx)
+        finally:
+            durations[p.call.id] = time.monotonic() - started
+
+    async def _call(self, p: _Prepared, ctx: ToolContext) -> ToolResult:
         if p.error is not None or p.spec is None or p.args is None:
             return ToolResult(p.error or "", is_error=True)
         if self._quota is not None and p.spec.cost_weight > 0:
@@ -921,11 +972,13 @@ class AgentLoop:
             async with asyncio.timeout(p.spec.timeout_s):
                 return await p.spec.func(p.args, ctx)
         except TimeoutError:
-            return ToolResult(f"工具執行逾時（{p.spec.timeout_s:g} 秒）", is_error=True)
+            return ToolResult(
+                f"工具執行逾時（{p.spec.timeout_s:g} 秒）。{NEXT_STEP}", is_error=True
+            )
         except Exception as exc:
             # 工具的任何失敗都交回給模型，讓它換方法；不讓整個回合中斷。
             log.warning("tool_failed", tool=p.call.name, error=type(exc).__name__)
-            return ToolResult(f"工具執行失敗（{type(exc).__name__}）", is_error=True)
+            return ToolResult(f"工具執行失敗（{type(exc).__name__}）。{NEXT_STEP}", is_error=True)
 
     @staticmethod
     def _finished(p: _Prepared, result: ToolResult) -> ToolCallFinished:
