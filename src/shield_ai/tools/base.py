@@ -9,7 +9,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -94,6 +94,12 @@ class ToolSpec:
     """什麼情況不用、改用哪個工具。"""
     examples: tuple[ToolExample, ...] = ()
     """1–5 個範例。各家 API 不一定有範例欄位，所以接在說明後面送出。"""
+    group: str = ""
+    """分組（web、taiwan_weather、memory…）；`tool_search` 比對與列出延遲載入的工具用。"""
+    keywords: tuple[str, ...] = ()
+    """`tool_search` 比對用的別名，中英都可以（「天氣」「下雨」「weather」）。"""
+    loading: Literal["always", "deferred"] = "always"
+    """一開始就提供，或要 `tool_search` 找到才提供（#233）。"""
 
     @property
     def prompt(self) -> str:

@@ -61,6 +61,7 @@ from shield_ai.agent.events import (
 from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.planner import PLAN_TOOL, Planner
 from shield_ai.agent.protocol import Answers
+from shield_ai.agent.tool_search import ToolSearchArgs, search, tool_search_tool
 from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
@@ -104,7 +105,14 @@ from shield_ai.safety.moderation.violations import (
 )
 from shield_ai.storage.conversations import StoredAttachment
 from shield_ai.storage.sessions import SessionRepo
-from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec, wrap_untrusted
+from shield_ai.tools.base import (
+    Risk,
+    ToolContext,
+    ToolFunc,
+    ToolResult,
+    ToolSpec,
+    wrap_untrusted,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -212,6 +220,10 @@ def _shown(event: QuestionAsked) -> str:
     return "\n".join(lines)
 
 
+def _schema(t: ToolSpec) -> ToolSchema:
+    return ToolSchema(t.name, t.prompt, t.args_model.model_json_schema())
+
+
 def _failed(exc: ProviderError) -> TurnFailed:
     """模型呼叫失敗時給使用者的訊息。沒有設定模型和供應商暫時出錯要分開說（#104）。"""
     if isinstance(exc, NoModelAvailable):
@@ -291,9 +303,7 @@ class AgentLoop:
         )
         self._tools = {t.name: t for t in tools}
         self._weights = {t.name: t.cost_weight for t in tools}
-        self._schemas = tuple(
-            ToolSchema(t.name, t.prompt, t.args_model.model_json_schema()) for t in tools
-        )
+        self._schemas = {t.name: _schema(t) for t in tools}
         self._system = f"{system_prompt}\n\n{UNTRUSTED_NOTICE}"
         self._max_steps = max_steps
         self._max_input_chars = max_input_chars
@@ -459,8 +469,11 @@ class AgentLoop:
             log.error("flags_check_failed", error=type(exc).__name__)
             yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
             return
-        # 順序和 `tools` 一樣：同一個地方每回合的工具清單相同，prompt 快取才會命中（05 §7）
-        schemas = tuple(s for s in self._schemas if s.name in visible)
+        # 延遲載入的工具要先 `tool_search` 找到才提供（#233）
+        deferred = [
+            t for t in self._tools.values() if t.name in visible and t.loading == "deferred"
+        ]
+        finder = tool_search_tool(deferred, self._finder(turn, deferred)) if deferred else None
         ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
         messages = turn.messages
         # 每次都明確送出使用者選的思考強度，不交給模型預設，上限才有意義（#115）
@@ -476,10 +489,13 @@ class AgentLoop:
             # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
             recitation = self._planner.recitation(session_id) if self._planner is not None else None
             choices = await self._router.choices(inbound.user.id)
+            tools = self._offered(visible, finder, turn.tools_loaded)
             request = ChatRequest(
                 model="",  # Router 換成實際模型的 ID
                 messages=(*messages, recitation) if recitation else tuple(messages),
-                tools=schemas,
+                tools=tuple(
+                    self._schemas[t.name] if t is not finder else _schema(t) for t in tools.values()
+                ),
                 tool_choice="none" if last else "auto",
                 params=params,
             )
@@ -593,7 +609,7 @@ class AgentLoop:
                 )
                 return
 
-            prepared = [self._prepare(c, visible) for c in calls]
+            prepared = [self._prepare(c, tools) for c in calls]
             ask = self._pick_ask(prepared)
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask]
@@ -890,8 +906,37 @@ class AgentLoop:
                 names.add(spec.name)
         return frozenset(names)
 
-    def _prepare(self, call: ToolCall, visible: frozenset[str]) -> _Prepared:
-        spec = self._tools.get(call.name) if call.name in visible else None
+    def _offered(
+        self, visible: frozenset[str], finder: ToolSpec | None, loaded: Sequence[str]
+    ) -> dict[str, ToolSpec]:
+        """這一步提供給模型的工具，也是這一步能呼叫的工具。
+
+        順序固定：一開始就提供的照 `tools` 的順序，再來是 `tool_search`，最後是它載入的工具
+        （依載入的順序）。同一個地方每回合的清單相同，prompt 快取才會命中（05 §7）。
+        """
+        offered = {
+            name: t for name, t in self._tools.items() if name in visible and t.loading == "always"
+        }
+        if finder is not None:
+            offered[finder.name] = finder
+            offered.update((name, self._tools[name]) for name in loaded if name in visible)
+        return offered
+
+    @staticmethod
+    def _finder(turn: Turn, deferred: Sequence[ToolSpec]) -> ToolFunc:
+        async def run(args: ToolSearchArgs, ctx: ToolContext) -> ToolResult:
+            found = search(deferred, args.query)
+            if not found:
+                return ToolResult("找不到符合的工具。換個說法再找，或用現有的工具回答。")
+            # 載入的工具這回合都保留，`ask_user` 等待時跟著存（turn.py）
+            turn.tools_loaded.extend(t.name for t in found if t.name not in turn.tools_loaded)
+            lines = "\n".join(f"- {t.name}: {t.description}" for t in found)
+            return ToolResult(f"下一步可以使用這些工具：\n{lines}")
+
+        return run
+
+    def _prepare(self, call: ToolCall, tools: dict[str, ToolSpec]) -> _Prepared:
+        spec = tools.get(call.name)
         if spec is None:
             return _Prepared(call, None, None, {}, f"沒有名為 {call.name} 的工具")
         try:

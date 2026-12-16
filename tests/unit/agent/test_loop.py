@@ -1560,3 +1560,86 @@ async def test_guild_settings_apply_only_in_that_guild(profile_store: ProfileSto
         [e async for e in loop.run_turn(message, session_id="s")]
         settings = provider.requests[0].messages[1].content
         assert f"稱呼使用者：{name}" in settings
+
+
+# ── tool_search：延遲載入的工具（#233）──
+
+
+def deferred(name: str, *keywords: str) -> ToolSpec:
+    return dataclasses.replace(make_tool(name), loading="deferred", keywords=keywords)
+
+
+def offered(request: ChatRequest) -> list[str]:
+    return [t.name for t in request.tools]
+
+
+async def test_no_tool_search_when_every_tool_is_always_offered() -> None:
+    provider = FakeProvider(text("好"))
+    await run(provider, [make_tool("a"), make_tool("b")])
+    assert offered(provider.requests[0]) == ["a", "b"]
+
+
+async def test_tool_search_loads_a_deferred_tool_for_the_next_step() -> None:
+    provider = FakeProvider(
+        calls(("c1", "tool_search", {"query": "台中的空氣品質"})),
+        calls(("c2", "air", {"value": "台中"})),
+        text("普通"),
+    )
+    await run(provider, [make_tool("a"), deferred("air", "空氣"), deferred("quake", "地震")])
+
+    first, second, third = provider.requests
+    assert offered(first) == ["a", "tool_search"]
+    # 搜尋的說明列出還沒載入的工具，模型才知道有哪些可以找
+    search_spec = first.tools[1].description
+    assert "- air" in search_spec and "- quake" in search_spec
+    assert tool_messages(second) == {"c1": "下一步可以使用這些工具：\n- air: air 工具"}
+    # 載入的接在最後面，之後每一步都保留（prompt 快取）
+    assert offered(second) == ["a", "tool_search", "air"]
+    assert offered(third) == ["a", "tool_search", "air"]
+    assert tool_messages(third)["c2"] == "air:台中:s1"
+
+
+async def test_deferred_tool_cannot_be_called_before_it_is_loaded() -> None:
+    provider = FakeProvider(calls(("c1", "air", {"value": "x"})), text("好"))
+    await run(provider, [deferred("air", "空氣")])
+    assert tool_messages(provider.requests[1]) == {"c1": "沒有名為 air 的工具"}
+
+
+async def test_tool_search_without_a_match_says_so() -> None:
+    provider = FakeProvider(calls(("c1", "tool_search", {"query": "畫一隻貓"})), text("好"))
+    await run(provider, [deferred("air", "空氣")])
+    assert offered(provider.requests[1]) == ["tool_search"]
+    assert "找不到符合的工具" in tool_messages(provider.requests[1])["c1"]
+
+
+async def test_hidden_deferred_tools_are_not_searchable() -> None:
+    """被旗標關掉的工具不出現在搜尋說明，也找不到。"""
+
+    class Off:
+        async def enabled(self, flag: str, **_: Any) -> bool:
+            return False
+
+    hidden = dataclasses.replace(deferred("air", "空氣"), flag="air")
+    provider = FakeProvider(text("好"))
+    await run(provider, [make_tool("a"), hidden], flags=Off())
+    assert offered(provider.requests[0]) == ["a"]
+
+
+async def test_loaded_tools_survive_ask_user_pause(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(
+        calls(("c1", "tool_search", {"query": "空氣"})),
+        calls(("c2", "ask_user", ASK)),
+        text("好"),
+    )
+    loop_ = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[deferred("air", "空氣")],
+        system_prompt="你是輝盾",
+        sessions=session_repo,
+        clock=Clock(),
+    )
+    await collect(loop_.run_turn(INBOUND, session_id="s1"))
+    await collect(loop_.resume("s1", {"period": "今年", "ok": True}))
+    assert offered(provider.requests[2]) == ["ask_user", "tool_search", "air"]

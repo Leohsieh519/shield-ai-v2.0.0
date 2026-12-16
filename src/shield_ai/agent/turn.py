@@ -33,6 +33,8 @@ class Turn:
     step: int = 0
     answer: list[str] = field(default_factory=list)
     usage: Usage | None = None
+    tools_loaded: list[str] = field(default_factory=list)
+    """`tool_search` 載入的工具名稱，依載入的順序（#233）。"""
     # 以下只在等待回答時有值
     ask_call_id: str | None = None
     questions: tuple[Question, ...] = ()
@@ -61,6 +63,7 @@ def dump(turn: Turn) -> str:
         "step": turn.step,
         "answer": turn.answer,
         "usage": None if turn.usage is None else asdict(turn.usage),
+        "tools_loaded": turn.tools_loaded,
         "ask_call_id": turn.ask_call_id,
         "questions": [asdict(q) for q in turn.questions],
         "plan": [asdict(p) for p in turn.plan],
@@ -125,6 +128,8 @@ def load(raw: str) -> Turn | None:
         step=data["step"],
         answer=list(data["answer"]),
         usage=None if data["usage"] is None else Usage(**data["usage"]),
+        # `.get`：#233 之前存的等待狀態沒有這一項
+        tools_loaded=list(data.get("tools_loaded", [])),
         ask_call_id=data["ask_call_id"],
         questions=tuple(_question(q) for q in data["questions"]),
         plan=tuple(PlanItem(**p) for p in data["plan"]),
