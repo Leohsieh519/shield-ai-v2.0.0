@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel, Field
+from structlog.testing import capture_logs
 
 from shield_ai.agent.events import (
     AgentEvent,
@@ -24,7 +25,13 @@ from shield_ai.agent.events import (
     TurnFailed,
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.agent.loop import MAX_INPUT_CHARS, UNTRUSTED_NOTICE, AgentLoop, today_block
+from shield_ai.agent.loop import (
+    MAX_INPUT_CHARS,
+    NEXT_STEP,
+    UNTRUSTED_NOTICE,
+    AgentLoop,
+    today_block,
+)
 from shield_ai.agent.planner import Planner
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.profile import Profile, ProfileStore
@@ -270,6 +277,36 @@ async def test_tool_problems_go_back_to_the_model(
     assert not finished.ok
     assert expected in tool_messages(provider.requests[1])["c0"]
     assert isinstance(events[-1], TurnCompleted)
+
+
+@pytest.mark.parametrize(
+    "tool", [make_tool("a", fail=True), make_tool("a", delay=1, timeout_s=0.05)]
+)
+async def test_unexpected_tool_errors_tell_the_model_what_to_do_next(tool: ToolSpec) -> None:
+    """#233：通用錯誤只有原因時，模型常常一直重試同一個工具。"""
+    provider = FakeProvider(calls(("c0", "a", {"value": "1"})), text("ok"))
+    await run(provider, [tool])
+    assert tool_messages(provider.requests[1])["c0"].endswith(NEXT_STEP)
+
+
+async def test_each_step_logs_one_line() -> None:
+    """#233 提案第 7 節：主控台直接看得到哪一步、哪個工具慢；不記使用者原文。"""
+    provider = FakeProvider(
+        calls(("c0", "a", {"value": "1"}), ("c1", "b", {"value": "2"})),
+        text("ok", usage=Usage(100, 7, cached_tokens=40)),
+    )
+    with capture_logs() as logs:
+        await run(provider, [make_tool("a", delay=0.05), make_tool("b", fail=True)])
+    steps = [entry for entry in logs if entry["event"] == "agent_step"]
+    assert [s["step"] for s in steps] == [0, 1]
+    first, second = steps
+    assert first["model"] == "m"
+    assert first["input_tokens"] == 10 and first["output_tokens"] == 5
+    assert first["first_token"].endswith("s") and first["model_time"].endswith("s")
+    assert first["tools"][0].startswith("a 0.") and first["tools"][1].endswith(" 失敗")
+    assert "tools" not in second
+    assert (second["input_tokens"], second["cached_tokens"]) == (100, 40)
+    assert "台中天氣" not in repr(logs)
 
 
 async def test_dangerous_tool_is_never_called() -> None:
