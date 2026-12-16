@@ -46,18 +46,7 @@ from shield_ai.providers.base import (
     ToolSchema,
 )
 from shield_ai.tools.base import ToolSpec
-from shield_ai.tools.builtin.calculate import make_calculate
-from shield_ai.tools.builtin.create_file import make_create_file
-from shield_ai.tools.builtin.current_time import make_current_time
-from shield_ai.tools.builtin.discord_lookup import make_discord_lookup
-from shield_ai.tools.builtin.fetch_url import make_fetch_url
-from shield_ai.tools.builtin.image import make_image_edit, make_image_gen
-from shield_ai.tools.builtin.memory import make_memory_tools
-from shield_ai.tools.builtin.read_attachment import make_read_attachment
-from shield_ai.tools.builtin.web_search import make_web_search
-from shield_ai.tools.taiwan.cwa_forecast import make_cwa_forecast
-from shield_ai.tools.taiwan.cwa_observation import make_cwa_observation
-from shield_ai.tools.taiwan.ncdr_alerts import NcdrFeed, make_ncdr_alerts
+from shield_ai.tools.registry import ToolDeps, build_tools
 
 SAMPLES = Path(__file__).with_name("samples.jsonl")
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -66,24 +55,16 @@ X: Any = None
 
 
 def tools() -> list[ToolSpec]:
-    """和 `app/container.py` 組出來的順序相同（全部工具都設定好的情況）。"""
-    return [
-        make_web_search(X, "x"),
-        make_fetch_url(X),
-        make_calculate(),
-        make_current_time(),
-        make_create_file(),
-        make_read_attachment(X, X),
-        make_ncdr_alerts(NcdrFeed(X, "x")),
-        make_cwa_forecast(X, "x"),
-        make_cwa_observation(X, "x"),
-        make_image_gen(X, X),
-        make_image_edit(X, X, X, X),
-        *make_memory_tools(X, X, X),
-        make_discord_lookup(X),
-        Planner().tool(),
-        ask_user_tool(),
-    ]
+    """和 `app/container.py` 組出來的相同（全部工具都設定好的情況），再加上 Agent 迴圈的工具。"""
+    deps = ToolDeps(
+        **dict.fromkeys(("http", "web", "inputs", "moderator", "incognito", "violations"), X),
+        **dict.fromkeys(("memory", "writes", "profiles", "lookup"), X),
+        images=lambda: [],
+        exa_key="x",
+        cwa_key="x",
+        ncdr_proxy_url="x",
+    )
+    return [*build_tools(deps), Planner().tool(), ask_user_tool()]
 
 
 SCHEMAS = tuple(ToolSchema(t.name, t.prompt, t.args_model.model_json_schema()) for t in tools())

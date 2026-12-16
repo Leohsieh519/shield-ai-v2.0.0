@@ -9,9 +9,10 @@
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
+import structlog
 from pydantic import BaseModel, Field
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
@@ -30,6 +31,11 @@ _COMPASS = (
     "北", "北北東", "東北", "東北東", "東", "東南東", "東南", "南南東",
     "南", "南南西", "西南", "西南西", "西", "西北西", "西北", "北北西",
 )  # fmt: skip
+
+if TYPE_CHECKING:
+    from shield_ai.tools.registry import ToolDeps
+
+log = structlog.get_logger(__name__)
 
 
 class CwaObservationArgs(BaseModel):
@@ -168,3 +174,10 @@ def make_cwa_observation(
         timeout_s=40,
         parallel_safe=True,
     )
+
+
+def build(deps: "ToolDeps") -> ToolSpec | None:
+    if deps.cwa_key is None:
+        log.warning("未設定 CWA_API_KEY，不提供 cwa_observation")
+        return None
+    return make_cwa_observation(deps.web, deps.cwa_key)

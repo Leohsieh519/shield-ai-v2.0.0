@@ -11,6 +11,7 @@ from datetime import timedelta
 import aiohttp
 import structlog
 from dotenv import dotenv_values
+from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.adapters.discord.directory import Directory
@@ -74,19 +75,7 @@ from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
-from shield_ai.tools.base import ToolSpec
-from shield_ai.tools.builtin.calculate import make_calculate
-from shield_ai.tools.builtin.create_file import make_create_file
-from shield_ai.tools.builtin.current_time import make_current_time
-from shield_ai.tools.builtin.discord_lookup import make_discord_lookup
-from shield_ai.tools.builtin.fetch_url import make_fetch_url
-from shield_ai.tools.builtin.image import make_image_edit, make_image_gen
-from shield_ai.tools.builtin.memory import make_memory_tools, watch_external
-from shield_ai.tools.builtin.read_attachment import make_read_attachment
-from shield_ai.tools.builtin.web_search import make_web_search
-from shield_ai.tools.taiwan.cwa_forecast import make_cwa_forecast
-from shield_ai.tools.taiwan.cwa_observation import make_cwa_observation
-from shield_ai.tools.taiwan.ncdr_alerts import NcdrFeed, make_ncdr_alerts
+from shield_ai.tools.registry import ToolDeps, build_tools
 
 log = structlog.get_logger(__name__)
 
@@ -205,49 +194,8 @@ def _images(catalog: Catalog) -> list[ImageProvider]:
     return chain
 
 
-def _tools(
-    settings: Settings,
-    http: aiohttp.ClientSession,
-    web: aiohttp.ClientSession,
-    inputs: Inputs,
-    moderator: Moderator | None,
-    catalog: Catalog,
-    incognito: Incognito,
-    violations: ViolationRecorder,
-) -> list[ToolSpec]:
-    # 順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）
-    tools = [
-        make_fetch_url(web),
-        make_calculate(),
-        make_current_time(),
-        make_create_file(),
-        make_read_attachment(inputs, moderator, incognito, violations),
-    ]
-    if settings.ncdr_proxy_url is None:
-        log.warning("未設定 NCDR_PROXY_URL，不提供 ncdr_alerts")
-    else:
-        # 經 proxy 連 NCDR：用一般 session，netguard 的 resolver 會擋掉在內網的 proxy
-        tools.append(make_ncdr_alerts(NcdrFeed(http, settings.ncdr_proxy_url.get_secret_value())))
-    if settings.exa_api_key is None:
-        log.warning("未設定 EXA_API_KEY，不提供 web_search")
-    else:
-        # Exa 是固定的 API 網址，用一般 session；web 是給任意網址用的 netguard session
-        tools.insert(0, make_web_search(http, settings.exa_api_key.get_secret_value()))
-    if settings.cwa_api_key is None:
-        log.warning("未設定 CWA_API_KEY，不提供天氣工具")
-    else:
-        cwa_key = settings.cwa_api_key.get_secret_value()
-        tools += [make_cwa_forecast(web, cwa_key), make_cwa_observation(web, cwa_key)]
-    if not catalog.role("image"):
-        # 之後在 /admin 設定 image 角色，要重啟才會提供這兩個工具
-        log.warning("沒有設定 image 角色的模型，不提供 image_gen、image_edit")
-    else:
-        images = functools.partial(_images, catalog)
-        tools += [
-            make_image_gen(images, moderator, violations),
-            make_image_edit(images, inputs, web, moderator, violations),
-        ]
-    return tools
+def _secret(value: SecretStr | None) -> str | None:
+    return None if value is None else value.get_secret_value()
 
 
 def _extraction(catalog: Catalog, recorder: UsageRecorder, stats: ModelStats) -> Complete:
@@ -474,20 +422,27 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             # 回答與記憶擷取的 Router 共用統計：狀態頁看的是所有模型呼叫
             stats = ModelStats()
             directory = Directory()
+            # 工具的順序在 `tools.registry.BUILDERS`，新工具接在最後面（05 §7）。
+            # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137），registry 統一套用
+            tool_deps = ToolDeps(
+                http=http,
+                web=web,
+                inputs=inputs,
+                moderator=moderator,
+                incognito=incognito,
+                violations=violations,
+                memory=store,
+                writes=writes,
+                profiles=profiles,
+                lookup=directory.lookup,
+                images=functools.partial(_images, catalog) if catalog.role("image") else None,
+                exa_key=_secret(settings.exa_api_key),
+                cwa_key=_secret(settings.cwa_api_key),
+                ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
+            )
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
-                # 新工具接在最後面：既有工具的順序不變（05 §7）。
-                # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137）
-                tools=[
-                    *watch_external(
-                        _tools(
-                            settings, http, web, inputs, moderator, catalog, incognito, violations
-                        ),
-                        writes,
-                    ),
-                    *make_memory_tools(store, incognito, writes, profiles),
-                    *watch_external([make_discord_lookup(directory.lookup)], writes),
-                ],
+                tools=build_tools(tool_deps),
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,

@@ -11,16 +11,10 @@ from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
-from shield_ai.tools.builtin.memory import (
-    EXTERNAL,
-    INCOGNITO,
-    MEMORY_OFF,
-    ForgetArgs,
-    RecallArgs,
-    RememberArgs,
-    make_memory_tools,
-    watch_external,
-)
+from shield_ai.tools.builtin.forget import ForgetArgs, make_forget
+from shield_ai.tools.builtin.memory import EXTERNAL, INCOGNITO, MEMORY_OFF, watch_external
+from shield_ai.tools.builtin.recall import RecallArgs, make_recall
+from shield_ai.tools.builtin.remember import RememberArgs, make_remember
 
 DM = Scope(channel_id=5, bot_dm=True)
 GUILD = Scope(channel_id=6, guild_id=7)
@@ -30,13 +24,26 @@ def ctx(scope: Scope, user: int = 1) -> ToolContext:
     return ToolContext(session_id="s", user=UserRef(user, "u"), scope=scope)
 
 
+def memory_tools(
+    store: MemoryStore,
+    incognito: Incognito,
+    writes: TurnWrites,
+    profiles: ProfileStore | None = None,
+) -> list[ToolSpec]:
+    return [
+        make_remember(store, incognito, writes, profiles),
+        make_recall(store, incognito, writes, profiles),
+        make_forget(store, incognito, writes),
+    ]
+
+
 def tools(
     store: MemoryStore, incognito: Incognito | None = None, writes: TurnWrites | None = None
 ) -> dict[str, ToolSpec]:
     if writes is None:
         writes = TurnWrites()
         writes.begin("s")
-    return {t.name: t for t in make_memory_tools(store, incognito or Incognito(), writes)}
+    return {t.name: t for t in memory_tools(store, incognito or Incognito(), writes)}
 
 
 async def call(spec: ToolSpec, args: Any, context: ToolContext) -> ToolResult:
@@ -168,7 +175,7 @@ async def test_unknown_turn_counts_as_external(memory_store: MemoryStore) -> Non
 async def test_settings_switches(memory_store: MemoryStore, profile_store: ProfileStore) -> None:
     writes = TurnWrites()
     writes.begin("s")
-    specs = {t.name: t for t in make_memory_tools(memory_store, Incognito(), writes, profile_store)}
+    specs = {t.name: t for t in memory_tools(memory_store, Incognito(), writes, profile_store)}
     stored = await call(specs["remember"], remember("不吃辣"), ctx(DM))
     memory_id = int(stored.content.split("#")[1].split("]")[0])
 

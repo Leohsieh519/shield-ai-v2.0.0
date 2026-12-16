@@ -7,9 +7,10 @@
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
+import structlog
 from pydantic import BaseModel, Field
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
@@ -21,6 +22,11 @@ from shield_ai.tools.taiwan.cwa import (
     parse_time,
 )
 from shield_ai.tools.taiwan.places import ALL_REGIONS, MAJOR_CITIES, match_counties
+
+if TYPE_CHECKING:
+    from shield_ai.tools.registry import ToolDeps
+
+log = structlog.get_logger(__name__)
 
 # 期間 → (路徑, 額外參數, 快取秒數)
 DATASETS: dict[str, tuple[str, dict[str, str], float]] = {
@@ -135,3 +141,10 @@ def make_cwa_forecast(
         timeout_s=20,
         parallel_safe=True,
     )
+
+
+def build(deps: "ToolDeps") -> ToolSpec | None:
+    if deps.cwa_key is None:
+        log.warning("未設定 CWA_API_KEY，不提供 cwa_forecast")
+        return None
+    return make_cwa_forecast(deps.web, deps.cwa_key)

@@ -7,10 +7,14 @@
 
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
+from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+if TYPE_CHECKING:
+    from shield_ai.tools.registry import ToolDeps
 
 TAIWAN = timezone(timedelta(hours=8), "Asia/Taipei")
 _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
@@ -46,3 +50,7 @@ def make_current_time(now: Callable[[], datetime] = lambda: datetime.now(UTC)) -
         timeout_s=5,
         parallel_safe=True,
     )
+
+
+def build(deps: "ToolDeps") -> ToolSpec:
+    return make_current_time()

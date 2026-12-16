@@ -13,11 +13,14 @@ import math
 import operator
 import unicodedata
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+if TYPE_CHECKING:
+    from shield_ai.tools.registry import ToolDeps
 
 MAX_EXPRESSION_CHARS = 500
 MAX_INT_BITS = 4096
@@ -195,3 +198,7 @@ def make_calculate() -> ToolSpec:
         timeout_s=5,
         parallel_safe=True,
     )
+
+
+def build(deps: "ToolDeps") -> ToolSpec:
+    return make_calculate()

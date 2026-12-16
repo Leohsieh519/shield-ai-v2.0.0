@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import structlog
@@ -29,6 +29,9 @@ from yarl import URL
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.taiwan.places import normalize
+
+if TYPE_CHECKING:
+    from shield_ai.tools.registry import ToolDeps
 
 log = structlog.get_logger(__name__)
 
@@ -314,3 +317,11 @@ def make_ncdr_alerts(feed: NcdrFeed) -> ToolSpec:
         timeout_s=30,
         parallel_safe=True,
     )
+
+
+def build(deps: "ToolDeps") -> ToolSpec | None:
+    if deps.ncdr_proxy_url is None:
+        log.warning("未設定 NCDR_PROXY_URL，不提供 ncdr_alerts")
+        return None
+    # 經 proxy 連 NCDR：用一般 session，netguard 的 resolver 會擋掉在內網的 proxy
+    return make_ncdr_alerts(NcdrFeed(deps.http, deps.ncdr_proxy_url))
