@@ -6,7 +6,42 @@
     "components": [
       {
         "type": 10,
-        "content": "## 🛡️ 審查\n⏳ 已對 <@4> 冷卻 60 分鐘；事件 #1 標為確認。\n### 待處理（1）\n- `#1` · 12-11 10:00 · <@3> · 輸入 · 仇恨、威脅\n### #1 詳情\n- 使用者：<@3> `3` · 地方：<#20>\n- 時間：2026-12-11 10:00（台灣時間）\n- 對象：輸入 · 判定：擋下 · 分類：仇恨、威脅\n- 審查模型：`stub`\n- 這個人算次數的違規：24 小時內 1 次、7 天內 1 次\n- 同內容事件：另外 0 筆\n- 目前處置：沒有\n-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），不會自動冷卻。\n-# 📨 警告：私訊固定文字。⏳ 冷卻、⛔ 封鎖：寫進黑名單，事件同時標為確認；解除請到 🔑 存取頁。\n-# 只有 `block` 的事件進佇列；按「顯示原文」才解密並寫進稽核日誌。時間是台灣時間。"
+        "content": "## 🛡️ 審查\n⏳ 已對 <@4> 冷卻 60 分鐘；事件 #1 標為確認。\n### 待處理（1）\n- `#1` · 12-11 10:00 · <@3> · 輸入 · 仇恨、威脅\n### #1 詳情\n- 使用者：<@3> `3` · 地方：<#20>\n- 時間：2026-12-11 10:00（台灣時間）\n- 對象：輸入 · 判定：擋下 · 分類：仇恨、威脅\n- 狀態：待處理\n- 審查模型：`stub`\n- 這個人算次數的違規：24 小時內 1 次、7 天內 1 次\n- 同內容事件：另外 0 筆\n- 目前處置：沒有\n-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），不會自動冷卻。\n-# 📨 警告：私訊固定文字。⏳ 冷卻、⛔ 封鎖：寫進黑名單，事件同時標為確認；解除請到 🔑 存取頁。\n-# 只有 `block` 的事件進佇列，`warn` 只記錄；按「顯示原文」才解密並寫進稽核日誌。時間是台灣時間。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:moderation.mod_filter",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "options": [
+              {
+                "label": "篩選：待處理",
+                "value": "pending",
+                "default": true
+              },
+              {
+                "label": "篩選：已處理",
+                "value": "handled",
+                "default": false
+              },
+              {
+                "label": "篩選：只記錄",
+                "value": "logged",
+                "default": false
+              },
+              {
+                "label": "篩選：全部",
+                "value": "all",
+                "default": false
+              }
+            ]
+          }
+        ]
       },
       {
         "type": 1,
@@ -26,6 +61,25 @@
                 "default": true
               }
             ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🔍 指定使用者",
+            "custom_id": "sa:1:panel:admin:moderation.mod_user"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🔄 重新整理",
+            "custom_id": "sa:1:panel:admin:moderation.mod_reload"
           }
         ]
       },
@@ -78,13 +132,6 @@
             "disabled": false,
             "label": "⛔ 封鎖",
             "custom_id": "sa:1:panel:admin:moderation.mod_block"
-          },
-          {
-            "type": 2,
-            "style": 2,
-            "disabled": false,
-            "label": "🔄 重新整理",
-            "custom_id": "sa:1:panel:admin:moderation.mod_reload"
           }
         ]
       },

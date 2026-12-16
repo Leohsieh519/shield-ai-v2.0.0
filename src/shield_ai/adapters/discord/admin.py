@@ -179,6 +179,21 @@ CATEGORY_LABELS = {
 }
 TARGET_LABELS = {"input": "輸入", "response": "回答", "image_prompt": "生圖提示詞"}
 RESOLVED_ELSEWHERE = "這筆事件已經被處理了，已重新整理。"
+QUEUE_FILTERS: dict[str, tuple[str, tuple[str, ...] | None]] = {
+    "pending": ("待處理", ("pending",)),
+    "handled": ("已處理", ("false_positive", "confirmed")),
+    "logged": ("只記錄", ("logged",)),
+    "all": ("全部", None),
+}
+"""🛡️ 審查頁的篩選：標籤與包含的狀態（None 是不限，#207）。"""
+STATUS_LABELS = {
+    "pending": "待處理",
+    "logged": "只記錄（警告等級，不進佇列）",
+    "false_positive": "✅ 誤判",
+    "confirmed": "⚠️ 確認",
+}
+VERDICT_LABELS = {"block": "擋下", "warn": "警告"}
+ALREADY_HANDLED = "這筆事件不是待處理，不能再處置；要處置這個人請選一筆待處理的事件。"
 WARNING_DM = (
     "⚠️ 輝盾 AI 審查判定你的內容不符合使用規範。請留意使用規範；多次違規會被暫停或停止使用。"
 )
@@ -513,6 +528,16 @@ class ModerationQueue:
     """剛做完的處置（或沒做成的原因），顯示在標題下面；下一次重新讀就清掉。"""
     same: int = 0
     """和選到的事件內容相同的其他事件數（比 `content_hash`，不解密，#207）。"""
+    kind: str = "pending"
+    """篩選（`QUEUE_FILTERS` 的鍵）。"""
+    user_id: int | None = None
+    """只看這個人的事件；None 是所有人。"""
+    page: int = 0
+    """第幾頁（從 0 開始），一頁 `LIST_LIMIT` 筆。"""
+
+    @property
+    def pages(self) -> int:
+        return max(1, -(-self.total // LIST_LIMIT))
 
 
 def _categories(event: QueuedEvent) -> str:
@@ -540,16 +565,23 @@ def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
         now = "⛔ 永久封鎖中"
     else:
         now = f"⏳ 冷卻到 {block.until.astimezone(TAIPEI):%Y-%m-%d %H:%M}"
-    return [
+    lines = [
         f"### #{event.id} 詳情",
         f"- 使用者：<@{event.user_id}> `{event.user_id}` · 地方：{place}",
         f"- 時間：{_stamp(event)}（台灣時間）",
-        f"- 對象：{TARGET_LABELS[event.target]} · 判定：擋下 · 分類：{_categories(event)}",
+        f"- 對象：{TARGET_LABELS[event.target]} · 判定：{VERDICT_LABELS[event.verdict]} · "
+        f"分類：{_categories(event)}",
+        f"- 狀態：{STATUS_LABELS[event.status]}",
         f"- 審查模型：`{_clip(event.provider, 40)}`",
         f"- 這個人算次數的違規：24 小時內 {day} 次、7 天內 {week} 次",
         f"- 同內容事件：另外 {queue.same} 筆"
         + ("（同一段文字被送了很多次，可能是洗版或測試）" if queue.same >= 3 else ""),
         f"- 目前處置：{now}",
+    ]
+    if event.status != "pending":
+        return lines
+    return [
+        *lines,
         "-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），"
         "不會自動冷卻。",
         "-# 📨 警告：私訊固定文字。⏳ 冷卻、⛔ 封鎖：寫進黑名單，事件同時標為確認；"
@@ -561,14 +593,17 @@ def moderation_text(queue: ModerationQueue) -> str:
     lines = ["## 🛡️ 審查"]
     if queue.note:
         lines.append(queue.note)
-    lines.append(f"### 待處理（{queue.total}）")
-    lines += [f"- {_event_line(e)}" for e in queue.events] or ["- 沒有待處理的事件"]
-    if queue.total > len(queue.events):
-        lines.append(f"-# 還有 {queue.total - len(queue.events)} 筆沒有列出，處理完上面的就會出現")
+    label = QUEUE_FILTERS[queue.kind][0]
+    who = "" if queue.user_id is None else f" · 只看 <@{queue.user_id}>"
+    lines.append(f"### {label}（{queue.total}）{who}")
+    lines += [f"- {_event_line(e)}" for e in queue.events] or [f"- 沒有{label}的事件"]
+    if queue.pages > 1:
+        lines.append(f"-# 第 {queue.page + 1} / {queue.pages} 頁")
     if queue.selected is not None:
         lines += _detail_lines(queue, queue.selected)
     lines.append(
-        "-# 只有 `block` 的事件進佇列；按「顯示原文」才解密並寫進稽核日誌。時間是台灣時間。"
+        "-# 只有 `block` 的事件進佇列，`warn` 只記錄；按「顯示原文」才解密並寫進稽核日誌。"
+        "時間是台灣時間。"
     )
     return "\n".join(lines)
 
@@ -1075,25 +1110,59 @@ class AdminPanel(_StaffOnly, PanelView):
         await self.reload_lists()
         await interaction.response.edit_message(view=self.render())
 
-    async def load_queue(self, selected: int | None = None) -> ModerationQueue:
-        """審查佇列；`selected` 是選到的事件，已經被處理（不是 `pending`）就不選。"""
+    async def load_queue(
+        self,
+        selected: int | None = None,
+        *,
+        kind: str | None = None,
+        user_id: int | Literal["keep"] | None = "keep",
+        page: int | None = None,
+    ) -> ModerationQueue:
+        """審查頁；篩選、指定使用者、頁數沒有給就沿用目前的（#207）。
+
+        `selected` 是選到的事件，可以是任何狀態；只有待處理的事件能處置。
+        """
+        current = self.queue or ModerationQueue([], 0)
+        kind = current.kind if kind is None else kind
+        who = current.user_id if user_id == "keep" else user_id
+        page = current.page if page is None else page
         repo = self.home.moderation
-        events, total = await repo.pending(limit=LIST_LIMIT)
+        statuses = QUEUE_FILTERS[kind][1]
+
+        async def read(page: int) -> tuple[list[QueuedEvent], int]:
+            return await repo.events(
+                statuses=statuses, user_id=who, offset=page * LIST_LIMIT, limit=LIST_LIMIT
+            )
+
+        events, total = await read(page)
+        if not events and page > 0:  # 處理完最後一頁的最後一筆：回到新的最後一頁
+            page = max(0, -(-total // LIST_LIMIT) - 1)
+            events, total = await read(page)
+        listed = ModerationQueue(events, total, kind=kind, user_id=who, page=page)
         event = None if selected is None else await repo.get(selected)
-        if event is None or event.status != "pending":
-            return ModerationQueue(events, total)
+        if event is None:
+            return listed
         now = self.home.access.now()
         strikes = [s for s in await repo.recent(event.user_id, since=now - WEEK) if counts(s)]
         day = sum(s.created_at > now - DAY for s in strikes)
         blocks = await self.home.access.blocks()
         block = next((b for b in blocks if b.kind == "user" and b.target_id == event.user_id), None)
         same = await repo.same_content(event.id)
-        return ModerationQueue(events, total, event, (day, len(strikes)), block, same=same)
+        return replace(listed, selected=event, strikes=(day, len(strikes)), block=block, same=same)
 
     def moderation_page(self) -> list[ui.Item["AdminPanel"]]:
         assert self.queue is not None  # 切換到審查頁時一定先讀過（`_switch`）
         queue = self.queue
         items: list[ui.Item[AdminPanel]] = [ui.TextDisplay(moderation_text(queue))]
+        kinds = ui.Select[AdminPanel](
+            options=[
+                discord.SelectOption(label=f"篩選：{label}", value=key, default=key == queue.kind)
+                for key, (label, _) in QUEUE_FILTERS.items()
+            ],
+            custom_id=self.custom_id("mod_filter"),
+        )
+        kinds.callback = self._mod_filter  # type: ignore[method-assign]
+        items.append(ui.ActionRow(kinds))
         if queue.events:
             pick = ui.Select[AdminPanel](
                 placeholder="選一筆查看…",
@@ -1109,11 +1178,21 @@ class AdminPanel(_StaffOnly, PanelView):
             )
             pick.callback = self._mod_pick  # type: ignore[method-assign]
             items.append(ui.ActionRow(pick))
-        reload = ("mod_reload", "🔄 重新整理", discord.ButtonStyle.secondary, self._mod_reload)
         style = discord.ButtonStyle
-        rows = [[reload]]
-        if queue.selected is not None:
-            rows = [
+        nav = []
+        if queue.page > 0:
+            nav.append(("mod_prev", "◀ 上一頁", style.secondary, self._mod_prev))
+        if queue.page + 1 < queue.pages:
+            nav.append(("mod_next", "▶ 下一頁", style.secondary, self._mod_next))
+        if queue.user_id is None:
+            nav.append(("mod_user", "🔍 指定使用者", style.secondary, self._mod_user))
+        else:
+            nav.append(("mod_everyone", "👥 所有人", style.secondary, self._mod_everyone))
+        nav.append(("mod_reload", "🔄 重新整理", style.secondary, self._mod_reload))
+        rows = [nav]
+        selected = queue.selected
+        if selected is not None and selected.status == "pending":
+            rows += [
                 [
                     ("mod_false_positive", "✅ 誤判", style.success, self._mod_false),
                     ("mod_confirm", "⚠️ 確認", style.danger, self._mod_confirm),
@@ -1123,9 +1202,10 @@ class AdminPanel(_StaffOnly, PanelView):
                     ("mod_warn", "📨 警告", style.primary, self._mod_warn),
                     ("mod_cooldown", "⏳ 冷卻", style.primary, self._mod_cooldown),
                     ("mod_block", "⛔ 封鎖", style.danger, self._mod_block),
-                    reload,
                 ],
             ]
+        elif selected is not None and selected.verdict == "block":  # 只有擋下的才存片段
+            rows.append([("mod_view", "👁 顯示原文", style.secondary, self._mod_view)])
         for buttons in rows:
             row = ui.ActionRow[AdminPanel]()
             for action, label, color, callback in buttons:
@@ -1146,6 +1226,32 @@ class AdminPanel(_StaffOnly, PanelView):
         self.queue = await self.load_queue(int(_selected(interaction)))
         await interaction.response.edit_message(view=self.render())
 
+    async def _mod_filter(self, interaction: discord.Interaction) -> None:
+        self.queue = await self.load_queue(kind=_selected(interaction), page=0)
+        await interaction.response.edit_message(view=self.render())
+
+    async def _mod_prev(self, interaction: discord.Interaction) -> None:
+        await self._mod_page(interaction, -1)
+
+    async def _mod_next(self, interaction: discord.Interaction) -> None:
+        await self._mod_page(interaction, 1)
+
+    async def _mod_page(self, interaction: discord.Interaction, step: int) -> None:
+        assert self.queue is not None
+        self.queue = await self.load_queue(page=max(0, self.queue.page + step))
+        await interaction.response.edit_message(view=self.render())
+
+    async def _mod_user(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(QueueUserModal(self))
+
+    async def show_user(self, interaction: discord.Interaction, user_id: int | None) -> None:
+        """🔍 指定使用者 / 👥 所有人：換人時回到第一頁，不保留選到的事件。"""
+        self.queue = await self.load_queue(user_id=user_id, page=0)
+        await interaction.response.edit_message(view=self.render())
+
+    async def _mod_everyone(self, interaction: discord.Interaction) -> None:
+        await self.show_user(interaction, None)
+
     async def _mod_reload(self, interaction: discord.Interaction) -> None:
         selected = self.queue.selected.id if self.queue and self.queue.selected else None
         self.queue = await self.load_queue(selected)
@@ -1160,6 +1266,9 @@ class AdminPanel(_StaffOnly, PanelView):
     async def _mod_resolve(self, interaction: discord.Interaction, status: str) -> None:
         """誤判（不再算違規次數）或確認（算一次）；狀態與稽核在同一個交易裡。"""
         event = self._selected_event()
+        if event.status != "pending":
+            await interaction.response.send_message(ALREADY_HANDLED, ephemeral=True)
+            return
         change = Change(
             interaction.user.id, "moderation.resolve", f"moderation_event:{event.id}", None
         )
@@ -1210,6 +1319,9 @@ class AdminPanel(_StaffOnly, PanelView):
         """處置的對象限制（伺服器端檢查，按鈕不另外停用）：不能處置 Developer，要先取消指派
         （02 §1，和封鎖相同）。可以處置時回傳 `None`，否則是拒絕的原因。
         """
+        if event.status != "pending":
+            # 只有待處理的能處置：`resolve` 依 `expected` 更新，不擋的話會把已確認改成誤判
+            return ALREADY_HANDLED
         if await self.home.access.role(event.user_id) == AccessRole.DEVELOPER:
             return NO_SANCTION_DEVELOPER
         return None
@@ -2738,6 +2850,25 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
             )
         await interaction.response.edit_message(view=self.render())
         await self._panel.refresh()
+
+
+class QueueUserModal(_StaffOnly, ui.Modal, title="🔍 指定使用者"):
+    """審查頁只看某個人的事件（#207）。"""
+
+    user_id: ui.TextInput["QueueUserModal"] = ui.TextInput(
+        label="使用者 ID", max_length=40, placeholder="123456789012345678"
+    )
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        target = parse_id(self.user_id.value)
+        if target is None:
+            await interaction.response.send_message("請填使用者 ID（數字）。", ephemeral=True)
+            return
+        await self._panel.show_user(interaction, target)
 
 
 class ProviderModal(_StaffOnly, ui.Modal, title="新增供應商"):
