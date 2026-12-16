@@ -28,6 +28,7 @@ from yarl import URL
 
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.taiwan.places import normalize
 
 log = structlog.get_logger(__name__)
 
@@ -125,8 +126,8 @@ def nested(obj: Any, *keys: str) -> str:
 
 
 def normalize_region(name: str) -> str:
-    """縣市名稱一律用「臺」比對（v1 的行為）：「台北市」和「臺北市」視為相同。"""
-    return name.strip().replace("台", "臺")
+    """縣市名稱一律用「臺」比對（v1 的行為）：「台北市」和「臺北市」視為相同；英文縣市也可以。"""
+    return normalize(name)
 
 
 def fmt_time(text: str) -> str:
@@ -146,7 +147,8 @@ class NcdrAlertsArgs(BaseModel):
     region: str | None = Field(
         default=None,
         max_length=20,
-        description="只看某個縣市，例如「臺北市」「高雄市」；不填則列出全部",
+        description="Only this county / city, in Chinese, e.g. 臺北市, 高雄市. "
+        "Empty = all of Taiwan",
     )
 
 
@@ -301,9 +303,9 @@ def make_ncdr_alerts(feed: NcdrFeed) -> ToolSpec:
     return ToolSpec(
         name="ncdr_alerts",
         description=(
-            "查詢目前生效的天氣警特報（颱風、豪大雨、強風、低溫、高溫、濃霧、雷雨、長浪等），"
-            "資料來自中央氣象署經 NCDR 發布。天氣警報類問題優先用這個，不要用網路搜尋。"
-            "region 用繁體中文縣市名稱。"
+            "Weather warnings in effect in Taiwan (typhoon, heavy rain, strong wind, cold, heat, "
+            "fog, thunderstorm, high waves...), from the Central Weather Administration via NCDR. "
+            "Use this rather than web search for weather warnings."
         ),
         args_model=NcdrAlertsArgs,
         func=run,

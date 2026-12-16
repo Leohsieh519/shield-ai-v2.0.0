@@ -12,7 +12,7 @@
   標成「誤判」的事件馬上不算；只有 `self_harm` 的事件永遠不算。
 - **自動冷卻**（取最長的一個）：24 小時內 3 次 → 60 分鐘；7 天內 6 次 → 24 小時；
   任何一次 `minors` → 24 小時。用滑動時間窗，不另外存計數。永久封鎖只能由人決定。
-- Owner / Developer 照樣記錄，但不自動冷卻（測試審查時會一直觸發）。
+- Developer 照樣記錄，但不自動冷卻（測試審查時會一直觸發）。
 """
 
 import hashlib
@@ -105,7 +105,7 @@ class ViolationRecorder:
         excerpt_days: int = 30,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        """`role` 是 `AccessControl.role`（Owner / Developer 不自動冷卻）。"""
+        """`role` 是 `AccessControl.role`（Developer 不自動冷卻）。"""
         self._repo = repo
         self._hash_key = hash_key
         self._role = role

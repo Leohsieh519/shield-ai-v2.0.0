@@ -18,9 +18,9 @@ from shield_ai.storage.audit import Change
 
 
 class Role(StrEnum):
-    """角色（02 §1）。Owner 由 `OWNER_IDS` 決定；Developer 存在 `users` 資料表。"""
+    """角色（02 §1）。Developer 是主機設定 `OWNER_IDS` 裡的人，加上 `users` 資料表指派的人，
+    權限相同（#222）。"""
 
-    OWNER = "owner"
     DEVELOPER = "developer"
     GUILD_ADMIN = "guild_admin"
     """Discord 伺服器的「管理伺服器」權限，只在該伺服器有效。"""
@@ -43,9 +43,9 @@ class AccessGate(Protocol):
         1. **黑名單**（使用者 / 伺服器 / 頻道）：永遠優先，關閉內測模式後仍然有效；
            `until` 還沒到是冷卻，NULL 是永久封鎖（02 §3.5）。
         2. **內測模式**：開啟時只有內測名單（`beta_access`）中的使用者，或在名單中的伺服器裡，
-           才能使用（F10）；Owner / Developer 不用在名單中。
+           才能使用（F10）；Developer 不用在名單中。
         3. **緊急停止 / 維護模式**（`runtime_settings`）：緊急停止時所有人都不能用，只回「維護中」；
-           維護模式時只有 Owner / Developer 能用（02 §3.1）。
+           維護模式時只有 Developer 能用（02 §3.1）。
 
         伺服器名單、使用者名單、黑名單的組合規則要有單元測試（02 §3.5）。
         """
@@ -79,8 +79,7 @@ class AccessControl:
     """`AccessGate` 的 DB 實作，加上 `/admin`「存取」頁要用的寫入 API（#132）。
 
     所有寫入都和稽核日誌在同一個交易裡（`storage.audit.add_audit`），一起成功、一起失敗，
-    不會有沒留下稽核的變更（02 §2）。誰可以做哪個操作（例如緊急停止、指派 Developer 只限
-    Owner）由呼叫端檢查。
+    不會有沒留下稽核的變更（02 §2）。是不是 Developer 由呼叫端檢查。
     """
 
     def __init__(
@@ -94,11 +93,13 @@ class AccessControl:
         self._owner_ids = frozenset(owner_ids)
         self._clock = clock
 
+    def is_builtin(self, user_id: int) -> bool:
+        """主機設定 `OWNER_IDS` 裡的 Developer：不能取消，免得所有人都進不了 `/admin`。"""
+        return user_id in self._owner_ids
+
     async def role(self, user_id: int) -> Role:
-        """Owner / Developer / User；Guild Admin 要看 Discord 權限，不在這裡判斷。"""
-        if user_id in self._owner_ids:
-            return Role.OWNER
-        if await self._repo.role(user_id) == Role.DEVELOPER:
+        """Developer / User；Guild Admin 要看 Discord 權限，不在這裡判斷。"""
+        if self.is_builtin(user_id) or await self._repo.role(user_id) == Role.DEVELOPER:
             return Role.DEVELOPER
         return Role.USER
 
@@ -119,7 +120,7 @@ class AccessControl:
         if (
             modes.get(BETA_MODE)
             and not await self._repo.in_beta(user_id, guild_id)
-            # Owner / Developer 不用在名單中（Leo 2026-12-11 決定）
+            # Developer 不用在名單中（Leo 2026-12-11 決定）
             and await self.role(user_id) == Role.USER
         ):
             return Decision(False, BETA_REPLY)
@@ -198,6 +199,6 @@ class AccessControl:
         actor_id: int,
         reason: str | None,
     ) -> None:
-        """指派或取消 Developer（只限 Owner，02 §1）。"""
+        """指派或取消 Developer（02 §1）。"""
         change = Change(actor_id, "role.set", f"user:{user_id}", reason)
         await self._repo.set_role(user_id, str(role), change=change, now=self._clock())

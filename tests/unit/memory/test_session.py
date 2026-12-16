@@ -115,3 +115,15 @@ async def test_char_budget_drops_whole_old_turns(conversation_repo: Conversation
     await memory.save_turn(loaded, "Q", "A", reasoning="r" * 20)  # 思考內容也算字數
     history = (await memory.load(1, CHANNEL)).history
     assert [m.content for m in history] == ["Q", "A"]
+
+
+async def test_last_answer_is_the_current_conversations_latest(
+    conversation_repo: ConversationRepo,
+) -> None:
+    memory = make(conversation_repo)
+    assert await memory.last_answer(1, CHANNEL) is None
+    await ask(memory, 1, CHANNEL, "q1", "a1")
+    await ask(memory, 1, CHANNEL, "q2", "a2")
+    assert await memory.last_answer(1, CHANNEL) == "a2"
+    await memory.reset(1, CHANNEL)
+    assert await memory.last_answer(1, CHANNEL) is None

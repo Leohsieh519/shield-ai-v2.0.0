@@ -54,7 +54,7 @@ class ProviderRecord:
     enabled: bool
     extra: dict[str, Any]
     key_encrypted: bytes | None = None
-    """Owner 在 `/admin` 貼上的金鑰（用 `MASTER_KEY` 加密，05 §2 的選用做法，#104）。"""
+    """Developer 在 `/admin` 貼上的金鑰（用 `MASTER_KEY` 加密，05 §2 的選用做法，#104）。"""
 
 
 @dataclass(frozen=True, slots=True)

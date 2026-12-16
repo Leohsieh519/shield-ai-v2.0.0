@@ -1,22 +1,32 @@
-"""結構化日誌：structlog 輸出 JSON 到 stdout，並遮罩敏感欄位。
+"""主控台日誌：structlog 輸出易讀的一行文字到 stdout，並遮罩敏感欄位（#229）。
 
 - 只輸出到 stdout（docs/09-deployment.md §3.3），由 Pterodactyl 面板的主控台收集。
+- 每一行：`2026-12-15 14:03:22.123 INFO    [模組] 事件 欄位=值 …`，時間是台灣時間到毫秒。
+  值有空白、引號、`=` 或換行時用 JSON 字串寫，一則日誌一定是一行（traceback 除外，接在下面）。
 - 標準 `logging`（discord.py 等第三方套件使用）也走同一套格式與遮罩。
 - 遮罩規則：欄位名稱看起來像金鑰 / token / 密碼，且值是字串時換成 `***`；
   `SecretStr` / `SecretBytes` 不論欄位名稱一律遮罩。數字不遮罩，
   所以 `prompt_tokens=120` 這類統計值會保留。
 """
 
+import json
 import logging
 import re
 import sys
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import structlog
 from pydantic import SecretBytes, SecretStr
 
 MASK = "***"
+TAIPEI = timezone(timedelta(hours=8))
+LEVEL_WIDTH = len("WARNING")
+_PLAIN = re.compile(r"[^\s\"'=]+")
+
+now: Callable[[], datetime] = lambda: datetime.now(TAIPEI)  # noqa: E731
+"""測試可以換掉。"""
 
 _SENSITIVE_KEY = re.compile(
     r"token|secret|passw(or)?d|authorization|cookie|credential|api[_-]?key|(^|_)key($|_)",
@@ -46,11 +56,45 @@ def mask_sensitive(
     return event_dict
 
 
+def add_time(
+    _logger: Any, _method: str, event_dict: MutableMapping[str, Any]
+) -> MutableMapping[str, Any]:
+    """台灣時間到毫秒：`2026-12-15 14:03:22.123`。"""
+    event_dict["timestamp"] = now().astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    return event_dict
+
+
+def _value(value: Any) -> str:
+    if isinstance(value, str):
+        return value if _PLAIN.fullmatch(value) else json.dumps(value, ensure_ascii=False)
+    if isinstance(value, Mapping | list | tuple):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value)
+
+
+def render_line(_logger: Any, _method: str, event_dict: MutableMapping[str, Any]) -> str:
+    """一則日誌變成一行文字；有例外時 traceback 接在下一行。"""
+    fields = dict(event_dict)
+    parts = [
+        str(fields.pop("timestamp", "")),
+        str(fields.pop("level", "info")).upper().ljust(LEVEL_WIDTH),
+    ]
+    name = fields.pop("logger", None)
+    if name:
+        parts.append(f"[{str(name).removeprefix('shield_ai.')}]")
+    # 事件本身換行也不能拆成好幾行，不然看起來像是另一則日誌
+    parts.append(str(fields.pop("event", "")).replace("\r", "\\r").replace("\n", "\\n"))
+    exception = fields.pop("exception", None)
+    parts.extend(f"{key}={_value(value)}" for key, value in fields.items())
+    line = " ".join(parts)
+    return f"{line}\n{exception}" if exception else line
+
+
 _SHARED_PROCESSORS: list[structlog.typing.Processor] = [
     structlog.contextvars.merge_contextvars,
     structlog.stdlib.add_log_level,
     structlog.stdlib.add_logger_name,
-    structlog.processors.TimeStamper(fmt="iso", utc=True),
+    add_time,
     mask_sensitive,
 ]
 
@@ -63,7 +107,7 @@ def configure_logging(level: str = "INFO") -> None:
         processors=[
             structlog.stdlib.ProcessorFormatter.remove_processors_meta,
             structlog.processors.format_exc_info,
-            structlog.processors.JSONRenderer(ensure_ascii=False),
+            render_line,
         ],
     )
     handler = logging.StreamHandler(sys.stdout)

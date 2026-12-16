@@ -1,4 +1,4 @@
-"""審查 fail-open（02 §4.3、#132）：審查服務無法使用時，Owner 可以暫時改成放行。
+"""審查 fail-open（02 §4.3、#132）：審查服務無法使用時，Developer 可以暫時改成放行。
 
 狀態存在 `runtime_settings` 的 `moderation_fail_open`，值是 `{"until": ISO 時間, "reason": 原因}`；
 沒設定、值是 `None`、或 `until` 已經過了，都是 fail-closed（預設）。**到期在讀取時比對**，
@@ -8,7 +8,7 @@
 這由 `Moderator` 保證（只有所有審查模型都失敗時才問這裡）。
 
 稽核的 action：開啟 `moderation.fail_open`、提前恢復 `moderation.fail_closed`，
-target 是 `runtime:moderation_fail_open`。誰能操作（只限 Owner）由呼叫端檢查。
+target 是 `runtime:moderation_fail_open`。誰能操作由呼叫端檢查。
 """
 
 from collections.abc import Callable

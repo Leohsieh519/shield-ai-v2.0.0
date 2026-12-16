@@ -22,11 +22,11 @@ NO_GUILD = "這裡是私訊，沒有伺服器可以查。"
 
 
 class DiscordLookupArgs(BaseModel):
-    target: Target = Field(description="要查的類型：user 使用者、guild 伺服器、channel 頻道")
+    target: Target = Field(description="What to look up: user, guild (server) or channel")
     id: str = Field(
         default="",
-        description="Discord ID（純數字），或 <@ID>、<#ID>。"
-        "留空 = 提問者自己 / 目前的伺服器 / 目前的頻道",
+        description="Discord ID (digits), or <@ID> / <#ID>. "
+        "Empty = the asking user / the current server / the current channel",
     )
 
 
@@ -60,9 +60,10 @@ def make_discord_lookup(lookup: Lookup) -> ToolSpec:
 
     return ToolSpec(
         name="discord_lookup",
-        description="查 Discord 使用者、目前的伺服器或頻道的公開資訊（名稱、ID、成員數、類型）。"
-        "只能用 ID 查，不能用名稱搜尋。只是閒聊提到人名時不要用；"
-        "<:名稱:ID> 是自訂表情符號，不是要查的對象。",
+        description="Public info about a Discord user, the current server or a channel "
+        "(name, ID, member count, type). Read-only: looks up by ID, cannot search by name or "
+        "send anything. Not for names merely mentioned in chat; <:name:ID> is a custom emoji, "
+        "not a target.",
         args_model=DiscordLookupArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,

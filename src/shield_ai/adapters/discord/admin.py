@@ -3,33 +3,30 @@
 與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
-- Owner 與 Developer 都能開；只限 Owner 的操作（緊急停止、指派 / 取消 Developer）在按鈕停用，
-  送出時也在伺服器端再檢查一次。
+- 只有 Developer 能開（一種角色，權限都相同，#222）；每次操作都在伺服器端重查角色（`_StaffOnly`）。
 - 首頁：緊急停止 / 維護模式的狀態與開關、全域今天與本月的費用 vs 預算。模式的寫入走
-  `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止只限 Owner、要二次確認。
-- 存取頁：內測模式開關與內測名單、Developer 指派（只限 Owner）、黑名單與冷卻；封鎖要二次確認。
+  `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止要二次確認。
+- 存取頁：內測模式開關與內測名單、Developer 指派、黑名單與冷卻；封鎖要二次確認。
   寫入都走 `AccessControl`，和稽核日誌在同一個交易裡。
 - 審查頁：使用者審查佇列（`moderation_events` 的待處理事件）：標記誤判 / 確認、顯示原文
   （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
-  `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Owner，
-  處置 Developer 只限 Owner。
+  `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Developer，要先取消指派。
 - 功能與配額頁：功能旗標與配額與預算。旗標是全域 / 這個伺服器 / 指定頻道三層，每項功能設
   開 / 關 / 沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認。配額與預算
   列出預設與覆寫，Modal 設定（`TrialQuota.set`，和稽核同一個交易；留空 = 刪除覆寫），預算設成 0
   要二次確認（`quota_admin.py` 放驗證與頁面文字）。原因都是選填。
-- 系統頁：審查 fail-open，只限 Owner（按鈕對 Developer 停用，按下去與送出 Modal 時
-  伺服器端都會拒絕）。「暫時 fail-open」Modal 填原因（必填）與時數（1 到 24）→ 二次確認 →
+- 系統頁：審查 fail-open。「暫時 fail-open」Modal 填原因（必填）與時數（1 到 24）→ 二次確認 →
   寫入 `runtime_settings`，和稽核（`moderation.fail_open`）同一個交易；「恢復 fail-closed」
   提前結束（`moderation.fail_closed`）。開啟中首頁與系統頁都顯示警告
   （`system_admin.py` 放驗證與頁面文字，`ModerationFailOpen` 放狀態）。
-- 系統頁的除錯模式（只限 Owner）：Modal 填使用者 ID、原因（必填）、時數（預設 1、最長 24）→
+- 系統頁的除錯模式：Modal 填使用者 ID、原因（必填）、時數（預設 1、最長 24）→
   `runtime_settings` 的 `debug:<id>`；選使用者後「查看對話」開 ephemeral 的 `DebugViewer`，
   **每次顯示**（含換頁、換對話）都和 `debug.view` 稽核同一個交易、重新確認沒到期，稽核寫不進去
   就不給看；原文放進程式碼圍欄、標示不可信、關閉 mention，不進日誌（`DebugMode`）。
 - 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
   （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
-- 全域指令（D19，2026-12-12 修改）：誰都看得到，權限由程式判斷，只有 Owner / Developer 能用
+- 全域指令（D19，2026-12-12 修改）：誰都看得到，權限由程式判斷，只有 Developer 能用
   （02 §1），其他人用了回拒絕訊息；回覆都是 ephemeral。
 - 模型頁的「🧩 能力」：選供應商與 chat 模型後，用選單改 `reasoning` 與 `vision`（05 §2）；
   寫入走 `Catalog.set_capability`，和稽核在同一個交易裡，沒有變更不寫。
@@ -145,17 +142,13 @@ REASONING: dict[str, str] = {"none": "不思考", "always": "一律思考", "tog
 VISION: dict[bool, str] = {True: "開", False: "關"}
 PAGE_CHARS = 3500
 MAX_OPTIONS = 25
-DENIED = "⛔ 只有 Owner 和 Developer 可以使用 /admin。"
-OWNER_ONLY = "⛔ 緊急停止只有 Owner 可以操作。"
-DEVELOPER_OWNER_ONLY = "⛔ 指派或取消 Developer 只有 Owner 可以操作。"
-FAIL_OPEN_OWNER_ONLY = "⛔ 審查 fail-open 只有 Owner 可以操作。"
-DEBUG_OWNER_ONLY = "⛔ 除錯模式只有 Owner 可以操作。"
+DENIED = "⛔ 只有 Developer 可以使用 /admin。"
 DEBUG_ENDED = "除錯模式已經到期或被關閉，不能查看。要看請重新開啟。"
 DEBUG_FAILED = "⛔ 讀取或寫稽核失敗，為了安全沒有顯示對話。"
 DEBUG_PICK = "請先在選單選一位使用者。"
 KILL_WARNING = (
     "### 🛑 確定要緊急停止嗎？\n"
-    "所有人（包含 Owner / Developer）都只會收到「維護中」，直到 Owner 在 /admin 首頁解除。\n"
+    "所有人（包含 Developer）都只會收到「維護中」，直到 Developer 在 /admin 首頁解除。\n"
     "按「確定停止」後要填原因，會寫進稽核日誌。"
 )
 REASON_CHARS = 200
@@ -190,8 +183,8 @@ WARNING_DM = (
     "⚠️ 輝盾 AI 審查判定你的內容不符合使用規範。請留意使用規範；多次違規會被暫停或停止使用。"
 )
 """📨 警告私訊的固定文字：不含原文與分類。"""
-NO_SANCTION_OWNER = "⛔ 不能對 Owner 處置。"
-NO_SANCTION_DEVELOPER = "⛔ 處置 Developer 只有 Owner 可以操作。"
+NO_SANCTION_DEVELOPER = "⛔ 不能處置 Developer，要先取消指派。"
+BUILTIN_DEVELOPER = "是主機設定 `OWNER_IDS` 裡的 Developer，不能在這裡取消"
 EXCERPT_GONE = "原文片段已經清空（超過 30 天，或使用者刪除了自己的資料），只剩分類與時間。"
 FLAG_LAYERS: dict[FlagLayer, str] = {"global": "全域", "guild": "這個伺服器", "channel": "指定頻道"}
 FLAG_CLOSER: dict[FlagLayer, str] = {"global": "全域", "guild": "這個伺服器", "channel": "這個頻道"}
@@ -208,15 +201,16 @@ FLAG_VALUES: dict[str, bool | None] = {"on": True, "off": False, "inherit": None
 """🎛️ 附原因 Modal 的選單值。"""
 
 
-async def is_owner(interaction: discord.Interaction) -> bool:
+async def is_builtin(interaction: discord.Interaction) -> bool:
+    """主機設定的 Developer：`OWNER_IDS`，沒填時是 Discord App 的擁有者或 Team 成員。"""
     client = interaction.client
     return isinstance(client, commands.Bot) and await client.is_owner(interaction.user)
 
 
 async def role_of(interaction: discord.Interaction, access: AccessControl) -> Role:
-    """這個人現在的角色：Owner 看 bot 的 owner（`OWNER_IDS`），Developer 看資料庫。"""
-    if await is_owner(interaction):
-        return "owner"
+    """這個人現在的角色：主機設定的，或在 `/admin` 指派的（資料庫）都是 Developer。"""
+    if await is_builtin(interaction):
+        return "developer"
     return "developer" if await access.role(interaction.user.id) == AccessRole.DEVELOPER else "user"
 
 
@@ -308,7 +302,7 @@ class Home:
     fail_open: ModerationFailOpen
     """⚙️ 審查 fail-open 的狀態與寫入；首頁也顯示狀態。"""
     debug: DebugMode
-    """⚙️ 除錯模式的開關與查看（只限 Owner）。"""
+    """⚙️ 除錯模式的開關與查看。"""
 
     async def status(self) -> Status:
         return Status(
@@ -327,7 +321,7 @@ def home_text(status: Status) -> str:
         else "- 🛑 緊急停止：關閉"
     )
     lines.append(
-        "- 🛠️ 維護模式：**開啟中**，只有 Owner / Developer 能用"
+        "- 🛠️ 維護模式：**開啟中**，只有 Developer 能用"
         if modes[MAINTENANCE]
         else "- 🛠️ 維護模式：關閉"
     )
@@ -476,7 +470,7 @@ def access_text(lists: AccessLists) -> str:
     lines = [
         "## 🔑 存取",
         f"### 🔒 內測模式：{'**開啟中**' if lists.beta_mode else '關閉'}",
-        "-# 開啟時只有內測名單中的使用者、或名單中伺服器裡的人能用；Owner / Developer 不受限。",
+        "-# 開啟時只有內測名單中的使用者、或名單中伺服器裡的人能用；Developer 不受限。",
     ]
     if lists.beta_mode and not lists.beta:
         lines.append("⚠️ 名單是空的，現在沒有一般使用者能用。")
@@ -484,9 +478,8 @@ def access_text(lists: AccessLists) -> str:
         lines.append(f"### 🧪 內測{label}（{len(beta[kind])}）")
         lines += _bullets([_beta_line(e) for e in beta[kind]], "沒有")
     lines.append(f"### 👥 Developer（{len(lists.developers)}）")
-    lines += _bullets(
-        [_ref("user", i) for i in lists.developers], "還沒有指派（Owner 由 `OWNER_IDS` 決定）"
-    )
+    lines += _bullets([_ref("user", i) for i in lists.developers], "沒有在這裡指派的")
+    lines.append("-# 主機設定 `OWNER_IDS` 裡的人也是 Developer，不列在這裡，也不能在這裡取消。")
     lines.append(f"### ⛔ 永久封鎖（{len(permanent)}）")
     lines += _bullets([_block_line(b) for b in permanent], "沒有")
     lines.append(f"### ⏳ 冷卻中（{len(cooldown)}）")
@@ -712,21 +705,13 @@ def pick_options(
     ][:MAX_OPTIONS]
 
 
-class _OwnerOnly:
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if await is_owner(interaction):
-            return True
-        await interaction.response.send_message(DENIED, ephemeral=True)
-        return False
-
-
 def staff(role: Role) -> bool:
-    """Owner / Developer 才看得到（02 §3.0）。"""
-    return role in ("owner", "developer")
+    """Developer 才看得到（02 §3.0）。"""
+    return role == "developer"
 
 
 class _StaffOnly:
-    """Owner / Developer 才能操作；每次都重新查角色，被取消 Developer 後立刻失效。"""
+    """Developer 才能操作；每次都重新查角色，被取消 Developer 後立刻失效。"""
 
     def _access(self) -> AccessControl:
         return self._panel.home.access  # type: ignore[attr-defined, no-any-return]
@@ -782,7 +767,6 @@ class AdminPanel(_StaffOnly, PanelView):
             label="▶️ 解除緊急停止" if killed else "🛑 緊急停止",
             style=discord.ButtonStyle.success if killed else discord.ButtonStyle.danger,
             custom_id=self.custom_id("kill"),
-            disabled=self.role != "owner",
         )
         kill.callback = self._kill  # type: ignore[method-assign]
         maintenance = ui.Button[AdminPanel](
@@ -800,13 +784,10 @@ class AdminPanel(_StaffOnly, PanelView):
         return [ui.TextDisplay(home_text(self.status)), ui.ActionRow(kill, maintenance, reload)]
 
     async def _kill(self, interaction: discord.Interaction) -> None:
-        """緊急停止只限 Owner（02 §1）；開啟要二次確認，解除不用。
+        """緊急停止：開啟要二次確認，解除不用。
 
         按鈕上寫的是按下去的效果，所以依面板畫出來時的狀態決定開或關。
         """
-        if self.role != "owner":
-            await interaction.response.send_message(OWNER_ONLY, ephemeral=True)
-            return
         if not self.status.modes[KILL_SWITCH]:
             await interaction.response.send_message(view=KillConfirm(self), ephemeral=True)
             return
@@ -860,13 +841,11 @@ class AdminPanel(_StaffOnly, PanelView):
         return [ui.TextDisplay(status_text(self.report)), ui.ActionRow(refresh)]
 
     def system_page(self) -> list[ui.Item["AdminPanel"]]:
-        owner_only = self.role != "owner"
         if self.status.fail_open is None:
             toggle = ui.Button[AdminPanel](
                 label="⚠️ 暫時 fail-open…",
                 style=discord.ButtonStyle.danger,
                 custom_id=self.custom_id("fail_open"),
-                disabled=owner_only,
             )
             toggle.callback = self._fail_open  # type: ignore[method-assign]
         else:
@@ -874,7 +853,6 @@ class AdminPanel(_StaffOnly, PanelView):
                 label="✅ 恢復 fail-closed",
                 style=discord.ButtonStyle.success,
                 custom_id=self.custom_id("fail_closed"),
-                disabled=owner_only,
             )
             toggle.callback = self._fail_closed  # type: ignore[method-assign]
         refresh = ui.Button[AdminPanel](
@@ -901,7 +879,6 @@ class AdminPanel(_StaffOnly, PanelView):
                     for d in self.debug_sessions[:DEBUG_LIST]
                 ],
                 custom_id=self.custom_id("debug_pick"),
-                disabled=owner_only,
             )
             pick.callback = self._debug_pick  # type: ignore[method-assign]
             items.append(ui.ActionRow(pick))
@@ -916,7 +893,7 @@ class AdminPanel(_StaffOnly, PanelView):
                 label=label,
                 style=style,
                 custom_id=self.custom_id(key),
-                disabled=owner_only or (needs_user and self.debug_user is None),
+                disabled=needs_user and self.debug_user is None,
             )
             button.callback = callback  # type: ignore[method-assign]
             row.add_item(button)
@@ -929,32 +906,20 @@ class AdminPanel(_StaffOnly, PanelView):
             self.debug_user = None
 
     async def _debug_on(self, interaction: discord.Interaction) -> None:
-        """只限 Owner：按鈕對 Developer 停用，這裡在伺服器端再檢查一次。"""
-        if not await is_owner(interaction):
-            await interaction.response.send_message(DEBUG_OWNER_ONLY, ephemeral=True)
-            return
         await interaction.response.send_modal(DebugOnModal(self))
 
     async def _debug_pick(self, interaction: discord.Interaction) -> None:
-        if not await is_owner(interaction):
-            await interaction.response.send_message(DEBUG_OWNER_ONLY, ephemeral=True)
-            return
         picked = _selected(interaction)
         self.debug_user = int(picked) if picked.isdecimal() else None
         await interaction.response.edit_message(view=self.render())
 
     async def _debug_view(self, interaction: discord.Interaction) -> None:
-        if not await is_owner(interaction):
-            await interaction.response.send_message(DEBUG_OWNER_ONLY, ephemeral=True)
-        elif self.debug_user is None:
+        if self.debug_user is None:
             await interaction.response.send_message(DEBUG_PICK, ephemeral=True)
         else:
-            await DebugViewer(self.home.debug, self.debug_user).show(interaction, first=True)
+            await DebugViewer(self, self.debug_user).show(interaction, first=True)
 
     async def _debug_off(self, interaction: discord.Interaction) -> None:
-        if not await is_owner(interaction):
-            await interaction.response.send_message(DEBUG_OWNER_ONLY, ephemeral=True)
-            return
         if self.debug_user is None:
             await interaction.response.send_message(DEBUG_PICK, ephemeral=True)
             return
@@ -970,17 +935,10 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.edit_message(view=self.render())
 
     async def _fail_open(self, interaction: discord.Interaction) -> None:
-        """只限 Owner（02 §3.0）：按鈕對 Developer 停用，這裡在伺服器端再檢查一次。"""
-        if not await is_owner(interaction):
-            await interaction.response.send_message(FAIL_OPEN_OWNER_ONLY, ephemeral=True)
-            return
         await interaction.response.send_modal(FailOpenModal(self))
 
     async def _fail_closed(self, interaction: discord.Interaction) -> None:
         """提前恢復 fail-closed：回到安全的預設，不用二次確認，但寫稽核。"""
-        if not await is_owner(interaction):
-            await interaction.response.send_message(FAIL_OPEN_OWNER_ONLY, ephemeral=True)
-            return
         closed = await self.home.fail_open.disable(actor_id=interaction.user.id)
         _audit(interaction, "moderation_fail_closed", changed=closed)
         self.system_note = (
@@ -1031,7 +989,6 @@ class AdminPanel(_StaffOnly, PanelView):
 
     def access_page(self) -> list[ui.Item["AdminPanel"]]:
         assert self.lists is not None  # 切換到存取頁時一定先讀過（`_switch`）
-        owner_only = self.role != "owner"
         rows: list[ui.ActionRow[AdminPanel]] = []
         style = discord.ButtonStyle
         for buttons in (
@@ -1057,10 +1014,8 @@ class AdminPanel(_StaffOnly, PanelView):
         ):
             row = ui.ActionRow[AdminPanel]()
             for action, label, color, callback in buttons:
-                # 指派 / 取消 Developer 只限 Owner（Developer 看得到但按鈕停用）
-                disabled = owner_only and action in ("assign", "unassign")
                 button = ui.Button[AdminPanel](
-                    label=label, style=color, custom_id=self.custom_id(action), disabled=disabled
+                    label=label, style=color, custom_id=self.custom_id(action)
                 )
                 button.callback = callback  # type: ignore[method-assign]
                 row.add_item(button)
@@ -1074,14 +1029,10 @@ class AdminPanel(_StaffOnly, PanelView):
         await self._developer_modal(interaction, assign=False)
 
     async def _developer_modal(self, interaction: discord.Interaction, *, assign: bool) -> None:
-        # 只限 Owner（02 §1）：按鈕停用之外，伺服器端也要擋
-        if self.role != "owner":
-            await interaction.response.send_message(DEVELOPER_OWNER_ONLY, ephemeral=True)
-            return
         await interaction.response.send_modal(DeveloperModal(self, assign=assign))
 
     async def _beta_mode(self, interaction: discord.Interaction) -> None:
-        """Owner / Developer 都能切換；不在 02 §3.0 的危險操作清單，所以不用二次確認。
+        """不在 02 §3.0 的危險操作清單，所以不用二次確認。
 
         按鈕上寫的是按下去的效果，所以依面板畫出來時的狀態決定開或關。
         """
@@ -1242,21 +1193,18 @@ class AdminPanel(_StaffOnly, PanelView):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
-    async def _refuse(self, interaction: discord.Interaction, event: QueuedEvent) -> str | None:
-        """處置的對象限制（伺服器端檢查，按鈕不另外停用）：不能處置 Owner，
-        處置 Developer 只限 Owner（02 §1）。可以處置時回傳 `None`，否則是拒絕的原因。
+    async def _refuse(self, event: QueuedEvent) -> str | None:
+        """處置的對象限制（伺服器端檢查，按鈕不另外停用）：不能處置 Developer，要先取消指派
+        （02 §1，和封鎖相同）。可以處置時回傳 `None`，否則是拒絕的原因。
         """
-        target = await self.home.access.role(event.user_id)
-        if target == AccessRole.OWNER:
-            return NO_SANCTION_OWNER
-        if target == AccessRole.DEVELOPER and not await is_owner(interaction):
+        if await self.home.access.role(event.user_id) == AccessRole.DEVELOPER:
             return NO_SANCTION_DEVELOPER
         return None
 
     async def _mod_warn(self, interaction: discord.Interaction) -> None:
         """📨 警告：bot 私訊固定文字，不含原文；私訊不到只記 `delivered=false`，不重試。"""
         event = self._selected_event()
-        if denied := await self._refuse(interaction, event):
+        if denied := await self._refuse(event):
             await interaction.response.send_message(denied, ephemeral=True)
             return
         await interaction.response.defer()  # 私訊要打 Discord API，先回應 interaction
@@ -1294,14 +1242,14 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _mod_cooldown(self, interaction: discord.Interaction) -> None:
         event = self._selected_event()
-        if denied := await self._refuse(interaction, event):
+        if denied := await self._refuse(event):
             await interaction.response.send_message(denied, ephemeral=True)
             return
         await interaction.response.send_modal(CooldownModal(self, event))
 
     async def _mod_block(self, interaction: discord.Interaction) -> None:
         event = self._selected_event()
-        if denied := await self._refuse(interaction, event):
+        if denied := await self._refuse(event):
             await interaction.response.send_message(denied, ephemeral=True)
             return
         await interaction.response.send_modal(PermanentBlockModal(self, event))
@@ -1312,7 +1260,7 @@ class AdminPanel(_StaffOnly, PanelView):
         """冷卻（`minutes`）或永久封鎖（`None`）：事件標為確認、黑名單、稽核在同一個交易裡。
         回傳 `(有沒有處置, 給操作的人看的說明)`；沒處置時說明是原因（對象限制、已經被處理了）。
         """
-        if denied := await self._refuse(interaction, event):
+        if denied := await self._refuse(event):
             return False, denied
         now = self.home.access.now()
         until = None if minutes is None else now + timedelta(minutes=minutes)
@@ -1722,7 +1670,7 @@ ADMIN = Panel[AdminPanel](
 )
 
 
-class KillConfirm(_OwnerOnly, ui.LayoutView):
+class KillConfirm(_StaffOnly, ui.LayoutView):
     """🛑 緊急停止的二次確認（02 §3.0）。"""
 
     def __init__(self, panel: AdminPanel) -> None:
@@ -1749,7 +1697,7 @@ class KillConfirm(_OwnerOnly, ui.LayoutView):
         await interaction.response.edit_message(view=notice("已取消，沒有緊急停止。"))
 
 
-class KillReasonModal(_OwnerOnly, ui.Modal, title="緊急停止"):
+class KillReasonModal(_StaffOnly, ui.Modal, title="緊急停止"):
     """緊急停止的原因（必填），送出才真的停止；原因寫進稽核日誌。"""
 
     reason: ui.TextInput["KillReasonModal"] = ui.TextInput(
@@ -1785,7 +1733,7 @@ class PendingFailOpen:
     reason: str
 
 
-class FailOpenModal(_OwnerOnly, ui.Modal, title="暫時 fail-open"):
+class FailOpenModal(_StaffOnly, ui.Modal, title="暫時 fail-open"):
     """原因（必填，寫進稽核日誌）與時數；送出後還要二次確認才會寫入。"""
 
     reason: ui.TextInput["FailOpenModal"] = ui.TextInput(
@@ -1816,7 +1764,7 @@ class FailOpenModal(_OwnerOnly, ui.Modal, title="暫時 fail-open"):
         )
 
 
-class FailOpenConfirm(_OwnerOnly, ui.LayoutView):
+class FailOpenConfirm(_StaffOnly, ui.LayoutView):
     """審查 fail-open 的二次確認（02 §3.0）：按「確定開啟」才寫入。"""
 
     def __init__(self, panel: AdminPanel, pending: PendingFailOpen) -> None:
@@ -1856,7 +1804,7 @@ class FailOpenConfirm(_OwnerOnly, ui.LayoutView):
         await interaction.response.edit_message(view=notice("已取消，沒有開啟 fail-open。"))
 
 
-class DebugOnModal(_OwnerOnly, ui.Modal, title="開啟除錯模式"):
+class DebugOnModal(_StaffOnly, ui.Modal, title="開啟除錯模式"):
     """使用者 ID、原因（必填，寫進稽核日誌）與時數（預設 1、最長 24）；送出就開啟。"""
 
     user_id: ui.TextInput["DebugOnModal"] = ui.TextInput(
@@ -1901,14 +1849,14 @@ class DebugOnModal(_OwnerOnly, ui.Modal, title="開啟除錯模式"):
         await interaction.response.edit_message(view=panel.render())
 
 
-class DebugViewer(_OwnerOnly, ui.LayoutView):
+class DebugViewer(_StaffOnly, ui.LayoutView):
     """除錯模式查看某位使用者的對話（ephemeral）。**每次**顯示（含換頁、換對話）都重新確認
     還沒到期並寫 `debug.view` 稽核，稽核寫不進去就不給看；原文只放進程式碼圍欄。
     """
 
-    def __init__(self, debug: DebugMode, user_id: int) -> None:
+    def __init__(self, panel: AdminPanel, user_id: int) -> None:
         super().__init__(timeout=TIMEOUT_S)
-        self._debug, self._user_id = debug, user_id
+        self._panel, self._user_id = panel, user_id
 
     async def show(
         self,
@@ -1920,7 +1868,7 @@ class DebugViewer(_OwnerOnly, ui.LayoutView):
     ) -> None:
         view: ui.LayoutView = self
         try:
-            shown = await self._debug.view(
+            shown = await self._panel.home.debug.view(
                 self._user_id,
                 conversation_id=conversation_id,
                 page=page,
@@ -1984,8 +1932,8 @@ class DebugViewer(_OwnerOnly, ui.LayoutView):
         await self.show(interaction, conversation_id=shown.conversation_id, page=shown.page + step)
 
 
-class DeveloperModal(_OwnerOnly, ui.Modal, title="指派 Developer"):
-    """指派或取消 Developer（只限 Owner，02 §1）；原因寫進稽核日誌。"""
+class DeveloperModal(_StaffOnly, ui.Modal, title="指派 Developer"):
+    """指派或取消 Developer（02 §1）；原因寫進稽核日誌。"""
 
     user_id: ui.TextInput["DeveloperModal"] = ui.TextInput(
         label="使用者 ID", max_length=40, placeholder="123456789012345678"
@@ -2007,7 +1955,9 @@ class DeveloperModal(_OwnerOnly, ui.Modal, title="指派 Developer"):
         access = self._panel.home.access
         current = await access.role(target)
         if self._assign and current != AccessRole.USER:
-            note = "已經是 Owner" if current == AccessRole.OWNER else "已經是 Developer"
+            note = "已經是 Developer"
+        elif not self._assign and access.is_builtin(target):
+            note = BUILTIN_DEVELOPER
         elif not self._assign and current != AccessRole.DEVELOPER:
             note = "不是 Developer"
         else:
@@ -2335,10 +2285,10 @@ class BlockModal(_StaffOnly, ui.Modal, title="封鎖 / 冷卻"):
         if target is None or not reason:
             await interaction.response.send_message("請填 ID（數字）和原因。", ephemeral=True)
             return
-        # Developer 不能封鎖 Owner / Developer，免得被鎖在外面
+        # 不能封鎖 Developer，免得被鎖在外面
         if kind == "user" and await self._panel.home.access.role(target) != AccessRole.USER:
             await interaction.response.send_message(
-                "不能封鎖 Owner 或 Developer；Developer 要先取消指派。", ephemeral=True
+                "不能封鎖 Developer，要先取消指派。", ephemeral=True
             )
             return
         confirm = BlockConfirm(self._panel, Pending(kind, target, reason, minutes))

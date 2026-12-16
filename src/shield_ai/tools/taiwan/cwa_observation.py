@@ -4,7 +4,8 @@
 
 - 一次抓全台約 700 個測站，快取 15 分鐘（沿用 v1）。
 - 查詢方式沿用 v1：`station`（測站名稱或站號）優先；否則 `region` 先比對縣市、再比對鄉鎮市區；
-  都沒填 = 六都。台 / 臺與常見簡體字都可以。
+  都沒填 = 六都。台 / 臺、常見簡體字、英文縣市（Taichung）、縣市或鄉鎮市區少寫最後一個字
+  （「臺中」「淡水」）都可以（`places`）。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
@@ -15,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.taiwan.cwa import CWA_BASE_URL, CwaClient, CwaError, parse_time
-from shield_ai.tools.taiwan.cwa_forecast import MAJOR_CITIES
+from shield_ai.tools.taiwan.places import MAJOR_CITIES, match_counties, normalize, same_town
 
 PATH = "/api/v1/rest/datastore/O-A0001-001"
 CACHE_S = 900
@@ -25,12 +26,6 @@ FETCH_TIMEOUT_S = 30
 MAX_STATIONS = 40
 """一次最多列出幾個測站，避免六都全部列出時塞滿模型的 context。"""
 
-_SIMPLIFIED = str.maketrans({
-    "台": "臺", "园": "園", "县": "縣", "龙": "龍", "湾": "灣",
-    "当": "當", "发": "發", "务": "務", "报": "報", "门": "門",
-    "关": "關", "体": "體", "点": "點", "时": "時", "气": "氣",
-    "温": "溫", "湿": "濕", "风": "風", "云": "雲",
-})  # fmt: skip
 _COMPASS = (
     "北", "北北東", "東北", "東北東", "東", "東南東", "東南", "南南東",
     "南", "南南西", "西南", "西南西", "西", "西北西", "西北", "北北西",
@@ -41,17 +36,18 @@ class CwaObservationArgs(BaseModel):
     region: str | None = Field(
         default=None,
         max_length=20,
-        description="縣市全名（如「臺北市」）或鄉鎮市區全名（如「秀林鄉」「淡水區」）。不填 = 六都",
+        description="Full Chinese name of a county / city (臺北市) or township / district "
+        "(秀林鄉, 淡水區). Empty = the six special municipalities",
     )
     station: str | None = Field(
         default=None,
         max_length=20,
-        description="測站名稱（如「淡水」「鞍部」）或站號（如「C0TB40」）；有填時優先於 region",
+        description="Station name (淡水, 鞍部) or station ID (C0TB40); overrides region",
     )
 
 
 def _norm(text: str) -> str:
-    return text.strip().translate(_SIMPLIFIED)
+    return normalize(text)
 
 
 def _geo(station: dict[str, Any], key: str) -> str:
@@ -69,10 +65,15 @@ def match_stations(
         return []
     if not region:
         return [s for s in stations if _geo(s, "CountyName") in MAJOR_CITIES]
+    # 縣市全名 → 鄉鎮市區全名 → 縣市的一部分（「臺中」）→ 鄉鎮市區少了最後一個字（「淡水」）
     wanted = _norm(region)
-    return [s for s in stations if _geo(s, "CountyName") == wanted] or [
-        s for s in stations if _geo(s, "TownName") == wanted
-    ]
+    counties = match_counties(region)
+    return (
+        [s for s in stations if _geo(s, "CountyName") == wanted]
+        or [s for s in stations if _geo(s, "TownName") == wanted]
+        or [s for s in stations if _geo(s, "CountyName") in counties]
+        or [s for s in stations if same_town(_geo(s, "TownName"), wanted)]
+    )
 
 
 def _number(value: Any) -> float | None:
@@ -155,9 +156,10 @@ def make_cwa_observation(
     return ToolSpec(
         name="cwa_observation",
         description=(
-            "查詢中央氣象署測站的即時觀測（溫度、天氣、雨量、濕度、風）。問「現在幾度」"
-            "「現在有沒有下雨」時使用；預報請用 cwa_forecast。使用者只說「中山區」「信義區」"
-            "這類很多縣市都有的地名時，先問是哪個縣市。"
+            "Current observations from Central Weather Administration stations in Taiwan "
+            "(temperature, weather, rainfall, humidity, wind), e.g. 'how hot is it now', 'is it "
+            "raining now'. For forecasts use cwa_forecast. A district name shared by several "
+            "cities (中山區, 信義區) is ambiguous: ask which city."
         ),
         args_model=CwaObservationArgs,
         func=run,

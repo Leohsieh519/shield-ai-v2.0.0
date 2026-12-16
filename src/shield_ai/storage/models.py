@@ -172,7 +172,7 @@ class Provider(Base):
     key_ref: Mapped[str | None] = mapped_column(Text)
     """放金鑰的**環境變數名稱**（例如 `DEEPSEEK_API_KEYS`）；金鑰本身不進 DB（05 §2）。"""
     key_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary)
-    """Owner 在 `/admin` 貼上的金鑰，用 `MASTER_KEY` 加密（`storage.types.seal`，#104）。"""
+    """Developer 在 `/admin` 貼上的金鑰，用 `MASTER_KEY` 加密（`storage.types.seal`，#104）。"""
     rpm: Mapped[int | None] = mapped_column(Integer)
     tpm: Mapped[int | None] = mapped_column(Integer)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -238,7 +238,7 @@ class UserModelPref(Base):
 
 
 class User(Base):
-    """有指派角色的使用者。Owner 由 `OWNER_IDS` 決定，不存在這裡（02 §1）。"""
+    """有指派角色的使用者。Developer 由 `OWNER_IDS` 決定，不存在這裡（02 §1）。"""
 
     __tablename__ = "users"
 

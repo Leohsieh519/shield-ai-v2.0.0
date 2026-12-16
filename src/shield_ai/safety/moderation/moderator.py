@@ -1,5 +1,5 @@
 """依序試審查模型鏈，全部失敗時 fail-closed（02 §4.3、§4.5）；
-Owner 開了 fail-open（#132）期間，全部失敗改成放行。"""
+Developer 開了 fail-open（#132）期間，全部失敗改成放行。"""
 
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -90,7 +90,7 @@ class Moderator:
         有 `response` 時審查的是 bot 的回答（`text` 是它的提問）。
         日誌只記分類、模型、延遲，不記原文。鏈是空的（`/admin` 停用了全部審查模型）也丟例外。
 
-        Owner 開了 fail-open 時，全部失敗改成回傳 `provider` 是 `FAIL_OPEN_PROVIDER` 的放行判定，
+        開了 fail-open 時，全部失敗改成回傳 `provider` 是 `FAIL_OPEN_PROVIDER` 的放行判定，
         並記一筆日誌（不含原文）；只有「無法使用」會放行，模型判定擋下的照擋。
         鏈是空的是沒有設定、不是服務無法使用，照樣不放行（和 `check_image` 一樣）。
         存下來會一直套用的內容（`/設定` 的自訂指令）傳 `allow_fail_open=False`，不放行。
@@ -129,7 +129,7 @@ class Moderator:
         fail-closed：鏈是空的、或全部失敗時回傳不能交給模型的結果，不丟例外。
         日誌只記格式、大小、分類、模型、延遲，不記圖片內容。
 
-        Owner 開了 fail-open 時，**全部失敗**（`IMAGE_UNAVAILABLE`）改成放行；
+        Developer 開了 fail-open 時，**全部失敗**（`IMAGE_UNAVAILABLE`）改成放行；
         沒有設定圖片審查模型（鏈是空的）是沒設定、不是服務無法使用，照樣不放行。
         """
         chain = self._image_providers()

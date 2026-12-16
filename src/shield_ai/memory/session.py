@@ -133,6 +133,14 @@ class ConversationMemory:
         active = await self._current(user_id, scope)
         return None if active is None else await self._repo.attachment(active.id, seq)
 
+    async def last_answer(self, user_id: int, scope: Scope) -> str | None:
+        """目前對話最後一則回答；沒有進行中的對話回傳 `None`。"""
+        active = await self._current(user_id, scope)
+        if active is None:
+            return None
+        last = await self._repo.recent_messages(active.id, 1)
+        return last[0].content if last and last[0].role == "assistant" else None
+
     async def branch(self, user_id: int, scope: Scope, question: str, answer: str) -> None:
         """從別人的回答卡分支（11 §2.2）：結束目前的對話，新對話以那張卡片的問答開頭。
         附件不複製（是別人上傳的檔案）。

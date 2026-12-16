@@ -32,25 +32,28 @@ UNTRUSTED_TAG = "<untrusted_content"
 
 
 class RememberArgs(BaseModel):
-    content: str = Field(min_length=1, max_length=MAX_CONTENT, description="要記住的事，簡短一句")
+    content: str = Field(
+        min_length=1, max_length=MAX_CONTENT, description="What to remember, one short sentence"
+    )
     category: Literal["basic", "preference", "fact"] = Field(
-        description="basic：稱呼、所在城市等基本資料；preference：偏好；fact：其他事實"
+        description="basic: name, city and other basic facts; "
+        "preference: likes and dislikes; fact: anything else"
     )
     sensitive: bool = Field(
-        description="健康與醫療、政治立場、宗教、性傾向、財務狀況與帳號、精確住址、"
-        "身分證件號碼、犯罪紀錄時為 true：只在私訊中使用"
+        description="true for health, politics, religion, sexual orientation, finances and "
+        "accounts, exact address, ID numbers, criminal record: only used in DMs"
     )
     replaces: int | None = Field(
-        default=None, description="取代舊記憶時填它的編號（例如搬家了，取代舊的住處）"
+        default=None, description="ID of the memory this replaces (e.g. the user moved)"
     )
 
 
 class RecallArgs(BaseModel):
-    query: str = Field(min_length=1, max_length=100, description="關鍵詞，多個用空白分開")
+    query: str = Field(min_length=1, max_length=100, description="Keywords, separated by spaces")
 
 
 class ForgetArgs(BaseModel):
-    id: int = Field(description="要刪除的記憶編號（[#編號]）")
+    id: int = Field(description="ID of the memory to delete ([#ID])")
 
 
 def watch_external(tools: list[ToolSpec], writes: TurnWrites) -> list[ToolSpec]:
@@ -131,10 +134,11 @@ def make_memory_tools(
     return [
         ToolSpec(
             name="remember",
-            description="使用者明確要求記住某件關於他自己的事時呼叫（例如「記住我不吃辣」）。"
-            "只記使用者本人的事，不要記其他人的個人資料；使用者沒有要求時不要呼叫。"
-            "聊天中對使用者以後有用的事（稱呼、所在地、偏好等）回答後會自動記住，"
-            "不要請使用者說「記住」。",
+            description="Save something about the user when they explicitly ask "
+            "(e.g. 'remember I don't eat spicy food'). Only facts about the user themself, never "
+            "other people's personal data; do not call it unless asked. Not for reminders. "
+            "Things useful later (name, city, preferences...) are saved automatically after "
+            'the answer; do not ask the user to say "remember".',
             args_model=RememberArgs,
             func=remember,
             risk=Risk.WRITE,
@@ -143,8 +147,9 @@ def make_memory_tools(
         ),
         ToolSpec(
             name="recall",
-            description="搜尋使用者的長期記憶。"
-            "回答需要使用者的背景資訊、而 <user_memory> 裡沒有時使用。",
+            description="Search the user's long-term memory, when the user asks what you "
+            "remember or refers to something not in <user_memory>. Basic facts are already in "
+            "<user_memory>; if they are not there, they are unknown.",
             args_model=RecallArgs,
             func=recall,
             risk=Risk.NONE,
@@ -154,7 +159,8 @@ def make_memory_tools(
         ),
         ToolSpec(
             name="forget",
-            description="使用者要求忘記某件事時，依編號刪除那條記憶；不知道編號時先用 recall 找。",
+            description="Delete a memory by ID when the user asks you to forget something; "
+            "use recall first if the ID is unknown.",
             args_model=ForgetArgs,
             func=forget,
             risk=Risk.WRITE,

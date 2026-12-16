@@ -226,13 +226,21 @@ class MemoryStore:
             return [_stored(m) for m in rows]
 
     async def recent(
-        self, user_id: int, *, visibilities: Sequence[str], limit: int
+        self,
+        user_id: int,
+        *,
+        visibilities: Sequence[str],
+        limit: int,
+        category: str | None = None,
     ) -> list[StoredMemory]:
-        """最近用過或新增的記憶（10 §5.2 的「最近使用過的」候選）。"""
+        """最近用過或新增的記憶（10 §5.2 的「最近使用過的」候選）；`category` 只取那一類。"""
+        where = [_visible(user_id, visibilities)]
+        if category is not None:
+            where.append(Memory.category == category)
         async with self._sessions() as session:
             rows = await session.scalars(
                 select(Memory)
-                .where(_visible(user_id, visibilities))
+                .where(*where)
                 .order_by(func.coalesce(Memory.last_used_at, Memory.created_at).desc())
                 .limit(limit)
             )

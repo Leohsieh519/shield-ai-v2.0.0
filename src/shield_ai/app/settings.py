@@ -66,7 +66,7 @@ class Settings(BaseSettings):
 
     # ── Discord ──
     discord_token: SecretStr
-    # Owner（02 §1）：逗號分隔的 Discord 使用者 ID；沒填 = Discord App 的擁有者或 Team 成員
+    # Developer（02 §1）：逗號分隔的 Discord 使用者 ID；沒填 = Discord App 的擁有者或 Team 成員
     owner_ids: Annotated[list[int], NoDecode] = []
     # 開發時只把指令同步到這個測試伺服器；None = 全域同步
     dev_guild_id: int | None = None

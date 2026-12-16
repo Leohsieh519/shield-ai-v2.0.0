@@ -25,7 +25,13 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ask import Waiting
-from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow_custom_id
+from shield_ai.adapters.discord.branch import (
+    BRANCH_RUNNING,
+    CardBranch,
+    follow_custom_id,
+    is_latest,
+    with_card,
+)
 from shield_ai.adapters.discord.commands import (
     NEW_CHAT_REPLY,
     InboundHandler,
@@ -181,6 +187,7 @@ def make_inbound_handler(
     *,
     incognito: Incognito | None = None,
     fork: ForkHandler | None = None,
+    last_answer: Callable[[int, Scope], Awaitable[str | None]] | None = None,
     writes: TurnWrites | None = None,
     learner: AutoLearner | None = None,
     first_time: FirstTime | None = None,
@@ -195,6 +202,7 @@ def make_inbound_handler(
     沒處理的附件列在回答卡頁尾。
     `fork` 是 `ConversationMemory.branch`，
     None 時（沒有對話記憶）不分支。
+    `last_answer` 是 `ConversationMemory.last_answer`：回覆自己的卡片時判斷是不是最後一則回答。
     `writes` 記錄每個回合記住的記憶與讀過的外部內容（`remember` 共用同一個）。
     `learner` 有值時，回答完成後在背景自動擷取記憶。
     `first_time` 是 `ConversationMemory.first_time`：第一次使用時回答卡附上引導區塊（11 §3.1）。
@@ -249,14 +257,24 @@ def make_inbound_handler(
         hidden = incognito is not None and inbound.user.id in incognito
         # 分支會先寫對話紀錄，所以在那之前判斷；無痕期間不寫紀錄，延到第一次非無痕的回答
         welcome = first_time is not None and not hidden and await first_time(inbound.user.id)
+        # 接在問題前面的舊卡片內容；送去擷取記憶時要去掉（#231）
+        card = ""
         if branch is not None:
             if branch.running:
                 await notify(inbound, anchor, BRANCH_RUNNING)
                 return
-            # 自己的卡片：接著自己目前的對話；別人的：只帶卡片上公開的問答（10 §6.1）。
+            # 別人的卡片：只帶卡片上公開的問答分支（10 §6.1）；自己的：接著自己目前的對話。
             # 無痕期間不寫對話紀錄，所以不分支。
-            if fork is not None and branch.owner_id != inbound.user.id and not hidden:
-                await fork(inbound.user.id, inbound.scope, branch.question, branch.answer)
+            if branch.owner_id != inbound.user.id:
+                if fork is not None and not hidden:
+                    await fork(inbound.user.id, inbound.scope, branch.question, branch.answer)
+            elif last_answer is not None and not is_latest(
+                branch, await last_answer(inbound.user.id, inbound.scope)
+            ):
+                # 自己較舊的卡片：帶入那張卡的問答，模型才知道在問哪一則（#227）
+                asked = inbound.text
+                inbound = with_card(inbound, branch)
+                card = inbound.text.removesuffix(asked) if asked else inbound.text
         session_id = uuid.uuid4().hex
         if writes is not None:
             writes.begin(session_id)
@@ -308,7 +326,12 @@ def make_inbound_handler(
             # 這回合已經明確記住了就不再擷取，避免同一件事記兩次
             if learner is not None and state.done and not state.remembered:
                 learner.schedule(
-                    session_id, inbound.user.id, inbound.scope, inbound.text, state.text
+                    # 只看使用者自己打的字：舊卡片裡 bot 的回答不是使用者這次說的話（#231）
+                    session_id,
+                    inbound.user.id,
+                    inbound.scope,
+                    inbound.text.removeprefix(card),
+                    state.text,
                 )
             if inputs is not None:
                 inputs.drop(session_id)

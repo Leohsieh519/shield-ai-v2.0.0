@@ -5,7 +5,15 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.adapters.discord.quota_admin import QUOTA_KEYS
-from shield_ai.app.container import agent_services, catalog_seed, key_env, quota_defaults
+from shield_ai.agent.ask_user import ask_user_tool
+from shield_ai.app.container import (
+    SYSTEM_PROMPT,
+    TOOL_GUIDE,
+    agent_services,
+    catalog_seed,
+    key_env,
+    quota_defaults,
+)
 from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import DAILY_BUDGET, DAILY_TURNS
 from shield_ai.providers.keypool import KEY_ENV_NAME
@@ -20,6 +28,8 @@ from shield_ai.storage.catalog import (
 )
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.models import Base
+from shield_ai.tools.builtin.discord_lookup import make_discord_lookup
+from shield_ai.tools.builtin.memory import make_memory_tools
 
 
 @pytest.fixture(autouse=True)
@@ -290,3 +300,12 @@ def test_quota_defaults_cover_every_quota_key(tmp_path: Path) -> None:
     defaults = quota_defaults(_settings(tmp_path, quota_daily_turns_per_user=7))
     assert set(defaults) == {item.key for item in QUOTA_KEYS}
     assert defaults[DAILY_TURNS] == 7 and defaults[DAILY_BUDGET] == 3.0
+
+
+def test_tool_guide_names_real_tools() -> None:
+    """工具使用準則提到的工具名稱都存在：工具改名時準則要跟著改（#233）。"""
+    names = {t.name for t in make_memory_tools(None, None, None)}  # type: ignore[arg-type]
+    names |= {ask_user_tool().name, make_discord_lookup(None).name}  # type: ignore[arg-type]
+    for name in ("recall", "remember", "ask_user", "discord_lookup"):
+        assert name in TOOL_GUIDE and name in names
+    assert SYSTEM_PROMPT.endswith(TOOL_GUIDE)

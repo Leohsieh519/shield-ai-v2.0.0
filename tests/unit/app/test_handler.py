@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
+import pytest
 from discord import ui
 
 from shield_ai.adapters.discord.ask import Waiting
@@ -541,6 +542,34 @@ async def test_no_auto_learning_when_remembered_explicitly(memory_store: MemoryS
     assert called == []
 
 
+async def test_learning_does_not_see_the_replied_card(memory_store: MemoryStore) -> None:
+    """#231：回覆自己較舊的卡片時，回答模型看得到那張卡，擷取只看得到使用者打的字。"""
+    seen: list[str] = []
+
+    async def complete(user_id: int, session_id: str, messages: Any) -> str:
+        seen.append(messages[-1].content)
+        return '{"memories": []}'
+
+    writes = TurnWrites()
+    learner = AutoLearner(memory_store, complete, incognito=Incognito(), writes=writes)
+    agent = FakeAgent([TurnCompleted(text="有插座", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        writes=writes,
+        learner=learner,
+        last_answer=LastAnswer("別的回答"),
+    )
+    card = CardBranch(1, running=False, question="推薦咖啡廳", answer="我住在高雄的咖啡廳")
+    await handle(inbound(Scope(channel_id=10)), branch=card)
+    await asyncio.gather(*learner._tasks)
+    assert "我住在高雄的咖啡廳" in agent.inbounds[0].text
+    [turn] = seen
+    assert "台中天氣？" in turn and "我住在高雄" not in turn and "之前的回答" not in turn
+
+
 class Forks:
     def __init__(self) -> None:
         self.calls: list[tuple[int, Scope, str, str]] = []
@@ -580,6 +609,75 @@ async def test_reply_to_own_card_continues_own_conversation() -> None:
     branch = CardBranch(1, running=False, question="q", answer="a")
     await handle(inbound(Scope(channel_id=10)), branch=branch)
     assert forks.calls == [] and len(agent.sessions) == 1
+
+
+class LastAnswer:
+    def __init__(self, text: str | None) -> None:
+        self.text = text
+        self.calls: list[tuple[int, Scope]] = []
+
+    async def __call__(self, user_id: int, scope: Scope) -> str | None:
+        self.calls.append((user_id, scope))
+        return self.text
+
+
+async def test_reply_to_own_older_card_brings_that_card() -> None:
+    """#227：回覆自己較舊的卡片，模型要知道在問哪一則；不分支。"""
+    agent = FakeAgent([TurnCompleted(text="有", model="m")])
+    forks, last = Forks(), LastAnswer("明天會下雨")
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),
+        RunningAnswers(agent),
+        fork=forks,  # type: ignore[arg-type,return-value]
+        last_answer=last,
+    )
+    scope = Scope(channel_id=10)
+    branch = CardBranch(1, running=False, question="推薦咖啡廳", answer="1. 星巴克\n2. 路易莎")
+    await handle(inbound(scope), branch=branch)
+    [sent] = agent.inbounds
+    assert "之前的問題：推薦咖啡廳" in sent.text and "2. 路易莎" in sent.text
+    assert sent.text.endswith("\n\n台中天氣？")
+    assert forks.calls == [] and last.calls == [(1, scope)]
+
+
+@pytest.mark.parametrize(
+    "card",
+    [
+        "1. 星巴克\n2. 路易莎",  # 就是最後一則
+        "2. 路易莎",  # 長答案拆成多則，卡片是最後一段
+    ],
+)
+async def test_reply_to_own_latest_card_is_not_repeated(card: str) -> None:
+    agent = FakeAgent([TurnCompleted(text="有", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),
+        RunningAnswers(agent),
+        last_answer=LastAnswer("1. 星巴克\n2. 路易莎"),
+    )
+    question = inbound(Scope(channel_id=10))
+    await handle(question, branch=CardBranch(1, running=False, question="q", answer=card))
+    assert agent.inbounds[0].text == question.text
+
+
+async def test_reply_to_others_card_does_not_bring_it_twice() -> None:
+    """別人的卡片已經分支成對話開頭，不再接在問題前面。"""
+    agent = FakeAgent([TurnCompleted(text="有", model="m")])
+    forks = Forks()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),
+        RunningAnswers(agent),
+        fork=forks,  # type: ignore[arg-type,return-value]
+        last_answer=LastAnswer(None),
+    )
+    question = inbound(Scope(channel_id=10))
+    await handle(question, branch=CardBranch(2, running=False, question="q", answer="a"))
+    assert agent.inbounds[0].text == question.text and len(forks.calls) == 1
 
 
 async def test_reply_to_running_card_is_refused() -> None:

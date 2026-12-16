@@ -1,8 +1,10 @@
 """每回合的記憶檢索與 context 區塊（10 §5.1、§5.2、§6.1）。
 
-1. 候選：FTS5 / LIKE 檢索（`MemoryStore.search`）+ 最近用過的，最多 30 條。
-2. 評分：關鍵字 × 0.4 + 新近程度 × 0.2 + 重要度 × 0.2 + 使用頻率 × 0.2。
-3. 取前 5 條、總長度不超過預算，帶入 context。重排（Jev / 小模型）是 P4。
+1. `basic`（基本資料：所在地、稱呼、職業…）最近的 3 條一律先帶入（#233）：
+   「明天會下雨嗎」和「住高雄」沒有共同的詞，靠關鍵字檢索會漏掉。
+2. 候選：FTS5 / LIKE 檢索（`MemoryStore.search`）+ 最近用過的，最多 30 條。
+3. 評分：關鍵字 × 0.4 + 新近程度 × 0.2 + 重要度 × 0.2 + 使用頻率 × 0.2。
+4. 補到 5 條、總長度不超過預算，帶入 context。重排（Jev / 小模型）是 P4。
 
 可見範圍：私訊可以用全部記憶；伺服器裡只用 `anywhere`（`dm_only` 絕不進公開頻道的 context）。
 """
@@ -16,6 +18,8 @@ from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore, StoredMemory
 
 MAX_CANDIDATES = 30
 MAX_ITEMS = 5
+BASIC_ITEMS = 3
+"""一律帶入的 `basic` 記憶最多幾條（佔 `MAX_ITEMS` 的名額）。"""
 MAX_CHARS = 1200
 """帶入 context 的記憶總字數，約 600 tokens（10 §5.1）。"""
 MAX_TERMS = 32
@@ -76,13 +80,18 @@ class MemoryRetriever:
         """這則訊息相關的記憶，最多 `MAX_ITEMS` 條；帶入的記憶會累計使用次數。"""
         allowed = visibilities(scope)
         words = terms(text)
+        basic = await self._store.recent(
+            user_id, visibilities=allowed, limit=BASIC_ITEMS, category="basic"
+        )
         found = await self._store.search(user_id, words, visibilities=allowed, limit=MAX_CANDIDATES)
         recent = await self._store.recent(user_id, visibilities=allowed, limit=MAX_CANDIDATES)
         candidates = {m.id: m for m in [*found, *recent]}.values()
         now = self._clock()
         picked: list[StoredMemory] = []
         total = 0
-        for m in sorted(candidates, key=lambda m: score(m, words, now), reverse=True):
+        ranked = sorted(candidates, key=lambda m: score(m, words, now), reverse=True)
+        first = {m.id for m in basic}
+        for m in [*basic, *(m for m in ranked if m.id not in first)]:
             if len(picked) == MAX_ITEMS:
                 break
             if total + len(m.content) > MAX_CHARS:
