@@ -292,7 +292,7 @@ class AgentLoop:
         self._tools = {t.name: t for t in tools}
         self._weights = {t.name: t.cost_weight for t in tools}
         self._schemas = tuple(
-            ToolSchema(t.name, t.description, t.args_model.model_json_schema()) for t in tools
+            ToolSchema(t.name, t.prompt, t.args_model.model_json_schema()) for t in tools
         )
         self._system = f"{system_prompt}\n\n{UNTRUSTED_NOTICE}"
         self._max_steps = max_steps
