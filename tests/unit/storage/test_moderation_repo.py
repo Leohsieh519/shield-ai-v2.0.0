@@ -89,17 +89,23 @@ async def test_export_user_has_metadata_only(
     ]
 
 
-async def test_pending_is_newest_first_without_excerpt(
+async def test_events_newest_first_without_excerpt(
     db_sessions: async_sessionmaker[AsyncSession],
 ) -> None:
     repo = ModerationRepo(db_sessions, master_key=KEY)
     first = await repo.add(event())
     await repo.add(replace(event(excerpt=None), status="logged"))
     ids = [first] + [await repo.add(event(user_id=n)) for n in range(2, 5)]
-    queue, total = await repo.pending(limit=2)
+    queue, total = await repo.events(statuses=("pending",), limit=2)
     assert [e.id for e in queue] == [ids[3], ids[2]] and total == 4  # 已記錄的不進佇列
     assert not hasattr(queue[0], "excerpt") and not hasattr(queue[0], "content_hash")
-    assert (await repo.get(first)) == (await repo.pending(limit=10))[0][-1]
+    assert (await repo.get(first)) == (await repo.events(statuses=("pending",), limit=10))[0][-1]
+    # #207：換頁、不限狀態、指定使用者
+    page, total = await repo.events(statuses=("pending",), offset=2, limit=2)
+    assert [e.id for e in page] == [ids[1], first] and total == 4
+    assert (await repo.events(statuses=None, limit=10))[1] == 5
+    mine, total = await repo.events(statuses=None, user_id=3, limit=10)
+    assert [e.id for e in mine] == [ids[2]] and total == 1
     assert await repo.get(999) is None
     assert await repo.pending_count() == 4
 
