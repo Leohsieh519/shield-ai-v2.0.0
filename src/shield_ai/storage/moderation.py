@@ -7,11 +7,12 @@
 `AccessRepo`）：一個對象在 `blacklist` 只有一列，不走自己開交易的 `AccessRepo.add_block`。
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import ColumnElement, Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 
@@ -133,18 +134,35 @@ class ModerationRepo:
             )
         return [Strike(*row) for row in rows]
 
-    async def pending(self, *, limit: int) -> tuple[list[QueuedEvent], int]:
-        """審查佇列：待處理的事件（新的在前，最多 `limit` 筆）與待處理的總數。"""
+    async def events(
+        self,
+        *,
+        statuses: Sequence[str] | None,
+        user_id: int | None = None,
+        offset: int = 0,
+        limit: int,
+    ) -> tuple[list[QueuedEvent], int]:
+        """`/admin` 審查頁：符合條件的事件（新的在前，跳過 `offset` 筆、最多 `limit` 筆）與總數。
+
+        `statuses` 是 None 時不限狀態；`user_id` 有值時只看這個人（#207）。
+        """
+        conditions: list[ColumnElement[bool]] = []
+        if statuses is not None:
+            conditions.append(ModerationEvent.status.in_(statuses))
+        if user_id is not None:
+            conditions.append(ModerationEvent.user_id == user_id)
         async with self._sessions() as session:
             rows = await session.scalars(
                 _queued()
-                .where(ModerationEvent.status == "pending")
+                .where(*conditions)
                 .order_by(ModerationEvent.id.desc())
+                .offset(offset)
                 .limit(limit)
             )
             events = [_event(row) for row in rows]
+            # 「全部」沒有條件，要明確指定資料表，不然 count 沒有 FROM
             total = await session.scalar(
-                select(func.count()).where(ModerationEvent.status == "pending")
+                select(func.count()).select_from(ModerationEvent).where(*conditions)
             )
         return events, int(total or 0)
 

@@ -17,6 +17,7 @@ from structlog.testing import capture_logs
 import shield_ai.storage.moderation as moderation_repo
 from shield_ai.adapters.discord.admin import (
     ADMIN,
+    ALREADY_HANDLED,
     BETA_KINDS,
     BLOCK_KINDS,
     BUILTIN_DEVELOPER,
@@ -1157,10 +1158,15 @@ def test_moderation_text() -> None:
     assert "- 沒有待處理的事件" in moderation_text(ModerationQueue([], 0))
     events = [_queued(12), _queued(11, target="image_prompt", categories=["sexual"])]
     text = moderation_text(ModerationQueue(events, 10))
-    assert "### 待處理（10）" in text
+    assert "### 待處理（10）\n" in text
     assert "- `#12` · 12-11 11:00 · <@3> · 輸入 · 仇恨、威脅\n" in text  # 台灣時間
     assert "- `#11` · 12-11 11:00 · <@3> · 生圖提示詞 · 性內容\n" in text
-    assert "還有 8 筆沒有列出" in text and "詳情" not in text
+    assert "第 1 / 2 頁" in text and "詳情" not in text
+    # #207：篩選、指定使用者、第幾頁
+    text = moderation_text(ModerationQueue(events, 17, kind="handled", user_id=5, page=2))
+    assert "### 已處理（17） · 只看 <@5>" in text and "第 3 / 3 頁" in text
+    assert "- 沒有只記錄的事件" in moderation_text(ModerationQueue([], 0, kind="logged"))
+    assert "頁" not in moderation_text(ModerationQueue(events, 8))
 
 
 async def test_moderation_queue_lists_pending_newest_first(catalog: Catalog, home: Home) -> None:
@@ -1184,8 +1190,9 @@ async def test_moderation_queue_truncates(catalog: Catalog, home: Home) -> None:
         await _add_event(home)
     panel = await _moderation_panel(catalog, home)
     assert len(panel.queue.events) == 8 and panel.queue.total == 11  # type: ignore[union-attr]
-    assert "### 待處理（11）" in _text(panel) and "還有 3 筆沒有列出" in _text(panel)
-    assert len(_buttons(panel)) == 1  # 沒選事件時只有 🔄
+    assert "### 待處理（11）" in _text(panel) and "第 1 / 2 頁" in _text(panel)
+    # 沒選事件時沒有處置按鈕
+    assert set(_buttons(panel)) == {"▶ 下一頁", "🔍 指定使用者", "🔄 重新整理"}
 
 
 async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> None:
@@ -1212,8 +1219,10 @@ async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> Non
         "📨 警告",
         "⏳ 冷卻",
         "⛔ 封鎖",
+        "🔍 指定使用者",
         "🔄 重新整理",
     }
+    assert "狀態：待處理" in text and "判定：擋下" in text
     # 私訊沒有頻道；永久封鎖
     dm = await _add_event(home, guild_id=None)
     await home.access.add_blacklist("user", 3, actor_id=OWNER, reason=None, until=None)
@@ -1252,9 +1261,13 @@ async def test_moderation_page_within_limits(catalog: Catalog, home: Home) -> No
     assert within_limits(panel)
     rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
     assert all(len(r.children) <= 5 for r in rows)
-    assert (
-        len(next(c for c in panel.walk_children() if isinstance(c, discord.ui.Select)).options) == 8
-    )
+    selects = [c for c in panel.walk_children() if isinstance(c, discord.ui.Select)]
+    assert [len(s.options) for s in selects[:2]] == [4, 8]  # 篩選、事件（之後是換頁選單）
+    # 中間頁、指定使用者時按鈕最多
+    panel.queue = replace(panel.queue, user_id=big, page=3)
+    panel.render()
+    assert within_limits(panel)
+    assert {"◀ 上一頁", "▶ 下一頁", "👥 所有人"} <= set(_buttons(panel))
     # 二次確認的訊息：ID 最大、原因最長
     event = events[0]
     long = Sanction(event, 10**6, "字" * 200)
@@ -3856,3 +3869,102 @@ async def test_switching_to_system_page_reads_debug_sessions(catalog: Catalog, h
     await home.debug.enable(TARGET, 1, actor_id=OWNER, reason="別處開的")
     await panel._switch(FakeInteraction(user_id=DEV, values=["system"]))  # type: ignore[arg-type]
     assert f"<@{TARGET}>" in _text(panel) and "別處開的" in _text(panel)
+
+
+# ── 🛡️ 審查：篩選、指定使用者、換頁（#207）──
+
+
+async def test_moderation_filters(catalog: Catalog, home: Home) -> None:
+    pending = await _add_event(home)
+    logged = await _add_event(home, status="logged", verdict="warn", excerpt=None)
+    wrong = await _add_event(home, status="false_positive")
+    confirmed = await _add_event(home, status="confirmed")
+    panel = await _moderation_panel(catalog, home)
+    expected = {
+        "pending": [pending],
+        "handled": [confirmed, wrong],
+        "logged": [logged],
+        "all": [confirmed, wrong, logged, pending],
+    }
+    for kind, ids in expected.items():
+        pick = FakeInteraction(values=[kind])
+        await panel._mod_filter(pick)  # type: ignore[arg-type]
+        assert pick.response.edited == [panel]
+        assert [e.id for e in panel.queue.events] == ids, kind  # type: ignore[union-attr]
+    assert "### 全部（4）" in _text(panel)
+    assert "不能出現在日誌的原文" not in _text(panel)  # 列表不解密
+    # 重新整理沿用篩選
+    await panel._mod_reload(FakeInteraction())  # type: ignore[arg-type]
+    assert panel.queue.kind == "all" and panel.queue.total == 4  # type: ignore[union-attr]
+
+
+async def test_moderation_pages(catalog: Catalog, home: Home) -> None:
+    ids = [await _add_event(home) for _ in range(19)]
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_next(FakeInteraction())  # type: ignore[arg-type]
+    await panel._mod_next(FakeInteraction())  # type: ignore[arg-type]
+    queue = panel.queue
+    assert queue is not None and queue.page == 2 and [e.id for e in queue.events] == ids[2::-1]
+    assert "第 3 / 3 頁" in _text(panel) and "▶ 下一頁" not in _buttons(panel)
+    await panel._mod_prev(FakeInteraction())  # type: ignore[arg-type]
+    assert panel.queue.page == 1 and "◀ 上一頁" in _buttons(panel)  # type: ignore[union-attr]
+    # 換篩選回到第一頁
+    await panel._mod_filter(FakeInteraction(values=["all"]))  # type: ignore[arg-type]
+    assert panel.queue.page == 0  # type: ignore[union-attr]
+
+
+async def test_moderation_last_page_shrinks_after_handling(catalog: Catalog, home: Home) -> None:
+    """最後一頁的事件都處理完：回到新的最後一頁，不停在空白頁。"""
+    ids = [await _add_event(home) for _ in range(9)]
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_next(FakeInteraction())  # type: ignore[arg-type]
+    await panel._mod_pick(FakeInteraction(values=[str(ids[0])]))  # type: ignore[arg-type]
+    await panel._mod_false(FakeInteraction())  # type: ignore[arg-type]
+    queue = panel.queue
+    assert queue is not None and queue.page == 0 and len(queue.events) == 8
+
+
+async def test_moderation_one_user(catalog: Catalog, home: Home) -> None:
+    await _add_event(home, user_id=3)
+    mine = await _add_event(home, user_id=4)
+    panel = await _moderation_panel(catalog, home)
+    ask = FakeInteraction()
+    await _buttons(panel)["🔍 指定使用者"].callback(ask)
+    modal = ask.response.modals[0]
+    fill(modal, user_id="abc")
+    bad = FakeInteraction()
+    await modal.on_submit(bad)
+    assert bad.response.sent[0][0] == "請填使用者 ID（數字）。"
+    fill(modal, user_id="<@4>")
+    done = FakeInteraction()
+    await modal.on_submit(done)
+    assert done.response.edited == [panel]
+    assert [e.id for e in panel.queue.events] == [mine]  # type: ignore[union-attr]
+    assert "只看 <@4>" in _text(panel) and "🔍 指定使用者" not in _buttons(panel)
+    await _buttons(panel)["👥 所有人"].callback(FakeInteraction())
+    assert panel.queue.user_id is None and panel.queue.total == 2  # type: ignore[union-attr]
+
+
+async def test_handled_event_can_be_viewed_but_not_acted_on(catalog: Catalog, home: Home) -> None:
+    done = await _add_event(home, status="confirmed")
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_filter(FakeInteraction(values=["handled"]))  # type: ignore[arg-type]
+    await panel._mod_pick(FakeInteraction(values=[str(done)]))  # type: ignore[arg-type]
+    text = _text(panel)
+    assert f"### #{done} 詳情" in text and "狀態：⚠️ 確認" in text and "✅ 誤判：" not in text
+    assert set(_buttons(panel)) == {"👁 顯示原文", "🔍 指定使用者", "🔄 重新整理"}
+    # 按鈕不畫出來之外，伺服器端也擋：不會把確認改成誤判
+    for press in ("_mod_false", "_mod_confirm", "_mod_warn", "_mod_cooldown", "_mod_block"):
+        tap = FakeInteraction()
+        await getattr(panel, press)(tap)
+        assert tap.response.sent[0][0] == ALREADY_HANDLED, press
+    assert (await home.moderation.get(done)).status == "confirmed"  # type: ignore[union-attr]
+
+
+async def test_logged_event_has_no_excerpt_button(catalog: Catalog, home: Home) -> None:
+    logged = await _add_event(home, status="logged", verdict="warn", excerpt=None)
+    panel = await _moderation_panel(catalog, home)
+    await panel._mod_filter(FakeInteraction(values=["logged"]))  # type: ignore[arg-type]
+    await panel._mod_pick(FakeInteraction(values=[str(logged)]))  # type: ignore[arg-type]
+    assert "判定：警告" in _text(panel) and "狀態：只記錄" in _text(panel)
+    assert set(_buttons(panel)) == {"🔍 指定使用者", "🔄 重新整理"}
