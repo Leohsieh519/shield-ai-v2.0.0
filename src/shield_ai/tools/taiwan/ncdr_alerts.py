@@ -27,7 +27,7 @@ from pydantic import BaseModel, Field
 from yarl import URL
 
 from shield_ai.safety import netguard
-from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.taiwan.places import normalize
 
 if TYPE_CHECKING:
@@ -306,9 +306,19 @@ def make_ncdr_alerts(feed: NcdrFeed) -> ToolSpec:
     return ToolSpec(
         name="ncdr_alerts",
         description=(
-            "Weather warnings in effect in Taiwan (typhoon, heavy rain, strong wind, cold, heat, "
-            "fog, thunderstorm, high waves...), from the Central Weather Administration via NCDR. "
-            "Use this rather than web search for weather warnings."
+            "Weather warnings in effect in Taiwan, from the Central Weather Administration via "
+            "NCDR."
+        ),
+        when_to_use=(
+            "the user asks about warnings (typhoon, heavy rain, strong wind, cold, heat, fog, "
+            "thunderstorm, high waves...), or severe weather matters for their plans; it can be "
+            "called together with cwa_forecast. Use this rather than web_search for weather "
+            "warnings."
+        ),
+        when_not_to_use="ordinary forecasts: use cwa_forecast.",
+        examples=(
+            ToolExample("「台東現在有颱風警報嗎」", {"region": "臺東縣"}),
+            ToolExample("「全台有哪些天氣特報」", {}),
         ),
         args_model=NcdrAlertsArgs,
         func=run,

@@ -9,7 +9,7 @@ from shield_ai.memory.profile import ProfileStore, reads_memory
 from shield_ai.memory.retrieval import MAX_ITEMS, context_block, terms, visibilities
 from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
-from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.builtin.memory import INCOGNITO, MEMORY_OFF, profile_of
 
 if TYPE_CHECKING:
@@ -45,9 +45,16 @@ def make_recall(
 
     return ToolSpec(
         name="recall",
-        description="Search the user's long-term memory, when the user asks what you "
-        "remember or refers to something not in <user_memory>. Basic facts are already in "
-        "<user_memory>; if they are not there, they are unknown.",
+        description="Search the user's long-term memory.",
+        when_to_use=(
+            "the user asks what you remember, or refers to something from before that is not in "
+            "<user_memory>, e.g. 'the book I told you about'."
+        ),
+        when_not_to_use=(
+            "basic facts (location, name...): they are always in <user_memory>; if they are not "
+            "there, they are unknown."
+        ),
+        examples=(ToolExample("「我上次跟你說的那本書叫什麼」", {"query": "書"}),),
         args_model=RecallArgs,
         func=recall,
         risk=Risk.NONE,

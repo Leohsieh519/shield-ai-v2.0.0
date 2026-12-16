@@ -86,3 +86,13 @@ async def test_every_tool_marks_external_content(
     (spec,) = build_tools(deps(writes), (lambda d: _tool("a", risk, result),))
     await spec.func(_Args(), CTX)
     assert writes.external("s") is external
+
+
+def test_every_tool_has_usage_and_valid_examples() -> None:
+    """#233 2c：每個工具都寫了使用時機與 1–5 個範例，範例的參數符合工具的參數格式。"""
+    full = deps(images=lambda: [], exa_key="k", cwa_key="k", ncdr_proxy_url="http://p")
+    for spec in build_tools(full):
+        assert spec.when_to_use, spec.name
+        assert 1 <= len(spec.examples) <= 5, spec.name
+        for example in spec.examples:
+            spec.args_model.model_validate(example.args)

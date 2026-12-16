@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
-from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -63,10 +63,22 @@ def make_discord_lookup(lookup: Lookup) -> ToolSpec:
 
     return ToolSpec(
         name="discord_lookup",
-        description="Public info about a Discord user, the current server or a channel "
-        "(name, ID, member count, type). Read-only: looks up by ID, cannot search by name or "
-        "send anything. Not for names merely mentioned in chat; <:name:ID> is a custom emoji, "
-        "not a target.",
+        description=(
+            "Public info about a Discord user, the current server or a channel (name, ID, member "
+            "count, type)."
+        ),
+        when_to_use=(
+            "the user asks who someone is (<@ID>), or about this server or a channel. Read-only: "
+            "looks up by ID."
+        ),
+        when_not_to_use=(
+            "sending messages or doing anything on Discord (not possible: say so). Searching by "
+            "name. Names merely mentioned in chat. <:name:ID> is a custom emoji, not a target."
+        ),
+        examples=(
+            ToolExample("「這個伺服器有幾個人」", {"target": "guild"}),
+            ToolExample("「<#111222333> 是什麼頻道」", {"target": "channel", "id": "<#111222333>"}),
+        ),
         args_model=DiscordLookupArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,
