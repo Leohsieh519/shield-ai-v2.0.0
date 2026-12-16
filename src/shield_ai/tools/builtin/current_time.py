@@ -41,8 +41,9 @@ def make_current_time(now: Callable[[], datetime] = lambda: datetime.now(UTC)) -
 
     return ToolSpec(
         name="current_time",
-        description="Current time of day in Taiwan. Today's date is already in the system prompt; "
-        "call this only when the exact time matters.",
+        description="Current time of day in Taiwan.",
+        when_to_use="the exact time matters.",
+        when_not_to_use="you only need today's date or weekday: it is in the system prompt.",
         args_model=CurrentTimeArgs,
         func=run,
         risk=Risk.NONE,

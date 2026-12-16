@@ -163,10 +163,13 @@ def make_cwa_observation(
         name="cwa_observation",
         description=(
             "Current observations from Central Weather Administration stations in Taiwan "
-            "(temperature, weather, rainfall, humidity, wind), e.g. 'how hot is it now', 'is it "
-            "raining now'. For forecasts use cwa_forecast. A district name shared by several "
-            "cities (中山區, 信義區) is ambiguous: ask which city."
+            "(temperature, weather, rainfall, humidity, wind)."
         ),
+        when_to_use=(
+            "conditions right now. A district name shared by several cities (中山區, 信義區) is "
+            "ambiguous: ask which city."
+        ),
+        when_not_to_use="forecasts: use cwa_forecast.",
         args_model=CwaObservationArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,

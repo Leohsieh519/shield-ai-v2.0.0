@@ -110,11 +110,12 @@ def make_web_search(
 
     return ToolSpec(
         name="web_search",
-        description=(
-            "Search the web for current information; returns titles, URLs and snippets. Use it "
-            "for news, prices, recent events, facts you are unsure of, or to find sources. To read "
-            "a result in full, call fetch_url on its URL."
+        description="Search the web; returns titles, URLs and snippets.",
+        when_to_use=(
+            "news, prices, recent events or facts you are unsure of. Read a result in full with "
+            "fetch_url."
         ),
+        when_not_to_use="stable knowledge. Taiwan weather and warnings: use cwa_* or ncdr_alerts.",
         args_model=WebSearchArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,

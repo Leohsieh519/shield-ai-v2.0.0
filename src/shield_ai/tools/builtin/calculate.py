@@ -186,11 +186,12 @@ def make_calculate() -> ToolSpec:
 
     return ToolSpec(
         name="calculate",
-        description=(
-            "Evaluate a math expression exactly: sums of many numbers, percentages, powers, "
-            "roots, trigonometry, logarithms, factorials. Arithmetic you can do in your head "
-            "does not need it."
+        description="Evaluate a math expression exactly.",
+        when_to_use=(
+            "error-prone arithmetic: many numbers, large values, percentages, powers, roots, "
+            "trigonometry, logarithms, factorials."
         ),
+        when_not_to_use="arithmetic you can do in your head.",
         args_model=CalculateArgs,
         func=run,
         risk=Risk.NONE,

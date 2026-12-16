@@ -45,9 +45,14 @@ def make_recall(
 
     return ToolSpec(
         name="recall",
-        description="Search the user's long-term memory, when the user asks what you "
-        "remember or refers to something not in <user_memory>. Basic facts are already in "
-        "<user_memory>; if they are not there, they are unknown.",
+        description="Search the user's long-term memory.",
+        when_to_use=(
+            "the user asks what you remember, or mentions something from before that is not in "
+            "<user_memory>."
+        ),
+        when_not_to_use=(
+            "basic facts: they are always in <user_memory>; if absent, they are unknown."
+        ),
         args_model=RecallArgs,
         func=recall,
         risk=Risk.NONE,

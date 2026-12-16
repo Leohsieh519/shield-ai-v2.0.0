@@ -40,8 +40,9 @@ def make_image_gen(
 
     return ToolSpec(
         name="image_gen",
-        description="Draw a new image from a text description and attach it to the answer. "
-        "Use it when the user asks for a picture.",
+        description="Draw a new image from a text description and attach it to the answer.",
+        when_to_use="the user asks for a picture.",
+        when_not_to_use="editing an uploaded image: use image_edit.",
         args_model=ImageGenArgs,
         func=run,
         risk=Risk.WRITE,

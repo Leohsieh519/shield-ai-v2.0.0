@@ -13,7 +13,7 @@ import aiohttp
 import structlog
 from pydantic import BaseModel, Field
 
-from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.taiwan.cwa import (
     CWA_BASE_URL,
     WEEKDAYS,
@@ -130,9 +130,16 @@ def make_cwa_forecast(
     return ToolSpec(
         name="cwa_forecast",
         description=(
-            "Taiwan weather forecast by county / city from the Central Weather Administration. "
-            "Use period=36h for today or tomorrow (includes chance of rain), period=weekly for "
-            "the weekend or next week. For current conditions use cwa_observation."
+            "Taiwan weather forecast by county / city, from the Central Weather Administration."
+        ),
+        when_to_use=(
+            "weather from today to next week, chance of rain, whether to bring an umbrella. "
+            "period=36h for today or tomorrow, weekly for the weekend or next week."
+        ),
+        when_not_to_use="current conditions: use cwa_observation.",
+        examples=(
+            ToolExample("「屏東明天會下雨嗎」", {"region": "屏東縣", "period": "36h"}),
+            ToolExample("「下週台南天氣如何」", {"region": "臺南市", "period": "weekly"}),
         ),
         args_model=CwaForecastArgs,
         func=run,

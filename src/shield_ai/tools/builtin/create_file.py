@@ -59,10 +59,8 @@ def make_create_file() -> ToolSpec:
 
     return ToolSpec(
         name="create_file",
-        description=(
-            "Attach a text file (code, report, table...) to the answer. Use it for long "
-            "content, files the user wants to download, or code files."
-        ),
+        description="Attach a text file (code, report, table...) to the answer.",
+        when_to_use="the user wants a file to download, or the content is long code or data.",
         args_model=CreateFileArgs,
         func=run,
         risk=Risk.WRITE,

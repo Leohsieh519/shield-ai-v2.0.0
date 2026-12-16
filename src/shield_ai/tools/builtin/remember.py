@@ -8,7 +8,7 @@ from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore, writes_memory
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_FACTS, MemoryFull, MemoryStore
 from shield_ai.memory.writes import TurnWrites
-from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.builtin.memory import EXTERNAL, INCOGNITO, MAX_CONTENT, MEMORY_OFF, profile_of
 
 if TYPE_CHECKING:
@@ -65,11 +65,27 @@ def make_remember(
 
     return ToolSpec(
         name="remember",
-        description="Save something about the user when they explicitly ask "
-        "(e.g. 'remember I don't eat spicy food'). Only facts about the user themself, never "
-        "other people's personal data; do not call it unless asked. Not for reminders. "
-        "Things useful later (name, city, preferences...) are saved automatically after "
-        'the answer; do not ask the user to say "remember".',
+        description="Save a fact about the user to long-term memory.",
+        when_to_use="the user explicitly asks you to remember something about themself.",
+        when_not_to_use=(
+            "the user did not ask: useful facts are saved automatically after the answer, so do not"
+            ' ask them to say "remember". Other people\'s personal data. Reminders.'
+        ),
+        examples=(
+            ToolExample(
+                "「記住我對花生過敏」",
+                {"content": "使用者對花生過敏", "category": "fact", "sensitive": True},
+            ),
+            ToolExample(
+                "「我搬到台南了」, and <user_memory> has [#3] 使用者住在高雄",
+                {
+                    "content": "使用者住在臺南",
+                    "category": "basic",
+                    "sensitive": False,
+                    "replaces": 3,
+                },
+            ),
+        ),
         args_model=RememberArgs,
         func=remember,
         risk=Risk.WRITE,

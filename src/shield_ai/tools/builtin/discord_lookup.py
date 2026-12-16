@@ -63,10 +63,15 @@ def make_discord_lookup(lookup: Lookup) -> ToolSpec:
 
     return ToolSpec(
         name="discord_lookup",
-        description="Public info about a Discord user, the current server or a channel "
-        "(name, ID, member count, type). Read-only: looks up by ID, cannot search by name or "
-        "send anything. Not for names merely mentioned in chat; <:name:ID> is a custom emoji, "
-        "not a target.",
+        description=(
+            "Public info about a Discord user, the current server or a channel (name, ID, member "
+            "count, type), by ID."
+        ),
+        when_to_use="the user asks who <@ID> is, or about this server or a channel.",
+        when_not_to_use=(
+            "sending messages or acting on Discord (not possible: say so). Names merely mentioned "
+            "in chat. <:name:ID> is a custom emoji."
+        ),
         args_model=DiscordLookupArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,

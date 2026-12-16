@@ -81,8 +81,10 @@ def make_image_edit(
         name="image_edit",
         description=(
             "Edit an image the user uploaded this turn ([附件 N] in the message) and attach the "
-            "result, e.g. change the background or style, add or remove objects."
+            "result."
         ),
+        when_to_use="changing an uploaded image: background, style, adding or removing objects.",
+        when_not_to_use="no image was uploaded this turn: ask for one.",
         args_model=ImageEditArgs,
         func=run,
         risk=Risk.WRITE,

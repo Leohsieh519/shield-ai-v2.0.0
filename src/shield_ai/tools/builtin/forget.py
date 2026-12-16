@@ -8,7 +8,7 @@ from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.retrieval import visibilities
 from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
-from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.builtin.memory import EXTERNAL, INCOGNITO
 
 if TYPE_CHECKING:
@@ -37,8 +37,13 @@ def make_forget(
 
     return ToolSpec(
         name="forget",
-        description="Delete a memory by ID when the user asks you to forget something; "
-        "use recall first if the ID is unknown.",
+        description="Delete a memory by ID.",
+        when_to_use="the user asks you to forget something; use recall first if the ID is unknown.",
+        examples=(
+            ToolExample(
+                "「忘掉我住高雄這件事」, and <user_memory> has [#5] 使用者住在高雄", {"id": 5}
+            ),
+        ),
         args_model=ForgetArgs,
         func=forget,
         risk=Risk.WRITE,

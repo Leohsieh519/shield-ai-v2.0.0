@@ -14,7 +14,7 @@ import aiohttp
 from pydantic import BaseModel, Field
 
 from shield_ai.safety import netguard
-from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -154,8 +154,15 @@ def make_fetch_url(session: aiohttp.ClientSession) -> ToolSpec:
     return ToolSpec(
         name="fetch_url",
         description=(
-            "Read the page or text at a known URL. To find information, search first. Long "
-            "content comes back in parts; the result gives the offset of the next part."
+            "Read the page at a URL. Long pages come in parts; the result gives the next offset."
+        ),
+        when_to_use="the user gives a URL, or a search result needs reading in full.",
+        when_not_to_use="there is no URL yet: web_search first.",
+        examples=(
+            ToolExample(
+                "the previous result said the next part starts at 8000",
+                {"url": "https://example.com/post", "offset": 8000},
+            ),
         ),
         args_model=FetchUrlArgs,
         func=run,

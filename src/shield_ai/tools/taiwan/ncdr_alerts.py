@@ -307,9 +307,13 @@ def make_ncdr_alerts(feed: NcdrFeed) -> ToolSpec:
         name="ncdr_alerts",
         description=(
             "Weather warnings in effect in Taiwan (typhoon, heavy rain, strong wind, cold, heat, "
-            "fog, thunderstorm, high waves...), from the Central Weather Administration via NCDR. "
-            "Use this rather than web search for weather warnings."
+            "fog, thunderstorm, high waves...), from the Central Weather Administration via NCDR."
         ),
+        when_to_use=(
+            "the user asks about warnings, or severe weather matters for their plans; it can be "
+            "called together with cwa_forecast. Prefer it over web_search."
+        ),
+        when_not_to_use="ordinary forecasts: use cwa_forecast.",
         args_model=NcdrAlertsArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,
