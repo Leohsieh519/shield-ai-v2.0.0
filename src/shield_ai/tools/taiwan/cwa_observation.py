@@ -41,12 +41,13 @@ class CwaObservationArgs(BaseModel):
     region: str | None = Field(
         default=None,
         max_length=20,
-        description="縣市全名（如「臺北市」）或鄉鎮市區全名（如「秀林鄉」「淡水區」）。不填 = 六都",
+        description="Full Chinese name of a county / city (臺北市) or township / district "
+        "(秀林鄉, 淡水區). Empty = the six special municipalities",
     )
     station: str | None = Field(
         default=None,
         max_length=20,
-        description="測站名稱（如「淡水」「鞍部」）或站號（如「C0TB40」）；有填時優先於 region",
+        description="Station name (淡水, 鞍部) or station ID (C0TB40); overrides region",
     )
 
 
@@ -155,9 +156,10 @@ def make_cwa_observation(
     return ToolSpec(
         name="cwa_observation",
         description=(
-            "查詢中央氣象署測站的即時觀測（溫度、天氣、雨量、濕度、風）。問「現在幾度」"
-            "「現在有沒有下雨」時使用；預報請用 cwa_forecast。使用者只說「中山區」「信義區」"
-            "這類很多縣市都有的地名時，先問是哪個縣市。"
+            "Current observations from Central Weather Administration stations in Taiwan "
+            "(temperature, weather, rainfall, humidity, wind), e.g. 'how hot is it now', 'is it "
+            "raining now'. For forecasts use cwa_forecast. A district name shared by several "
+            "cities (中山區, 信義區) is ambiguous: ask which city."
         ),
         args_model=CwaObservationArgs,
         func=run,

@@ -43,11 +43,13 @@ class CwaForecastArgs(BaseModel):
     region: str | None = Field(
         default=None,
         max_length=20,
-        description="縣市名稱，例如「臺北市」「高雄」；台 / 臺都可以。不填 = 六都",
+        description="County or city in Chinese, e.g. 臺北市, 高雄 (台 / 臺 both work). "
+        "Empty = the six special municipalities",
     )
     period: Literal["36h", "weekly"] = Field(
         default="36h",
-        description="36h = 今明 36 小時（含降雨機率、舒適度）；weekly = 一週（只有天氣與溫度）",
+        description="36h = today and tomorrow (with chance of rain, comfort); "
+        "weekly = the next 7 days (weather and temperature only)",
     )
 
 
@@ -131,9 +133,9 @@ def make_cwa_forecast(
     return ToolSpec(
         name="cwa_forecast",
         description=(
-            "查詢中央氣象署的台灣縣市天氣預報。問今天、明天天氣用 period=36h（含降雨機率），"
-            "問週末或下星期用 period=weekly。使用者沒說縣市時先問。"
-            "現在的即時天氣請用 cwa_observation。"
+            "Taiwan weather forecast by county / city from the Central Weather Administration. "
+            "Use period=36h for today or tomorrow (includes chance of rain), period=weekly for "
+            "the weekend or next week. For current conditions use cwa_observation."
         ),
         args_model=CwaForecastArgs,
         func=run,
