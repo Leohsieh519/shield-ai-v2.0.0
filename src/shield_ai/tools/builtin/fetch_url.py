@@ -8,12 +8,16 @@
 
 import re
 from html.parser import HTMLParser
+from typing import TYPE_CHECKING
 
 import aiohttp
 from pydantic import BaseModel, Field
 
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+if TYPE_CHECKING:
+    from shield_ai.tools.registry import ToolDeps
 
 PAGE_CHARS = 8000
 """每次回傳的字數。"""
@@ -160,3 +164,7 @@ def make_fetch_url(session: aiohttp.ClientSession) -> ToolSpec:
         timeout_s=20,
         parallel_safe=True,
     )
+
+
+def build(deps: "ToolDeps") -> ToolSpec:
+    return make_fetch_url(deps.web)

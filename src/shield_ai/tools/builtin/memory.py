@@ -1,4 +1,4 @@
-"""`remember` / `recall` / `forget`：明確記憶（10 §4.1、§5.3、§6）。
+"""`remember` / `recall` / `forget` 共用的規則與文字（10 §4.1、§5.3、§6）；三個工具各一個檔案。
 
 - 一律用 `ctx.user` 的記憶：只會讀寫下指令者本人的記憶。
 - 可見範圍照 `ctx.scope`：伺服器裡讀不到、也刪不到 `dm_only` 的記憶。
@@ -9,14 +9,10 @@
 """
 
 from dataclasses import replace
-from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from shield_ai.memory.incognito import Incognito
-from shield_ai.memory.profile import Profile, ProfileStore, reads_memory, writes_memory
-from shield_ai.memory.retrieval import MAX_ITEMS, context_block, terms, visibilities
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_FACTS, MemoryFull, MemoryStore
+from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
@@ -31,29 +27,9 @@ UNTRUSTED_TAG = "<untrusted_content"
 """`ToolResult.untrusted` 包起來的結果的開頭（例如 `read_attachment` 讀到的檔案）。"""
 
 
-class RememberArgs(BaseModel):
-    content: str = Field(
-        min_length=1, max_length=MAX_CONTENT, description="What to remember, one short sentence"
-    )
-    category: Literal["basic", "preference", "fact"] = Field(
-        description="basic: name, city and other basic facts; "
-        "preference: likes and dislikes; fact: anything else"
-    )
-    sensitive: bool = Field(
-        description="true for health, politics, religion, sexual orientation, finances and "
-        "accounts, exact address, ID numbers, criminal record: only used in DMs"
-    )
-    replaces: int | None = Field(
-        default=None, description="ID of the memory this replaces (e.g. the user moved)"
-    )
-
-
-class RecallArgs(BaseModel):
-    query: str = Field(min_length=1, max_length=100, description="Keywords, separated by spaces")
-
-
-class ForgetArgs(BaseModel):
-    id: int = Field(description="ID of the memory to delete ([#ID])")
+async def profile_of(profiles: ProfileStore | None, user_id: int) -> Profile:
+    """`/設定` 的記憶開關；`profiles` 是 None 時當成預設（測試用）。"""
+    return Profile() if profiles is None else await profiles.get(user_id)
 
 
 def watch_external(tools: list[ToolSpec], writes: TurnWrites) -> list[ToolSpec]:
@@ -71,100 +47,3 @@ def watch_external(tools: list[ToolSpec], writes: TurnWrites) -> list[ToolSpec]:
         return replace(spec, func=func)
 
     return [watched(t) for t in tools]
-
-
-def make_memory_tools(
-    store: MemoryStore,
-    incognito: Incognito,
-    writes: TurnWrites,
-    profiles: ProfileStore | None = None,
-) -> list[ToolSpec]:
-    """`profiles` 有值時遵守 `/設定` 的記憶開關（10 §3）：關掉記憶時不記也不查，忘記照樣可以。"""
-
-    async def profile(user_id: int) -> Profile:
-        return Profile() if profiles is None else await profiles.get(user_id)
-
-    async def remember(args: RememberArgs, ctx: ToolContext) -> ToolResult:
-        if ctx.user.id in incognito:
-            return ToolResult(INCOGNITO)
-        if not writes_memory(await profile(ctx.user.id)):
-            return ToolResult(MEMORY_OFF)
-        if writes.external(ctx.session_id):
-            return ToolResult(EXTERNAL, is_error=True)
-        try:
-            memory_id = await store.add(
-                ctx.user.id,
-                args.content,
-                category=args.category,
-                visibility=DM_ONLY if args.sensitive else ANYWHERE,
-                supersedes=args.replaces,
-            )
-        except MemoryFull:
-            return ToolResult(
-                f"記憶已達上限 {MAX_FACTS} 條，請使用者先刪除一些不需要的記憶。", is_error=True
-            )
-        writes.add(ctx.session_id, memory_id)
-        scope = "只在私訊中使用" if args.sensitive else "任何地方都可以使用"
-        return ToolResult(f"已記住 [#{memory_id}]（{scope}）。")
-
-    async def recall(args: RecallArgs, ctx: ToolContext) -> ToolResult:
-        if ctx.user.id in incognito:
-            return ToolResult(INCOGNITO)
-        if not reads_memory(await profile(ctx.user.id), bot_dm=ctx.scope.bot_dm):
-            return ToolResult(MEMORY_OFF)
-        found = await store.search(
-            ctx.user.id,
-            terms(args.query),
-            visibilities=visibilities(ctx.scope),
-            limit=MAX_ITEMS * 2,
-        )
-        if not found:
-            return ToolResult("沒有找到相關的記憶。")
-        return ToolResult(context_block(found))
-
-    async def forget(args: ForgetArgs, ctx: ToolContext) -> ToolResult:
-        if ctx.user.id in incognito:
-            return ToolResult(INCOGNITO)
-        if writes.external(ctx.session_id):
-            return ToolResult(EXTERNAL, is_error=True)
-        if await store.delete(ctx.user.id, args.id, visibilities=visibilities(ctx.scope)):
-            return ToolResult(f"已刪除記憶 [#{args.id}]。")
-        return ToolResult(f"找不到記憶 [#{args.id}]。", is_error=True)
-
-    return [
-        ToolSpec(
-            name="remember",
-            description="Save something about the user when they explicitly ask "
-            "(e.g. 'remember I don't eat spicy food'). Only facts about the user themself, never "
-            "other people's personal data; do not call it unless asked. Not for reminders. "
-            "Things useful later (name, city, preferences...) are saved automatically after "
-            'the answer; do not ask the user to say "remember".',
-            args_model=RememberArgs,
-            func=remember,
-            risk=Risk.WRITE,
-            flag="tools.remember",
-            timeout_s=5,
-        ),
-        ToolSpec(
-            name="recall",
-            description="Search the user's long-term memory, when the user asks what you "
-            "remember or refers to something not in <user_memory>. Basic facts are already in "
-            "<user_memory>; if they are not there, they are unknown.",
-            args_model=RecallArgs,
-            func=recall,
-            risk=Risk.NONE,
-            flag="tools.recall",
-            timeout_s=5,
-            parallel_safe=True,
-        ),
-        ToolSpec(
-            name="forget",
-            description="Delete a memory by ID when the user asks you to forget something; "
-            "use recall first if the ID is unknown.",
-            args_model=ForgetArgs,
-            func=forget,
-            risk=Risk.WRITE,
-            flag="tools.forget",
-            timeout_s=5,
-        ),
-    ]

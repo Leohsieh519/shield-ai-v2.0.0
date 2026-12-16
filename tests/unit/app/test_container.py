@@ -29,7 +29,8 @@ from shield_ai.storage.catalog import (
 from shield_ai.storage.db import create_engine
 from shield_ai.storage.models import Base
 from shield_ai.tools.builtin.discord_lookup import make_discord_lookup
-from shield_ai.tools.builtin.memory import make_memory_tools
+from shield_ai.tools.builtin.recall import make_recall
+from shield_ai.tools.builtin.remember import make_remember
 
 
 @pytest.fixture(autouse=True)
@@ -304,7 +305,7 @@ def test_quota_defaults_cover_every_quota_key(tmp_path: Path) -> None:
 
 def test_tool_guide_names_real_tools() -> None:
     """工具使用準則提到的工具名稱都存在：工具改名時準則要跟著改（#233）。"""
-    names = {t.name for t in make_memory_tools(None, None, None)}  # type: ignore[arg-type]
+    names = {make_recall(None, None, None).name, make_remember(None, None, None).name}  # type: ignore[arg-type]
     names |= {ask_user_tool().name, make_discord_lookup(None).name}  # type: ignore[arg-type]
     for name in ("recall", "remember", "ask_user", "discord_lookup"):
         assert name in TOOL_GUIDE and name in names

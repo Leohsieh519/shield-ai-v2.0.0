@@ -23,7 +23,10 @@ from shield_ai.memory.writes import TurnWrites
 from shield_ai.providers.base import ChatChunk, ChatRequest, ToolCallDelta, Usage
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
-from shield_ai.tools.builtin.memory import make_memory_tools, watch_external
+from shield_ai.tools.builtin.forget import make_forget
+from shield_ai.tools.builtin.memory import watch_external
+from shield_ai.tools.builtin.recall import make_recall
+from shield_ai.tools.builtin.remember import make_remember
 
 DM = Scope(channel_id=5, bot_dm=True)
 PUBLIC = Scope(channel_id=6, guild_id=7)
@@ -84,7 +87,9 @@ class Bot:
             model="m",
             tools=[
                 *watch_external([FETCH], self.writes),
-                *make_memory_tools(store, self.incognito, self.writes),
+                make_remember(store, self.incognito, self.writes),
+                make_recall(store, self.incognito, self.writes),
+                make_forget(store, self.incognito, self.writes),
             ],
             system_prompt="你是輝盾",
             memory=self.conversations,

@@ -6,13 +6,16 @@
 - 金鑰只放在 header，不寫進日誌或錯誤訊息。
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 import structlog
 from pydantic import BaseModel, Field
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+if TYPE_CHECKING:
+    from shield_ai.tools.registry import ToolDeps
 
 log = structlog.get_logger(__name__)
 
@@ -119,3 +122,11 @@ def make_web_search(
         timeout_s=20,
         parallel_safe=True,
     )
+
+
+def build(deps: "ToolDeps") -> ToolSpec | None:
+    if deps.exa_key is None:
+        log.warning("未設定 EXA_API_KEY，不提供 web_search")
+        return None
+    # Exa 是固定的 API 網址，用一般 session；web 是給任意網址用的 netguard session
+    return make_web_search(deps.http, deps.exa_key)

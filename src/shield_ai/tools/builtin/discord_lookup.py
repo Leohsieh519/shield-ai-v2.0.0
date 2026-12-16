@@ -6,11 +6,14 @@
 
 import re
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+
+if TYPE_CHECKING:
+    from shield_ai.tools.registry import ToolDeps
 
 Target = Literal["user", "guild", "channel"]
 Lookup = Callable[[Target, int, ToolContext], Awaitable[str | None]]
@@ -71,3 +74,7 @@ def make_discord_lookup(lookup: Lookup) -> ToolSpec:
         timeout_s=10,
         parallel_safe=True,
     )
+
+
+def build(deps: "ToolDeps") -> ToolSpec:
+    return make_discord_lookup(deps.lookup)

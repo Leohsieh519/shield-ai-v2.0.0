@@ -14,12 +14,8 @@ from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ModerationEvent
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
-from shield_ai.tools.builtin.image import (
-    ImageEditArgs,
-    ImageGenArgs,
-    make_image_edit,
-    make_image_gen,
-)
+from shield_ai.tools.builtin.image_edit import ImageEditArgs, make_image_edit
+from shield_ai.tools.builtin.image_gen import ImageGenArgs, make_image_gen
 
 CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
 PNG = b"\x89PNG\r\n\x1a\nfake"
