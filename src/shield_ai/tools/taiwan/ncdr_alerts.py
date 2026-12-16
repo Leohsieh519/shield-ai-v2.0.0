@@ -28,6 +28,7 @@ from yarl import URL
 
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.taiwan.places import normalize
 
 log = structlog.get_logger(__name__)
 
@@ -125,8 +126,8 @@ def nested(obj: Any, *keys: str) -> str:
 
 
 def normalize_region(name: str) -> str:
-    """縣市名稱一律用「臺」比對（v1 的行為）：「台北市」和「臺北市」視為相同。"""
-    return name.strip().replace("台", "臺")
+    """縣市名稱一律用「臺」比對（v1 的行為）：「台北市」和「臺北市」視為相同；英文縣市也可以。"""
+    return normalize(name)
 
 
 def fmt_time(text: str) -> str:

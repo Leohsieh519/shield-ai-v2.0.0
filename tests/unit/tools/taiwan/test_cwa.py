@@ -216,6 +216,21 @@ def test_match_regions_follows_v1() -> None:
     assert match_regions("火星") == []
 
 
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("Taichung", ["臺中市"]),
+        ("New Taipei City", ["新北市"]),
+        ("hsinchu county", ["新竹縣"]),
+        ("Hsinchu", ["新竹市", "新竹縣"]),
+        ("台中市", ["臺中市"]),
+        ("台湾", []),  # 簡體字轉換後仍然不是縣市
+    ],
+)
+def test_match_regions_common_spellings(query: str, expected: list[str]) -> None:
+    assert match_regions(query) == expected
+
+
 async def test_forecast_36h(cwa: Any, web_session: aiohttp.ClientSession) -> None:
     base_url, app = await cwa()
     spec = make_cwa_forecast(web_session, KEY, base_url=base_url)
@@ -342,6 +357,12 @@ async def test_observation_default_major_cities(
         ({"region": "台北市"}, ["鞍部"]),
         ({"region": "花蓮县"}, ["花蓮", "秀林"]),  # 簡體字（v1 的對照表）
         ({"region": "秀林鄉"}, ["秀林"]),  # 鄉鎮市區
+        # #233：常見寫法
+        ({"region": "Hualien County"}, ["花蓮", "秀林"]),
+        ({"region": "taipei"}, ["鞍部"]),
+        ({"region": "台北"}, ["鞍部"]),  # 縣市少了「市」
+        ({"region": "淡水"}, ["淡水"]),  # 鄉鎮市區少了「區」
+        ({"region": "秀林"}, ["秀林"]),
     ],
 )
 async def test_observation_matching_follows_v1(

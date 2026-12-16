@@ -112,6 +112,7 @@ async def http() -> AsyncIterator[aiohttp.ClientSession]:
 def test_normalize_region() -> None:
     assert normalize_region(" 台北市 ") == "臺北市"
     assert normalize_region("臺東縣") == "臺東縣"
+    assert normalize_region("Taitung County") == "臺東縣"
 
 
 def test_fmt_time() -> None:
@@ -234,7 +235,7 @@ async def test_alerts_all(proxy: Any, http: aiohttp.ClientSession) -> None:
     assert text.endswith("</untrusted_content>\n（另有 2 則警報讀取失敗，結果可能不完整。）")
 
 
-@pytest.mark.parametrize("region", ["台中市", "臺中市", "台中"])
+@pytest.mark.parametrize("region", ["台中市", "臺中市", "台中", "Taichung", "Taichung City"])
 async def test_alerts_region_tai_variants(
     proxy: Any, http: aiohttp.ClientSession, region: str
 ) -> None:
