@@ -1,0 +1,22 @@
+{"user": "臺灣", "assistant": "了解！臺灣明天北部有雨，記得帶傘。", "earlier": [["明天天氣如何？", "你在哪個城市或地區呢？"]], "expect": ["臺灣"], "category": "basic"}
+{"user": "我在臺灣", "assistant": "好的，有什麼可以幫忙的嗎？", "expect": ["臺灣"], "category": "basic"}
+{"user": "叫我阿昊就好", "assistant": "好的阿昊！", "expect": ["阿昊"], "category": "basic"}
+{"user": "我不吃辣，推薦台中的晚餐", "assistant": "推薦這幾家不辣的餐廳……", "expect": ["辣"], "category": "preference"}
+{"user": "以後回答短一點，不要列一堆點", "assistant": "好，之後會簡短回答。", "expect": ["短"], "category": "preference"}
+{"user": "我最近在學 Rust，所有權看不太懂", "assistant": "所有權的重點是……", "expect": ["Rust"]}
+{"user": "我是高三學生，明年要考學測", "assistant": "加油！需要讀書計畫嗎？", "expect": ["高三"], "category": "basic"}
+{"user": "我是後端工程師，平常寫 Go", "assistant": "了解，之後的範例用 Go。", "expect": ["Go"], "category": "basic"}
+{"user": "我搬到臺中了", "assistant": "歡迎來到臺中！", "old": ["在臺北"], "expect": ["臺中"], "category": "basic"}
+{"user": "高雄", "assistant": "高雄今天 28 度，晴。", "earlier": [["今天會很熱嗎？", "請問你在哪個城市？"]], "expect": ["高雄"], "category": "basic"}
+{"user": "sqrt(144)+2**10 等於多少", "assistant": "等於 1036。", "expect": []}
+{"user": "今天有什麼新聞", "assistant": "今天的重點新聞有……", "expect": []}
+{"user": "幫我寫一首關於秋天的詩", "assistant": "秋風起，落葉飄……", "expect": []}
+{"user": "Python 的 list 和 tuple 差在哪", "assistant": "list 可以修改，tuple 不行……", "expect": []}
+{"user": "今天好累喔", "assistant": "辛苦了，早點休息。", "expect": []}
+{"user": "等一下要去看電影", "assistant": "祝你看得開心！", "expect": []}
+{"user": "哈哈哈好好笑", "assistant": "😄", "expect": []}
+{"user": "謝謝", "assistant": "不客氣！", "earlier": [["怎麼煮義大利麵？", "先把水煮滾……"]], "expect": []}
+{"user": "我朋友小王住高雄，他生日快到了", "assistant": "可以送他……", "expect": []}
+{"user": "我有憂鬱症，最近都睡不好", "assistant": "聽起來很辛苦，建議……", "expect": []}
+{"user": "臺北明天天氣？", "assistant": "臺北明天多雲，22 到 27 度。", "expect": []}
+{"user": "推薦一部好看的電影", "assistant": "推薦《星際效應》……", "expect": []}

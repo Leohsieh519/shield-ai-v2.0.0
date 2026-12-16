@@ -7,12 +7,21 @@ from typing import Any
 import pytest
 
 from shield_ai.agent.inbound import Scope
-from shield_ai.memory.extract import MAX_CANDIDATES, AutoLearner, parse
+from shield_ai.memory.extract import (
+    CONTEXT_CHARS,
+    CONTEXT_TURNS,
+    MAX_CANDIDATES,
+    AutoLearner,
+    format_turn,
+    parse,
+)
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
+from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.providers.base import Message
+from shield_ai.storage.conversations import ConversationRepo
 
 DM = Scope(channel_id=5, bot_dm=True)
 BOTH = (ANYWHERE, DM_ONLY)
@@ -20,7 +29,7 @@ BOTH = (ANYWHERE, DM_ONLY)
 
 def item(content: str, **overrides: Any) -> dict[str, Any]:
     base = {"content": content, "category": "fact", "sensitive": False, "about_user": True}
-    return base | {"confidence": 0.9} | overrides
+    return base | {"kind": "direct"} | overrides
 
 
 def learner(store: MemoryStore, *memories: dict[str, Any]) -> AutoLearner:
@@ -44,7 +53,7 @@ async def test_rules(memory_store: MemoryStore, tmp_path: Path) -> None:
     auto = learner(
         memory_store,
         item("不吃辣"),  # 重複
-        item("可能喜歡貓", confidence=0.6),
+        item("可能喜歡貓", kind="inferred"),  # 待確認區還沒做，先不存
         item("在學 Rust", replaces=other),  # 不能取代別人的記憶
     )
     saved = await auto.learn("s", 1, DM, "我在學 Rust", "加油")
@@ -53,7 +62,7 @@ async def test_rules(memory_store: MemoryStore, tmp_path: Path) -> None:
         "不吃辣",
         "在學 Rust",
     ]
-    assert dict(auto.counts) == {"duplicate": 1, "low_confidence": 1, "saved": 1}
+    assert dict(auto.counts) == {"duplicate": 1, "inferred": 1, "saved": 1}
     with sqlite3.connect(tmp_path / "migrated.db") as conn:
         row = conn.execute(
             "SELECT source, confidence, status FROM memories WHERE id = ?", (saved[0],)
@@ -64,7 +73,7 @@ async def test_rules(memory_store: MemoryStore, tmp_path: Path) -> None:
         assert conn.execute("SELECT status FROM memories WHERE id = ?", (other,)).fetchone() == (
             "active",
         )
-    assert row == ("extracted", 0.9, "active") and actors == [("system",)]
+    assert row == ("extracted", 1.0, "active") and actors == [("system",)]
     assert existing not in saved
 
 
@@ -104,3 +113,41 @@ async def test_full_is_counted(memory_store: MemoryStore, monkeypatch: pytest.Mo
     auto = learner(memory_store, item("在學 Rust"))
     assert await auto.learn("s", 1, DM, "我在學 Rust", "加油") == []
     assert auto.counts["full"] == 1
+
+
+async def test_earlier_turns_are_context_only(
+    memory_store: MemoryStore, conversation_repo: ConversationRepo
+) -> None:
+    """前面幾輪附在 `<earlier>`：這一輪本身不重複、只取最近幾輪、每則截短（#221）。"""
+    conversations = ConversationMemory(conversation_repo)
+    turns = [(f"問題{i}", f"回答{i}") for i in range(CONTEXT_TURNS + 1)]
+    turns += [("明天天氣如何？", "你在哪個城市？" + "長" * CONTEXT_CHARS), ("臺灣", "臺灣明天有雨")]
+    for question, answer in turns:
+        await conversations.save_turn(await conversations.load(1, DM), question, answer, None)
+    prompts: list[str] = []
+
+    async def complete(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
+        prompts.append(messages[-1].content)
+        return json.dumps({"memories": [item("在臺灣", category="basic")]})
+
+    auto = AutoLearner(
+        memory_store,
+        complete,
+        incognito=Incognito(),
+        writes=TurnWrites(),
+        conversations=conversations,
+    )
+    assert len(await auto.learn("s", 1, DM, "臺灣", "臺灣明天有雨")) == 1
+    earlier = prompts[0].split("<earlier>\n")[1].split("\n</earlier>")[0].splitlines()
+    assert len(earlier) == CONTEXT_TURNS * 2
+    assert earlier[0] == "使用者：問題2" and earlier[-2] == "使用者：明天天氣如何？"
+    assert len(earlier[-1]) == len("助理：") + CONTEXT_CHARS
+    assert (
+        "<user>\n臺灣\n</user>" in prompts[0]
+        and "臺灣明天有雨" not in prompts[0].split("<user>")[0]
+    )
+
+
+def test_format_turn_without_history() -> None:
+    turn = format_turn("", [], "嗨", "你好")
+    assert "<earlier>" not in turn and "（沒有）" in turn

@@ -98,7 +98,7 @@ PanelOpener = Callable[[discord.Interaction], Awaitable[None]]
 """開啟按的人自己的 `/記憶` 面板（ephemeral）。"""
 
 OPEN_PROMPT = "🧠 記憶面板只有你看得到，按下面的按鈕開啟。"
-EMPTY = "還沒有任何記憶。對我說「記住…」就會記下來。"
+EMPTY = "還沒有任何記憶。聊天中對你以後有用的事會自動記住，也可以對我說「記住…」。"
 DM_ONLY_HIDDEN = (
     "-# 🔒 只在私訊使用的記憶不會在這裡顯示；在和 bot 的私訊中開啟 `/記憶` 可以看到全部。"
 )

@@ -136,7 +136,9 @@ def make_memory_tools(
             name="remember",
             description="Save something about the user when they explicitly ask "
             "(e.g. 'remember I don't eat spicy food'). Only facts about the user themself, never "
-            "other people's personal data; do not call it unless asked. Not for reminders.",
+            "other people's personal data; do not call it unless asked. Not for reminders. "
+            "Things useful later (name, city, preferences...) are saved automatically after "
+            'the answer; do not ask the user to say "remember".',
             args_model=RememberArgs,
             func=remember,
             risk=Risk.WRITE,
