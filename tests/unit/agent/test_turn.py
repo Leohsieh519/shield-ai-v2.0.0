@@ -40,6 +40,7 @@ def test_round_trip_keeps_every_field() -> None:
         ask_call_id="c1",
         questions=(Question("q", "選？", "single", (Option("A", "說明", True), Option("B"))),),
         plan=(PlanItem("步驟", "in_progress"),),
+        tools_loaded=["air_quality", "earthquake"],
     )
     assert load(dump(turn)) == turn
 
@@ -63,3 +64,11 @@ def test_unknown_version_is_rejected() -> None:
     )
     raw["v"] = 999
     assert load(json.dumps(raw)) is None
+
+
+def test_state_saved_before_tool_search_still_loads() -> None:
+    """#233 之前存的等待狀態沒有 tools_loaded，讀回時是空的。"""
+    turn = Turn(InboundMessage("discord", UserRef(1, "u"), Scope(2), "q"), [], None)
+    raw = json.loads(dump(turn))
+    del raw["tools_loaded"]
+    assert load(json.dumps(raw)) == turn
