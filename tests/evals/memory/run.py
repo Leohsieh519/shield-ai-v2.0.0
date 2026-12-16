@@ -7,7 +7,8 @@
     DEEPSEEK_API_KEYS=... uv run python tests/evals/memory/run.py --baseline   # #221 之前的做法
 
 samples.jsonl 每行一筆：`user`、`assistant` 是這一輪，`earlier` 是前面的問答（選填），
-`old` 是舊記憶（選填），`expect` 是該記住的事的關鍵字（空的 = 什麼都不該記）。
+`old` 是舊記憶（選填），`expect` 是該記住的事的關鍵字（空的 = 什麼都不該記），
+`category` 是那條記憶該分的類（選填）。
 - 該記的有記：expect 不是空的樣本，每個關鍵字都出現在會存下的記憶裡
 - 不該記的沒記：expect 是空的樣本，沒有任何會存下的記憶
 """
@@ -45,11 +46,11 @@ BASELINE_PROMPT = """你負責從一輪對話中，找出值得長期記住、�
 """#221 之前的 prompt：信心度 0.8 以上才存、看不到前面的對話。"""
 
 
-def saved_baseline(reply: str) -> list[str]:
+def saved_baseline(reply: str) -> list[tuple[str, str]]:
     start, end = reply.find("{"), reply.rfind("}")
     items = json.loads(reply[start : end + 1])["memories"]
     return [
-        m["content"]
+        (m["content"], m.get("category", ""))
         for m in items
         if not m.get("sensitive") and m.get("about_user") and m.get("confidence", 0) >= 0.8
     ]
@@ -76,14 +77,16 @@ async def evaluate(provider: OpenAIChatProvider, model: str, baseline: bool) -> 
             saved = (
                 saved_baseline(reply)
                 if baseline
-                else [c.content for c in parse(reply) if rule(c) is None]
+                else [(c.content, c.category) for c in parse(reply) if rule(c) is None]
             )
         except (ValueError, KeyError):
             saved = []
         expect: list[str] = s["expect"]
         if expect:
             remember_total += 1
-            ok = all(any(k in m for m in saved) for k in expect)
+            # 有 `category` 的樣本，含關鍵字的記憶也要分對類（basic 一律帶入，#235）
+            want = s.get("category")
+            ok = all(any(k in m and want in (None, c) for m, c in saved) for k in expect)
             remember_hits += ok
         else:
             quiet_total += 1
