@@ -101,6 +101,21 @@ async def test_pending_is_newest_first_without_excerpt(
     assert not hasattr(queue[0], "excerpt") and not hasattr(queue[0], "content_hash")
     assert (await repo.get(first)) == (await repo.pending(limit=10))[0][-1]
     assert await repo.get(999) is None
+    assert await repo.pending_count() == 4
+
+
+async def test_same_content_compares_hash_only(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """#207：用 `content_hash` 數同內容的其他事件，已處理、只記錄的也算；不解密。"""
+    repo = ModerationRepo(db_sessions, master_key=KEY)
+    first = await repo.add(event())
+    await repo.add(replace(event(user_id=2, excerpt=None), status="logged"))
+    await repo.add(replace(event(), status="false_positive"))
+    other = await repo.add(replace(event(), content_hash="cd"))
+    assert await repo.same_content(first) == 2  # 不含自己
+    assert await repo.same_content(other) == 0
+    assert await repo.same_content(999) == 0
 
 
 def change(event_id: int, action: str = "moderation.resolve") -> Change:

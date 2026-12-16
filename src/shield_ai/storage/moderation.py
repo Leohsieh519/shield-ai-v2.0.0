@@ -148,6 +148,29 @@ class ModerationRepo:
             )
         return events, int(total or 0)
 
+    async def pending_count(self) -> int:
+        """待處理的事件數（`/admin` 首頁，#207）。"""
+        async with self._sessions() as session:
+            total = await session.scalar(
+                select(func.count()).where(ModerationEvent.status == "pending")
+            )
+        return int(total or 0)
+
+    async def same_content(self, event_id: int) -> int:
+        """和這筆事件內容相同（`content_hash` 相同）的其他事件數；只比雜湊，不解密（#207）。"""
+        digest = (
+            select(ModerationEvent.content_hash)
+            .where(ModerationEvent.id == event_id)
+            .scalar_subquery()
+        )
+        async with self._sessions() as session:
+            total = await session.scalar(
+                select(func.count()).where(
+                    ModerationEvent.content_hash == digest, ModerationEvent.id != event_id
+                )
+            )
+        return int(total or 0)
+
     async def get(self, event_id: int) -> QueuedEvent | None:
         async with self._sessions() as session:
             row = await session.scalar(_queued().where(ModerationEvent.id == event_id))

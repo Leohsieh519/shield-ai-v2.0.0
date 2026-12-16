@@ -915,6 +915,17 @@ def test_home_text_zero_budget() -> None:
     text = home_text(status)
     assert "緊急停止：**開啟中**" in text and "內測模式：**開啟中**" in text
     assert "今天：$0.0000 / $0（預算是 0，已停止服務）" in text
+    assert "審查佇列：沒有待處理的事件" in text
+
+
+async def test_home_shows_pending_moderation_count(catalog: Catalog, home: Home) -> None:
+    """#207：打開 /admin 第一眼就知道有沒有事件要處理；已處理、只記錄的不算。"""
+    await _add_event(home)
+    await _add_event(home)
+    await _add_event(home, status="logged", verdict="warn", excerpt=None)
+    await _add_event(home, status="false_positive")
+    text = home_text(await home.status())
+    assert "- 🛡️ 審查佇列：**2 筆待處理**，到 🛡️ 審查頁處理" in text
 
 
 async def _runtime_audit(db: async_sessionmaker[AsyncSession]) -> list[Any]:
@@ -1192,6 +1203,8 @@ async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> Non
     assert f"### #{target} 詳情" in text and "<@3> `3` · 地方：<#20>" in text
     assert "時間：2026-12-11 11:00（台灣時間）" in text and "審查模型：`stub`" in text
     assert "24 小時內 1 次、7 天內 2 次" in text and f"冷卻到 {NOW_TW}" in text
+    # #207：四筆的 content_hash 都是 "ab"
+    assert "同內容事件：另外 3 筆（同一段文字被送了很多次" in text
     assert set(_buttons(panel)) == {
         "✅ 誤判",
         "⚠️ 確認",
@@ -1232,7 +1245,9 @@ async def test_moderation_page_within_limits(catalog: Catalog, home: Home) -> No
     ]
     block = Block("user", big, "字" * 200, NOW + timedelta(hours=1))
     panel = await _moderation_panel(catalog, home)
-    panel.queue = ModerationQueue(events, 10**6, events[0], (999, 9999), block, "字" * 300)
+    panel.queue = ModerationQueue(
+        events, 10**6, events[0], (999, 9999), block, "字" * 300, same=10**6
+    )
     panel.render()
     assert within_limits(panel)
     rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
