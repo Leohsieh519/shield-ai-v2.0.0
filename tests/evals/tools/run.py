@@ -12,6 +12,10 @@
 每題跑 `--repeat` 次（預設 3），**每次都通過**才算通過（pass^k）。題目分五類：
 use 該用、avoid 不該用、ask 該先問（`ask_user`）、missing 需要的工具不在、parallel 多個呼叫。
 `holdout` 的題目預設不跑：調整說明時不看，最後確認才加 `--holdout`。
+
+`--defer a,b` 把指定的工具當成延遲載入跑（#248）：工具清單和正式環境一樣改成
+`always` 的工具 + `tool_search`。模型第一步呼叫 `tool_search` 時，用它的 `query` 在本機跑
+`search()`，找得到題目期待的工具就算對（不打第二次 API）。
 """
 
 import argparse
@@ -21,7 +25,8 @@ import os
 import sys
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, get_args
@@ -32,6 +37,13 @@ from scoring import Call, Sample, grade, parse
 from shield_ai.agent.ask_user import ASK_RULES, ask_user_tool
 from shield_ai.agent.loop import UNTRUSTED_NOTICE, today_block
 from shield_ai.agent.planner import Planner
+from shield_ai.agent.tool_search import (
+    TOOL_SEARCH,
+    deferred_of,
+    offered,
+    search,
+    tool_search_tool,
+)
 from shield_ai.app.container import SYSTEM_PROMPT
 from shield_ai.memory.profile import Profile, profile_block
 from shield_ai.memory.retrieval import context_block
@@ -45,7 +57,7 @@ from shield_ai.providers.base import (
     ProviderError,
     ToolSchema,
 )
-from shield_ai.tools.base import ToolSpec
+from shield_ai.tools.base import ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.registry import ToolDeps, build_tools
 
 SAMPLES = Path(__file__).with_name("samples.jsonl")
@@ -67,13 +79,44 @@ def tools() -> list[ToolSpec]:
     return [*build_tools(deps), Planner().tool(), ask_user_tool()]
 
 
-SCHEMAS = tuple(ToolSchema(t.name, t.prompt, t.args_model.model_json_schema()) for t in tools())
-SYSTEM = f"{SYSTEM_PROMPT}\n\n{ASK_RULES}\n\n{UNTRUSTED_NOTICE}\n\n{today_block(datetime.now(UTC))}"
+TOOLS = tools()
 
 
-def messages(sample: Sample) -> tuple[Message, ...]:
+async def _never(args: Any, ctx: ToolContext) -> ToolResult:
+    raise AssertionError("評測不執行工具")
+
+
+def specs(defer: Collection[str] = ()) -> list[ToolSpec]:
+    """`defer` 裡的工具改成延遲載入，其他照原樣。"""
+    return [replace(t, loading="deferred") if t.name in defer else t for t in TOOLS]
+
+
+def deferred(defer: Collection[str], disabled: Collection[str] = ()) -> list[ToolSpec]:
+    """這次當成延遲載入、而且看得到的工具。"""
+    tools_ = specs(defer)
+    return deferred_of(tools_, {t.name for t in tools_} - set(disabled))
+
+
+def schemas(defer: Collection[str] = (), disabled: Collection[str] = ()) -> tuple[ToolSchema, ...]:
+    """第一步送給模型的工具清單：和 `AgentLoop` 用同一個 `offered`（#248）。"""
+    tools_ = specs(defer)
+    visible = {t.name for t in tools_} - set(disabled)
+    later = deferred_of(tools_, visible)
+    finder = tool_search_tool(later, _never) if later else None
+    shown = offered(tools_, visible, finder, ())
+    return tuple(
+        ToolSchema(t.name, t.prompt, t.args_model.model_json_schema()) for t in shown.values()
+    )
+
+
+def system(now: datetime) -> str:
+    """和 `AgentLoop` 組出來的相同：固定的 system prompt、提問規則、不可信內容的說明、今天。"""
+    return f"{SYSTEM_PROMPT}\n\n{ASK_RULES}\n\n{UNTRUSTED_NOTICE}\n\n{today_block(now)}"
+
+
+def messages(sample: Sample, now: datetime | None = None) -> tuple[Message, ...]:
     """和 `AgentLoop.run_turn` 相同的順序：system、`/設定`、記憶、之前的對話、這次的問題。"""
-    out = [Message("system", SYSTEM)]
+    out = [Message("system", system(now or datetime.now(UTC)))]
     if sample.city and (block := profile_block(Profile(city=sample.city))):
         out.append(Message("system", block))
     if sample.memory:
@@ -98,12 +141,12 @@ class Attempt:
 
 
 async def attempt(
-    provider: OpenAIChatProvider, model: str, effort: Effort, sample: Sample
+    provider: OpenAIChatProvider, model: str, effort: Effort, sample: Sample, defer: Sequence[str]
 ) -> Attempt:
     request = ChatRequest(
         model=model,
         messages=messages(sample),
-        tools=tuple(s for s in SCHEMAS if s.name not in sample.disabled),
+        tools=schemas(defer, sample.disabled),
         tool_choice="auto",
         params=GenParams(reasoning_effort=effort),
     )
@@ -130,7 +173,12 @@ async def attempt(
             parsed = json.loads(args[i] or "{}")
         except json.JSONDecodeError:
             parsed = {}
-        calls.append(Call(name, parsed if isinstance(parsed, dict) else {}))
+        args_ = parsed if isinstance(parsed, dict) else {}
+        found: tuple[str, ...] = ()
+        if name == TOOL_SEARCH:
+            later = deferred(defer, sample.disabled)
+            found = tuple(t.name for t in search(later, str(args_.get("query") or "")))
+        calls.append(Call(name, args_, found))
     failure = grade(sample, calls, "".join(text))
     return Attempt(failure, tuple(calls), seconds, tokens_in, tokens_out)
 
@@ -148,7 +196,7 @@ async def evaluate(args: argparse.Namespace, api_key: str) -> int:
 
         async def one(sample: Sample) -> Attempt:
             async with gate:
-                return await attempt(provider, args.model, args.effort, sample)
+                return await attempt(provider, args.model, args.effort, sample, args.defer)
 
         runs = await asyncio.gather(*(one(s) for s in samples for _ in range(args.repeat)))
     by_sample = [runs[i * args.repeat : (i + 1) * args.repeat] for i in range(len(samples))]
@@ -162,6 +210,7 @@ async def evaluate(args: argparse.Namespace, api_key: str) -> int:
         print(f"{'  ' if ok else '✗ '}{sample.id:24} {used}{why}")
     flat = [t for tries in by_sample for t in tries]
     print(f"\n模型：{args.model}　思考強度：{args.effort}　每題 {args.repeat} 次（全部通過才算）")
+    print(f"延遲載入：{', '.join(args.defer) or '（沒有，全部一開始就提供）'}")
     for kind in ("use", "avoid", "ask", "missing", "parallel"):
         if results := passed.get(kind):
             print(f"{kind:9} {sum(results)}/{len(results)}")
@@ -190,7 +239,17 @@ def main() -> int:
     parser.add_argument("--concurrency", type=int, default=4)
     parser.add_argument("--kind", choices=("use", "avoid", "ask", "missing", "parallel"))
     parser.add_argument("--holdout", action="store_true", help="也跑保留題")
+    parser.add_argument(
+        "--defer",
+        default="",
+        help="當成延遲載入的工具，用逗號分隔（例如 discord_lookup,image_edit）",
+    )
     args = parser.parse_args()
+    args.defer = [n.strip() for n in args.defer.split(",") if n.strip()]
+    unknown = sorted(set(args.defer) - {t.name for t in TOOLS})
+    if unknown:
+        print(f"沒有這些工具：{', '.join(unknown)}", file=sys.stderr)
+        return 2
     api_key = os.environ.get(args.key_env, "").split(",")[0].strip()
     if not api_key:
         print(f"請設定 {args.key_env}", file=sys.stderr)

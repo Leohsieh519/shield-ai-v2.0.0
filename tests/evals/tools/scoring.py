@@ -10,6 +10,7 @@ from typing import Any
 
 IGNORED = frozenset({"plan"})
 """`plan` 是 Agent 整理步驟用的，不算「用了工具」，評分時略過。"""
+SEARCH = "tool_search"
 
 _CJK = re.compile(r"[一-鿿]")
 _LATIN = re.compile(r"[A-Za-z]")
@@ -19,6 +20,8 @@ _LATIN = re.compile(r"[A-Za-z]")
 class Call:
     name: str
     args: Mapping[str, Any]
+    found: tuple[str, ...] = ()
+    """`tool_search` 用這次的 `query` 找到的工具（`run.py` 在本機算，#248）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,9 +89,29 @@ def language(text: str) -> str | None:
     return "zh" if cjk * 3 >= latin else "en"
 
 
+def _resolve(sample: Sample, calls: Sequence[Call]) -> tuple[list[Call], bool]:
+    """`tool_search` 找到題目期待的工具時，當成用了那個工具（參數下一步才填，不檢查）。
+
+    回傳（換算後的呼叫, 有沒有經過搜尋）。缺工具的題目先找找看再說做不到是合理的，
+    不算錯（#248）。
+    """
+    used: list[Call] = []
+    searched = False
+    for c in calls:
+        if c.name in IGNORED or (c.name == SEARCH and sample.kind == "missing"):
+            continue
+        hits = [n for n in c.found if n in sample.expect] if c.name == SEARCH else []
+        if hits:
+            used += [Call(n, {}) for n in dict.fromkeys(hits)]
+            searched = True
+        else:
+            used.append(c)
+    return used, searched
+
+
 def grade(sample: Sample, calls: Sequence[Call], text: str) -> str | None:
     """通過時回傳 None，否則回傳原因。"""
-    used = [c for c in calls if c.name not in IGNORED]
+    used, searched = _resolve(sample, calls)
     if not sample.expect:
         if used:
             return f"不該用工具，卻用了 {', '.join(c.name for c in used)}"
@@ -97,9 +120,16 @@ def grade(sample: Sample, calls: Sequence[Call], text: str) -> str | None:
         return None
     if not used:
         return "該用工具，卻直接回答"
+    if any(c.name in sample.expect for c in used):
+        # 已經直接用了期待的工具：同時搜尋是先載入下一步要用的工具（例如做成檔案），不算錯
+        used = [c for c in used if c.name != SEARCH]
+    elif any(c.name == SEARCH for c in used):
+        return f"tool_search 沒有找到 {', '.join(sample.expect)}"
     extra = sorted({c.name for c in used} - set(sample.expect) - set(sample.allow))
     if extra:
         return f"用了不該用的 {', '.join(extra)}"
+    if searched:  # 次數與參數要等工具載入之後的下一步才看得到
+        return None
     if sum(c.name in sample.expect for c in used) < sample.calls:
         return f"呼叫次數少於 {sample.calls}"
     if sample.all and set(sample.expect) - {c.name for c in used}:

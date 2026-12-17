@@ -113,8 +113,76 @@ async def test_attempt_collects_streamed_calls():
             "disabled": ["web_search"],
         }
     )
-    result = await attempt(Fake(), "m", "high", s)  # type: ignore[arg-type]
+    result = await attempt(Fake(), "m", "high", s, ())  # type: ignore[arg-type]
     assert result.failure is None
     assert result.calls == (Call("cwa_forecast", {"region": "臺中市"}),)
     assert (result.tokens_in, result.tokens_out) == (100, 20)
     assert "web_search" not in seen[0] and "cwa_forecast" in seen[0]
+
+
+async def test_attempt_runs_tool_search_locally():
+    """延遲載入時送 `tool_search`；模型的 query 在本機搜尋，找到的工具記在呼叫上。"""
+    from run import attempt
+
+    from shield_ai.providers.base import ChatChunk, ToolCallDelta, Usage
+
+    seen = []
+
+    class Fake:
+        async def stream(self, request):
+            seen.append([s.name for s in request.tools])
+            args = '{"query": "查 Discord 使用者是誰"}'
+            yield ChatChunk(tool_call_delta=ToolCallDelta(0, "c1", "tool_search", args))
+            yield ChatChunk(usage=Usage(100, 20))
+
+    s = parse({"id": "t", "kind": "use", "text": "<@123> 是誰", "expect": ["discord_lookup"]})
+    result = await attempt(Fake(), "m", "high", s, ["discord_lookup"])  # type: ignore[arg-type]
+    assert "discord_lookup" not in seen[0] and seen[0][-1] == "tool_search"
+    assert "discord_lookup" in result.calls[0].found
+    assert result.failure is None
+
+
+# ── tool_search（#248）──
+
+
+def test_search_that_finds_the_expected_tool_counts_as_using_it():
+    s = parse(
+        {
+            "id": "t",
+            "kind": "use",
+            "text": "q",
+            "expect": ["discord_lookup"],
+            "args": {"discord_lookup": {"kind": "user"}},
+            "calls": 2,
+        }
+    )
+    found = Call("tool_search", {"query": "這個人是誰"}, ("discord_lookup", "recall"))
+    # 參數與次數要等下一步才看得到，不檢查
+    assert grade(s, [found], "") is None
+    assert grade(s, [found, Call("web_search", {})], "") == "用了不該用的 web_search"
+
+
+def test_search_that_misses_the_expected_tool_fails():
+    s = parse({"id": "t", "kind": "use", "text": "q", "expect": ["discord_lookup"]})
+    missed = Call("tool_search", {"query": "天氣"}, ("cwa_forecast",))
+    assert grade(s, [missed], "") == "tool_search 沒有找到 discord_lookup"
+
+
+def test_searching_ahead_for_the_next_step_is_fine():
+    """直接用了期待的工具，同時找下一步要用的工具（基準裡做 CSV 的題目）。"""
+    s = parse({"id": "t", "kind": "parallel", "text": "q", "expect": ["cwa_forecast"], "calls": 2})
+    ahead = Call("tool_search", {"query": "建立 CSV 檔案"}, ("create_file",))
+    forecast = Call("cwa_forecast", {"region": "高雄"})
+    assert grade(s, [forecast, forecast, ahead], "") is None
+    assert grade(s, [forecast, ahead], "") == "呼叫次數少於 2"
+
+
+def test_search_on_stable_knowledge_is_a_tool_use():
+    s = parse({"id": "t", "kind": "avoid", "text": "q", "expect": []})
+    assert grade(s, [Call("tool_search", {"query": "x"})], "") == ("不該用工具，卻用了 tool_search")
+
+
+def test_searching_before_saying_it_cannot_be_done_is_fine():
+    s = parse({"id": "t", "kind": "missing", "text": "幫我訂票", "expect": []})
+    assert grade(s, [Call("tool_search", {"query": "訂高鐵票"})], "做不到") is None
+    assert grade(s, [Call("web_search", {})], "") == "不該用工具，卻用了 web_search"
