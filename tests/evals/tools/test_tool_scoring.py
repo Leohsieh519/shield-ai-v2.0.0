@@ -168,6 +168,15 @@ def test_search_that_misses_the_expected_tool_fails():
     assert grade(s, [missed], "") == "tool_search 沒有找到 discord_lookup"
 
 
+def test_searching_ahead_for_the_next_step_is_fine():
+    """直接用了期待的工具，同時找下一步要用的工具（基準裡做 CSV 的題目）。"""
+    s = parse({"id": "t", "kind": "parallel", "text": "q", "expect": ["cwa_forecast"], "calls": 2})
+    ahead = Call("tool_search", {"query": "建立 CSV 檔案"}, ("create_file",))
+    forecast = Call("cwa_forecast", {"region": "高雄"})
+    assert grade(s, [forecast, forecast, ahead], "") is None
+    assert grade(s, [forecast, ahead], "") == "呼叫次數少於 2"
+
+
 def test_search_on_stable_knowledge_is_a_tool_use():
     s = parse({"id": "t", "kind": "avoid", "text": "q", "expect": []})
     assert grade(s, [Call("tool_search", {"query": "x"})], "") == ("不該用工具，卻用了 tool_search")

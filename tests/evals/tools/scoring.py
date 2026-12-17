@@ -120,7 +120,10 @@ def grade(sample: Sample, calls: Sequence[Call], text: str) -> str | None:
         return None
     if not used:
         return "該用工具，卻直接回答"
-    if any(c.name == SEARCH for c in used):
+    if any(c.name in sample.expect for c in used):
+        # 已經直接用了期待的工具：同時搜尋是先載入下一步要用的工具（例如做成檔案），不算錯
+        used = [c for c in used if c.name != SEARCH]
+    elif any(c.name == SEARCH for c in used):
         return f"tool_search 沒有找到 {', '.join(sample.expect)}"
     extra = sorted({c.name for c in used} - set(sample.expect) - set(sample.allow))
     if extra:
