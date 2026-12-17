@@ -7,7 +7,10 @@ from typing import Any
 from shield_ai.adapters.discord.memory import (
     DM_ONLY_HIDDEN,
     EMPTY,
+    NO_PENDING,
     PAGE_SIZE,
+    PENDING_HINT,
+    PENDING_SIZE,
     MemoryPanel,
     make_open_button,
     open_custom_id,
@@ -16,7 +19,7 @@ from shield_ai.adapters.discord.memory import (
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.agent.inbound import Scope
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, PENDING, MemoryStore
 
 DM = Scope(channel_id=5, bot_dm=True)
 PUBLIC = Scope(channel_id=6, guild_id=7)
@@ -124,3 +127,44 @@ async def test_open_button_opens_own_panel() -> None:
     assert opened == [interaction]
     expired, opened = await press_open("sa:0:open:memory:")
     assert opened == [] and expired.response.sent == [(theme.EXPIRED_BUTTON, True)]
+
+
+async def guess(store: MemoryStore, content: str, *, user: int = 1) -> int:
+    return await store.add(user, content, category="fact", visibility=ANYWHERE, status=PENDING)
+
+
+async def test_review_pending(memory_store: MemoryStore) -> None:
+    """推測的記憶（#221）：面板有「待確認（N）」，逐條確認或說不對，處理完回到記憶。"""
+    await remember(memory_store, "不吃辣")
+    student = await guess(memory_store, "可能是學生")
+    taipei = await guess(memory_store, "可能住臺北")
+    await guess(memory_store, "別人的推測", user=2)
+
+    view = await MemoryPanel(memory_store, 1, DM).render()
+    listed = dumped(view)
+    assert "待確認（2）" in listed and "（1 條）" in listed and "可能是學生" not in listed
+
+    interaction = FakeInteraction()
+    await button(view, "review").callback(interaction)
+    pending = dumped(interaction.response.edited[0])
+    assert PENDING_HINT in pending and "可能是學生" in pending and "別人" not in pending
+
+    await button(view, f"ok{student}").callback(FakeInteraction())
+    await button(view, f"no{taipei}").callback(interaction)
+    assert NO_PENDING in dumped(interaction.response.edited[-1])
+
+    await button(view, "back").callback(interaction)
+    back = dumped(interaction.response.edited[-1])
+    assert "可能是學生" in back and "臺北" not in back and "待確認" not in back
+
+
+async def test_review_fits_message_limits(memory_store: MemoryStore) -> None:
+    for i in range(PAGE_SIZE + 1):
+        await remember(memory_store, f"第 {i} 條 " + "很長的內容" * 40)
+        await guess(memory_store, f"推測 {i} " + "很長的內容" * 40)
+    view = await MemoryPanel(memory_store, 1, PUBLIC).render()
+    assert within_limits(view)
+    interaction = FakeInteraction()
+    await button(view, "review").callback(interaction)
+    assert within_limits(interaction.response.edited[0])
+    assert dumped(interaction.response.edited[0]).count("✅") == PENDING_SIZE

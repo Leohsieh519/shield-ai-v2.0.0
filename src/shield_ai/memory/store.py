@@ -26,11 +26,15 @@ USER = "user"
 SYSTEM = "system"
 EXTRACTED = "extracted"
 ACTIVE = "active"
+PENDING = "pending"
+"""推測的記憶，等使用者在 `/記憶` 確認（#221）：不帶入 context，`recall` 查不到。"""
 SUPERSEDED = "superseded"
+MAX_PENDING = 20
+"""每位使用者最多幾條待確認：推測的不能擠掉直接說的（仍算進 `MAX_FACTS`）。"""
 
 
 class MemoryFull(Exception):
-    """已達 `MAX_FACTS`。"""
+    """已達 `MAX_FACTS`（待確認的是 `MAX_PENDING`）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,12 +67,14 @@ def _like(term: str) -> str:
     return f"%{escaped}%"
 
 
-def _visible(user_id: int, visibilities: Sequence[str]) -> ColumnElement[bool]:
-    """本人的、使用中的、這個地方看得到的記憶。"""
+def _visible(
+    user_id: int, visibilities: Sequence[str], status: str = ACTIVE
+) -> ColumnElement[bool]:
+    """本人的、使用中（或指定狀態）的、這個地方看得到的記憶。"""
     return and_(
         Memory.owner_type == USER,
         Memory.owner_id == user_id,
-        Memory.status == ACTIVE,
+        Memory.status == status,
         Memory.visibility.in_(visibilities),
     )
 
@@ -101,11 +107,13 @@ class MemoryStore:
         supersedes: int | None = None,
         source: str = "explicit",
         confidence: float = 1.0,
+        status: str = ACTIVE,
     ) -> int:
         """新增一條記憶：使用者明確要求記住的事（`explicit`），或自動擷取的（`extracted`）。
 
         `supersedes` 是被取代的舊記憶（例如「住台中」→「搬到台北」）：只能是本人的、
         還在使用中的記憶，標成 `superseded`（10 §4.2；保留供復原，清理之後再做）。
+        `status=PENDING` 是推測的記憶（#221），等使用者確認；呼叫端不傳 `supersedes`。
         """
         now = self._clock()
         actor = SYSTEM if source == EXTRACTED else USER
@@ -116,9 +124,21 @@ class MemoryStore:
                 .where(
                     Memory.owner_type == USER,
                     Memory.owner_id == user_id,
-                    Memory.status.in_((ACTIVE, "pending")),
+                    Memory.status.in_((ACTIVE, PENDING)),
                 )
             )
+            if status == PENDING:
+                pending = await session.scalar(
+                    select(func.count())
+                    .select_from(Memory)
+                    .where(
+                        Memory.owner_type == USER,
+                        Memory.owner_id == user_id,
+                        Memory.status == PENDING,
+                    )
+                )
+                if (pending or 0) >= MAX_PENDING:
+                    raise MemoryFull
             replaced = None
             if supersedes is not None:
                 replaced = await session.scalar(
@@ -143,7 +163,7 @@ class MemoryStore:
                 source=source,
                 confidence=confidence,
                 importance=importance,
-                status=ACTIVE,
+                status=status,
                 supersedes_id=replaced,
                 use_count=0,
                 created_at=now,
@@ -199,6 +219,49 @@ class MemoryStore:
                 session.add(MemoryEvent(memory_id=memory_id, action="reject", actor=USER, at=now))
                 undone += 1
         return undone
+
+    async def pending(
+        self, user_id: int, *, visibilities: Sequence[str], offset: int = 0, limit: int
+    ) -> tuple[list[StoredMemory], int]:
+        """待確認的記憶（新的在前）與總條數：`/記憶` 的待確認區，擷取時也用來避免重複。"""
+        where = _visible(user_id, visibilities, PENDING)
+        async with self._sessions() as session:
+            total = await session.scalar(select(func.count()).select_from(Memory).where(where))
+            rows = await session.scalars(
+                select(Memory).where(where).order_by(Memory.id.desc()).offset(offset).limit(limit)
+            )
+            return [_stored(m) for m in rows], total or 0
+
+    async def confirm(self, user_id: int, memory_id: int, *, visibilities: Sequence[str]) -> bool:
+        """使用者確認推測的記憶：改成使用中，事件記成 `confirm`（10 §8.1 的待確認拒絕率）。"""
+        async with self._sessions.begin() as session:
+            confirmed = await session.scalar(
+                update(Memory)
+                .where(Memory.id == memory_id, _visible(user_id, visibilities, PENDING))
+                .values(status=ACTIVE)
+                .returning(Memory.id)
+            )
+            if confirmed is None:
+                return False
+            session.add(
+                MemoryEvent(memory_id=memory_id, action="confirm", actor=USER, at=self._clock())
+            )
+            return True
+
+    async def dismiss(self, user_id: int, memory_id: int, *, visibilities: Sequence[str]) -> bool:
+        """使用者說推測的記憶不對：真的刪除，事件記成 `dismiss`（和「不要記」的 `reject` 分開）。"""
+        async with self._sessions.begin() as session:
+            dismissed = await session.scalar(
+                delete(Memory)
+                .where(Memory.id == memory_id, _visible(user_id, visibilities, PENDING))
+                .returning(Memory.id)
+            )
+            if dismissed is None:
+                return False
+            session.add(
+                MemoryEvent(memory_id=memory_id, action="dismiss", actor=USER, at=self._clock())
+            )
+            return True
 
     async def search(
         self, user_id: int, terms: Sequence[str], *, visibilities: Sequence[str], limit: int

@@ -89,7 +89,7 @@
 
 - 模型用 `fast` 角色；還沒設定 `fast` 時用 `default` 角色（第一次啟動只會建 `default` = DeepSeek Flash，F5 要求第一天就開啟）。不用使用者自己選的模型，費用記在同一個 session、`purpose` 是 `memory`（不多算一個回合）。
 - **判斷標準（#221）**：這件事**在以後另一段不相關的對話裡還用得到**，才記。要記：稱呼、所在城市、工作或學校、長期偏好、正在學或長期進行的事、對回答方式的要求；不記：這次問了什麼、查到什麼、聊過什麼話題、一次性的狀態、短期行程。使用者不用說「記住」，簡短回答 bot 的問題（bot 問在哪、使用者答「臺灣」）也會記。
-- 模型輸出候選記憶（內容、分類、是否敏感、是否使用者本人的事、**種類**、取代哪一條舊記憶）。種類不用 0 到 1 的信心度（#221：分數是模型自己打的、沒有用資料調整過），改選 `direct`（直接說的）、`inferred`（推測的）、`one_off`（一次性的）。**規則由程式判斷**：敏感類別、其他人的資料、不是 `direct`、和舊記憶重複的都不存，一回合最多存 3 條。`inferred` 要等 `/記憶` 面板有待確認區（#221 第二個 PR）才存，目前只計數。DB 的 `confidence` 欄位保留，自動記住的寫 1.0。
+- 模型輸出候選記憶（內容、分類、是否敏感、是否使用者本人的事、**種類**、取代哪一條舊記憶）。種類不用 0 到 1 的信心度（#221：分數是模型自己打的、沒有用資料調整過），改選 `direct`（直接說的）、`inferred`（推測的）、`one_off`（一次性的）。**規則由程式判斷**：敏感類別、其他人的資料、`one_off`、和舊記憶（含待確認的）重複的都不存，一回合最多存 3 條。`inferred` 存成**待確認**（`status='pending'`，#221）：不帶入 context、`recall` 查不到、不取代舊記憶、不在回答卡上通知，使用者在 `/記憶` 確認後才改成使用中；每人最多 20 條待確認（仍算進 200 條上限），滿了就不再存。DB 的 `confidence` 欄位保留，一律寫 1.0。
 - 擷取模型看得到這一輪問答、**同一段對話前面最多 3 輪**（每則取前 300 字，只用來理解這次說的話，不從裡面擷取）、相關的舊記憶與編號。同一件事有新資訊時填 `replaces` 更新成一條（「在臺灣」→「在臺中」），新的取代舊的（舊的標成 `superseded`，可以復原）。
 - 回答的模型知道會自動記住（`remember` 的工具說明），不會請使用者說「記住」；`/記憶` 空白時的提示與 `/說明` 也寫自動記住。
 - **不擷取的回合**：無痕、讀過外部內容（記憶投毒防護，§4.1）、這回合已經用 `remember` 明確記住了、回答失敗、等待回答提問的回合。
@@ -184,7 +184,7 @@
 | 匯出 | 下載 JSON 檔 |
 | 全部刪除 | 二次確認後刪除所有記憶與 Session 歷史（`/設定` →「隱私」→「刪除我的所有資料」會連同其他資料一起刪除） |
 
-**目前實作（#137）**：`/記憶`、`&記憶`（前綴先回「🔒 開啟（只有你看得到）」按鈕，07 §10）開啟 ephemeral 面板，列出自己的記憶（新的在前，每頁 8 條）並可單條刪除。**公開頻道（含群組私訊）開啟時不列出 `dm_only` 的記憶**，只提示到和 bot 的私訊中開啟。分類篩選、編輯、待確認、匯出、全部刪除、上方的兩個開關之後再做。
+**目前實作（#137）**：`/記憶`、`&記憶`（前綴先回「🔒 開啟（只有你看得到）」按鈕，07 §10）開啟 ephemeral 面板，列出自己的記憶（新的在前，每頁 8 條）並可單條刪除。**公開頻道（含群組私訊）開啟時不列出 `dm_only` 的記憶**，只提示到和 bot 的私訊中開啟。**待確認（#221）**：有推測的記憶時，標題下多一顆「📝 待確認（N）」，切到待確認頁，每條有「✅ 對」（改成使用中）和「🗑 不對」（真的刪除），一次顯示 5 條，處理完下一條補上，「◀ 返回記憶」回到列表。分類篩選、編輯、匯出、全部刪除、上方的兩個開關之後再做。
 
 ### 6.3 開發者看不到記憶內容
 
@@ -225,7 +225,7 @@
 
 需要看實際內容來改善擷取 prompt 時，**只能使用自願提供的樣本**：使用者在「不要記」之後可以點「回報這次記錯了」，回報的內容才會進入審查佇列。
 
-**目前實作（#137）**：先只計數，`/admin` 的頁面在 #132。`AutoLearner.counts` 累計每次擷取的結果（`saved`、`sensitive`、`third_party`、`inferred`、`one_off`、`duplicate`、`full`、`failed`），每次擷取記一行 `memory_extraction` 日誌（只有次數，沒有內容）。「不要記 / 復原率」用 `memory_events` 算：自動擷取的 `create` 事件 actor 是 `system`，按「不要記」或「復原」記成 `reject`。
+**目前實作（#137）**：先只計數，`/admin` 的頁面在 #132。`AutoLearner.counts` 累計每次擷取的結果（`saved`、`pending`、`sensitive`、`third_party`、`one_off`、`duplicate`、`full`、`pending_full`、`failed`），每次擷取記一行 `memory_extraction` 日誌（只有次數，沒有內容）。「不要記 / 復原率」用 `memory_events` 算：自動擷取的 `create` 事件 actor 是 `system`，按「不要記」或「復原」記成 `reject`。待確認的按「對」記成 `confirm`、按「不對」記成 `dismiss`，「待確認記憶的拒絕率」= `dismiss / (confirm + dismiss)`（#221）。
 
 ## 9. 資料表
 
@@ -257,7 +257,7 @@ memories_fts  -- FTS5 虛擬表（trigram tokenizer），external content 指向
 episodes(id, user_id, session_id, title, summary, artifacts_json, created_at)
 episodes_fts
 
-memory_events(id, memory_id, action[create|update|delete|use|reject],
+memory_events(id, memory_id, action[create|update|delete|use|reject|confirm|dismiss],
               actor[user|system], at)          -- 只有統計用，不含內容；memory_id 不設外鍵
                                                -- 帶入 context 不寫 use 事件（量太大），只累計 memories.use_count
 ```
@@ -276,7 +276,8 @@ memory_events(id, memory_id, action[create|update|delete|use|reject],
 | 同一頻道中 A、B 輪流 `&問` | A 的 context 中只有 A 的記憶與對話 |
 | A 回覆 B 的卡片接續 | A 的 context 有 B 公開的問答，但**沒有** B 的任何記憶或自訂指令 |
 | bot 問「你在哪」，使用者只答「臺灣」 | 記住在臺灣（擷取看得到前面的對話，#221） |
-| 推測的、一次性的事 | 不自動儲存 |
+| 推測的事 | 存成待確認，確認前不會用到（#221） |
+| 一次性的事 | 不儲存 |
 
 **真實模型評測（#221）**：`tests/evals/memory/run.py` 用真的擷取模型跑 `samples.jsonl` 的固定對話範例，「該記的有記」與「不該記的沒記」分開計算；`--baseline` 跑 #221 之前的 prompt 與規則。會打真實 API，不在 CI 跑；改擷取 prompt 或換擷取模型前後各跑一次，結果貼在 PR。
 

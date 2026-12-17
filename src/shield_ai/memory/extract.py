@@ -14,7 +14,7 @@
 - **其他人的個人資料不儲存**（「我朋友小王住高雄」不會被記住）。
 - 判斷標準（#221）：**在以後另一段不相關的對話裡還用得到**才記。模型不打 0 到 1 的信心度，
   改選種類：`direct`（使用者直接說的，自動存）、`inferred`（推測的）、`one_off`（一次性的，不存）。
-  `inferred` 要等 `/記憶` 面板有待確認區（#221 第二個 PR）才存，目前只計數。
+  `inferred` 存成待確認（`pending`），使用者在 `/記憶` 確認後才會用到；不取代舊記憶、不通知。
 - 和舊記憶衝突時新的取代舊的（`supersedes`，舊的標成 `superseded`，可以復原）。
 - 不擷取的回合：無痕、讀過外部內容（記憶投毒防護）、這回合已經用 `remember` 明確記住了。
 
@@ -36,7 +36,15 @@ from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore, learns
 from shield_ai.memory.retrieval import terms
 from shield_ai.memory.session import ConversationMemory, place_id
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryFull, MemoryStore
+from shield_ai.memory.store import (
+    ACTIVE,
+    ANYWHERE,
+    DM_ONLY,
+    MAX_PENDING,
+    PENDING,
+    MemoryFull,
+    MemoryStore,
+)
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.providers.base import Message
 
@@ -120,7 +128,7 @@ def rule(c: Candidate, contents: Collection[str] = ()) -> str | None:
         return "sensitive"
     if not c.about_user:
         return "third_party"
-    if c.kind != "direct":
+    if c.kind == "one_off":
         return c.kind
     if c.content in contents:
         return "duplicate"
@@ -160,7 +168,8 @@ class AutoLearner:
         self._tasks: set[asyncio.Task[list[int]]] = set()
         self._learned: dict[tuple[int, int], list[int]] = {}
         self.counts: Counter[str] = Counter()
-        """§8.1 指標：saved、sensitive、third_party、inferred、one_off、duplicate、failed…"""
+        """§8.1 指標：saved、pending、sensitive、third_party、one_off、duplicate、full、
+        pending_full、failed…"""
 
     def schedule(
         self, session_id: str, user_id: int, scope: Scope, question: str, answer: str
@@ -207,18 +216,22 @@ class AutoLearner:
         reply = await self._complete(
             user_id, session_id, (Message("system", PROMPT), Message("user", turn))
         )
-        contents = {m.content for m in existing.values()}
+        pending, _ = await self._store.pending(user_id, visibilities=both, limit=MAX_PENDING)
+        contents = {m.content for m in [*existing.values(), *pending]}
         saved: list[int] = []
         outcomes: Counter[str] = Counter()
         for c in parse(reply)[:MAX_CANDIDATES]:
             outcome = rule(c, contents)
             if outcome is None:
+                inferred = c.kind == "inferred"
                 try:
-                    saved.append(await self._save(user_id, c, existing))
+                    memory_id = await self._save(user_id, c, existing)
                     contents.add(c.content)
-                    outcome = "saved"
+                    outcome = "pending" if inferred else "saved"
+                    if not inferred:
+                        saved.append(memory_id)
                 except MemoryFull:
-                    outcome = "full"
+                    outcome = "pending_full" if inferred else "full"
             outcomes[outcome] += 1
         self.counts.update(outcomes)
         log.info("memory_extraction", **outcomes)
@@ -234,8 +247,10 @@ class AutoLearner:
         return history
 
     async def _save(self, user_id: int, c: Candidate, existing: Collection[int]) -> int:
+        """`direct` 直接存；`inferred` 存成待確認，不取代舊記憶（使用者還沒確認）。"""
+        inferred = c.kind == "inferred"
         # 只能取代剛才給模型看的舊記憶（store 另外會檢查是本人、使用中的記憶）
-        replaces = c.replaces if c.replaces in existing else None
+        replaces = c.replaces if c.replaces in existing and not inferred else None
         return await self._store.add(
             user_id,
             c.content,
@@ -243,4 +258,5 @@ class AutoLearner:
             visibility=ANYWHERE,
             supersedes=replaces,
             source="extracted",
+            status=PENDING if inferred else ACTIVE,
         )

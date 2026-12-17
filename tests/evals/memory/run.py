@@ -77,7 +77,12 @@ async def evaluate(provider: OpenAIChatProvider, model: str, baseline: bool) -> 
             saved = (
                 saved_baseline(reply)
                 if baseline
-                else [(c.content, c.category) for c in parse(reply) if rule(c) is None]
+                # 只算自動記住的（direct）；推測的進待確認區，不算記住（#221）
+                else [
+                    (c.content, c.category)
+                    for c in parse(reply)
+                    if rule(c) is None and c.kind == "direct"
+                ]
             )
         except (ValueError, KeyError):
             saved = []

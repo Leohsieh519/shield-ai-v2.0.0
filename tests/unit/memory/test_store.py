@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryFull, MemoryStore
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, PENDING, MemoryFull, MemoryStore
 from shield_ai.storage.db import create_engine
 
 BOTH = (ANYWHERE, DM_ONLY)
@@ -151,3 +151,45 @@ async def test_page_newest_first_with_total(memory_store: MemoryStore) -> None:
     assert total == 5 and [m.id for m in first] == ids[::-1][:2]
     last, _ = await memory_store.page(1, visibilities=(ANYWHERE,), offset=4, limit=2)
     assert [m.id for m in last] == [ids[0]]
+
+
+async def test_pending_is_unused_until_confirmed(memory_store: MemoryStore, tmp_path: Path) -> None:
+    """推測的記憶（#221）：確認前檢索、最近、面板都看不到；只有本人能確認或說不對。"""
+    guess = await memory_store.add(
+        1, "可能是學生", category="fact", visibility=ANYWHERE, status=PENDING
+    )
+    wrong = await memory_store.add(
+        1, "可能住臺北", category="basic", visibility=ANYWHERE, status=PENDING
+    )
+    assert await found(memory_store, "學生") == []
+    assert await memory_store.recent(1, visibilities=BOTH, limit=5) == []
+    assert await memory_store.page(1, visibilities=BOTH, offset=0, limit=5) == ([], 0)
+    waiting, total = await memory_store.pending(1, visibilities=BOTH, limit=5)
+    assert [m.id for m in waiting] == [wrong, guess] and total == 2
+    assert await memory_store.pending(2, visibilities=BOTH, limit=5) == ([], 0)
+
+    # 別人不能確認、不能刪；`delete` 也刪不到待確認的
+    assert not await memory_store.confirm(2, guess, visibilities=BOTH)
+    assert not await memory_store.dismiss(2, wrong, visibilities=BOTH)
+    assert not await memory_store.delete(1, wrong, visibilities=BOTH)
+
+    assert await memory_store.confirm(1, guess, visibilities=BOTH)
+    assert await memory_store.dismiss(1, wrong, visibilities=BOTH)
+    assert not await memory_store.confirm(1, guess, visibilities=BOTH)
+    assert await found(memory_store, "學生") == ["可能是學生"]
+    assert rows(tmp_path, f"SELECT id FROM memories WHERE id = {wrong}") == []
+    assert rows(tmp_path, "SELECT memory_id, action, actor FROM memory_events ORDER BY id")[2:] == [
+        (guess, "confirm", "user"),
+        (wrong, "dismiss", "user"),
+    ]
+
+
+async def test_pending_limit(memory_store: MemoryStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shield_ai.memory.store.MAX_PENDING", 1)
+    await memory_store.add(1, "可能是學生", category="fact", visibility=ANYWHERE, status=PENDING)
+    with pytest.raises(MemoryFull):
+        await memory_store.add(
+            1, "可能住臺北", category="fact", visibility=ANYWHERE, status=PENDING
+        )
+    # 待確認滿了不影響直接說的
+    await add(memory_store, "在學 Rust")
