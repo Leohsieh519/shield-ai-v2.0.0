@@ -37,6 +37,9 @@ def make_forget(
 
     return ToolSpec(
         name="forget",
+        group="memory",
+        keywords=("記憶", "忘記", "忘掉", "刪除", "刪掉", "不要記", "forget", "delete", "memory"),
+        loading="deferred",
         description="Delete a memory by ID.",
         when_to_use="the user asks you to forget something; use recall first if the ID is unknown.",
         examples=(

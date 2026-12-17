@@ -63,6 +63,21 @@ def make_discord_lookup(lookup: Lookup) -> ToolSpec:
 
     return ToolSpec(
         name="discord_lookup",
+        group="discord",
+        keywords=(
+            "Discord",
+            "使用者",
+            "成員",
+            "伺服器",
+            "頻道",
+            "人數",
+            "是誰",
+            "server",
+            "channel",
+            "member",
+            "user",
+        ),
+        loading="deferred",
         description=(
             "Public info about a Discord user, the current server or a channel (name, ID, member "
             "count, type), by ID."

@@ -79,6 +79,21 @@ def make_image_edit(
 
     return ToolSpec(
         name="image_edit",
+        group="images",
+        keywords=(
+            "圖片",
+            "照片",
+            "修圖",
+            "改圖",
+            "編輯",
+            "背景",
+            "去背",
+            "風格",
+            "image",
+            "photo",
+            "edit",
+        ),
+        loading="deferred",
         description=(
             "Edit an image the user uploaded this turn ([附件 N] in the message) and attach the "
             "result."

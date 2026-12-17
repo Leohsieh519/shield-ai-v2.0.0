@@ -62,6 +62,7 @@ from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.planner import PLAN_TOOL, Planner
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.tool_search import (
+    LoadedTools,
     ToolSearchArgs,
     deferred_of,
     offered,
@@ -226,6 +227,10 @@ def _shown(event: QuestionAsked) -> str:
     return "\n".join(lines)
 
 
+def _place(loaded: LoadedConversation) -> tuple[int, int]:
+    return loaded.user_id, loaded.place_id
+
+
 def _schema(t: ToolSpec) -> ToolSchema:
     return ToolSchema(t.name, t.prompt, t.args_model.model_json_schema())
 
@@ -331,6 +336,7 @@ class AgentLoop:
         self._flags = flags
         self._clock = clock
         self._running: set[str] = set()
+        self._loaded_tools = LoadedTools()
         self._cancelled: set[str] = set()
 
     async def run_turn(
@@ -378,6 +384,8 @@ class AgentLoop:
             loaded = await self._load(self._memory, inbound) if self._memory and keeps else None
             history = loaded.history if loaded else ()
             turn = Turn(inbound, [], loaded)
+            if loaded is not None:  # 同一段對話之前用 tool_search 載入的工具（#233）
+                turn.tools_loaded = self._loaded_tools.get(_place(loaded), new=loaded.is_new)
             turn.images = tuple(self._images(session_id)) if self._images else ()
             turn.messages = [
                 # 日期接在固定的 system prompt 最後：前面的部分和工具清單仍然命中快取（05 §7）
@@ -593,6 +601,8 @@ class AgentLoop:
                     return
                 # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
                 # 這個 generator，yield 之後的程式不一定會執行。
+                if turn.loaded is not None:
+                    self._loaded_tools.keep(_place(turn.loaded), turn.tools_loaded)
                 if self._memory is not None and turn.loaded is not None:
                     stored = self._attachments(session_id) if self._attachments else ()
                     await self._save(
