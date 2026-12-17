@@ -210,7 +210,8 @@ async def evaluate(args: argparse.Namespace, api_key: str) -> int:
         print(f"{'  ' if ok else '✗ '}{sample.id:24} {used}{why}")
     flat = [t for tries in by_sample for t in tries]
     print(f"\n模型：{args.model}　思考強度：{args.effort}　每題 {args.repeat} 次（全部通過才算）")
-    print(f"延遲載入：{', '.join(args.defer) or '（沒有，全部一開始就提供）'}")
+    later = ", ".join(t.name for t in deferred(args.defer))
+    print(f"延遲載入：{later or '（沒有，全部一開始就提供）'}")
     for kind in ("use", "avoid", "ask", "missing", "parallel"):
         if results := passed.get(kind):
             print(f"{kind:9} {sum(results)}/{len(results)}")
