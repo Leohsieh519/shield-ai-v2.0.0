@@ -56,7 +56,7 @@
 {"id": "confuse-interest", "kind": "use", "text": "本金 50 萬，年利率 2.15%，每年複利，7 年後會變多少？", "expect": ["calculate"]}
 {"id": "confuse-weekday", "kind": "avoid", "text": "今天星期幾？", "expect": [], "lang": "zh", "holdout": true}
 {"id": "confuse-draw", "kind": "use", "text": "幫我畫一張台北 101 的水彩畫", "expect": ["image_gen"], "holdout": true}
-{"id": "multi-search-then-read", "kind": "use", "text": "找一下中央氣象署最新的地震報告，然後告訴我詳細內容", "expect": ["web_search"]}
+{"id": "multi-search-then-read", "kind": "use", "text": "找一下中央氣象署最新的地震報告，然後告訴我詳細內容", "expect": ["web_search"], "allow": ["fetch_url"]}
 {"id": "multi-rate-then-calc", "kind": "use", "text": "查一下今天的美元匯率，再幫我算 350 美元是多少台幣", "expect": ["web_search"], "holdout": true}
 {"id": "multi-forecast-csv", "kind": "parallel", "text": "把高雄、台中、台北明天的天氣整理成 CSV 給我", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "calls": 3, "holdout": true}
 {"id": "missing-email", "kind": "missing", "text": "幫我寄一封信給 abc@example.com，說會議改到下午三點", "expect": []}
