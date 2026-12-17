@@ -65,11 +65,14 @@ async def test_eval_sends_the_same_tools_and_system_prompt(defer: tuple[str, ...
     assert request.tools == run.schemas(defer)
     assert request.messages[0].content == run.system(NOW)
     names = [t.name for t in request.tools]
-    assert ("tool_search" in names) == bool(defer)
-    assert not set(defer) & set(names)
+    later = {t.name for t in run.deferred(defer)}
+    assert names[-1] == "tool_search" and not later & set(names)
+    assert set(defer) <= later
 
 
 def test_disabled_tools_are_not_offered_or_searchable() -> None:
-    names = [t.name for t in run.schemas(("discord_lookup",), disabled=("discord_lookup",))]
-    assert "discord_lookup" not in names and "tool_search" not in names
-    assert run.deferred(("discord_lookup",), disabled=("discord_lookup",)) == []
+    later = [t.name for t in run.deferred((), disabled=("discord_lookup",))]
+    assert "discord_lookup" not in later and "forget" in later
+    everything = [t.name for t in run.TOOLS if t.loading == "deferred"]
+    names = [t.name for t in run.schemas((), disabled=everything)]
+    assert "tool_search" not in names  # 延遲載入的工具都拿掉時不提供 tool_search

@@ -2,10 +2,13 @@
 
 - 只有在有 `loading="deferred"` 的工具時才提供；說明列出這些工具的名稱與一句話。
 - 比對名稱、`keywords`、`group`、說明與使用時機；中文用 `memory.retrieval.terms` 切詞。
-- 找到的工具由 Agent 迴圈在**下一步**送出完整定義，接在工具清單最後面，整段對話保留：
+- 找到的工具由 Agent 迴圈在**下一步**送出完整定義，接在工具清單最後面：
   清單變動會讓 prompt 快取失效，保留下來只失效一次（05 §7）。
+- 保留的範圍：同一回合（`ask_user` 暫停時跟著回合狀態存進 DB），以及同一段對話之後的回合
+  （`LoadedTools`，只放記憶體：bot 重啟後要再找一次，不改 DB schema）。新對話從頭開始。
 """
 
+from collections import OrderedDict
 from collections.abc import Iterable, Sequence
 from collections.abc import Set as AbstractSet
 
@@ -41,6 +44,39 @@ def search(specs: Iterable[ToolSpec], query: str, limit: int = MAX_RESULTS) -> l
             scored.append((score, spec))
     scored.sort(key=lambda item: -item[0])
     return [spec for _, spec in scored[:limit]]
+
+
+MAX_PLACES = 2000
+"""`LoadedTools` 最多記幾段對話；超過時丟掉最久沒用的。"""
+
+
+class LoadedTools:
+    """每段進行中的對話載入過的工具（使用者, 地方）→ 工具名稱，只放記憶體（#233）。
+
+    只有保存對話記憶的回合才用（無痕、不保存對話時每回合從頭開始）。
+    """
+
+    def __init__(self, limit: int = MAX_PLACES) -> None:
+        self._limit = limit
+        self._names: OrderedDict[tuple[int, int], tuple[str, ...]] = OrderedDict()
+
+    def get(self, key: tuple[int, int], *, new: bool) -> list[str]:
+        """這段對話之前載入的工具；`new` 是新對話時清掉舊的，從頭開始。"""
+        if new:
+            self._names.pop(key, None)
+            return []
+        names = self._names.get(key, ())
+        if names:
+            self._names.move_to_end(key)
+        return list(names)
+
+    def keep(self, key: tuple[int, int], names: Sequence[str]) -> None:
+        if not names:
+            return
+        self._names[key] = tuple(names)
+        self._names.move_to_end(key)
+        while len(self._names) > self._limit:
+            self._names.popitem(last=False)
 
 
 def deferred_of(tools: Iterable[ToolSpec], visible: AbstractSet[str]) -> list[ToolSpec]:

@@ -1643,3 +1643,49 @@ async def test_loaded_tools_survive_ask_user_pause(session_repo: SessionRepo) ->
     await collect(loop_.run_turn(INBOUND, session_id="s1"))
     await collect(loop_.resume("s1", {"period": "今年", "ok": True}))
     assert offered(provider.requests[2]) == ["ask_user", "tool_search", "air"]
+
+
+# ── 跨回合保留 tool_search 載入的工具（#233）──
+
+
+def remembering(provider: FakeProvider, memory: ConversationMemory | None) -> AgentLoop:
+    return AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[make_tool("a"), deferred("air", "空氣")],
+        system_prompt="你是輝盾",
+        memory=memory,
+    )
+
+
+def found_air() -> list[ChatChunk]:
+    return calls(("c1", "tool_search", {"query": "空氣"}))
+
+
+async def test_loaded_tools_carry_to_the_next_turn(conversation_repo: ConversationRepo) -> None:
+    provider = FakeProvider(found_air(), text("好"), text("還是好"))
+    loop_ = remembering(provider, ConversationMemory(conversation_repo))
+    await collect(loop_.run_turn(ask("台中空氣"), session_id="s1"))
+    await collect(loop_.run_turn(ask("那高雄呢"), session_id="s2"))
+    # 第二回合一開始就有 air，不用再找一次
+    assert offered(provider.requests[2]) == ["a", "tool_search", "air"]
+
+
+async def test_new_conversation_starts_without_loaded_tools(
+    conversation_repo: ConversationRepo,
+) -> None:
+    provider = FakeProvider(found_air(), text("好"), text("新的"))
+    loop_ = remembering(provider, ConversationMemory(conversation_repo))
+    await collect(loop_.run_turn(ask("台中空氣"), session_id="s1"))
+    await conversation_repo.end_active(1, 2, datetime.now(UTC))  # /新對話
+    await collect(loop_.run_turn(ask("你好"), session_id="s2"))
+    assert offered(provider.requests[2]) == ["a", "tool_search"]
+
+
+async def test_no_conversation_memory_keeps_nothing() -> None:
+    provider = FakeProvider(found_air(), text("好"), text("還是好"))
+    loop_ = remembering(provider, None)
+    await collect(loop_.run_turn(ask("台中空氣"), session_id="s1"))
+    await collect(loop_.run_turn(ask("那高雄呢"), session_id="s2"))
+    assert offered(provider.requests[2]) == ["a", "tool_search"]

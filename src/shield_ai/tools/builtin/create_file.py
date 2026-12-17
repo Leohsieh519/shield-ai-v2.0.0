@@ -59,6 +59,21 @@ def make_create_file() -> ToolSpec:
 
     return ToolSpec(
         name="create_file",
+        group="files",
+        keywords=(
+            "檔案",
+            "下載",
+            "匯出",
+            "CSV",
+            "Excel",
+            "表格",
+            "文件",
+            "程式碼",
+            "file",
+            "export",
+            "download",
+        ),
+        loading="deferred",
         description="Attach a text file (code, report, table...) to the answer.",
         when_to_use="the user wants a file to download, or the content is long code or data.",
         args_model=CreateFileArgs,

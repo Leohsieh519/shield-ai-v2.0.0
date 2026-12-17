@@ -4,7 +4,7 @@ import dataclasses
 
 from pydantic import BaseModel
 
-from shield_ai.agent.tool_search import MAX_RESULTS, search
+from shield_ai.agent.tool_search import MAX_RESULTS, LoadedTools, search
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 
@@ -50,3 +50,23 @@ def test_nothing_matches() -> None:
 def test_at_most_five_results() -> None:
     many = [spec(f"t{i}", keywords=("天氣",)) for i in range(MAX_RESULTS + 2)]
     assert len(search(many, "天氣")) == MAX_RESULTS
+
+
+def test_loaded_tools_per_conversation() -> None:
+    kept = LoadedTools(limit=2)
+    kept.keep((1, 10), ["air"])
+    kept.keep((2, 10), [])  # 沒載入的不記
+    assert kept.get((1, 10), new=False) == ["air"]
+    assert kept.get((2, 10), new=False) == []
+    assert kept.get((1, 10), new=True) == []  # 新對話清掉
+    assert kept.get((1, 10), new=False) == []
+
+
+def test_loaded_tools_drops_the_least_recently_used() -> None:
+    kept = LoadedTools(limit=2)
+    kept.keep((1, 1), ["a"])
+    kept.keep((2, 2), ["b"])
+    kept.get((1, 1), new=False)  # 最近用過
+    kept.keep((3, 3), ["c"])
+    assert kept.get((2, 2), new=False) == []
+    assert kept.get((1, 1), new=False) == ["a"] and kept.get((3, 3), new=False) == ["c"]

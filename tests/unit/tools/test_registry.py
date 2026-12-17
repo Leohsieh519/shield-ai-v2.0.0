@@ -96,3 +96,12 @@ def test_every_tool_has_usage_and_examples_are_valid() -> None:
         assert len(spec.examples) <= 5, spec.name
         for example in spec.examples:
             spec.args_model.model_validate(example.args)
+
+
+def test_deferred_tools_have_keywords_for_tool_search() -> None:
+    """延遲載入的工具要 `tool_search` 找得到：有分組和中英文關鍵字（#233）。"""
+    full = deps(images=lambda: [], exa_key="k", cwa_key="k", ncdr_proxy_url="http://p")
+    deferred = [t for t in build_tools(full) if t.loading == "deferred"]
+    assert [t.name for t in deferred] == ["create_file", "image_edit", "forget", "discord_lookup"]
+    for spec in deferred:
+        assert spec.group and spec.keywords, spec.name
