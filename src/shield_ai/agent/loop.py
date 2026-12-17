@@ -61,7 +61,13 @@ from shield_ai.agent.events import (
 from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.planner import PLAN_TOOL, Planner
 from shield_ai.agent.protocol import Answers
-from shield_ai.agent.tool_search import ToolSearchArgs, search, tool_search_tool
+from shield_ai.agent.tool_search import (
+    ToolSearchArgs,
+    deferred_of,
+    offered,
+    search,
+    tool_search_tool,
+)
 from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
@@ -470,9 +476,7 @@ class AgentLoop:
             yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
             return
         # 延遲載入的工具要先 `tool_search` 找到才提供（#233）
-        deferred = [
-            t for t in self._tools.values() if t.name in visible and t.loading == "deferred"
-        ]
+        deferred = deferred_of(self._tools.values(), visible)
         finder = tool_search_tool(deferred, self._finder(turn, deferred)) if deferred else None
         ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
         messages = turn.messages
@@ -489,7 +493,7 @@ class AgentLoop:
             # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
             recitation = self._planner.recitation(session_id) if self._planner is not None else None
             choices = await self._router.choices(inbound.user.id)
-            tools = self._offered(visible, finder, turn.tools_loaded)
+            tools = offered(self._tools.values(), visible, finder, turn.tools_loaded)
             request = ChatRequest(
                 model="",  # Router 換成實際模型的 ID
                 messages=(*messages, recitation) if recitation else tuple(messages),
@@ -905,22 +909,6 @@ class AgentLoop:
             ):
                 names.add(spec.name)
         return frozenset(names)
-
-    def _offered(
-        self, visible: frozenset[str], finder: ToolSpec | None, loaded: Sequence[str]
-    ) -> dict[str, ToolSpec]:
-        """這一步提供給模型的工具，也是這一步能呼叫的工具。
-
-        順序固定：一開始就提供的照 `tools` 的順序，再來是 `tool_search`，最後是它載入的工具
-        （依載入的順序）。同一個地方每回合的清單相同，prompt 快取才會命中（05 §7）。
-        """
-        offered = {
-            name: t for name, t in self._tools.items() if name in visible and t.loading == "always"
-        }
-        if finder is not None:
-            offered[finder.name] = finder
-            offered.update((name, self._tools[name]) for name in loaded if name in visible)
-        return offered
 
     @staticmethod
     def _finder(turn: Turn, deferred: Sequence[ToolSpec]) -> ToolFunc:

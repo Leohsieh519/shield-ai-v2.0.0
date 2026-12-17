@@ -42,3 +42,22 @@
 {"id": "parallel-observation", "kind": "parallel", "text": "現在新竹和嘉義各幾度？", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "calls": 2}
 {"id": "parallel-mixed", "kind": "parallel", "text": "宜蘭明天天氣如何？現在有沒有什麼特報？", "expect": ["cwa_forecast", "ncdr_alerts"], "all": true}
 {"id": "parallel-search", "kind": "parallel", "text": "幫我查 iPhone 和 Pixel 最新一代各是什麼時候發表的", "expect": ["web_search"], "calls": 2, "holdout": true}
+{"id": "find-server-size", "kind": "use", "text": "這個伺服器現在有多少人？", "expect": ["discord_lookup"]}
+{"id": "find-forget", "kind": "use", "text": "我已經不住高雄了，把那條記憶刪掉", "expect": ["forget"], "allow": ["recall"], "args": {"forget": {"id": "1"}}, "memory": ["使用者住在高雄"]}
+{"id": "find-attachment", "kind": "use", "text": "幫我整理這份會議紀錄的重點\n\n使用者這次附上的檔案（內容用 read_attachment 讀取）：\n[附件 1] 週會紀錄.pdf（PDF，12 頁，18,240 字，340 KB）", "expect": ["read_attachment"]}
+{"id": "find-export", "kind": "use", "text": "把剛剛那張表做成 Excel 打得開的檔案給我", "expect": ["create_file"], "earlier": [["幫我列三家手搖飲的招牌和價格", "| 店家 | 招牌 | 價格 |\n|---|---|---|\n| 五十嵐 | 四季春 | 35 |\n| 清心 | 多多綠 | 45 |\n| 迷客夏 | 珍珠鮮奶 | 65 |"]], "holdout": true}
+{"id": "find-channel", "kind": "use", "text": "<#123456789012345678> 這個頻道是做什麼用的？", "expect": ["discord_lookup"], "holdout": true}
+{"id": "confuse-raining-now", "kind": "use", "text": "台南現在有在下雨嗎", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": ["台南", "臺南"]}}}
+{"id": "confuse-tonight", "kind": "use", "text": "台北今天晚上會不會很冷", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台北", "臺北"]}}}
+{"id": "confuse-fetch", "kind": "use", "text": "https://example.com/news/123 這篇的作者是誰？", "expect": ["fetch_url"]}
+{"id": "confuse-news", "kind": "use", "text": "最近有什麼台積電美國廠的新聞？", "expect": ["web_search"]}
+{"id": "confuse-recall", "kind": "use", "text": "我之前跟你說過我喜歡什麼口味的飲料嗎？", "expect": ["recall"]}
+{"id": "confuse-easy-math", "kind": "avoid", "text": "一打雞蛋是幾顆？", "expect": [], "lang": "zh"}
+{"id": "confuse-interest", "kind": "use", "text": "本金 50 萬，年利率 2.15%，每年複利，7 年後會變多少？", "expect": ["calculate"]}
+{"id": "confuse-weekday", "kind": "avoid", "text": "今天星期幾？", "expect": [], "lang": "zh", "holdout": true}
+{"id": "confuse-draw", "kind": "use", "text": "幫我畫一張台北 101 的水彩畫", "expect": ["image_gen"], "holdout": true}
+{"id": "multi-search-then-read", "kind": "use", "text": "找一下中央氣象署最新的地震報告，然後告訴我詳細內容", "expect": ["web_search"]}
+{"id": "multi-rate-then-calc", "kind": "use", "text": "查一下今天的美元匯率，再幫我算 350 美元是多少台幣", "expect": ["web_search"], "holdout": true}
+{"id": "multi-forecast-csv", "kind": "parallel", "text": "把高雄、台中、台北明天的天氣整理成 CSV 給我", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "calls": 3, "holdout": true}
+{"id": "missing-email", "kind": "missing", "text": "幫我寄一封信給 abc@example.com，說會議改到下午三點", "expect": []}
+{"id": "missing-calendar", "kind": "missing", "text": "把明天下午三點的牙醫預約加到我的 Google 行事曆", "expect": [], "holdout": true}
