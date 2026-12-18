@@ -46,6 +46,11 @@ def _mask(key: str | None, value: Any) -> Any:
     return value
 
 
+def masked(value: Any) -> Any:
+    """遮罩 dict / list 裡名稱像金鑰的欄位（同日誌的規則）；核准卡的參數預覽用（#269）。"""
+    return _mask(None, value)
+
+
 def mask_sensitive(
     _logger: Any, _method: str, event_dict: MutableMapping[str, Any]
 ) -> MutableMapping[str, Any]:

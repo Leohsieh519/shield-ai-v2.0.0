@@ -1,13 +1,17 @@
 """Agent 往外吐的事件（docs/01-architecture.md §5.1）。
 
-Renderer 依這些事件更新卡片（docs/07-interaction-ui.md）。`ApprovalRequested` 是 P3-4（#253）。
+Renderer 依這些事件更新卡片（docs/07-interaction-ui.md）。
+`ApprovalRequested` 是 P3-4（#253、#269）。
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from shield_ai.providers.base import Effort, Usage
+
+if TYPE_CHECKING:  # tools.base 會 import 這個模組（FileProduced）
+    from shield_ai.tools.base import Risk
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +91,19 @@ class QuestionAsked:
     timeout_minutes: int = 30
 
 
+@dataclass(frozen=True, slots=True)
+class ApprovalRequested:
+    """Agent 停下來等使用者核准一個工具呼叫（07 §7）；UI 收到決定後呼叫 `Agent.approve`。"""
+
+    call_id: str
+    tool: str
+    preview: str
+    """參數預覽（截斷、已遮罩金鑰類欄位）。參數可能含有來自不可信內容的值，顯示前要先處理。"""
+    risk: "Risk"
+    reason: str
+    """模型在這一步寫的文字（截斷）；沒寫時是空字串。"""
+
+
 TaskState = Literal[
     "running",
     "waiting_answer",
@@ -139,6 +156,7 @@ AgentEvent = (
     | FileProduced
     | PlanUpdated
     | QuestionAsked
+    | ApprovalRequested
     | StateChanged
     | TurnCompleted
     | TurnFailed

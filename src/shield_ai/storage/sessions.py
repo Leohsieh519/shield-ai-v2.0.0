@@ -2,6 +2,7 @@
 
 - `running`：執行中，每一步結束時存一次；回合結束就刪掉。
 - `waiting_answer`：等待回答 `ask_user`。
+- `waiting_approval`：等待使用者核准 `DANGEROUS` 工具（#269）。
 - `paused`：bot 重啟時還在執行中的，等使用者按「▶ 繼續」。
 
 `state` 的內容由 Agent 決定，這裡只原樣存取。
@@ -18,6 +19,7 @@ from shield_ai.storage.models import AgentSession
 
 RUNNING = "running"
 WAITING = "waiting_answer"
+APPROVAL = "waiting_approval"
 PAUSED = "paused"
 
 
@@ -106,6 +108,13 @@ class SessionRepo:
     async def take_waiting(self, session_id: str) -> StoredSession | None:
         return await self._take(session_id, WAITING)
 
+    async def peek_approval(self, session_id: str) -> StoredSession | None:
+        """等待核准的 Session（UI 確認按的人是不是提問者本人）。"""
+        return await self._peek(session_id, APPROVAL)
+
+    async def take_approval(self, session_id: str) -> StoredSession | None:
+        return await self._take(session_id, APPROVAL)
+
     async def peek_running(self, session_id: str) -> StoredSession | None:
         """執行中的 Session（任務卡的暫停、補充指示要確認是不是提問者本人）。"""
         return await self._peek(session_id, RUNNING)
@@ -142,7 +151,7 @@ class SessionRepo:
             ]
 
     async def delete_running(self, session_id: str) -> None:
-        """回合結束：刪掉執行中的紀錄。停在等待回答的不動。"""
+        """回合結束：刪掉執行中的紀錄。停在等待回答、等待核准的不動。"""
         async with self._sessions.begin() as session:
             await session.execute(
                 delete(AgentSession).where(

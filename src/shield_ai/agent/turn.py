@@ -1,4 +1,4 @@
-"""一個回合進行到一半的狀態：每一步結束、`ask_user` 暫停時存進 DB，`resume` / `proceed` 時讀回
+"""一個回合進行到一半的狀態：每一步結束、`ask_user` 或核准暫停時存進 DB，`resume` / `proceed` 時讀回
 （07 §6.1，#255）。
 
 只在 `agent/` 內部使用；存進 DB 的是這裡的 JSON，storage 不解析。
@@ -40,9 +40,13 @@ class Turn:
     """存檔當下的計畫（Planner 只在記憶體），恢復時放回去。"""
     instructions: list[str] = field(default_factory=list)
     """使用者中途的補充指示，依送出的順序（#259）；回合完成時和問題一起存進對話紀錄。"""
+    approved: list[str] = field(default_factory=list)
+    """使用者選了「本任務都允許」的工具名稱（#269）：這個 Session 之後不再問。"""
     # 以下只在等待回答時有值
     ask_call_id: str | None = None
     questions: tuple[Question, ...] = ()
+    # 只在等待核准時有值
+    approval_call_id: str | None = None
     # 以下只在記憶體（不存進 DB，#127）
     images: tuple[tuple[int, ImagePart], ...] = ()
     """這回合審查通過的圖片（附件編號, 圖片）。"""
@@ -72,6 +76,8 @@ def dump(turn: Turn) -> str:
         "questions": [asdict(q) for q in turn.questions],
         "plan": [asdict(p) for p in turn.plan],
         "instructions": turn.instructions,
+        "approved": turn.approved,
+        "approval_call_id": turn.approval_call_id,
     }
     return json.dumps(data, ensure_ascii=False)
 
@@ -140,4 +146,7 @@ def load(raw: str) -> Turn | None:
         plan=tuple(PlanItem(**p) for p in data["plan"]),
         # `.get`：#259 之前存的暫停狀態沒有這一項
         instructions=list(data.get("instructions", [])),
+        # `.get`：#269 之前存的狀態沒有這兩項
+        approved=list(data.get("approved", [])),
+        approval_call_id=data.get("approval_call_id"),
     )
