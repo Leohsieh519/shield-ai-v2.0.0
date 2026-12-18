@@ -3,15 +3,15 @@
 這個工具不會真的被執行：`AgentLoop` 看到它就把狀態存進 DB、送出 `QuestionAsked` 並停下來；
 使用者回答後由 `AgentLoop.resume` 把答案當成它的工具結果繼續。
 
-P1 只有 `single`、`confirm`、`text` 三種題型（07 §6.1，其他題型是 P3）。
+題型：`single`、`multi`、`confirm`、`text`、`user`、`channel`、`role`（07 §6.1）。
+`form`、`file` 之後再加（#265）。
 """
 
 from collections.abc import Mapping
-from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from shield_ai.agent.events import Option, Question, QuestionAsked
+from shield_ai.agent.events import Option, Question, QuestionAsked, QuestionKind
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 ASK_USER = "ask_user"
@@ -24,6 +24,9 @@ ASK_RULES = (
 )
 """寫進 system prompt 的規則（07 §6.4）。"""
 
+CHOICE_KINDS = ("single", "multi")
+"""從 `options` 選的題型。"""
+
 
 class OptionArgs(BaseModel):
     label: str = Field(min_length=1, max_length=80)
@@ -32,26 +35,40 @@ class OptionArgs(BaseModel):
 
 
 class QuestionArgs(BaseModel):
-    id: str = Field(min_length=1, max_length=40, description="題目代號，回答會用它對應")
+    id: str = Field(min_length=1, max_length=40, description="Question ID; answers refer to it")
     prompt: str = Field(min_length=1, max_length=300)
-    kind: Literal["single", "confirm", "text"] = Field(
-        description="single = 從選項選一個、confirm = 是 / 否、text = 自由輸入"
+    kind: QuestionKind = Field(
+        description=(
+            "single = pick one option, multi = pick several options, confirm = yes / no, "
+            "text = free text, user / channel / role = pick Discord members / channels / roles"
+        )
     )
     options: list[OptionArgs] = Field(default_factory=list, max_length=25)
-    allow_other: bool = Field(default=True, description="single 是否可以選「其他」自己輸入")
+    allow_other: bool = Field(
+        default=True, description="single / multi: also offer 'Other' with free text"
+    )
+    min_values: int = Field(default=1, ge=1, le=25, description="multi / user / channel / role")
+    max_values: int = Field(default=1, ge=1, le=25, description="multi / user / channel / role")
 
     @model_validator(mode="after")
     def _check_options(self) -> "QuestionArgs":
-        if self.kind == "single" and len(self.options) < 2:
-            raise ValueError("single 至少要有 2 個選項")
-        if self.kind != "single" and self.options:
-            raise ValueError("只有 single 可以有 options")
+        if self.kind in CHOICE_KINDS:
+            if len(self.options) < 2:
+                raise ValueError(f"{self.kind} 至少要有 2 個選項")
+        elif self.options:
+            raise ValueError("只有 single、multi 可以有 options")
+        if self.min_values > self.max_values:
+            raise ValueError("min_values 不能大於 max_values")
+        if self.kind == "multi" and self.max_values > len(self.options):
+            raise ValueError("max_values 不能超過選項數")
         return self
 
 
 class AskUserArgs(BaseModel):
     questions: list[QuestionArgs] = Field(min_length=1, max_length=4)
-    reason: str | None = Field(default=None, max_length=200, description="為什麼要問（給使用者看）")
+    reason: str | None = Field(
+        default=None, max_length=200, description="Why you ask (shown to the user)"
+    )
 
     @model_validator(mode="after")
     def _unique_ids(self) -> "AskUserArgs":
@@ -69,6 +86,8 @@ def to_event(args: AskUserArgs) -> QuestionAsked:
                 q.kind,
                 tuple(Option(o.label, o.description, o.recommended) for o in q.options),
                 q.allow_other,
+                q.min_values,
+                q.max_values,
             )
             for q in args.questions
         ),
@@ -99,8 +118,10 @@ def ask_user_tool() -> ToolSpec:
     return ToolSpec(
         name=ASK_USER,
         description=(
-            "向使用者提問並等待回答（最多 4 題）。題型：single（選一個）、confirm（是 / 否）、"
-            "text（自由輸入）。有合理預設值時，把它標成 recommended。只在真的需要時使用。"
+            "Ask the user and wait for the answer (up to 4 questions). Kinds: single (pick one), "
+            "multi (pick several), confirm (yes / no), text (free text), user / channel / role "
+            "(pick Discord members, channels or roles; the answer includes their IDs). "
+            "Mark a sensible default as recommended. Use only when really needed."
         ),
         args_model=AskUserArgs,
         func=run,

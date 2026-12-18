@@ -11,7 +11,8 @@ from shield_ai.agent.events import AgentEvent
 from shield_ai.agent.inbound import InboundMessage
 
 Answers = Mapping[str, str | bool]
-"""題目 id → 答案：`single` / `text` 是文字，`confirm` 是 `bool`。"""
+"""題目 id → 答案：`confirm` 是 `bool`，其他題型都是文字（`multi` 與 Discord 對象的
+多個答案由 UI 組成一段文字，例如「A、B」「名稱 <@id>」）。"""
 
 Decision = Literal["once", "session", "deny"]
 """核准卡的決定：允許一次、這個任務裡同一個工具都允許、拒絕（07 §7）。"""

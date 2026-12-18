@@ -123,6 +123,8 @@ def _question(d: dict[str, Any]) -> Question:
         d["kind"],
         tuple(Option(**o) for o in d["options"]),
         d["allow_other"],
+        d.get("min_values", 1),  # #265 之前存的等待紀錄沒有這兩個欄位
+        d.get("max_values", 1),
     )
 
 
