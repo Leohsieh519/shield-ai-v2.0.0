@@ -18,6 +18,7 @@ from shield_ai.agent.events import (
     PlanItem,
     PlanUpdated,
     QuestionAsked,
+    StateChanged,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -328,6 +329,12 @@ async def test_last_step_forces_no_tools() -> None:
     assert [r.tool_choice for r in provider.requests] == ["auto", "auto", "none"]
     assert log.count("start a") == 2  # 最後一步要求的工具不執行
     assert events[-1] == TurnCompleted("總結", model="Fake", usage=Usage(30, 15))
+    assert StateChanged("limit") in events  # 卡片標「⚠️ 已達上限」（#259）
+
+
+async def test_single_step_answer_is_not_limit() -> None:
+    events = await run(FakeProvider(text("好")), max_steps=1)
+    assert not any(isinstance(e, StateChanged) for e in events)
 
 
 async def test_provider_error_becomes_turn_failed() -> None:
@@ -1801,3 +1808,71 @@ async def test_checkpoint_failure_does_not_fail_turn(session_repo: SessionRepo) 
         events = await collect(loop.run_turn(INBOUND, session_id="s1"))
     assert isinstance(events[-1], TurnCompleted)
     assert any(e["event"] == "session_checkpoint_failed" for e in logs)
+
+
+# ── 使用者暫停與補充指示（#259）──
+
+
+def pausing_tool(holder: list[AgentLoop]) -> ToolSpec:
+    """執行時按下暫停（模擬使用者在工具執行中按「⏸ 暫停」）。"""
+
+    async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        await holder[0].pause(ctx.session_id)
+        return ToolResult(f"查到:{args.value}")
+
+    return ToolSpec(name="slow", description="slow", args_model=EchoArgs, func=func, risk=Risk.NONE)
+
+
+def pause_loop(provider: FakeProvider, sessions: SessionRepo, **kwargs: Any) -> AgentLoop:
+    holder: list[AgentLoop] = []
+    loop = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[pausing_tool(holder)],
+        system_prompt="你是輝盾",
+        sessions=sessions,
+        clock=Clock(),
+        **kwargs,
+    )
+    holder.append(loop)
+    return loop
+
+
+async def test_pause_stops_after_step_and_proceed_takes_instruction(
+    session_repo: SessionRepo,
+) -> None:
+    provider = FakeProvider(calls(("c1", "slow", {"value": "台中"})), text("不該執行"))
+    events = await collect(pause_loop(provider, session_repo).run_turn(INBOUND, session_id="s1"))
+    assert events[-1] == StateChanged("paused")
+    assert ToolCallFinished("c1", "slow", ok=True) in events  # 這一步的工具照常做完
+    assert len(provider.requests) == 1  # 沒有再呼叫模型
+    assert await session_repo.peek_paused("s1") is not None
+
+    second = FakeProvider(text("台北的結果"))
+    resumed = await collect(ask_loop(second, session_repo).proceed("s1", instruction="改查台北"))
+    assert isinstance(resumed[-1], TurnCompleted) and resumed[-1].text == "台北的結果"
+    request = second.requests[0]
+    assert [m.role for m in request.messages] == ["system", "user", "assistant", "tool", "user"]
+    assert request.messages[-1].content == "改查台北"
+    assert await session_repo.peek_paused("s1") is None
+
+
+async def test_blocked_instruction_keeps_task_paused(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(calls(("c1", "slow", {"value": "台中"})))
+    await collect(pause_loop(provider, session_repo).run_turn(INBOUND, session_id="s1"))
+    guard = GuardStub("壞話")
+    second = FakeProvider(text("好"))
+    loop = ask_loop(second, session_repo, moderator=Moderator([guard]))
+    events = await collect(loop.proceed("s1", instruction="壞話"))
+    assert events == [BLOCKED]
+    assert second.requests == []
+    assert await session_repo.peek_paused("s1") is not None  # 還能不帶指示繼續
+    assert isinstance((await collect(loop.proceed("s1")))[-1], TurnCompleted)
+
+
+async def test_pause_when_not_running_does_nothing(session_repo: SessionRepo) -> None:
+    loop = ask_loop(FakeProvider(text("好")), session_repo)
+    await loop.pause("s1")
+    events = await collect(loop.run_turn(INBOUND, session_id="s1"))
+    assert isinstance(events[-1], TurnCompleted)
