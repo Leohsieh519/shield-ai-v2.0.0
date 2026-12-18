@@ -106,6 +106,10 @@ class SessionRepo:
     async def take_waiting(self, session_id: str) -> StoredSession | None:
         return await self._take(session_id, WAITING)
 
+    async def peek_running(self, session_id: str) -> StoredSession | None:
+        """執行中的 Session（任務卡的暫停、補充指示要確認是不是提問者本人）。"""
+        return await self._peek(session_id, RUNNING)
+
     async def peek_paused(self, session_id: str) -> StoredSession | None:
         return await self._peek(session_id, PAUSED)
 

@@ -17,8 +17,11 @@ from shield_ai.agent.events import (
     AgentEvent,
     FileProduced,
     Option,
+    PlanItem,
+    PlanUpdated,
     Question,
     QuestionAsked,
+    StateChanged,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -344,3 +347,40 @@ def test_thinking_label(effort: Any, reasoning_tokens: int, label: str | None) -
 
     done = TurnCompleted("好", model="M", effort=effort, usage=Usage(1, 1, 0, reasoning_tokens))
     assert thinking(done) == label
+
+
+# ── 任務卡（#259）──
+
+
+async def test_pause_ends_card_with_continue_button() -> None:
+    sink = FakeSink()
+    renderer = AnswerRenderer(sink, stop_id="sa:1:stop:s1:7")
+    renderer.state.task_id = "s1"
+    events: list[AgentEvent] = [
+        PlanUpdated((PlanItem("查資料", "in_progress"),)),
+        ToolCallStarted("c1", "web_search", {}),
+        ToolCallFinished("c1", "web_search", ok=True),
+        StateChanged("paused"),
+        TextDelta("不該顯示"),
+    ]
+    state = await renderer.run(_events(events))
+    assert state.paused and not state.done
+    texts = _texts(sink.messages[0])
+    assert texts[0] == "### ⏸ 已暫停" and "⏸ 已暫停。按「繼續」接著做。" in texts
+    assert "不該顯示" not in sink.messages[0]  # 暫停後不再讀事件
+    assert "sa:1:task:s1:proceed" in sink.messages[0]
+
+
+async def test_activity_keeps_last_three_tools() -> None:
+    renderer = AnswerRenderer(FakeSink())
+    names = ["a", "b", "c", "d"]
+    events: list[AgentEvent] = [ToolCallStarted(f"c{n}", n, {}) for n in names]
+    await renderer.run(_events([*events, TurnCompleted(text="好", model="m")]))
+    assert renderer.state.activity == tuple(f"🔎 使用 {n}…" for n in names[1:])
+
+
+async def test_limit_is_marked_in_footer() -> None:
+    sink = FakeSink()
+    events = [StateChanged("limit"), TurnCompleted(text="目前的結果", model="m")]
+    await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
+    assert "⚠️ 已達上限" in _texts(sink.messages[0])[-1]

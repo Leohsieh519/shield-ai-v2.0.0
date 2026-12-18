@@ -20,17 +20,20 @@ from discord import ui
 
 from shield_ai.adapters.discord.ui.budget import split_text, within_limits
 from shield_ai.adapters.discord.ui.cards.answer import (
+    MAX_ACTIVITY,
     AnswerState,
     Asking,
     attached,
     render_answer,
     tool_status,
 )
+from shield_ai.adapters.discord.ui.cards.task_controls import USER_PAUSED
 from shield_ai.agent.events import (
     AgentEvent,
     FileProduced,
     PlanUpdated,
     QuestionAsked,
+    StateChanged,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -119,7 +122,9 @@ class AnswerRenderer:
                         break
                     self._apply(event)
                     self._dirty = True
-                    if isinstance(event, TurnCompleted | TurnFailed | QuestionAsked):
+                    if isinstance(event, TurnCompleted | TurnFailed | QuestionAsked) or (
+                        isinstance(event, StateChanged) and event.state == "paused"
+                    ):
                         break
         finally:
             ticker.cancel()
@@ -137,6 +142,7 @@ class AnswerRenderer:
             case ToolCallStarted(name=name):
                 self._running_tools += 1
                 s.status = tool_status(name)
+                s.activity = (*s.activity, s.status)[-MAX_ACTIVITY:]
             case ToolCallFinished():
                 # 並行工具：全部結束才清掉狀態行。
                 self._running_tools = max(0, self._running_tools - 1)
@@ -146,6 +152,10 @@ class AnswerRenderer:
                 s.files = (*(f for f in s.files if f.name != name), event)
             case PlanUpdated(items=items):
                 s.plan = items
+            case StateChanged(state="paused"):
+                s.paused, s.status = True, USER_PAUSED
+            case StateChanged(state="limit"):
+                s.limit = True
             case TurnCompleted(
                 text=text, model=model, fallback_from=fallback, new_conversation=new
             ):

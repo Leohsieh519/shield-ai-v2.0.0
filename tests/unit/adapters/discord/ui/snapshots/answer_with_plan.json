@@ -1,9 +1,13 @@
 [
   {
     "type": 17,
-    "accent_color": null,
+    "accent_color": 3900150,
     "spoiler": false,
     "components": [
+      {
+        "type": 10,
+        "content": "### ⏳ 執行中"
+      },
       {
         "type": 10,
         "content": "計畫  1 / 3\n✅ 確認研究範圍\n**⏳ 搜尋官方政策文件**\n⬜ 整理成報告"
