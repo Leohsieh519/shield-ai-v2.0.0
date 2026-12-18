@@ -1,3 +1,5 @@
+import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -127,3 +129,67 @@ async def test_last_answer_is_the_current_conversations_latest(
     assert await memory.last_answer(1, CHANNEL) == "a2"
     await memory.reset(1, CHANNEL)
     assert await memory.last_answer(1, CHANNEL) is None
+
+
+# ── 滾動摘要（#259）──
+
+
+class FakeSummarizer:
+    def __init__(self, reply: str = "摘要", *, fail: bool = False) -> None:
+        self.reply = reply
+        self.fail = fail
+        self.inputs: list[str] = []
+
+    async def __call__(self, user_id: int, session_id: str, messages: Sequence[Message]) -> str:
+        self.inputs.append(messages[-1].content)
+        if self.fail:
+            raise RuntimeError("boom")
+        return self.reply
+
+
+async def settle(memory: ConversationMemory) -> None:
+    await asyncio.gather(*memory._tasks)
+
+
+async def test_fallen_turns_are_summarized_and_loaded(conversation_repo: ConversationRepo) -> None:
+    summarize = FakeSummarizer("使用者想去台中")
+    memory = make(conversation_repo, max_turns=2, summarize=summarize)
+    for i in range(2):
+        await ask(memory, 1, CHANNEL, f"q{i}", f"a{i}")
+        await settle(memory)
+    assert summarize.inputs == []  # 還沒有掉出視窗的輪次
+
+    await ask(memory, 1, CHANNEL, "q2", "a2")
+    await settle(memory)
+    assert summarize.inputs == ["使用者：q0\n\n助理：a0"]
+    loaded = await memory.load(1, CHANNEL)
+    assert loaded.summary == "使用者想去台中"
+    assert [m.content for m in loaded.history] == ["q1", "a1", "q2", "a2"]
+
+    # 下一輪只送新掉出的輪次，連同之前的摘要合併
+    await ask(memory, 1, CHANNEL, "q3", "a3")
+    await settle(memory)
+    assert summarize.inputs[-1] == "之前的摘要：\n使用者想去台中\n\n使用者：q1\n\n助理：a1"
+
+
+async def test_summary_failure_is_retried_next_turn(conversation_repo: ConversationRepo) -> None:
+    summarize = FakeSummarizer(fail=True)
+    memory = make(conversation_repo, max_turns=1, summarize=summarize)
+    for i in range(2):
+        await ask(memory, 1, CHANNEL, f"q{i}", f"a{i}")
+        await settle(memory)
+    assert (await memory.load(1, CHANNEL)).summary is None
+    summarize.fail = False
+    await ask(memory, 1, CHANNEL, "q2", "a2")
+    await settle(memory)
+    assert summarize.inputs[-1] == "使用者：q0\n\n助理：a0\n\n使用者：q1\n\n助理：a1"
+    assert (await memory.load(1, CHANNEL)).summary == "摘要"
+
+
+async def test_new_conversation_has_no_summary(conversation_repo: ConversationRepo) -> None:
+    memory = make(conversation_repo, max_turns=1, summarize=FakeSummarizer())
+    for i in range(2):
+        await ask(memory, 1, CHANNEL, f"q{i}", f"a{i}")
+        await settle(memory)
+    await memory.reset(1, CHANNEL)
+    assert (await memory.load(1, CHANNEL)).summary is None

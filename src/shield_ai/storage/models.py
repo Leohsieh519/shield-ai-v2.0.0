@@ -63,6 +63,10 @@ class Conversation(Base):
     last_active_at: Mapped[datetime] = mapped_column(UTCDateTime)
     ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     """`/新對話` 或閒置逾時後寫入；NULL 表示進行中。"""
+    summary: Mapped[str | None] = mapped_column(CompressedText)
+    """超出滑動視窗的舊輪次摘要（#259）；模型寫的，送進模型時標成不可信內容。"""
+    summary_upto: Mapped[int | None] = mapped_column(Integer)
+    """摘要涵蓋到哪一則 `conversation_messages.id`（含）。"""
 
 
 class ConversationMessage(Base):

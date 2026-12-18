@@ -30,6 +30,15 @@ class StoredMessage:
     role: str
     content: str
     reasoning: str | None
+    id: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """對話的滾動摘要（#259）：`upto` 是涵蓋到的最後一則訊息 id。"""
+
+    text: str
+    upto: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +145,42 @@ class ConversationRepo:
         )
         async with self._sessions() as session:
             rows = (await session.scalars(stmt)).all()
-        return [StoredMessage(r.role, r.content, r.reasoning) for r in reversed(rows)]
+        return [StoredMessage(r.role, r.content, r.reasoning, r.id) for r in reversed(rows)]
+
+    async def messages_between(
+        self, conversation_id: int, after: int | None, before: int
+    ) -> list[StoredMessage]:
+        """id 在 (`after`, `before`) 之間的訊息，由舊到新；`after` 是 None 時從第一則開始。"""
+        stmt = (
+            select(ConversationMessage)
+            .where(
+                ConversationMessage.conversation_id == conversation_id,
+                ConversationMessage.id > (after or 0),
+                ConversationMessage.id < before,
+            )
+            .order_by(ConversationMessage.id)
+        )
+        async with self._sessions() as session:
+            rows = (await session.scalars(stmt)).all()
+        return [StoredMessage(r.role, r.content, r.reasoning, r.id) for r in rows]
+
+    async def summary(self, conversation_id: int) -> Summary | None:
+        stmt = select(Conversation.summary, Conversation.summary_upto).where(
+            Conversation.id == conversation_id
+        )
+        async with self._sessions() as session:
+            row = (await session.execute(stmt)).first()
+        if row is None or row.summary is None or row.summary_upto is None:
+            return None
+        return Summary(row.summary, row.summary_upto)
+
+    async def set_summary(self, conversation_id: int, summary: Summary) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Conversation)
+                .where(Conversation.id == conversation_id)
+                .values(summary=summary.text, summary_upto=summary.upto)
+            )
 
     async def add_turn(
         self,
