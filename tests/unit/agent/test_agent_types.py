@@ -8,6 +8,7 @@ from shield_ai.agent.events import (
     PlanUpdated,
     Question,
     QuestionAsked,
+    StateChanged,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -29,6 +30,7 @@ def test_every_event_can_be_created() -> None:
             (Question("q1", "要哪一段期間？", "single", (Option("全年", recommended=True),)),),
             reason="確認範圍",
         ),
+        StateChanged("paused"),
         TurnCompleted("答案", model="DeepSeek", fallback_from="Claude", usage=Usage(10, 5)),
         TurnFailed("審查暫時無法使用", retryable=True),
     ]
