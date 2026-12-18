@@ -11,7 +11,7 @@ from shield_ai.control.flags import LayeredFlags
 from shield_ai.memory.privacy import DELETED_TABLES, KEPT_TABLES, UserData
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
-from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
+from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.models import Base, ModerationEvent, UserGuildProfile
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent
@@ -42,6 +42,9 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
         now=NOW,
         attachments=[StoredAttachment(1, "a.txt", "text", 3, f"附件{user_id}")],
     )
+    active = await conversations.active(user_id, 10)
+    assert active is not None
+    await conversations.set_summary(active.id, Summary(f"摘要{user_id}", 1))
     store = MemoryStore(sessions)
     memory_id = await store.add(user_id, f"記憶{user_id}", category="fact", visibility=ANYWHERE)
     await store.add(user_id, f"私密{user_id}", category="fact", visibility=DM_ONLY)
@@ -130,13 +133,16 @@ async def test_export_has_my_data_only(
     await fill(migrated_sessions, OTHER)
     exported = await user_data(migrated_sessions, clock=lambda: NOW).export(ME)
     text = json.dumps(exported, ensure_ascii=False)
-    assert "名字2" not in text and "問題2" not in text and "記憶2" not in text
+    assert (
+        "名字2" not in text and "摘要2" not in text and "問題2" not in text and "記憶2" not in text
+    )
     assert exported["settings"]["display_name"] == "名字1"
     assert exported["server_settings"][0]["tone"] == "casual"
     assert exported["disabled_features"] == ["tools.web_search"]
     assert {m["content"] for m in exported["memories"]} == {"記憶1", "私密1"}
     [conversation] = exported["conversations"]
     assert [m["content"] for m in conversation["messages"]] == ["問題1", "回答1"]
+    assert conversation["summary"] == "摘要1"  # 滾動摘要也是我的資料（#262）
     assert conversation["attachments"][0]["text"] == "附件1"
     # 審查事件只匯出中繼資料，不含片段
     assert exported["moderation_events"] == [

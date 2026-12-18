@@ -50,3 +50,15 @@ def test_without_urls_keeps_an_excerpt() -> None:
     compact(messages)
     assert "開頭：開頭內容" in messages[1].content
     assert len(messages[1].content) < 300
+
+
+def test_long_source_is_not_compacted_twice() -> None:
+    """來源網址很長時，標記會落在 80 字之後，仍要認得出已經壓縮過（#264 審查建議）。"""
+    source = "https://example.com/" + "a" * 200
+    page = wrap_untrusted(f"{LONG}\n{source}", source=source)
+    messages = [*step("a", page), *step("b", LONG), *step("c", LONG)]
+    assert compact(messages) == 1
+    shrunk = messages[1].content
+    messages.extend([*step("d", LONG)])
+    compact(messages)
+    assert messages[1].content == shrunk

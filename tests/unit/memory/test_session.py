@@ -193,3 +193,19 @@ async def test_new_conversation_has_no_summary(conversation_repo: ConversationRe
         await settle(memory)
     await memory.reset(1, CHANNEL)
     assert (await memory.load(1, CHANNEL)).summary is None
+
+
+async def test_long_backlog_is_summarized_in_batches(conversation_repo: ConversationRepo) -> None:
+    """掉出視窗的舊訊息很多時，一次只送 `MAX_SUMMARY_BATCH` 則，其餘之後幾輪接著整理。"""
+    memory = make(conversation_repo, max_turns=1)
+    for i in range(13):
+        await ask(memory, 1, CHANNEL, f"q{i}", f"a{i}")
+    summarize = FakeSummarizer()
+    memory = make(conversation_repo, max_turns=1, summarize=summarize)
+    conversation_id = (await memory.load(1, CHANNEL)).conversation_id
+    assert conversation_id is not None
+    await memory.summarize(1, conversation_id)
+    assert summarize.inputs[-1].count("使用者：") == 10
+    await memory.summarize(1, conversation_id)
+    assert summarize.inputs[-1].startswith("之前的摘要：") and "使用者：q10" in summarize.inputs[-1]
+    assert "使用者：q12" not in summarize.inputs[-1]  # 最近一輪還在視窗裡
