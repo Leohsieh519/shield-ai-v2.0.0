@@ -28,7 +28,6 @@ class StoredSession:
     expires_at: datetime
 
 
-
 @dataclass(frozen=True, slots=True)
 class PausedSession:
     """bot 重啟時改成暫停的 Session；有卡片位置時，UI 把卡片改成暫停。"""
