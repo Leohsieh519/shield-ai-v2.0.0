@@ -1,7 +1,6 @@
 """Agent 往外吐的事件（docs/01-architecture.md §5.1）。
 
-Renderer 依這些事件更新卡片（docs/07-interaction-ui.md）。`ApprovalRequested`（P3）、
-`StateChanged` 到那個 Phase 再加。
+Renderer 依這些事件更新卡片（docs/07-interaction-ui.md）。`ApprovalRequested` 是 P3-4（#253）。
 """
 
 from collections.abc import Mapping
@@ -88,6 +87,28 @@ class QuestionAsked:
     timeout_minutes: int = 30
 
 
+TaskState = Literal[
+    "running",
+    "waiting_answer",
+    "waiting_approval",
+    "paused",
+    "completed",
+    "failed",
+    "limit",
+    "cancelled",
+]
+"""任務狀態（07 §4.2，#253）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class StateChanged:
+    """任務狀態改變（#259）。目前只在暫停時送出（回合到此結束）；完成、失敗、提問
+    仍用 `TurnCompleted` / `TurnFailed` / `QuestionAsked` 表示。"""
+
+    state: TaskState
+    reason: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class TurnCompleted:
     text: str
@@ -117,6 +138,7 @@ AgentEvent = (
     | FileProduced
     | PlanUpdated
     | QuestionAsked
+    | StateChanged
     | TurnCompleted
     | TurnFailed
 )

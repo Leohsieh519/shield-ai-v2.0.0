@@ -52,6 +52,7 @@ from shield_ai.agent.events import (
     FileProduced,
     PlanUpdated,
     QuestionAsked,
+    StateChanged,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
@@ -111,7 +112,7 @@ from shield_ai.safety.moderation.violations import (
     report,
 )
 from shield_ai.storage.conversations import StoredAttachment
-from shield_ai.storage.sessions import RUNNING, WAITING, SessionRepo
+from shield_ai.storage.sessions import PAUSED, RUNNING, WAITING, SessionRepo
 from shield_ai.tools.base import (
     Risk,
     ToolContext,
@@ -340,6 +341,7 @@ class AgentLoop:
         self._running: set[str] = set()
         self._loaded_tools = LoadedTools()
         self._cancelled: set[str] = set()
+        self._pausing: set[str] = set()
 
     async def run_turn(
         self, inbound: InboundMessage, *, session_id: str
@@ -406,19 +408,20 @@ class AgentLoop:
         finally:
             await self._end(session_id)
 
-    async def _checkpoint(self, turn: Turn, session_id: str) -> None:
+    async def _checkpoint(self, turn: Turn, session_id: str, status: str = RUNNING) -> bool:
         """存下執行中的狀態（#255）：bot 重啟後改成暫停，使用者按「繼續」從 `turn.step` 接著做。
 
-        存不進去時只記日誌、照常回答：重啟後能不能繼續不該讓這次回答失敗。
+        `status=PAUSED` 是使用者按了暫停（#259）。存不進去時只記日誌、回傳 False：
+        執行中的存檔失敗照常回答（重啟後能不能繼續不該讓這次回答失敗）。
         """
         if self._sessions is None:
-            return
+            return False
         turn.plan = self._planner.get(session_id) if self._planner is not None else ()
         now = self._clock()
         try:
             await self._sessions.save(
                 session_id,
-                status=RUNNING,
+                status=status,
                 user_id=turn.inbound.user.id,
                 guild_id=turn.inbound.scope.guild_id,
                 place_id=place_id(turn.inbound.scope),
@@ -428,6 +431,8 @@ class AgentLoop:
             )
         except Exception as exc:
             log.warning("session_checkpoint_failed", error=type(exc).__name__)
+            return False
+        return True
 
     async def _end(self, session_id: str) -> None:
         """回合結束（完成、失敗、停止、停在提問）：刪掉執行中的紀錄，清掉記憶體裡的狀態。"""
@@ -506,6 +511,7 @@ class AgentLoop:
     def _finish(self, session_id: str) -> None:
         self._running.discard(session_id)
         self._cancelled.discard(session_id)
+        self._pausing.discard(session_id)
         if self._planner is not None:
             self._planner.clear(session_id)
 
@@ -712,6 +718,9 @@ class AgentLoop:
                 yield await self._pause(turn, session_id, ask)
                 return
             turn.step = step + 1
+            if session_id in self._pausing:
+                yield await self._paused(turn, session_id)
+                return
             await self._checkpoint(turn, session_id)
 
     def _pick_ask(self, prepared: list[_Prepared]) -> _Prepared | None:
@@ -806,11 +815,24 @@ class AgentLoop:
         finally:
             await self._end(session_id)
 
-    async def proceed(self, session_id: str) -> AsyncIterator[AgentEvent]:
-        """bot 重啟後暫停的 Session：從最後存的那一步繼續（#255）。"""
+    async def _paused(self, turn: Turn, session_id: str) -> AgentEvent:
+        """使用者按了暫停：存成 `paused`，之後由 `proceed` 從下一步繼續。"""
+        if not await self._checkpoint(turn, session_id, PAUSED):
+            return TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+        return StateChanged("paused")
+
+    async def pause(self, session_id: str) -> None:
+        """執行中的回合做完這一步（工具結果寫回）後停下；不是執行中的不理會。"""
+        if session_id in self._running:
+            self._pausing.add(session_id)
+
+    async def proceed(
+        self, session_id: str, *, instruction: str | None = None
+    ) -> AsyncIterator[AgentEvent]:
+        """暫停的 Session（使用者暫停或 bot 重啟）從最後存的那一步繼續（#255、#259）。"""
         try:
             try:
-                paused = await self._sessions.take_paused(session_id) if self._sessions else None
+                paused = await self._sessions.peek_paused(session_id) if self._sessions else None
                 turn = load(paused.state) if paused is not None else None
             except Exception as exc:
                 log.error("session_load_failed", error=type(exc).__name__)
@@ -819,6 +841,18 @@ class AgentLoop:
             if paused is None or turn is None or paused.expires_at < self._clock():
                 yield TurnFailed("這個任務已經結束或過期了，請重新提問。")
                 return
+            # 補充指示和一般輸入一樣要審查；被擋或審查失敗時任務維持暫停，可以再試
+            if instruction and (
+                blocked := await self._moderate(turn.inbound, session_id, instruction)
+            ):
+                yield blocked
+                return
+            # 先看再取：審查不過時不能把暫停的紀錄取走。取的時候才保證只能繼續一次
+            if self._sessions is None or await self._sessions.take_paused(session_id) is None:
+                yield TurnFailed("這個任務已經結束或過期了，請重新提問。")
+                return
+            if instruction:
+                turn.messages.append(Message("user", instruction))
             if self._planner is not None:
                 self._planner.restore(session_id, turn.plan)
             self._running.add(session_id)

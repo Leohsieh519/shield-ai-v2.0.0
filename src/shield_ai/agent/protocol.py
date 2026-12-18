@@ -1,7 +1,7 @@
 """Agent 對 UI 的控制入口（docs/01-architecture.md §5.1）。
 
 UI 層只透過這些方法操作 Agent，不直接碰 Agent 的內部狀態。
-`pause` / `approve` 是 P3-2 / P3-4（#253）。
+`approve` 是 P3-4（#253）。
 """
 
 from collections.abc import AsyncIterator, Mapping
@@ -27,8 +27,17 @@ class Agent(Protocol):
         """回答 `QuestionAsked` 後從斷點繼續；bot 重啟後也能呼叫。"""
         ...
 
-    def proceed(self, session_id: str) -> AsyncIterator[AgentEvent]:
-        """bot 重啟後暫停的 Session，從最後存的那一步繼續（#255）。"""
+    async def pause(self, session_id: str) -> None:
+        """執行中的回合做完這一步後暫停，送出 `StateChanged("paused")`（#259）。"""
+        ...
+
+    def proceed(
+        self, session_id: str, *, instruction: str | None = None
+    ) -> AsyncIterator[AgentEvent]:
+        """暫停的 Session（使用者暫停或 bot 重啟）從最後存的那一步繼續（#255、#259）。
+
+        `instruction` 是使用者的補充指示，當成新的使用者訊息接在後面。
+        """
         ...
 
     async def cancel(self, session_id: str) -> None:

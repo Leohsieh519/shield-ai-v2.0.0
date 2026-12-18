@@ -202,7 +202,7 @@ class Agent(Protocol):           # agent/protocol.py
 
 Renderer 收到 `TextDelta` 時**節流編輯**同一則 Discord 訊息（約每 1.2 秒一次，避開速率限制），收到 `PlanUpdated` 時更新任務卡。所有訊息都使用 **Components V2**。卡片類型、提問（`ask_user`）、核准與狀態機的完整設計見 [`07-interaction-ui.md`](07-interaction-ui.md)。
 
-`QuestionAsked` 表示 Agent 暫停並等待回答。Agent 對外只提供 `run_turn`、`resume(answers)`、`proceed()`（bot 重啟後暫停的 Session 從最後一步繼續，#255）、`cancel()`，以及 Phase 3 之後的 `pause()`、`approve(decision)`（#253）這幾個控制入口，UI 層透過它們操作 Agent，不直接碰 Agent 的內部狀態。
+`QuestionAsked` 表示 Agent 暫停並等待回答。Agent 對外只提供 `run_turn`、`resume(answers)`、`pause()`（做完這一步後暫停，送出 `StateChanged("paused")`，#259）、`proceed(instruction=)`（暫停的 Session 從最後一步繼續，可帶補充指示，#255、#259）、`cancel()`，以及 P3-4 的 `approve(decision)`（#253）這幾個控制入口，UI 層透過它們操作 Agent，不直接碰 Agent 的內部狀態。
 
 ### 5.2 工具：一個檔案 = 一個工具
 
@@ -282,6 +282,7 @@ run_turn(session, inbound):
 - **Session**：一次 `&問` 從開始到完成的執行，對應**一張卡片**。Session 有自己的計畫、工作區、成本累計，狀態存 DB，bot 重啟後可以繼續。
   - 進行中的 Session 存在 `sessions` 表（#255）：開始時與**每一步工具結果寫回後**各存一次（`status=running`，含訊息、計畫、用量），停在 `ask_user` 時改成 `waiting_answer`；完成、失敗、停止就刪掉，不保留歷史（#253）。
   - bot 啟動時，上次還在 `running` 的全部改成 `paused`，**不自動重跑**（避免重複呼叫有副作用的工具）；使用者按「▶ 繼續」才用 `proceed` 從最後存的那一步接著做。暫停超過 24 小時就過期。
+  - 使用者按「⏸ 暫停」時，這一步的工具做完、結果寫回後才停（不中斷執行中的工具），存成 `paused`，和重啟後一樣用 `proceed` 繼續（#259）。補充指示當成新的使用者訊息接在後面，先審查；被擋時任務維持暫停。
   - 圖片不存進 DB：重啟後繼續的回合只看得到之前步驟寫下的內容。
   - 進行中的回合狀態**不算 Session 歷史**：無痕、「不保存對話」的回合也會存，但結束就刪掉、中途當掉最多留 24 小時，不會被當成對話紀錄讀回（docs/10 的無痕說明指的是對話紀錄）。
 - 卡片能更新多久、什麼時候轉私訊，見 [`11-user-flows.md`](11-user-flows.md) §3.4。
