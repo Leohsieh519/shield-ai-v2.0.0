@@ -1,4 +1,6 @@
-"""回答卡（docs/07-interaction-ui.md §3、§4.4、§5）。
+"""回答卡與任務卡（docs/07-interaction-ui.md §3、§4、§5）。
+
+有計畫的卡片就是任務卡（07 §4.4 原地升級）：標題列狀態、最近的工具活動、控制鈕。
 
 純函式：`AnswerState` → `LayoutView`，不做 I/O。長答案由 Renderer 切成多段，
 每一段各自呼叫一次 `render_answer`，只有最後一段帶狀態行 / 頁尾。
@@ -11,6 +13,7 @@ from discord import ui
 
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.cards.question import render_questions
+from shield_ai.adapters.discord.ui.cards.task_controls import paused_controls, running_controls
 from shield_ai.adapters.discord.ui.cards.welcome import render_welcome
 from shield_ai.agent.events import FileProduced, PlanItem, QuestionAsked
 
@@ -28,6 +31,8 @@ ANSWER_TEXT_ID = 100
 """
 
 _PLAN_ICONS = {"done": "✅", "in_progress": "⏳", "pending": "⬜"}
+MAX_ACTIVITY = 3
+"""任務卡列出最近幾筆工具活動（07 §4.1）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +82,15 @@ class AnswerState:
     """第一次使用：完成的卡片最下面附上提問者的引導區塊（11 §3.1）。"""
     deleted: bool = False
     """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
+    task_id: str | None = None
+    """任務卡控制鈕用的 session_id；None 時不顯示暫停 / 補充指示（例如寫在 interaction
+    回覆上的卡片，15 分鐘後就改不了，#255）。"""
+    activity: tuple[str, ...] = ()
+    """最近的工具活動，例如「🔎 使用 web_search…」，最多 `MAX_ACTIVITY` 筆。"""
+    paused: bool = False
+    """任務已暫停（`StateChanged("paused")` 或 bot 重啟）；`status` 是要顯示的說明。"""
+    limit: bool = False
+    """步數用完、強制直接回答（`StateChanged("limit")`）；頁尾標「⚠️ 已達上限」。"""
 
 
 def _clip(text: str, limit: int) -> str:
@@ -120,6 +134,8 @@ def _footer(state: AnswerState) -> str:
         parts.append(f"💭 {state.thinking}")
     if state.elapsed_s is not None:
         parts.append(f"{state.elapsed_s:.1f} 秒")
+    if state.limit:
+        parts.append("⚠️ 已達上限")
     if state.new_conversation:
         parts.append("🆕 新對話")
     if state.incognito:
@@ -141,6 +157,34 @@ def _memory_note(text: str, count: int, label: str, custom_id: str) -> ui.Sectio
     return ui.Section(ui.TextDisplay(f"-# 🧠 {text}{count_text}"), accessory=undo)
 
 
+def task_state(state: AnswerState) -> theme.TaskState:
+    """任務卡目前的狀態（07 §4.2）。"""
+    if state.error is not None:
+        return theme.TaskState.FAILED
+    if state.paused:
+        return theme.TaskState.PAUSED
+    if state.asking is not None:
+        return theme.TaskState.WAITING_ANSWER
+    if state.done:
+        return theme.TaskState.LIMIT_REACHED if state.limit else theme.TaskState.DONE
+    return theme.TaskState.RUNNING
+
+
+def _plan_block(state: AnswerState, streaming: bool) -> list[ui.Item[ui.LayoutView]]:
+    """任務卡的標題列與計畫；完成時計畫收成一行（07 §4.3）。"""
+    style = theme.STATE_STYLES[task_state(state)]
+    items: list[ui.Item[ui.LayoutView]] = [ui.TextDisplay(f"### {style.icon} {style.label}")]
+    if state.done and state.error is None:
+        done = sum(item.status == "done" for item in state.plan)
+        items.append(ui.TextDisplay(f"-# ✅ 已完成 {done} / {len(state.plan)} 個步驟"))
+    else:
+        items.append(ui.TextDisplay(plan_text(state.plan)))
+    if streaming and state.activity:
+        items.append(ui.TextDisplay("\n".join(f"-# └ {a}" for a in state.activity)))
+    items.append(ui.Separator())
+    return items
+
+
 def render_answer(
     state: AnswerState, part: str, *, first: bool = True, last: bool = True
 ) -> ui.LayoutView:
@@ -148,10 +192,10 @@ def render_answer(
     items: list[ui.Item[ui.LayoutView]] = []
     if first and state.answered:
         items.append(ui.TextDisplay(f"-# {state.answered}"))
+    halted = state.done or state.error is not None or state.asking is not None or state.paused
+    streaming = last and not halted
     if first and state.plan:
-        items.append(ui.TextDisplay(plan_text(state.plan)))
-        items.append(ui.Separator())
-    streaming = last and not state.done and state.error is None and state.asking is None
+        items.extend(_plan_block(state, streaming))
     body = part + (theme.CURSOR if streaming and part else "")
     if body:
         items.append(ui.TextDisplay(body, id=ANSWER_TEXT_ID))
@@ -161,7 +205,12 @@ def render_answer(
             items.append(ui.TextDisplay(f"-# 還有 {len(state.files) - MAX_FILES} 個檔案沒有附上"))
         if state.error is not None:
             items.append(ui.TextDisplay(f"❌ {state.error}"))
-        elif state.status and not state.done:
+        elif state.paused and state.status:
+            items.append(ui.TextDisplay(state.status))
+        elif (
+            state.status and not state.done and not (state.plan and state.status in state.activity)
+        ):
+            # 任務卡的工具狀態已經列在計畫下面的活動裡，不重複
             items.append(ui.TextDisplay(f"-# {state.status}"))
         ended = state.done or state.error is not None
         if ended and state.remembered and state.undo_id is not None:
@@ -173,7 +222,11 @@ def render_answer(
         footer = _footer(state) if ended else ""
         if footer:
             items.append(ui.TextDisplay(footer))
-        if streaming and state.stop_id is not None:
+        if state.paused and state.task_id is not None:
+            items.append(paused_controls(state.task_id))
+        elif streaming and state.plan and state.task_id is not None and state.stop_id:
+            items.append(running_controls(state.task_id, state.stop_id))
+        elif streaming and state.stop_id is not None:
             stop = ui.Button[ui.LayoutView](
                 style=discord.ButtonStyle.secondary,
                 label=theme.STOP_LABEL,
@@ -190,7 +243,10 @@ def render_answer(
             )
             items.append(ui.ActionRow(follow))
 
-    accent = theme.RED if state.error is not None else theme.ANSWER_COLOR
+    if state.plan or state.paused:
+        accent: int | None = theme.STATE_STYLES[task_state(state)].color
+    else:
+        accent = theme.RED if state.error is not None else theme.ANSWER_COLOR
     view = ui.LayoutView(timeout=None)
     view.add_item(ui.Container(*items, accent_color=accent))
     if last and state.done and state.error is None and state.welcome_owner is not None:
