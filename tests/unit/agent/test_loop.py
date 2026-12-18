@@ -1911,3 +1911,31 @@ async def test_instructions_are_saved_with_the_question(
     await collect(loop.proceed("s1", instruction="改查台北"))
     history = (await memory.load(1, INBOUND.scope)).history
     assert [m.content for m in history] == ["台中天氣？\n\n（補充指示）改查台北", "台北的結果"]
+
+
+# ── 回合內壓縮（#259 C2）──
+
+
+def page_tool() -> ToolSpec:
+    async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        return ToolResult(f"{args.value}:" + "x" * 600)
+
+    return ToolSpec(
+        name="page", description="長結果", args_model=EchoArgs, func=func, risk=Risk.NONE
+    )
+
+
+async def test_full_context_compacts_older_tool_results() -> None:
+    full = [*calls(("c3", "page", {"value": "p3"}))[:-1]]
+    full.append(ChatChunk(usage=Usage(60_000, 5), finish_reason="tool_calls"))
+    provider = FakeProvider(
+        calls(("c1", "page", {"value": "p1"})),
+        calls(("c2", "page", {"value": "p2"})),
+        full,
+        text("好"),
+    )
+    await run(provider, [page_tool()])
+    third, last = tool_messages(provider.requests[2]), tool_messages(provider.requests[3])
+    assert third["c1"].startswith("p1:xxx")  # 還沒滿：原樣送出
+    assert last["c1"].startswith("〔已壓縮")
+    assert last["c2"].startswith("p2:xxx") and last["c3"].startswith("p3:xxx")  # 最近兩步不動

@@ -47,6 +47,7 @@ from shield_ai.agent.ask_user import (
     format_answers,
     to_event,
 )
+from shield_ai.agent.compaction import compact, needs_compaction
 from shield_ai.agent.events import (
     AgentEvent,
     FileProduced,
@@ -730,6 +731,9 @@ class AgentLoop:
             if session_id in self._cancelled:
                 yield TurnFailed("已停止")
                 return
+            # context 快滿：較早的工具結果換成一行（#259 C2）。壓縮後的 messages 照樣存檔
+            if step_usage is not None and needs_compaction(step_usage.input_tokens):
+                log.info("turn_compacted", step=step, results=compact(messages))
             if ask is not None:
                 yield await self._pause(turn, session_id, ask)
                 return

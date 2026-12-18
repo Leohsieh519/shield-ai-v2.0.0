@@ -786,9 +786,11 @@ class ResumingAgent(FakeAgent):
     def __init__(self, events: list[AgentEvent], delay: float = 0) -> None:
         super().__init__(events, delay)
         self.resumed: list[tuple[str, Answers]] = []
+        self.started = asyncio.Event()
 
     async def _resume(self, session_id: str, answers: Answers) -> AsyncIterator[AgentEvent]:
         self.resumed.append((session_id, answers))
+        self.started.set()
         for event in self.events:
             await asyncio.sleep(self.delay)
             yield event
@@ -841,7 +843,8 @@ async def test_answer_only_once_and_stoppable_while_running(session_repo: Sessio
     first = asyncio.create_task(
         pending.answer("s1", 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel))  # type: ignore[arg-type]
     )
-    await asyncio.sleep(0.01)
+    # 等第一個回答真的開始跑：固定 sleep 在慢的 CI 上不夠，stop 會找不到它
+    await asyncio.wait_for(agent.started.wait(), timeout=5)
     assert not await pending.answer("s1", 1, (PERIOD,), {}, FakeMessage(channel))  # type: ignore[arg-type]
     assert await running.stop("s1")
     assert await first
