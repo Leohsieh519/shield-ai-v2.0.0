@@ -257,6 +257,12 @@ def _validation_message(exc: ValidationError) -> str:
     return "參數不正確：" + "；".join(parts)
 
 
+def _question(turn: Turn) -> str:
+    """存進對話紀錄的問題：原本的問題接上中途的補充指示（#259），下一回合才看得到使用者改過要求。"""
+    added = "".join(f"\n\n（補充指示）{text}" for text in turn.instructions)
+    return turn.inbound.text + added
+
+
 class AgentLoop:
     """實作 `shield_ai.agent.protocol.Agent`。"""
 
@@ -653,7 +659,7 @@ class AgentLoop:
                     await self._save(
                         self._memory,
                         turn.loaded,
-                        inbound.text,
+                        _question(turn),
                         final,
                         "".join(reasoning) or None,
                         stored,
@@ -856,6 +862,7 @@ class AgentLoop:
                 return
             if instruction:
                 turn.messages.append(Message("user", instruction))
+                turn.instructions.append(instruction)
             if self._planner is not None:
                 self._planner.restore(session_id, turn.plan)
             self._running.add(session_id)

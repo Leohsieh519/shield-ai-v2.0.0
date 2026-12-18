@@ -202,7 +202,7 @@ class Agent(Protocol):           # agent/protocol.py
 
 Renderer 收到 `TextDelta` 時**節流編輯**同一則 Discord 訊息（約每 1.2 秒一次，避開速率限制），收到 `PlanUpdated` 時更新任務卡。所有訊息都使用 **Components V2**。卡片類型、提問（`ask_user`）、核准與狀態機的完整設計見 [`07-interaction-ui.md`](07-interaction-ui.md)。
 
-`QuestionAsked` 表示 Agent 暫停並等待回答。Agent 對外只提供 `run_turn`、`resume(answers)`、`pause()`（做完這一步後暫停，送出 `StateChanged("paused")`，#259）、`proceed(instruction=)`（暫停的 Session 從最後一步繼續，可帶補充指示，#255、#259）、`cancel()`，以及 P3-4 的 `approve(decision)`（#253）這幾個控制入口，UI 層透過它們操作 Agent，不直接碰 Agent 的內部狀態。
+`QuestionAsked` 表示 Agent 暫停並等待回答。Agent 對外只提供 `run_turn`、`resume(answers)`、`pause()`（做完這一步後暫停，送出 `StateChanged("paused")`，#259）、`proceed(instruction=)`（暫停的 Session 從最後一步繼續，可帶補充指示，#255、#259；補充指示在回合完成時接在問題後面存進對話紀錄，下一回合看得到）、`cancel()`，以及 P3-4 的 `approve(decision)`（#253）這幾個控制入口，UI 層透過它們操作 Agent，不直接碰 Agent 的內部狀態。
 
 ### 5.2 工具：一個檔案 = 一個工具
 

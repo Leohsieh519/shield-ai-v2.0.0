@@ -1876,3 +1876,18 @@ async def test_pause_when_not_running_does_nothing(session_repo: SessionRepo) ->
     await loop.pause("s1")
     events = await collect(loop.run_turn(INBOUND, session_id="s1"))
     assert isinstance(events[-1], TurnCompleted)
+
+
+async def test_instructions_are_saved_with_the_question(
+    session_repo: SessionRepo, conversation_repo: ConversationRepo
+) -> None:
+    """補充指示接在問題後面存進對話紀錄，下一回合看得到使用者中途改過要求（#259）。"""
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(calls(("c1", "slow", {"value": "台中"})))
+    await collect(
+        pause_loop(provider, session_repo, memory=memory).run_turn(INBOUND, session_id="s1")
+    )
+    loop = ask_loop(FakeProvider(text("台北的結果")), session_repo, memory=memory)
+    await collect(loop.proceed("s1", instruction="改查台北"))
+    history = (await memory.load(1, INBOUND.scope)).history
+    assert [m.content for m in history] == ["台中天氣？\n\n（補充指示）改查台北", "台北的結果"]
