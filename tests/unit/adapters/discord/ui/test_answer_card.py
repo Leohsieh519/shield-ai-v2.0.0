@@ -88,6 +88,8 @@ CASES: dict[str, tuple[AnswerState, str]] = {
             task_id="abc123",
             stop_id="sa:1:stop:abc123:7",
             activity=("🔎 使用 web_search…", "🔎 使用 fetch_url…"),
+            tool_calls=2,
+            elapsed_s=12.4,
         ),
         "",
     ),

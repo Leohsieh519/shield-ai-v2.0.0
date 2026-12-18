@@ -44,6 +44,7 @@ def test_round_trip_keeps_every_field() -> None:
         ),
         plan=(PlanItem("步驟", "in_progress"),),
         tools_loaded=["air_quality", "earthquake"],
+        instructions=["改查台北"],
     )
     assert load(dump(turn)) == turn
 

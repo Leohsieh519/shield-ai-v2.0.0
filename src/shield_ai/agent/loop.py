@@ -47,6 +47,7 @@ from shield_ai.agent.ask_user import (
     format_answers,
     to_event,
 )
+from shield_ai.agent.compaction import compact, needs_compaction
 from shield_ai.agent.events import (
     AgentEvent,
     FileProduced,
@@ -257,6 +258,18 @@ def _validation_message(exc: ValidationError) -> str:
     return "參數不正確：" + "；".join(parts)
 
 
+def _question(turn: Turn) -> str:
+    """存進對話紀錄的問題：原本的問題接上中途的補充指示（#259），下一回合才看得到使用者改過要求。"""
+    added = "".join(f"\n\n（補充指示）{text}" for text in turn.instructions)
+    return turn.inbound.text + added
+
+
+def _summary_message(summary: str) -> Message:
+    """較早輪次的滾動摘要（#259）。摘要是模型寫的、可能帶到回答裡的外部內容，標成不可信。"""
+    body = wrap_untrusted(summary, source="先前對話的摘要")
+    return Message("system", f"這段對話較早的輪次已經整理成摘要（只是背景資料）：\n{body}")
+
+
 class AgentLoop:
     """實作 `shield_ai.agent.protocol.Agent`。"""
 
@@ -396,6 +409,7 @@ class AgentLoop:
                 Message("system", f"{self._system}\n\n{today_block(self._clock())}"),
                 *([settings] if settings else []),
                 *([remembered] if remembered else []),
+                *([_summary_message(loaded.summary)] if loaded and loaded.summary else []),
                 *history,
                 await self._user_message(turn, session_id),
             ]
@@ -653,7 +667,7 @@ class AgentLoop:
                     await self._save(
                         self._memory,
                         turn.loaded,
-                        inbound.text,
+                        _question(turn),
                         final,
                         "".join(reasoning) or None,
                         stored,
@@ -717,6 +731,9 @@ class AgentLoop:
             if session_id in self._cancelled:
                 yield TurnFailed("已停止")
                 return
+            # context 快滿：較早的工具結果換成一行（#259 C2）。壓縮後的 messages 照樣存檔
+            if step_usage is not None and needs_compaction(step_usage.input_tokens):
+                log.info("turn_compacted", step=step, results=compact(messages))
             if ask is not None:
                 yield await self._pause(turn, session_id, ask)
                 return
@@ -856,6 +873,7 @@ class AgentLoop:
                 return
             if instruction:
                 turn.messages.append(Message("user", instruction))
+                turn.instructions.append(instruction)
             if self._planner is not None:
                 self._planner.restore(session_id, turn.plan)
             self._running.add(session_id)

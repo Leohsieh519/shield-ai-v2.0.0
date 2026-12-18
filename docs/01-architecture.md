@@ -202,7 +202,7 @@ class Agent(Protocol):           # agent/protocol.py
 
 Renderer 收到 `TextDelta` 時**節流編輯**同一則 Discord 訊息（約每 1.2 秒一次，避開速率限制），收到 `PlanUpdated` 時更新任務卡。所有訊息都使用 **Components V2**。卡片類型、提問（`ask_user`）、核准與狀態機的完整設計見 [`07-interaction-ui.md`](07-interaction-ui.md)。
 
-`QuestionAsked` 表示 Agent 暫停並等待回答。Agent 對外只提供 `run_turn`、`resume(answers)`、`pause()`（做完這一步後暫停，送出 `StateChanged("paused")`，#259）、`proceed(instruction=)`（暫停的 Session 從最後一步繼續，可帶補充指示，#255、#259）、`cancel()`，以及 P3-4 的 `approve(decision)`（#253）這幾個控制入口，UI 層透過它們操作 Agent，不直接碰 Agent 的內部狀態。
+`QuestionAsked` 表示 Agent 暫停並等待回答。Agent 對外只提供 `run_turn`、`resume(answers)`、`pause()`（做完這一步後暫停，送出 `StateChanged("paused")`，#259）、`proceed(instruction=)`（暫停的 Session 從最後一步繼續，可帶補充指示，#255、#259；補充指示在回合完成時接在問題後面存進對話紀錄，下一回合看得到）、`cancel()`，以及 P3-4 的 `approve(decision)`（#253）這幾個控制入口，UI 層透過它們操作 Agent，不直接碰 Agent 的內部狀態。
 
 ### 5.2 工具：一個檔案 = 一個工具
 
@@ -275,7 +275,8 @@ run_turn(session, inbound):
 - **對話（Conversation）**：一位使用者在一個地方（某頻道或私訊）同時只有一段對話。在同一個地方再次 `&問` 就是接續；`/新對話` 或閒置 12 小時後結束。
   - 「地方」在討論串裡是 thread_id，否則是 channel_id（`memory/session.py` 的 `place_id()`）。
   - 跨回合只保存**使用者問題與最終回答**（含 assistant 的思考內容，05 §7），不保存工具呼叫與結果。
-  - 送進模型的歷史是滑動視窗：**最近 10 輪，而且總字數（含思考內容）不超過 30,000 字**，一輪問答不拆開。更舊的仍保存在 DB；滾動摘要是 Phase 3。
+  - 送進模型的歷史是滑動視窗：**最近 10 輪，而且總字數（含思考內容）不超過 30,000 字**，一輪問答不拆開。更舊的仍保存在 DB。
+  - **滾動摘要**（#259）：保存一輪之後，掉出視窗、還沒摘要的舊輪次在背景用 `fast` 角色整理成摘要（上限 1,500 字；一次最多送 20 則舊訊息，更多的之後幾輪接著整理），存在 `conversations.summary`，`summary_upto` 記到哪一則訊息。下一次載入時放在歷史前面，包成 `<untrusted_content>`（摘要是模型寫的，可能帶到回答裡的外部內容）。失敗只記日誌，下一輪再補。「匯出我的所有資料」包含摘要。無痕、「不保存對話」的回合不讀寫對話，也不做摘要。
 - **分支**：回覆某張卡片（自己或別人的）並加上前綴，會從那張卡片分支出一段新的對話。只帶入那段對話**公開顯示過的問答**，不帶入原擁有者的記憶與設定（[`11-user-flows.md`](11-user-flows.md) §2.2）。資料上，`conversations` 表有 `parent_conversation_id` 與 `branch_from_message_id`（還沒建立；目前 #129 只把卡片上的一輪問答複製成新對話的第一輪，見 11 §2.2）。
 - **前綴解析**：`adapters/discord/prefix.py` 只對訊息開頭做 NFKC 正規化與大小寫折疊來比對前綴（預設 `&`），內容則從原始訊息中切出、**完整保留空白與換行**；不是指令名稱時視為 `問`；私訊不需要前綴（11 文件 §1.1–§1.5，D12、D14、D15）。
 - **卡片發送**：在 bot 能發訊息的地方，Slash 指令只用 interaction 回覆簡短確認，卡片由 bot 另外發送（D13）。

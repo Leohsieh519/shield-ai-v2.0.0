@@ -360,12 +360,19 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             await catalog.reload()
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)
+            # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
+            recorder = UsageRecorder(usage, price=Price(0, 0, 0))
+            # 回答與記憶擷取的 Router 共用統計：狀態頁看的是所有模型呼叫
+            stats = ModelStats()
+            # 自動擷取記憶與對話滾動摘要共用 `fast` 角色（#259）
+            extraction = _extraction(catalog, recorder, stats)
             conversations = ConversationRepo(sessions)
             memory = ConversationMemory(
                 conversations,
                 max_turns=settings.memory_max_turns,
                 max_chars=settings.memory_max_chars,
                 idle=timedelta(hours=settings.memory_idle_hours),
+                summarize=extraction,
             )
             store = MemoryStore(sessions)
             profiles = ProfileStore(sessions)
@@ -417,10 +424,6 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             )
             flag_repo = FlagRepo(sessions)
             flags = LayeredFlags(flag_repo, defaults=settings.flags)
-            # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
-            recorder = UsageRecorder(usage, price=Price(0, 0, 0))
-            # 回答與記憶擷取的 Router 共用統計：狀態頁看的是所有模型呼叫
-            stats = ModelStats()
             directory = Directory()
             # 工具的順序在 `tools.registry.BUILDERS`，新工具接在最後面（05 §7）。
             # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137），registry 統一套用
@@ -486,7 +489,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 writes,
                 AutoLearner(
                     store,
-                    _extraction(catalog, recorder, stats),
+                    extraction,
                     incognito=incognito,
                     writes=writes,
                     profiles=profiles,

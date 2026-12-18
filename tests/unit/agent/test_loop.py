@@ -55,7 +55,7 @@ from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailabl
 from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator, Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
-from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
+from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import RUNNING, SessionRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
@@ -1810,6 +1810,26 @@ async def test_checkpoint_failure_does_not_fail_turn(session_repo: SessionRepo) 
     assert any(e["event"] == "session_checkpoint_failed" for e in logs)
 
 
+# ── 對話滾動摘要（#259）──
+
+
+async def test_summary_goes_before_history_as_untrusted(
+    conversation_repo: ConversationRepo,
+) -> None:
+    memory = ConversationMemory(conversation_repo)
+    loaded = await memory.load(1, INBOUND.scope)
+    await memory.save_turn(loaded, "q0", "a0", None)
+    conversation_id = (await memory.load(1, INBOUND.scope)).conversation_id
+    assert conversation_id is not None
+    await conversation_repo.set_summary(conversation_id, Summary("使用者想去台中", 1))
+    provider = FakeProvider(text("好"))
+    await run(provider, memory=memory)
+    roles = [m.role for m in provider.requests[0].messages]
+    assert roles == ["system", "system", "user", "assistant", "user"]
+    summary = provider.requests[0].messages[1].content
+    assert "<untrusted_content" in summary and "使用者想去台中" in summary
+
+
 # ── 使用者暫停與補充指示（#259）──
 
 
@@ -1876,3 +1896,46 @@ async def test_pause_when_not_running_does_nothing(session_repo: SessionRepo) ->
     await loop.pause("s1")
     events = await collect(loop.run_turn(INBOUND, session_id="s1"))
     assert isinstance(events[-1], TurnCompleted)
+
+
+async def test_instructions_are_saved_with_the_question(
+    session_repo: SessionRepo, conversation_repo: ConversationRepo
+) -> None:
+    """補充指示接在問題後面存進對話紀錄，下一回合看得到使用者中途改過要求（#259）。"""
+    memory = ConversationMemory(conversation_repo)
+    provider = FakeProvider(calls(("c1", "slow", {"value": "台中"})))
+    await collect(
+        pause_loop(provider, session_repo, memory=memory).run_turn(INBOUND, session_id="s1")
+    )
+    loop = ask_loop(FakeProvider(text("台北的結果")), session_repo, memory=memory)
+    await collect(loop.proceed("s1", instruction="改查台北"))
+    history = (await memory.load(1, INBOUND.scope)).history
+    assert [m.content for m in history] == ["台中天氣？\n\n（補充指示）改查台北", "台北的結果"]
+
+
+# ── 回合內壓縮（#259 C2）──
+
+
+def page_tool() -> ToolSpec:
+    async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        return ToolResult(f"{args.value}:" + "x" * 600)
+
+    return ToolSpec(
+        name="page", description="長結果", args_model=EchoArgs, func=func, risk=Risk.NONE
+    )
+
+
+async def test_full_context_compacts_older_tool_results() -> None:
+    full = [*calls(("c3", "page", {"value": "p3"}))[:-1]]
+    full.append(ChatChunk(usage=Usage(60_000, 5), finish_reason="tool_calls"))
+    provider = FakeProvider(
+        calls(("c1", "page", {"value": "p1"})),
+        calls(("c2", "page", {"value": "p2"})),
+        full,
+        text("好"),
+    )
+    await run(provider, [page_tool()])
+    third, last = tool_messages(provider.requests[2]), tool_messages(provider.requests[3])
+    assert third["c1"].startswith("p1:xxx")  # 還沒滿：原樣送出
+    assert last["c1"].startswith("〔已壓縮")
+    assert last["c2"].startswith("p2:xxx") and last["c3"].startswith("p3:xxx")  # 最近兩步不動

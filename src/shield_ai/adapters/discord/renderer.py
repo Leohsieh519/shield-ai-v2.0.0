@@ -121,6 +121,9 @@ class AnswerRenderer:
                     if self.state.deleted:
                         break
                     self._apply(event)
+                    if self.state.plan:
+                        # 任務卡的「已 X 秒」跟著每次更新刷新，不為了時間另外編輯訊息
+                        self.state.elapsed_s = self._clock() - start
                     self._dirty = True
                     if isinstance(event, TurnCompleted | TurnFailed | QuestionAsked) or (
                         isinstance(event, StateChanged) and event.state == "paused"
@@ -140,6 +143,7 @@ class AnswerRenderer:
                 if text:
                     s.status = None
             case ToolCallStarted(name=name):
+                s.tool_calls += 1
                 self._running_tools += 1
                 s.status = tool_status(name)
                 s.activity = (*s.activity, s.status)[-MAX_ACTIVITY:]

@@ -38,6 +38,8 @@ class Turn:
     """`tool_search` 載入的工具名稱，依載入的順序（#233）。"""
     plan: tuple[PlanItem, ...] = ()
     """存檔當下的計畫（Planner 只在記憶體），恢復時放回去。"""
+    instructions: list[str] = field(default_factory=list)
+    """使用者中途的補充指示，依送出的順序（#259）；回合完成時和問題一起存進對話紀錄。"""
     # 以下只在等待回答時有值
     ask_call_id: str | None = None
     questions: tuple[Question, ...] = ()
@@ -69,6 +71,7 @@ def dump(turn: Turn) -> str:
         "ask_call_id": turn.ask_call_id,
         "questions": [asdict(q) for q in turn.questions],
         "plan": [asdict(p) for p in turn.plan],
+        "instructions": turn.instructions,
     }
     return json.dumps(data, ensure_ascii=False)
 
@@ -137,4 +140,6 @@ def load(raw: str) -> Turn | None:
         ask_call_id=data["ask_call_id"],
         questions=tuple(_question(q) for q in data["questions"]),
         plan=tuple(PlanItem(**p) for p in data["plan"]),
+        # `.get`：#259 之前存的暫停狀態沒有這一項
+        instructions=list(data.get("instructions", [])),
     )
