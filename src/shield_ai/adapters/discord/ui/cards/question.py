@@ -3,9 +3,11 @@
 純函式，不做 I/O。
 
 - **只有一題**：直接在卡片上回答，選了就送出（`single` 用按鈕或下拉選單、`confirm` 兩顆按鈕、
-  `text` 和「其他…」開 Modal）。
+  `text` 和「其他…」開 Modal、`multi` 用多選的下拉選單、`user` / `channel` / `role` 用
+  Discord 的對象選單；下拉選單關掉時才送出，所以多選不用另外放「確認」按鈕）。
 - **好幾題**：卡片列出題目，「📝 回答」開一個 Modal 一次填完（07 §6.2：Modal 可以放
-  Select、Radio Group、TextInput）。不用在記憶體保存「選到一半」的狀態，bot 重啟後照樣能回答。
+  Select、對象選單、Radio Group、TextInput）。不用在記憶體保存「選到一半」的狀態，
+  bot 重啟後照樣能回答。
 
 按鈕的 `custom_id` 是 `sa:1:ask:{session_id}:{提問者 id}_{題號}_{選擇}`，
 handler 只靠它判斷是誰、哪一題、選了什麼。
@@ -13,6 +15,7 @@ handler 只靠它判斷是誰、哪一題、選了什麼。
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import discord
 from discord import ui
@@ -33,13 +36,19 @@ TEXT = "text"
 """`text` 題型：開 Modal 輸入。"""
 SELECT = "sel"
 """下拉選單；選到的值在 interaction 的 values 裡。"""
+ENTITY = "ent"
+"""`user` / `channel` / `role` 的對象選單；選到的 ID、名稱在 interaction 的 values、resolved。"""
+ENTITY_KINDS = ("user", "channel", "role")
+JOIN = "、"
+"""多個答案組成一段文字時的分隔。"""
+NAME_CHARS = 32
 FORM = "form"
 """好幾題時的「📝 回答」：開 Modal 一次填完。"""
 RECOMMENDED = "rec"
 """「⏭ 用推薦值」。"""
 
 Answer = str | bool
-"""`single` / `text` 是文字，`confirm` 是 `bool`（同 `agent.protocol.Answers`）。"""
+"""`confirm` 是 `bool`，其他題型都是文字（同 `agent.protocol.Answers`）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,13 +77,15 @@ def parse_choice(param: str) -> Choice | None:
 
 
 def recommended(question: Question) -> Answer | None:
-    """這一題的推薦值；`confirm` 預設「確定」，`text` 沒有推薦值。"""
+    """這一題的推薦值；`confirm` 預設「確定」，`multi` 是所有推薦的選項，
+    `text` 和 Discord 對象沒有推薦值。"""
     if question.kind == "confirm":
         return True
-    if question.kind == "single":
-        for option in question.options:
-            if option.recommended:
-                return option.label
+    labels = [o.label for o in question.options if o.recommended]
+    if question.kind == "single" and labels:
+        return labels[0]
+    if question.kind == "multi" and labels:
+        return JOIN.join(labels[: question.max_values])
     return None
 
 
@@ -85,6 +96,32 @@ def recommended_answers(questions: tuple[Question, ...]) -> dict[str, Answer]:
 def _clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def entity_answer(kind: str, picked: list[tuple[str, int]]) -> str:
+    """選到的 Discord 對象（名稱、ID）→ 答案文字，模型拿得到 ID：「名稱 <@id>」。"""
+    if kind == "user":
+        parts = [f"{_clip(name, NAME_CHARS)} <@{id_}>" for name, id_ in picked]
+    elif kind == "channel":
+        parts = [f"#{_clip(name, NAME_CHARS)} <#{id_}>" for name, id_ in picked]
+    else:
+        parts = [f"@{_clip(name, NAME_CHARS)} <@&{id_}>" for name, id_ in picked]
+    return JOIN.join(parts)
+
+
+def resolved_entities(kind: str, data: Mapping[str, Any]) -> list[tuple[str, int]]:
+    """對象選單 interaction 的原始資料 → （名稱、ID）。成員優先用伺服器暱稱。"""
+    resolved = data.get("resolved", {})
+    picked = []
+    for raw in data.get("values", []):
+        if kind == "user":
+            user = resolved["users"][raw]
+            nick = resolved.get("members", {}).get(raw, {}).get("nick")
+            name = nick or user.get("global_name") or user["username"]
+        else:
+            name = resolved["channels" if kind == "channel" else "roles"][raw]["name"]
+        picked.append((name, int(raw)))
+    return picked
 
 
 def summarize(questions: tuple[Question, ...], answers: Mapping[str, Answer]) -> str:
@@ -117,10 +154,29 @@ def _choices_text(question: Question) -> str:
         return "-# 是 / 否"
     if question.kind == "text":
         return "-# 自由輸入"
+    if question.kind in ENTITY_KINDS:
+        return f"-# 選擇{ENTITY_NAMES[question.kind]}{_count(question)}"
     labels = [option_label(o.label, o.recommended) for o in question.options]
     if question.allow_other:
         labels.append("其他")
-    return "-# " + _clip(" / ".join(labels), 300)
+    count = _count(question) if question.kind == "multi" else ""
+    return "-# " + _clip(" / ".join(labels), 300) + count
+
+
+ENTITY_NAMES = {"user": "成員", "channel": "頻道", "role": "身分組"}
+
+
+def _count(question: Question) -> str:
+    """多選的數量說明，例如「（可選 1–3 個）」；只能選一個時是空字串。"""
+    low, high = question.min_values, question.max_values
+    if high == 1:
+        return ""
+    return f"（可選 {low}–{high} 個）" if low != high else f"（選 {low} 個）"
+
+
+def select_bounds(question: Question, option_count: int) -> tuple[int, int]:
+    """下拉選單的 min_values / max_values，不超過選項數。"""
+    return min(question.min_values, option_count), min(question.max_values, option_count)
 
 
 def select_options(question: Question) -> list[discord.SelectOption]:
@@ -139,6 +195,25 @@ def select_options(question: Question) -> list[discord.SelectOption]:
     return options
 
 
+def entity_select(
+    question: Question, custom_id: str | None = None
+) -> ui.UserSelect[Any] | ui.ChannelSelect[Any] | ui.RoleSelect[Any]:
+    """`user` / `channel` / `role` 的對象選單（卡片上與 Modal 裡共用）。"""
+    kwargs: dict[str, Any] = {
+        "placeholder": f"選擇{ENTITY_NAMES[question.kind]}",
+        "min_values": question.min_values,
+        "max_values": question.max_values,
+        "required": True,  # Modal 裡的對象選單預設可以不選
+    }
+    if custom_id is not None:
+        kwargs["custom_id"] = custom_id
+    if question.kind == "user":
+        return ui.UserSelect(**kwargs)
+    if question.kind == "channel":
+        return ui.ChannelSelect(**kwargs)
+    return ui.RoleSelect(**kwargs)
+
+
 def _single_controls(
     session_id: str, owner_id: int, question: Question
 ) -> ui.ActionRow[ui.LayoutView]:
@@ -152,6 +227,20 @@ def _single_controls(
         )
     if question.kind == "text":
         return ui.ActionRow(_button("✏️ 輸入回答", cid(TEXT), discord.ButtonStyle.primary))
+    if question.kind in ENTITY_KINDS:
+        return ui.ActionRow(entity_select(question, cid(ENTITY)))
+    if question.kind == "multi":
+        options = select_options(question)
+        low, high = select_bounds(question, len(options))
+        placeholder = "選擇" + (_count(question) or "一個")
+        multi = ui.Select[ui.LayoutView](
+            custom_id=cid(SELECT),
+            placeholder=placeholder,
+            options=options,
+            min_values=low,
+            max_values=high,
+        )
+        return ui.ActionRow(multi)
     if len(question.options) + question.allow_other <= MAX_BUTTON_CHOICES:
         buttons = [
             _button(
@@ -199,7 +288,7 @@ def render_questions(
     if controls:
         items.append(ui.ActionRow(*controls))
     footer = "-# 只有提問的人可以回答"
-    if any(q.kind == "single" and q.allow_other for q in questions):
+    if any(q.kind in ("single", "multi") and q.allow_other for q in questions):
         footer += " ・ 選「其他」可以自己輸入"
     items.append(ui.TextDisplay(footer))
     return ui.Container(*items, accent_color=theme.QUESTION_COLOR)

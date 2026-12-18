@@ -30,6 +30,11 @@ PERIOD = Question(
 )
 OK = Question("ok", "要寄出嗎？", "confirm")
 NOTE = Question("note", "還有什麼要補充？", "text")
+TOPICS = Question(
+    "topics", "哪些主題？", "multi", (Option("營收"), Option("成本"), Option("人力")), max_values=3
+)
+WHO = Question("who", "要通知誰？", "user", max_values=2)
+ROLE = Question("role", "哪個身分組？", "role")
 
 
 class FakeResponse:
@@ -58,13 +63,20 @@ class FakeFollowup:
 
 class FakeInteraction:
     def __init__(
-        self, user_id: int, values: list[str] | None = None, *, bot_dm: bool = True
+        self,
+        user_id: int,
+        values: list[str] | None = None,
+        *,
+        bot_dm: bool = True,
+        resolved: dict[str, Any] | None = None,
     ) -> None:
         self.user = type("U", (), {"id": user_id})()
         self.response = FakeResponse()
         self.followup = FakeFollowup()
         self.message = object()
-        self.data = {"values": values or []}
+        self.data: dict[str, Any] = {"values": values or []}
+        if resolved is not None:
+            self.data["resolved"] = resolved
         # 預設是和 bot 的私訊：bot 可以自己發訊息
         self.guild_id = None
         self.context = app_commands.AppCommandContext(dm_channel=bot_dm)
@@ -104,8 +116,9 @@ async def press(
     *,
     user_id: int = OWNER,
     values: list[str] | None = None,
+    resolved: dict[str, Any] | None = None,
 ) -> FakeInteraction:
-    interaction = FakeInteraction(user_id, values)
+    interaction = FakeInteraction(user_id, values, resolved=resolved)
     for cls in make_ask_items(handler):
         template = cls.__discord_ui_compiled_template__  # type: ignore[attr-defined]
         if match := re.fullmatch(template, custom_id):
@@ -224,6 +237,7 @@ def test_templates_only_match_ask_action() -> None:
     )
     assert re.fullmatch(button, cid(0, "3")) and not re.fullmatch(button, cid(0, "sel"))
     assert re.fullmatch(select, cid(0, "sel")) and not re.fullmatch(select, cid(0, "3"))
+    assert re.fullmatch(select, cid(0, "ent")) and not re.fullmatch(button, cid(0, "ent"))
     assert not re.fullmatch(button, f"sa:1:stop:{SESSION}:{OWNER}")
 
 
@@ -244,3 +258,56 @@ async def test_answer_where_bot_can_post_uses_channel() -> None:
     handler = FakeHandler((PERIOD,))
     await press(cid(0, "1"), handler)
     assert handler.sinks == [None]
+
+
+async def test_multi_select_joins_labels() -> None:
+    handler = FakeHandler((TOPICS,))
+    await press(cid(0, "sel"), handler, values=["2", "0"])
+    assert handler.answers == [{"topics": "人力、營收"}]
+
+
+async def test_multi_other_opens_modal_and_keeps_picked() -> None:
+    handler = FakeHandler((TOPICS,))
+    interaction = await press(cid(0, "sel"), handler, values=["1", "other"])
+    modal = interaction.response.modal
+    assert isinstance(modal, TextModal) and handler.answers == []
+    modal.input._value = "行銷"
+    await modal.on_submit(FakeInteraction(OWNER))  # type: ignore[arg-type]
+    assert handler.answers == [{"topics": "成本、行銷"}]
+
+
+async def test_entity_select_answers_with_ids() -> None:
+    handler = FakeHandler((WHO,))
+    resolved = {"users": {"3": {"username": "ming"}}, "members": {"3": {"nick": "小明"}}}
+    await press(cid(0, "ent"), handler, values=["3"], resolved=resolved)
+    assert handler.answers == [{"who": "小明 <@3>"}]
+
+
+async def test_entity_select_refuses_other_people() -> None:
+    handler = FakeHandler((WHO,))
+    interaction = await press(cid(0, "ent"), handler, user_id=8, values=["3"])
+    assert handler.answers == [] and interaction.response.sent == [(ask_not_owner(OWNER), True)]
+
+
+class FakeEntity:
+    def __init__(self, id_: int, name: str) -> None:
+        self.id, self.name, self.display_name = id_, name, f"{name}（暱稱）"
+
+
+async def test_form_modal_supports_multi_and_entities() -> None:
+    questions = (TOPICS, WHO, ROLE)
+    modal = FormModal(FakeHandler(questions), SESSION, OWNER, questions)
+    topics, who, role = modal.fields
+    assert isinstance(topics, ui.Select) and (topics.min_values, topics.max_values) == (1, 3)
+    assert isinstance(who, ui.UserSelect) and who.max_values == 2 and who.required
+    assert isinstance(role, ui.RoleSelect) and modal.other is not None
+
+    topics._values = ["0", "other"]
+    modal.other._value = "行銷"
+    who._values = [FakeEntity(3, "ming"), FakeEntity(4, "hua")]  # type: ignore[list-item]
+    role._values = [FakeEntity(5, "管理員")]  # type: ignore[list-item]
+    assert modal.answers() == {
+        "topics": "營收、行銷",
+        "who": "ming（暱稱） <@3>、hua（暱稱） <@4>",
+        "role": "@管理員 <@&5>",
+    }

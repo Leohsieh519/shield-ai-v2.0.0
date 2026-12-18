@@ -38,7 +38,10 @@ def test_round_trip_keeps_every_field() -> None:
         answer=["部分"],
         usage=Usage(10, 5, 2, 1),
         ask_call_id="c1",
-        questions=(Question("q", "選？", "single", (Option("A", "說明", True), Option("B"))),),
+        questions=(
+            Question("q", "選？", "single", (Option("A", "說明", True), Option("B"))),
+            Question("m", "選哪些？", "multi", (Option("A"), Option("B")), False, 1, 2),
+        ),
         plan=(PlanItem("步驟", "in_progress"),),
         tools_loaded=["air_quality", "earthquake"],
     )
@@ -71,4 +74,16 @@ def test_state_saved_before_tool_search_still_loads() -> None:
     turn = Turn(InboundMessage("discord", UserRef(1, "u"), Scope(2), "q"), [], None)
     raw = json.loads(dump(turn))
     del raw["tools_loaded"]
+    assert load(json.dumps(raw)) == turn
+
+
+def test_question_saved_before_multi_still_loads() -> None:
+    """#265 之前存的等待狀態沒有 min_values / max_values，讀回時是 1。"""
+    question = Question("q", "選？", "single", (Option("A"), Option("B")))
+    turn = Turn(
+        InboundMessage("discord", UserRef(1, "u"), Scope(2), "q"), [], None, questions=(question,)
+    )
+    raw = json.loads(dump(turn))
+    del raw["questions"][0]["min_values"]
+    del raw["questions"][0]["max_values"]
     assert load(json.dumps(raw)) == turn
