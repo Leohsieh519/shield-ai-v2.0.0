@@ -257,8 +257,9 @@ def make_inbound_handler(
         hidden = incognito is not None and inbound.user.id in incognito
         # 分支會先寫對話紀錄，所以在那之前判斷；無痕期間不寫紀錄，延到第一次非無痕的回答
         welcome = first_time is not None and not hidden and await first_time(inbound.user.id)
-        # 接在問題前面的舊卡片內容；送去擷取記憶時要去掉（#231）
-        card = ""
+        # 使用者自己打的字：自動記憶只從這裡擷取，不含之後接上的舊卡片（#231）、
+        # 引用的訊息、附件內容（#221）
+        own_text = inbound.text
         if branch is not None:
             if branch.running:
                 await notify(inbound, anchor, BRANCH_RUNNING)
@@ -272,15 +273,13 @@ def make_inbound_handler(
                 branch, await last_answer(inbound.user.id, inbound.scope)
             ):
                 # 自己較舊的卡片：帶入那張卡的問答，模型才知道在問哪一則（#227）
-                asked = inbound.text
                 inbound = with_card(inbound, branch)
-                card = inbound.text.removesuffix(asked) if asked else inbound.text
         session_id = uuid.uuid4().hex
         if writes is not None:
             writes.begin(session_id)
         if quote is not None and quote.notice is None:
             # 引用不分支，接在自己目前的對話裡（11 §2.3）；別人寫的內容是外部內容，
-            # 這回合不寫入記憶（#162）
+            # 這回合 `remember` 不執行，自動記憶只看使用者自己打的字（#162、#221）
             inbound = with_quote(inbound, quote)
             if writes is not None:
                 writes.mark_external(session_id)
@@ -325,14 +324,7 @@ def make_inbound_handler(
         if state.asking is None:
             # 這回合已經明確記住了就不再擷取，避免同一件事記兩次
             if learner is not None and state.done and not state.remembered:
-                learner.schedule(
-                    # 只看使用者自己打的字：舊卡片裡 bot 的回答不是使用者這次說的話（#231）
-                    session_id,
-                    inbound.user.id,
-                    inbound.scope,
-                    inbound.text.removeprefix(card),
-                    state.text,
-                )
+                learner.schedule(session_id, inbound.user.id, inbound.scope, own_text, state.text)
             if inputs is not None:
                 inputs.drop(session_id)
             if writes is not None:
