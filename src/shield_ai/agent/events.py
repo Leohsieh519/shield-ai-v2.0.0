@@ -102,8 +102,9 @@ TaskState = Literal[
 
 @dataclass(frozen=True, slots=True)
 class StateChanged:
-    """任務狀態改變（#259）。目前只在暫停時送出（回合到此結束）；完成、失敗、提問
-    仍用 `TurnCompleted` / `TurnFailed` / `QuestionAsked` 表示。"""
+    """任務狀態改變（#259）。目前只送兩種：`paused`（使用者暫停，回合到此結束）、
+    `limit`（步數用完，接著強制回答）。完成、失敗、提問仍用 `TurnCompleted` /
+    `TurnFailed` / `QuestionAsked` 表示。"""
 
     state: TaskState
     reason: str | None = None

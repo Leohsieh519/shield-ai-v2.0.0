@@ -329,6 +329,12 @@ async def test_last_step_forces_no_tools() -> None:
     assert [r.tool_choice for r in provider.requests] == ["auto", "auto", "none"]
     assert log.count("start a") == 2  # 最後一步要求的工具不執行
     assert events[-1] == TurnCompleted("總結", model="Fake", usage=Usage(30, 15))
+    assert StateChanged("limit") in events  # 卡片標「⚠️ 已達上限」（#259）
+
+
+async def test_single_step_answer_is_not_limit() -> None:
+    events = await run(FakeProvider(text("好")), max_steps=1)
+    assert not any(isinstance(e, StateChanged) for e in events)
 
 
 async def test_provider_error_becomes_turn_failed() -> None:

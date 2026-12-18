@@ -540,6 +540,9 @@ class AgentLoop:
         for step in range(turn.step, self._max_steps):
             turn.step = step
             last = step == self._max_steps - 1
+            if last and step > 0:
+                # 前面每一步都在用工具，步數用完：這一步強制直接回答（#259 決定維持自動總結）
+                yield StateChanged("limit")
             # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
             recitation = self._planner.recitation(session_id) if self._planner is not None else None
             choices = await self._router.choices(inbound.user.id)
