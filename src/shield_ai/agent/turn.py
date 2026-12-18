@@ -1,4 +1,5 @@
-"""一個回合進行到一半的狀態：`ask_user` 暫停時存進 DB，`resume` 時讀回（07 §6.1）。
+"""一個回合進行到一半的狀態：每一步結束、`ask_user` 暫停時存進 DB，`resume` / `proceed` 時讀回
+（07 §6.1，#255）。
 
 只在 `agent/` 內部使用；存進 DB 的是這裡的 JSON，storage 不解析。
 訊息的 `provider_meta`（思考簽章等）也存進來：恢復後同一回合的工具迴圈照樣送回（#149）。
@@ -35,10 +36,11 @@ class Turn:
     usage: Usage | None = None
     tools_loaded: list[str] = field(default_factory=list)
     """`tool_search` 載入的工具名稱，依載入的順序（#233）。"""
+    plan: tuple[PlanItem, ...] = ()
+    """存檔當下的計畫（Planner 只在記憶體），恢復時放回去。"""
     # 以下只在等待回答時有值
     ask_call_id: str | None = None
     questions: tuple[Question, ...] = ()
-    plan: tuple[PlanItem, ...] = ()
     # 以下只在記憶體（不存進 DB，#127）
     images: tuple[tuple[int, ImagePart], ...] = ()
     """這回合審查通過的圖片（附件編號, 圖片）。"""

@@ -33,6 +33,7 @@ from shield_ai.agent.loop import (
     today_block,
 )
 from shield_ai.agent.planner import Planner
+from shield_ai.agent.turn import load
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
@@ -55,7 +56,7 @@ from shield_ai.safety.moderation.moderator import Moderator, Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.quotas import QuotaRepo
-from shield_ai.storage.sessions import SessionRepo
+from shield_ai.storage.sessions import RUNNING, SessionRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
@@ -1689,3 +1690,114 @@ async def test_no_conversation_memory_keeps_nothing() -> None:
     await collect(loop_.run_turn(ask("台中空氣"), session_id="s1"))
     await collect(loop_.run_turn(ask("那高雄呢"), session_id="s2"))
     assert offered(provider.requests[2]) == ["a", "tool_search"]
+
+
+# ── Session 持久化：每一步存檔，重啟後暫停、繼續（#255）──
+
+
+def probe_tool(repo: SessionRepo, seen: list[int | None]) -> ToolSpec:
+    """執行時讀 DB 裡這個 Session 的執行中紀錄，記下存檔的步數。"""
+
+    async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        stored = await repo._peek(ctx.session_id, RUNNING)
+        turn = load(stored.state) if stored is not None else None
+        seen.append(turn.step if turn is not None else None)
+        return ToolResult("ok")
+
+    return ToolSpec(
+        name="probe", description="probe", args_model=EchoArgs, func=func, risk=Risk.NONE
+    )
+
+
+async def test_each_step_is_saved_and_removed_at_end(session_repo: SessionRepo) -> None:
+    seen: list[int | None] = []
+    provider = FakeProvider(
+        calls(("c1", "probe", {"value": "1"})), calls(("c2", "probe", {"value": "2"})), text("好")
+    )
+    loop = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[probe_tool(session_repo, seen)],
+        system_prompt="你是輝盾",
+        sessions=session_repo,
+    )
+    events = await collect(loop.run_turn(INBOUND, session_id="s1"))
+    assert isinstance(events[-1], TurnCompleted)
+    assert seen == [0, 1]  # 開始時、第一步之後各存一次
+    assert await session_repo.pause_running(Clock().now, Clock().now) == []  # 結束後不留
+
+
+class Crashing(SessionRepo):
+    """模擬 bot 在回合中途關掉：執行中的紀錄沒有被刪掉。"""
+
+    async def delete_running(self, session_id: str) -> None:
+        pass
+
+
+async def test_paused_session_proceeds_from_last_step(
+    session_repo: SessionRepo, conversation_repo: ConversationRepo
+) -> None:
+    memory = ConversationMemory(conversation_repo)
+    crashing = Crashing(session_repo._sessions)
+    first = FakeProvider(calls(("c1", "echo", {"value": "x"})), text("沒送出"))
+    await collect(ask_loop(first, crashing, memory=memory).run_turn(INBOUND, session_id="s1"))
+    clock = Clock()
+    paused = await session_repo.pause_running(clock.now, clock.now + timedelta(hours=24))
+    assert [p.session_id for p in paused] == ["s1"]
+
+    # 重啟後換一個新的 AgentLoop，只靠 DB 的狀態繼續
+    second = FakeProvider(text("繼續的結果"))
+    events = await collect(ask_loop(second, session_repo, memory=memory, clock=clock).proceed("s1"))
+    assert events[-1] == TurnCompleted(
+        "繼續的結果", model="Fake", usage=Usage(20, 10), new_conversation=True
+    )
+    request = second.requests[0]
+    assert [m.role for m in request.messages] == ["system", "user", "assistant", "tool"]
+    assert tool_messages(request) == {"c1": "echo:x:s1"}
+    history = (await memory.load(1, INBOUND.scope)).history
+    assert [m.content for m in history] == ["台中天氣？", "繼續的結果"]
+    assert await session_repo.pause_running(clock.now, clock.now) == []
+
+    again = await collect(ask_loop(second, session_repo).proceed("s1"))
+    assert again == [TurnFailed("這個任務已經結束或過期了，請重新提問。")]
+
+
+async def test_expired_pause_cannot_proceed(session_repo: SessionRepo) -> None:
+    crashing = Crashing(session_repo._sessions)
+    provider = FakeProvider(calls(("c1", "echo", {"value": "x"})), text("沒送出"))
+    await collect(ask_loop(provider, crashing).run_turn(INBOUND, session_id="s1"))
+    clock = Clock()
+    await session_repo.pause_running(clock.now, clock.now + timedelta(hours=24))
+    clock.now += timedelta(hours=25)
+    events = await collect(ask_loop(provider, session_repo, clock=clock).proceed("s1"))
+    assert events == [TurnFailed("這個任務已經結束或過期了，請重新提問。")]
+
+
+async def test_plan_is_restored_on_proceed(session_repo: SessionRepo) -> None:
+    crashing = Crashing(session_repo._sessions)
+    provider = FakeProvider(calls(("c1", "plan", {"steps": STEPS})), text("沒送出"))
+    await collect(
+        ask_loop(provider, crashing, planner=Planner()).run_turn(INBOUND, session_id="s1")
+    )
+    clock = Clock()
+    await session_repo.pause_running(clock.now, clock.now + timedelta(hours=24))
+    planner = Planner()
+    second = FakeProvider(text("好了"))
+    await collect(ask_loop(second, session_repo, planner=planner, clock=clock).proceed("s1"))
+    recitation = second.requests[0].messages[-1]
+    assert "目前的計畫" in recitation.content
+
+
+class UnsavableSessions(SessionRepo):
+    async def save(self, session_id: str, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+
+async def test_checkpoint_failure_does_not_fail_turn(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(calls(("c1", "echo", {"value": "x"})), text("好"))
+    loop = ask_loop(provider, UnsavableSessions(session_repo._sessions))
+    with capture_logs() as logs:
+        events = await collect(loop.run_turn(INBOUND, session_id="s1"))
+    assert isinstance(events[-1], TurnCompleted)
+    assert any(e["event"] == "session_checkpoint_failed" for e in logs)
