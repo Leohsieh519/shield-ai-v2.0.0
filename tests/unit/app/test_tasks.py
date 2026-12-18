@@ -8,7 +8,15 @@ from unittest.mock import MagicMock
 
 import discord
 
-from shield_ai.adapters.discord.task import PROCEED, STOP, TASK_ENDED, task_not_owner
+from shield_ai.adapters.discord.task import (
+    INSTRUCT,
+    PAUSE,
+    PROCEED,
+    STOP,
+    TASK_ENDED,
+    InstructModal,
+    task_not_owner,
+)
 from shield_ai.agent.events import AgentEvent, PlanItem, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
@@ -68,6 +76,9 @@ class FakeAgent:
         self.repo = repo
         self.events = events
         self.proceeded: list[str] = []
+        self.instructions: list[str | None] = []
+        self.paused: list[str] = []
+        self.pause_requested = asyncio.Event()
         self.cancelled: list[str] = []
 
     async def run_turn(
@@ -80,15 +91,22 @@ class FakeAgent:
     def resume(self, session_id: str, answers: Answers) -> AsyncIterator[AgentEvent]:
         raise NotImplementedError
 
-    async def _proceed(self, session_id: str) -> AsyncIterator[AgentEvent]:
+    async def pause(self, session_id: str) -> None:
+        self.paused.append(session_id)
+        self.pause_requested.set()
+
+    async def _proceed(self, session_id: str, instruction: str | None) -> AsyncIterator[AgentEvent]:
         self.proceeded.append(session_id)
+        self.instructions.append(instruction)
         await self.repo.take_paused(session_id)
         for event in self.events:
             await asyncio.sleep(0)
             yield event
 
-    def proceed(self, session_id: str) -> AsyncIterator[AgentEvent]:
-        return self._proceed(session_id)
+    def proceed(
+        self, session_id: str, *, instruction: str | None = None
+    ) -> AsyncIterator[AgentEvent]:
+        return self._proceed(session_id, instruction)
 
     async def cancel(self, session_id: str) -> None:
         self.cancelled.append(session_id)
@@ -120,7 +138,7 @@ def press_interaction(user_id: int, message: FakeMessage) -> Any:
     interaction.user.id = user_id
     interaction.message = message
     interaction.response = MagicMock()
-    for name in ("send_message", "defer", "edit_message"):
+    for name in ("send_message", "defer", "edit_message", "send_modal"):
         setattr(interaction.response, name, MagicMock(side_effect=_noop))
     return interaction
 
@@ -198,3 +216,50 @@ async def test_owner_stops_paused_task(session_repo: SessionRepo) -> None:
     texts = [c.content for c in view.walk_children() if isinstance(c, discord.ui.TextDisplay)]
     assert f"❌ {STOPPED}" in texts
     assert await session_repo.peek_paused("s1") is None
+
+
+async def test_owner_pauses_running_task(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, [])
+    await save_running(session_repo, "s1")
+    paused = tasks(session_repo, agent, {10: channel})
+
+    other = press_interaction(2, channel.get_partial_message(99))
+    await paused.press(other, "s1", PAUSE)
+    other.response.send_message.assert_called_once_with(task_not_owner(1), ephemeral=True)
+    assert agent.paused == []  # 伺服器端拒絕，不只是按鈕停用
+
+    owner = press_interaction(1, channel.get_partial_message(99))
+    await paused.press(owner, "s1", PAUSE)
+    assert agent.paused == ["s1"]
+    owner.response.defer.assert_called_once()
+
+
+async def test_instruction_while_running_waits_for_pause(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, answer())
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    paused = PausedTasks(agent, session_repo, running, {10: channel}.__getitem__)  # type: ignore[arg-type]
+    await save_running(session_repo, "s1")
+    message = channel.get_partial_message(99)
+
+    opened = press_interaction(1, message)
+    await paused.press(opened, "s1", INSTRUCT)
+    modal = opened.response.send_modal.call_args.args[0]
+    assert isinstance(modal, InstructModal)
+
+    async def card_stops_after_pause() -> None:
+        # 模擬執行中的回合：收到暫停後存成 paused，卡片畫完
+        with running.track("s1"):
+            await agent.pause_requested.wait()
+            now = datetime.now(UTC)
+            await session_repo.pause_running(now, now + timedelta(hours=1))
+
+    turn = asyncio.create_task(card_stops_after_pause())
+    await asyncio.sleep(0)
+    modal.input._value = "改查台北"
+    await modal.on_submit(press_interaction(1, message))
+    await turn
+    assert agent.paused == ["s1"]
+    assert agent.instructions == ["改查台北"]
+    assert message.views  # 在同一張卡片上接著畫

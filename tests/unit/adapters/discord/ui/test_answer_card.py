@@ -81,6 +81,35 @@ CASES: dict[str, tuple[AnswerState, str]] = {
         "台中明天",
     ),
     "with_plan": (AnswerState(text="進行中", status=None, plan=PLAN), "進行中"),
+    "task_running": (
+        AnswerState(
+            status="🔎 使用 web_search…",
+            plan=PLAN,
+            task_id="abc123",
+            stop_id="sa:1:stop:abc123:7",
+            activity=("🔎 使用 web_search…", "🔎 使用 fetch_url…"),
+        ),
+        "",
+    ),
+    "task_paused": (
+        AnswerState(
+            status="⏸ 已暫停。按「繼續」接著做。", plan=PLAN, task_id="abc123", paused=True
+        ),
+        "",
+    ),
+    "task_done_limit": (
+        AnswerState(
+            text="目前的結果",
+            status=None,
+            plan=PLAN,
+            done=True,
+            limit=True,
+            model="deepseek-chat",
+            elapsed_s=42.0,
+            task_id="abc123",
+        ),
+        "目前的結果",
+    ),
     "done_remembered": (
         AnswerState(
             text="好，記住了。",

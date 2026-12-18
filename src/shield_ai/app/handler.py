@@ -190,7 +190,7 @@ class RunningAnswers:
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
-        self._sessions: set[str] = set()
+        self._sessions: dict[str, asyncio.Event] = {}
 
     async def stop(self, session_id: str) -> bool:
         """停止按鈕：回答已經結束時回傳 False。"""
@@ -199,13 +199,19 @@ class RunningAnswers:
         await self._agent.cancel(session_id)
         return True
 
+    async def finished(self, session_id: str) -> None:
+        """等這次回答的卡片畫完（例如補充指示要等暫停生效、卡片停下來才接著做）。"""
+        if (done := self._sessions.get(session_id)) is not None:
+            await done.wait()
+
     @contextmanager
     def track(self, session_id: str) -> Iterator[None]:
-        self._sessions.add(session_id)
+        done = self._sessions[session_id] = asyncio.Event()
         try:
             yield
         finally:
-            self._sessions.discard(session_id)
+            del self._sessions[session_id]
+            done.set()
 
 
 def make_inbound_handler(
@@ -342,6 +348,9 @@ def make_inbound_handler(
             renderer.state.forget_id = undo_custom_id(inbound.user.id, learned)
         if notifier is not None and isinstance(renderer.sink, InteractionSink):
             renderer.sink.allow_dm = await notifier.allows_dm(inbound.user.id)
+        if sessions is not None and isinstance(renderer.sink, ChannelSink):
+            # 任務卡的暫停 / 補充指示：卡片要能在之後原地編輯（#259）
+            renderer.state.task_id = session_id
         events = track_card(
             agent.run_turn(inbound, session_id=session_id), renderer, sessions, session_id
         )
@@ -355,7 +364,7 @@ def make_inbound_handler(
         if state.deleted:
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
-        if state.asking is None:
+        if state.asking is None and not state.paused:
             # 這回合已經明確記住了就不再擷取，避免同一件事記兩次
             if learner is not None and state.done and not state.remembered:
                 learner.schedule(session_id, inbound.user.id, inbound.scope, own_text, state.text)
@@ -451,6 +460,8 @@ class PendingQuestions:
             )
             if self._notifier is not None and isinstance(renderer.sink, InteractionSink):
                 renderer.sink.allow_dm = await self._notifier.allows_dm(owner_id)
+            if isinstance(renderer.sink, ChannelSink):
+                renderer.state.task_id = session_id
             resumed = track_card(
                 self._agent.resume(session_id, answers), renderer, self._sessions, session_id
             )
@@ -459,7 +470,7 @@ class PendingQuestions:
                 state = await run_card(self._agent, session_id, renderer, events)
             if state.deleted:
                 await self._agent.cancel(session_id)
-            if self._writes is not None and state.asking is None:
+            if self._writes is not None and state.asking is None and not state.paused:
                 self._writes.end(session_id)
             if self._notifier is not None and state.done and state.plan:
                 await self._notifier.task_done(owner_id, message.channel.id, message)
