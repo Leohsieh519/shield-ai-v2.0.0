@@ -54,7 +54,7 @@ from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailabl
 from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator, Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
-from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
+from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import RUNNING, SessionRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
@@ -1801,3 +1801,23 @@ async def test_checkpoint_failure_does_not_fail_turn(session_repo: SessionRepo) 
         events = await collect(loop.run_turn(INBOUND, session_id="s1"))
     assert isinstance(events[-1], TurnCompleted)
     assert any(e["event"] == "session_checkpoint_failed" for e in logs)
+
+
+# ── 對話滾動摘要（#259）──
+
+
+async def test_summary_goes_before_history_as_untrusted(
+    conversation_repo: ConversationRepo,
+) -> None:
+    memory = ConversationMemory(conversation_repo)
+    loaded = await memory.load(1, INBOUND.scope)
+    await memory.save_turn(loaded, "q0", "a0", None)
+    conversation_id = (await memory.load(1, INBOUND.scope)).conversation_id
+    assert conversation_id is not None
+    await conversation_repo.set_summary(conversation_id, Summary("使用者想去台中", 1))
+    provider = FakeProvider(text("好"))
+    await run(provider, memory=memory)
+    roles = [m.role for m in provider.requests[0].messages]
+    assert roles == ["system", "system", "user", "assistant", "user"]
+    summary = provider.requests[0].messages[1].content
+    assert "<untrusted_content" in summary and "使用者想去台中" in summary

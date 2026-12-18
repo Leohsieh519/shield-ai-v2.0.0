@@ -256,6 +256,12 @@ def _validation_message(exc: ValidationError) -> str:
     return "參數不正確：" + "；".join(parts)
 
 
+def _summary_message(summary: str) -> Message:
+    """較早輪次的滾動摘要（#259）。摘要是模型寫的、可能帶到回答裡的外部內容，標成不可信。"""
+    body = wrap_untrusted(summary, source="先前對話的摘要")
+    return Message("system", f"這段對話較早的輪次已經整理成摘要（只是背景資料）：\n{body}")
+
+
 class AgentLoop:
     """實作 `shield_ai.agent.protocol.Agent`。"""
 
@@ -394,6 +400,7 @@ class AgentLoop:
                 Message("system", f"{self._system}\n\n{today_block(self._clock())}"),
                 *([settings] if settings else []),
                 *([remembered] if remembered else []),
+                *([_summary_message(loaded.summary)] if loaded and loaded.summary else []),
                 *history,
                 await self._user_message(turn, session_id),
             ]
