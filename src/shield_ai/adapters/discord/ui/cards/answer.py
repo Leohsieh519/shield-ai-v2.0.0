@@ -57,6 +57,10 @@ class AnswerState:
     thinking: str | None = None
     """這回合有思考時的強度標籤，例如「高」；頁尾顯示「💭 高」（#115）。"""
     elapsed_s: float | None = None
+    """回合開始到現在的秒數：進行中每次更新卡片時刷新，結束時是總用時。"""
+    tool_calls: int = 0
+    """這回合呼叫過幾次工具；任務卡進行中顯示（#259）。事件裡沒有步數的邊界
+    （同一步不能並行的工具會依序執行），所以顯示工具次數，不猜步數。"""
     stop_id: str | None = None
     """停止按鈕的 `custom_id`；有值時，進行中的卡片顯示「⏹ 停止」。"""
     follow_id: str | None = None
@@ -174,6 +178,12 @@ def _plan_block(state: AnswerState, streaming: bool) -> list[ui.Item[ui.LayoutVi
     """任務卡的標題列與計畫；完成時計畫收成一行（07 §4.3）。"""
     style = theme.STATE_STYLES[task_state(state)]
     items: list[ui.Item[ui.LayoutView]] = [ui.TextDisplay(f"### {style.icon} {style.label}")]
+    if streaming:
+        progress = [f"用了 {state.tool_calls} 次工具"] if state.tool_calls else []
+        if state.elapsed_s is not None:
+            progress.append(f"已 {state.elapsed_s:.0f} 秒")
+        if progress:
+            items.append(ui.TextDisplay("-# " + " ・ ".join(progress)))
     if state.done and state.error is None:
         done = sum(item.status == "done" for item in state.plan)
         items.append(ui.TextDisplay(f"-# ✅ 已完成 {done} / {len(state.plan)} 個步驟"))
