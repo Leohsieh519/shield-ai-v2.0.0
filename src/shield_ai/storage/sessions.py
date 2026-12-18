@@ -28,8 +28,6 @@ class StoredSession:
     expires_at: datetime
 
 
-WaitingSession = StoredSession
-
 
 @dataclass(frozen=True, slots=True)
 class PausedSession:
