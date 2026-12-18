@@ -384,3 +384,28 @@ async def test_limit_is_marked_in_footer() -> None:
     events = [StateChanged("limit"), TurnCompleted(text="目前的結果", model="m")]
     await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
     assert "⚠️ 已達上限" in _texts(sink.messages[0])[-1]
+
+
+async def test_running_task_card_shows_tool_calls_and_elapsed() -> None:
+    sink = FakeSink()
+    clock = FakeClock()
+    renderer = AnswerRenderer(sink, clock=clock, interval_s=0)
+    events: list[AgentEvent] = [
+        PlanUpdated((PlanItem("查資料", "in_progress"),)),
+        ToolCallStarted("c1", "web_search", {}),
+        ToolCallFinished("c1", "web_search", ok=True),
+        ToolCallStarted("c2", "web_search", {}),
+        StateChanged("paused"),
+    ]
+    seen: list[str] = []
+    original = sink.edit
+
+    async def edit(handle: int, view: Any, **kwargs: Any) -> None:
+        await original(handle, view, **kwargs)
+        seen.append(sink.messages[handle])
+
+    sink.edit = edit  # type: ignore[method-assign]
+    state = await renderer.run(_events(events, delay=0.01))
+    assert state.tool_calls == 2
+    assert any("用了 2 次工具 ・ 已" in m for m in seen)  # 進行中的卡片
+    assert "次工具" not in sink.messages[0]  # 暫停後不顯示進度
