@@ -32,6 +32,12 @@ def needs_compaction(input_tokens: int, limit: int = CONTEXT_TOKENS) -> bool:
     return input_tokens >= limit * THRESHOLD
 
 
+def _compacted(content: str) -> bool:
+    """已經壓縮過：標記在開頭，或在 `<untrusted_content>` 標籤之後（來源網址可能很長）。"""
+    wrapped = _UNTRUSTED_RE.match(content)
+    return (content[wrapped.end() :] if wrapped else content).startswith(MARK)
+
+
 def _shrink(content: str) -> str:
     wrapped = _UNTRUSTED_RE.match(content)
     urls = list(dict.fromkeys(_URL_RE.findall(content)))[:MAX_URLS]
@@ -54,7 +60,7 @@ def compact(messages: list[Message], *, keep_steps: int = KEEP_STEPS) -> int:
     boundary = steps[-keep_steps]
     count = 0
     for i, m in enumerate(messages[:boundary]):
-        if m.role != "tool" or len(m.content) < MIN_CHARS or MARK in m.content[:80]:
+        if m.role != "tool" or len(m.content) < MIN_CHARS or _compacted(m.content):
             continue
         messages[i] = replace(m, content=_shrink(m.content))
         count += 1

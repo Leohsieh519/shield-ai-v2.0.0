@@ -34,6 +34,8 @@ MAX_SUMMARY_CHARS = 1_500
 """滾動摘要的字數上限（超過就截斷）。"""
 MAX_SUMMARY_INPUT_CHARS = 2_000
 """送去摘要的每則舊訊息取前面這麼多字。"""
+MAX_SUMMARY_BATCH = 20
+"""一次最多摘要這麼多則舊訊息（10 輪）；更多的留給之後幾輪接著整理，每次送出的量有上限。"""
 
 Summarize = Callable[[int, str, Sequence[Message]], Awaitable[str]]
 """`(user_id, session_id, messages)` → 模型的文字回應（`fast` 角色，和自動擷取記憶同一個）。"""
@@ -182,7 +184,9 @@ class ConversationMemory:
         first_kept = recent[len(recent) - kept].id
         summary = await self._repo.summary(conversation_id)
         after = summary.upto if summary is not None else None
-        fallen = await self._repo.messages_between(conversation_id, after, first_kept)
+        fallen = (await self._repo.messages_between(conversation_id, after, first_kept))[
+            :MAX_SUMMARY_BATCH
+        ]
         if not fallen:
             return
         messages = (Message("system", SUMMARY_PROMPT), Message("user", _format(summary, fallen)))

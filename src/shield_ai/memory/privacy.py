@@ -133,7 +133,7 @@ class UserData:
             ],
             "conversations": [
                 {
-                    **_row(c, "id", "place_id", "guild_id", "created_at", "ended_at"),
+                    **_row(c, "id", "place_id", "guild_id", "created_at", "ended_at", "summary"),
                     "messages": [
                         _row(m, "role", "content", "created_at")
                         for m in messages
