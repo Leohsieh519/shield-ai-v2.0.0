@@ -28,7 +28,7 @@ frozenlist==1.8.0
     #   aiosignal
 greenlet==3.5.6
     # via sqlalchemy
-idna==3.21
+idna==3.22
     # via yarl
 mako==1.4.3
     # via alembic
