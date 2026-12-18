@@ -16,7 +16,9 @@
   改選種類：`direct`（使用者直接說的，自動存）、`inferred`（推測的）、`one_off`（一次性的，不存）。
   `inferred` 存成待確認（`pending`），使用者在 `/記憶` 確認後才會用到；不取代舊記憶、不通知。
 - 和舊記憶衝突時新的取代舊的（`supersedes`，舊的標成 `superseded`，可以復原）。
-- 不擷取的回合：無痕、讀過外部內容（記憶投毒防護）、這回合已經用 `remember` 明確記住了。
+- 不擷取的回合：無痕、這回合已經用 `remember` 明確記住了。
+- 讀過外部內容（網頁、附件、引用別人的訊息）的回合只用**使用者自己打的字**擷取，
+  不附 bot 的回答與前面的對話（記憶投毒防護，10 §4.1、#221）。
 
 §8.1 的觀察指標先做最小版本：`counts` 累計各種結果的次數，每次擷取記一行日誌（不含內容）。
 `memory_events` 另有 `create`（actor `system`）與 `reject`（不要記）可以算「不要記率」。
@@ -109,7 +111,9 @@ class Extraction(BaseModel):
 
 
 def format_turn(old: str, earlier: Sequence[Message], question: str, answer: str) -> str:
-    """送給擷取模型的內容。`old` 是舊記憶清單，`earlier` 是同一段對話前面的問答（由舊到新）。"""
+    """送給擷取模型的內容。`old` 是舊記憶清單，`earlier` 是同一段對話前面的問答（由舊到新）。
+
+    `answer` 是空字串時（讀過外部內容的回合）不附 `<assistant>`。"""
     lines = "\n".join(
         f"{'使用者' if m.role == 'user' else '助理'}：{m.content[:CONTEXT_CHARS]}"
         for m in earlier[-CONTEXT_TURNS * 2 :]
@@ -117,8 +121,8 @@ def format_turn(old: str, earlier: Sequence[Message], question: str, answer: str
     return (
         f"<old_memories>\n{old or '（沒有）'}\n</old_memories>\n"
         + (f"<earlier>\n{lines}\n</earlier>\n" if lines else "")
-        + f"<user>\n{question[:MAX_TURN_CHARS]}\n</user>\n"
-        f"<assistant>\n{answer[:MAX_TURN_CHARS]}\n</assistant>"
+        + f"<user>\n{question[:MAX_TURN_CHARS]}\n</user>"
+        + (f"\n<assistant>\n{answer[:MAX_TURN_CHARS]}\n</assistant>" if answer else "")
     )
 
 
@@ -174,10 +178,16 @@ class AutoLearner:
     def schedule(
         self, session_id: str, user_id: int, scope: Scope, question: str, answer: str
     ) -> None:
-        """回答完成後呼叫：符合條件時在背景擷取，不等它完成。要在 `TurnWrites.end` 之前呼叫。"""
-        if user_id in self._incognito or self._writes.external(session_id):
+        """回答完成後呼叫：符合條件時在背景擷取，不等它完成。要在 `TurnWrites.end` 之前呼叫。
+
+        `question` 必須是使用者自己打的字（不含接上的舊卡片、引用、附件內容）。"""
+        if user_id in self._incognito:
             return
-        task = asyncio.create_task(self.learn(session_id, user_id, scope, question, answer))
+        # 讀過外部內容：bot 的回答與前面的對話可能帶著外部內容，只留使用者自己打的字
+        external = self._writes.external(session_id)
+        task = asyncio.create_task(
+            self.learn(session_id, user_id, scope, question, "" if external else answer)
+        )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -212,7 +222,8 @@ class AutoLearner:
         recent = await self._store.recent(user_id, visibilities=both, limit=MAX_EXISTING)
         existing = {m.id: m for m in [*found, *recent]}
         listed = "\n".join(f"- [#{m.id}] {m.content}" for m in existing.values())
-        turn = format_turn(listed, await self._earlier(user_id, scope, answer), question, answer)
+        earlier = await self._earlier(user_id, scope, answer) if answer else []
+        turn = format_turn(listed, earlier, question, answer)
         reply = await self._complete(
             user_id, session_id, (Message("system", PROMPT), Message("user", turn))
         )
