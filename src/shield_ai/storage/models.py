@@ -446,7 +446,7 @@ class MemoryEvent(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     memory_id: Mapped[int] = mapped_column(Integer)
     action: Mapped[str] = mapped_column(Text)
-    """`create`、`update`、`delete`、`use` 或 `reject`。"""
+    """`create`、`update`、`delete`、`use`、`reject`、`confirm` 或 `dismiss`（#221）。"""
     actor: Mapped[str] = mapped_column(Text)
     """`user`（本人操作）或 `system`（自動擷取、到期等）。"""
     at: Mapped[datetime] = mapped_column(UTCDateTime)
