@@ -3,6 +3,7 @@
 - 回答卡「🧠 已記住」旁的「↩️ 復原」（10 §4.1）：`custom_id` 的 session 欄位放提問者、
   參數放記憶編號，只有提問者本人能復原。
 - `/記憶` 面板（10 §6.2）：檢視、刪除自己的記憶，ephemeral。公開頻道不顯示 `dm_only` 的記憶。
+  有推測的記憶時多一顆「📝 待確認（N）」，切到待確認頁逐條確認或說不對（#221）。
   前綴指令 `&記憶` 不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
 
 按鈕用 `DynamicItem` 依 `custom_id` 樣式比對註冊，bot 重啟後舊訊息上的按鈕也能按（07 §8）。
@@ -89,16 +90,22 @@ OPEN = "open"
 PANEL = "memory"
 PAGE_SIZE = 8
 """每頁幾條：每條是 Section + 文字 + 按鈕三個元件，一則訊息最多 40 個（07 §1）。"""
+PENDING_SIZE = 5
+"""待確認頁一次顯示幾條：每條是文字 + 一列兩顆按鈕四個元件。處理完下一條會自動補上。"""
 MAX_LINE = 80
 TAIPEI = timezone(timedelta(hours=8))
 CATEGORIES = {"basic": "基本資料", "preference": "偏好", "fact": "事實"}
 
 Callback = Callable[[discord.Interaction], Coroutine[Any, Any, None]]
+Decide = Callable[..., Awaitable[bool]]
+"""`MemoryStore.confirm` 或 `MemoryStore.dismiss`。"""
 PanelOpener = Callable[[discord.Interaction], Awaitable[None]]
 """開啟按的人自己的 `/記憶` 面板（ephemeral）。"""
 
 OPEN_PROMPT = "🧠 記憶面板只有你看得到，按下面的按鈕開啟。"
 EMPTY = "還沒有任何記憶。聊天中對你以後有用的事會自動記住，也可以對我說「記住…」。"
+PENDING_HINT = "-# 這些是我從聊天中推測的，你確認後才會用到；說不對就會刪掉。"
+NO_PENDING = "沒有待確認的記憶了。"
 DM_ONLY_HIDDEN = (
     "-# 🔒 只在私訊使用的記憶不會在這裡顯示；在和 bot 的私訊中開啟 `/記憶` 可以看到全部。"
 )
@@ -124,15 +131,28 @@ class MemoryPanel(ui.LayoutView):
         self._visibilities = visibilities(scope)
         self._dm = scope.bot_dm
         self._offset = 0
+        self._reviewing = False
 
     async def render(self) -> "MemoryPanel":
+        self.clear_items()
+        if self._reviewing:
+            self.add_item(await self._pending_container())
+            return self
         memories, total = await self._page()
         if not memories and self._offset:
             # 刪掉了最後一頁的最後一條：回到上一頁
             self._offset = max(0, self._offset - PAGE_SIZE)
             memories, total = await self._page()
-        self.clear_items()
         items: list[ui.Item[MemoryPanel]] = [ui.TextDisplay(f"## 🧠 你的記憶（{total} 條）")]
+        _, waiting = await self._pending(limit=0)
+        if waiting:
+            review = ui.Button[MemoryPanel](
+                emoji="📝",
+                label=f"待確認（{waiting}）",
+                custom_id=panel.encode(PANEL, "list", "review"),
+            )
+            review.callback = self._switch(reviewing=True)  # type: ignore[method-assign,assignment]
+            items.append(ui.ActionRow(review))
         for memory in memories:
             delete = ui.Button[MemoryPanel](
                 emoji="🗑", custom_id=panel.encode(PANEL, "list", f"del{memory.id}")
@@ -147,6 +167,51 @@ class MemoryPanel(ui.LayoutView):
             items.append(ui.ActionRow(*self._nav(total)))
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
+
+    async def _pending_container(self) -> ui.Container["MemoryPanel"]:
+        memories, total = await self._pending(limit=PENDING_SIZE)
+        items: list[ui.Item[MemoryPanel]] = [
+            ui.TextDisplay(f"## 📝 待確認（{total} 條）"),
+            ui.TextDisplay(PENDING_HINT if memories else NO_PENDING),
+        ]
+        for memory in memories:
+            confirm = ui.Button[MemoryPanel](
+                style=discord.ButtonStyle.success,
+                emoji="✅",
+                label="對",
+                custom_id=panel.encode(PANEL, "pending", f"ok{memory.id}"),
+            )
+            dismiss = ui.Button[MemoryPanel](
+                emoji="🗑", label="不對", custom_id=panel.encode(PANEL, "pending", f"no{memory.id}")
+            )
+            confirm.callback = self._decider(self._store.confirm, memory.id)  # type: ignore[method-assign,assignment]
+            dismiss.callback = self._decider(self._store.dismiss, memory.id)  # type: ignore[method-assign,assignment]
+            items += [ui.TextDisplay(_line(memory)), ui.ActionRow(confirm, dismiss)]
+        back = ui.Button[MemoryPanel](
+            emoji="◀", label="返回記憶", custom_id=panel.encode(PANEL, "pending", "back")
+        )
+        back.callback = self._switch(reviewing=False)  # type: ignore[method-assign,assignment]
+        items.append(ui.ActionRow(back))
+        return ui.Container(*items, accent_color=theme.SLATE_BLUE)
+
+    async def _pending(self, *, limit: int) -> tuple[list[StoredMemory], int]:
+        return await self._store.pending(
+            self._user_id, visibilities=self._visibilities, limit=limit
+        )
+
+    def _switch(self, *, reviewing: bool) -> Callback:
+        async def switch(interaction: discord.Interaction) -> None:
+            self._reviewing = reviewing
+            await interaction.response.edit_message(view=await self.render())
+
+        return switch
+
+    def _decider(self, decide: Decide, memory_id: int) -> Callback:
+        async def apply(interaction: discord.Interaction) -> None:
+            await decide(self._user_id, memory_id, visibilities=self._visibilities)
+            await interaction.response.edit_message(view=await self.render())
+
+        return apply
 
     async def _page(self) -> tuple[list[StoredMemory], int]:
         return await self._store.page(

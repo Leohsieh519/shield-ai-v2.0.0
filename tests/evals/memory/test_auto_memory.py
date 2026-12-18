@@ -133,10 +133,15 @@ async def test_failure_leaves_nothing(memory_store: MemoryStore) -> None:
     assert await bot.contents() == [] and bot.learner.counts["failed"] == 1
 
 
-async def test_inferred_and_one_off_are_not_stored(memory_store: MemoryStore) -> None:
-    """推測的要等待確認區（#221 第二個 PR），一次性的不記。"""
+async def test_inferred_waits_and_one_off_is_not_stored(memory_store: MemoryStore) -> None:
+    """推測的存成待確認：確認前不會用到、也不通知；一次性的不記（#221）。"""
     bot = Learner(memory_store)
     bot.model.says(candidate("可能是學生", kind="inferred"), candidate("今天很累", kind="one_off"))
     await bot.turn("考完試了，今天好累")
-    assert await bot.contents() == []
-    assert bot.learner.counts["inferred"] == 1 and bot.learner.counts["one_off"] == 1
+    assert await bot.contents() == [] and bot.learner.take(1, DM) == []
+    [waiting], _ = await memory_store.pending(1, visibilities=(ANYWHERE,), limit=5)
+    assert waiting.content == "可能是學生"
+    assert bot.learner.counts["pending"] == 1 and bot.learner.counts["one_off"] == 1
+
+    assert await memory_store.confirm(1, waiting.id, visibilities=(ANYWHERE,))
+    assert await bot.contents() == ["可能是學生"]

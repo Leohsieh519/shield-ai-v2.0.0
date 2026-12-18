@@ -53,7 +53,7 @@ async def test_rules(memory_store: MemoryStore, tmp_path: Path) -> None:
     auto = learner(
         memory_store,
         item("不吃辣"),  # 重複
-        item("可能喜歡貓", kind="inferred"),  # 待確認區還沒做，先不存
+        item("可能喜歡貓", kind="inferred", replaces=existing),  # 待確認，不取代舊記憶
         item("在學 Rust", replaces=other),  # 不能取代別人的記憶
     )
     saved = await auto.learn("s", 1, DM, "我在學 Rust", "加油")
@@ -62,7 +62,9 @@ async def test_rules(memory_store: MemoryStore, tmp_path: Path) -> None:
         "不吃辣",
         "在學 Rust",
     ]
-    assert dict(auto.counts) == {"duplicate": 1, "inferred": 1, "saved": 1}
+    assert dict(auto.counts) == {"duplicate": 1, "pending": 1, "saved": 1}
+    [waiting], total = await memory_store.pending(1, visibilities=BOTH, limit=9)
+    assert waiting.content == "可能喜歡貓" and total == 1
     with sqlite3.connect(tmp_path / "migrated.db") as conn:
         row = conn.execute(
             "SELECT source, confidence, status FROM memories WHERE id = ?", (saved[0],)
@@ -70,11 +72,25 @@ async def test_rules(memory_store: MemoryStore, tmp_path: Path) -> None:
         actors = conn.execute(
             "SELECT actor FROM memory_events WHERE memory_id = ?", (saved[0],)
         ).fetchall()
-        assert conn.execute("SELECT status FROM memories WHERE id = ?", (other,)).fetchone() == (
-            "active",
-        )
+        for kept in (other, existing):
+            status = conn.execute("SELECT status FROM memories WHERE id = ?", (kept,)).fetchone()
+            assert status == ("active",)
     assert row == ("extracted", 1.0, "active") and actors == [("system",)]
     assert existing not in saved
+
+
+async def test_pending_is_not_repeated_and_capped(
+    memory_store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auto = learner(memory_store, item("可能是學生", kind="inferred"))
+    await auto.learn("s", 1, DM, "考完試了", "辛苦了")
+    await auto.learn("s", 1, DM, "又考完一科", "辛苦了")
+    assert auto.counts["pending"] == 1 and auto.counts["duplicate"] == 1
+
+    monkeypatch.setattr("shield_ai.memory.store.MAX_PENDING", 1)
+    full = learner(memory_store, item("可能住臺北", kind="inferred"), item("在學 Rust"))
+    assert len(await full.learn("s", 1, DM, "我在學 Rust", "加油")) == 1
+    assert dict(full.counts) == {"pending_full": 1, "saved": 1}
 
 
 async def test_at_most_a_few_per_turn(memory_store: MemoryStore) -> None:
