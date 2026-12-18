@@ -161,6 +161,25 @@ async def test_memory_controls_registered(tmp_path: Path) -> None:
     await bot.close()
 
 
+async def test_task_button_registered_and_start_hook_runs_once(tmp_path: Path) -> None:
+    started: list[bool] = []
+
+    async def on_task(interaction: Any, session_id: str, action: str) -> None:
+        pass
+
+    async def on_start() -> None:
+        started.append(True)
+
+    bot = ShieldBot(
+        dev_guild_id=None, sync_state_path=tmp_path / "s", on_task=on_task, on_start=on_start
+    )
+    bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+    await bot.setup_hook()
+    assert len(bot._connection._view_store._dynamic_items) == 1  # 繼續 / 停止（#255）
+    assert started == [True]
+    await bot.close()
+
+
 async def test_reply_to_ordinary_message_passes_quote(tmp_path: Path) -> None:
     # 11 §2.3：回覆別人的一般訊息，重新抓取那則訊息當成引用
     other = SimpleNamespace(

@@ -110,6 +110,8 @@ discord.py 從 2.6 版開始提供 `discord.ui.LayoutView`、`Container`、`Sect
 
 > 顏色只是輔助，每個狀態一定也有圖示和文字，這樣色盲使用者或通知預覽中也看得懂。
 
+**bot 重啟（#255）**：重啟時還在「執行中」的任務一律改成「已暫停」，不自動重跑（有副作用的工具可能被呼叫兩次）。卡片換成計畫＋「⏸ bot 重新啟動，已暫停」＋「▶ 繼續」「⏹ 停止」（`custom_id`：`sa:1:task:{session_id}:proceed|stop`），只有提問者能按（從 DB 讀 Session 判斷）。之前串流到一半的答案文字不顯示（有輸出審查時，答案要審查通過才顯示）。暫停 24 小時後過期。寫在 interaction 回覆上的卡片（bot 不能自己發訊息的地方）15 分鐘後就改不了，重啟後不能繼續。
+
 ### 4.3 更新規則
 
 - **事件驅動**：Agent 主迴圈吐出的 `PlanUpdated`、`ToolCallStarted`、`ToolCallFinished`、`StateChanged` 事件會進入**卡片狀態**，Renderer 依卡片狀態重新產生整張卡片。

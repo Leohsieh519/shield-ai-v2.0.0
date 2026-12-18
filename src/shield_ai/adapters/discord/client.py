@@ -55,6 +55,7 @@ from shield_ai.adapters.discord.settings import (
     make_open_button as make_settings_button,
 )
 from shield_ai.adapters.discord.sync import sync_if_changed
+from shield_ai.adapters.discord.task import TaskHandler, make_task_button
 from shield_ai.adapters.discord.welcome import DismissButton
 from shield_ai.agent.inbound import InboundMessage
 from shield_ai.memory.profile import ProfileStore, allows_quote
@@ -102,6 +103,8 @@ class ShieldBot(commands.Bot):
         server: app_commands.Command[Any, ..., None] | None = None,
         reply_channels: ReplyChannels = no_reply_channels,
         mention_hint: MentionHint = hint_on,
+        on_task: TaskHandler | None = None,
+        on_start: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """`admin` 是全域指令（D19，2026-12-12 修改）：誰都看得到，不是 Developer
         的人用了會收到拒絕訊息。
@@ -116,6 +119,8 @@ class ShieldBot(commands.Bot):
         `settings` 開 `/設定` 面板（沒有給的話只用 `profiles` 組一個沒有審查與外部按鈕的）。
         `prefixes` 是伺服器可用的前綴（自訂前綴，D10）；`server` 是 `/伺服器設定`。
         `reply_channels` 是開放 @ 回覆的頻道（11 §1.4）；`mention_hint` 是其他頻道要不要提示。
+        `on_task` 是暫停卡片的「▶ 繼續」「⏹ 停止」；`on_start` 在登入後、連上 gateway 前
+        呼叫一次（把上次執行中的任務改成暫停，#255）。
         """
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
@@ -151,6 +156,8 @@ class ShieldBot(commands.Bot):
         self._server = server
         self._reply_channels = reply_channels
         self._mention_hint = mention_hint
+        self._on_task = on_task
+        self._on_start = on_start
         self._hints = HintLimiter()
 
     async def setup_hook(self) -> None:
@@ -173,6 +180,8 @@ class ShieldBot(commands.Bot):
             self.tree.add_command(make_incognito_command(self._on_incognito))
         if self._on_stop is not None:
             self.add_dynamic_items(make_stop_button(self._on_stop))
+        if self._on_task is not None:
+            self.add_dynamic_items(make_task_button(self._on_task))
         if self._on_undo is not None:
             self.add_dynamic_items(make_undo_button(self._on_undo))
         if self._memory_panel is not None:
@@ -193,6 +202,9 @@ class ShieldBot(commands.Bot):
         if self._admin is not None:
             self.tree.add_command(self._admin)
         await sync_if_changed(self.tree, self._dev_guild_id, self._sync_state_path)
+        # setup_hook 只在啟動時跑一次（重新連線不會）：on_ready 會重複觸發，不能放那裡
+        if self._on_start is not None:
+            await self._on_start()
 
     async def on_message(self, message: discord.Message) -> None:
         # 不呼叫 process_commands：前綴指令由我們自己的解析器處理（D15）。
