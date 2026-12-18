@@ -12,10 +12,11 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ui import theme
+from shield_ai.adapters.discord.ui.cards.approval import render_approval
 from shield_ai.adapters.discord.ui.cards.question import render_questions
 from shield_ai.adapters.discord.ui.cards.task_controls import paused_controls, running_controls
 from shield_ai.adapters.discord.ui.cards.welcome import render_welcome
-from shield_ai.agent.events import FileProduced, PlanItem, QuestionAsked
+from shield_ai.agent.events import ApprovalRequested, FileProduced, PlanItem, QuestionAsked
 
 MAX_PLAN_ITEMS = 10
 """計畫最多顯示 10 步，其餘摺疊（07 §1 限制 3）。"""
@@ -44,6 +45,14 @@ class Asking:
     owner_id: int
 
 
+@dataclass(frozen=True, slots=True)
+class Approving:
+    """等待使用者核准 `DANGEROUS` 工具：卡片下面加上核准區塊（07 §7，#269）。"""
+
+    event: ApprovalRequested
+    session_id: str
+
+
 @dataclass(slots=True)
 class AnswerState:
     text: str = ""
@@ -66,6 +75,7 @@ class AnswerState:
     follow_id: str | None = None
     """「💬 接著問」的 `custom_id`；有值時，完成的卡片顯示這顆按鈕（11 §2.2）。"""
     asking: Asking | None = None
+    approving: Approving | None = None
     answered: str | None = None
     """回答完提問後的一行紀錄，例如「✔ 期間：今年」。"""
     new_conversation: bool = False
@@ -95,6 +105,11 @@ class AnswerState:
     """任務已暫停（`StateChanged("paused")` 或 bot 重啟）；`status` 是要顯示的說明。"""
     limit: bool = False
     """步數用完、強制直接回答（`StateChanged("limit")`）；頁尾標「⚠️ 已達上限」。"""
+
+    @property
+    def waiting(self) -> bool:
+        """停下來等使用者回答或核准：回合還沒結束，附件、記憶的暫存都要留著。"""
+        return self.asking is not None or self.approving is not None
 
 
 def _clip(text: str, limit: int) -> str:
@@ -169,6 +184,8 @@ def task_state(state: AnswerState) -> theme.TaskState:
         return theme.TaskState.PAUSED
     if state.asking is not None:
         return theme.TaskState.WAITING_ANSWER
+    if state.approving is not None:
+        return theme.TaskState.WAITING_APPROVAL
     if state.done:
         return theme.TaskState.LIMIT_REACHED if state.limit else theme.TaskState.DONE
     return theme.TaskState.RUNNING
@@ -202,7 +219,7 @@ def render_answer(
     items: list[ui.Item[ui.LayoutView]] = []
     if first and state.answered:
         items.append(ui.TextDisplay(f"-# {state.answered}"))
-    halted = state.done or state.error is not None or state.asking is not None or state.paused
+    halted = state.done or state.error is not None or state.waiting or state.paused
     streaming = last and not halted
     if first and state.plan:
         items.extend(_plan_block(state, streaming))
@@ -271,6 +288,8 @@ def render_answer(
                 owner_id=asking.owner_id,
             )
         )
+    if last and state.approving is not None:
+        view.add_item(render_approval(state.approving.event, state.approving.session_id))
     return view
 
 

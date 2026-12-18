@@ -15,6 +15,7 @@ from shield_ai.adapters.discord.memory import make_panel_opener
 from shield_ai.adapters.discord.model_command import make_model_command, make_model_opener
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
 from shield_ai.adapters.discord.settings import make_screen, make_settings_opener
+from shield_ai.app.approvals import PendingApprovals
 from shield_ai.app.backup import daily_backup, seconds_until_next
 from shield_ai.app.container import AgentServices, agent_services, quota_defaults
 from shield_ai.app.handler import (
@@ -162,6 +163,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         reply_channels=servers.reply_channels,
         mention_hint=servers.mention_hint,
         on_task=tasks.press,
+        on_approve=PendingApprovals(
+            services.agent, services.sessions, running, services.writes
+        ).press,
         on_start=tasks.restore,
     )
 
