@@ -1,5 +1,6 @@
 """提問區塊（07 §6.2、§6.3）：快照、元件預算、custom_id。"""
 
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -173,6 +174,7 @@ def test_entity_select_type(question: Question, kind: int) -> None:
 def test_new_kinds_recommended_and_choices() -> None:
     assert recommended(TOPICS) == "營收、成本"
     assert recommended(WHO) is None
+    assert recommended(dataclasses.replace(TOPICS, min_values=3)) is None  # 推薦的只有 2 個
     text = _text((TOPICS, WHO, WHERE))
     assert "（可選 1–3 個）" in text and "選擇成員（可選 1–3 個）" in text and "選擇頻道" in text
 

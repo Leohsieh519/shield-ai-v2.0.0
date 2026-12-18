@@ -85,7 +85,8 @@ def recommended(question: Question) -> Answer | None:
     labels = [o.label for o in question.options if o.recommended]
     if question.kind == "single" and labels:
         return labels[0]
-    if question.kind == "multi" and labels:
+    # 推薦的選項不夠 min_values 時不算有推薦值（不然「⏭ 用推薦值」會送出少於下限的答案）
+    if question.kind == "multi" and len(labels) >= question.min_values:
         return JOIN.join(labels[: question.max_values])
     return None
 
