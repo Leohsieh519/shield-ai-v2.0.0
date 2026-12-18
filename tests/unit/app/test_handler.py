@@ -39,7 +39,7 @@ from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.storage.conversations import ConversationRepo
-from shield_ai.storage.sessions import SessionRepo
+from shield_ai.storage.sessions import WAITING, SessionRepo
 
 
 class FakeMessage:
@@ -800,8 +800,9 @@ class ResumingAgent(FakeAgent):
 async def waiting(repo: SessionRepo, session_id: str) -> None:
     turn = Turn(inbound(Scope(channel_id=10)), [], None, questions=(PERIOD,))
     now = datetime.now(UTC)
-    await repo.save_waiting(
+    await repo.save(
         session_id,
+        status=WAITING,
         user_id=1,
         guild_id=None,
         place_id=10,

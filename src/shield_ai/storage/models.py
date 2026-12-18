@@ -138,9 +138,9 @@ class UsageEvent(Base):
 
 
 class AgentSession(Base):
-    """等待使用者回答 `ask_user` 的 Session（07 §6.1）。
+    """進行中的 Session（07 §4.2、§6.1，#255）：執行中、等待回答、暫停。
 
-    P1 只存「等待回答」的 Session：主迴圈停下來時寫入，回答、取消或過期後刪除。
+    每一步結束時寫入；結束（完成、失敗、停止）或過期後刪除，不保留歷史（#253）。
     `state` 是 Agent 自己的格式（JSON），storage 不解析。
     """
 
@@ -153,9 +153,13 @@ class AgentSession(Base):
     guild_id: Mapped[int | None] = mapped_column(BigInteger)
     place_id: Mapped[int] = mapped_column(BigInteger)
     status: Mapped[str] = mapped_column(Text)
-    """P1 只有 `waiting`。"""
+    """`running`、`waiting_answer` 或 `paused`（bot 重啟時 `running` 改成 `paused`）。"""
     state: Mapped[str] = mapped_column(CompressedText)
+    card_channel_id: Mapped[int | None] = mapped_column(BigInteger)
+    card_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    """卡片在哪則訊息：重啟後改成暫停時要編輯它。寫在 interaction 回覆上的卡片不記。"""
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 

@@ -15,7 +15,7 @@ from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.models import Base, ModerationEvent, UserGuildProfile
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent
-from shield_ai.storage.sessions import SessionRepo
+from shield_ai.storage.sessions import WAITING, SessionRepo
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 KEY = bytes(32)
@@ -50,8 +50,9 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     await ProfileStore(sessions).update(user_id, display_name=f"名字{user_id}")
     async with sessions.begin() as session:
         session.add(UserGuildProfile(user_id=user_id, guild_id=7, tone="casual", updated_at=NOW))
-    await SessionRepo(sessions).save_waiting(
+    await SessionRepo(sessions).save(
         f"s{user_id}",
+        status=WAITING,
         user_id=user_id,
         guild_id=None,
         place_id=10,

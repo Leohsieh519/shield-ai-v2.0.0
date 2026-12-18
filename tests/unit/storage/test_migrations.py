@@ -122,3 +122,27 @@ def test_moderation_events_upgrade_and_downgrade(tmp_path: Path) -> None:
             "SELECT name FROM sqlite_master WHERE name='moderation_events'"
         ).fetchall()
         assert tables == [] and indexes(conn) == set()
+
+
+def test_session_states_upgrade_and_downgrade(tmp_path: Path) -> None:
+    """0011：`waiting` 改名 `waiting_answer`；退回時執行中 / 暫停的刪掉，其餘改回（#255）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+    row = "INSERT INTO sessions VALUES (?, 1, NULL, 2, ?, x'00', '2026-12-18 00:00:00', ?)"
+
+    command.upgrade(config, "0010")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(row, ("s1", "waiting", "2026-12-19 00:00:00"))
+    command.upgrade(config, "0011")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT status, updated_at FROM sessions").fetchall() == [
+            ("waiting_answer", "2026-12-18 00:00:00")
+        ]
+        conn.execute(
+            "INSERT INTO sessions (id, user_id, place_id, status, state, created_at, updated_at,"
+            " expires_at) VALUES ('s2', 1, 2, 'paused', x'00', '2026-12-18', '2026-12-18',"
+            " '2026-12-19')"
+        )
+    command.downgrade(config, "0010")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT id, status FROM sessions").fetchall() == [("s1", "waiting")]
