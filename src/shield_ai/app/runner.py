@@ -25,6 +25,7 @@ from shield_ai.app.handler import (
 )
 from shield_ai.app.notify import Notifier
 from shield_ai.app.settings import Settings
+from shield_ai.app.tasks import PausedTasks
 from shield_ai.control.moderation import ViolationRecorder
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
 from shield_ai.storage.conversations import ConversationRepo
@@ -112,6 +113,14 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         first_time=first_time,
         prefixes=servers.prefixes,
         notifier=notifier,
+        sessions=services.sessions,
+    )
+    tasks = PausedTasks(
+        services.agent,
+        services.sessions,
+        running,
+        lambda channel_id: bot.get_partial_messageable(channel_id),
+        services.writes,
     )
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
@@ -152,6 +161,8 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         server=make_server_command(servers),
         reply_channels=servers.reply_channels,
         mention_hint=servers.mention_hint,
+        on_task=tasks.press,
+        on_start=tasks.restore,
     )
 
     services.directory.client = bot

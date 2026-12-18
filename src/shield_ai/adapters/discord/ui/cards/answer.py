@@ -83,7 +83,7 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _plan_text(plan: tuple[PlanItem, ...]) -> str:
+def plan_text(plan: tuple[PlanItem, ...]) -> str:
     lines = []
     for item in plan[:MAX_PLAN_ITEMS]:
         line = f"{_PLAN_ICONS[item.status]} {_clip(item.text, MAX_PLAN_ITEM_CHARS)}"
@@ -149,7 +149,7 @@ def render_answer(
     if first and state.answered:
         items.append(ui.TextDisplay(f"-# {state.answered}"))
     if first and state.plan:
-        items.append(ui.TextDisplay(_plan_text(state.plan)))
+        items.append(ui.TextDisplay(plan_text(state.plan)))
         items.append(ui.Separator())
     streaming = last and not state.done and state.error is None and state.asking is None
     body = part + (theme.CURSOR if streaming and part else "")

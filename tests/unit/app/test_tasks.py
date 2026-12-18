@@ -1,0 +1,200 @@
+"""bot 重啟後暫停的任務：記下卡片、啟動時改成暫停、繼續 / 停止（#255）。"""
+
+import asyncio
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import MagicMock
+
+import discord
+
+from shield_ai.adapters.discord.task import PROCEED, STOP, TASK_ENDED, task_not_owner
+from shield_ai.agent.events import AgentEvent, PlanItem, TextDelta, TurnCompleted
+from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.agent.protocol import Answers
+from shield_ai.agent.turn import Turn, dump
+from shield_ai.app.handler import RunningAnswers, make_inbound_handler
+from shield_ai.app.tasks import STOPPED, PausedTasks
+from shield_ai.storage.sessions import RUNNING, SessionRepo
+
+INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "整理報告")
+PLAN = (PlanItem("查資料", "done"), PlanItem("寫報告", "in_progress"))
+
+
+class FakeMessage:
+    def __init__(self, channel: "FakeChannel", message_id: int = 99) -> None:
+        self.channel = channel
+        self.id = message_id
+        self.views: list[Any] = []
+
+    async def edit(self, *, view: Any) -> None:
+        if self.channel.missing:
+            raise discord.NotFound(MagicMock(status=404, reason="x"), "Unknown Message")
+        self.views.append(view)
+
+
+class FakeChannel:
+    def __init__(self, channel_id: int = 10, *, missing: bool = False) -> None:
+        self.id = channel_id
+        self.missing = missing
+        self.messages: dict[int, FakeMessage] = {}
+
+    async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
+        return self.get_partial_message(99)
+
+    def get_partial_message(self, message_id: int) -> FakeMessage:
+        return self.messages.setdefault(message_id, FakeMessage(self, message_id))
+
+
+async def save_running(repo: SessionRepo, session_id: str, *, user_id: int = 1) -> None:
+    turn = Turn(INBOUND, [], None, plan=PLAN)
+    now = datetime.now(UTC)
+    await repo.save(
+        session_id,
+        status=RUNNING,
+        user_id=user_id,
+        guild_id=None,
+        place_id=10,
+        state=dump(turn),
+        now=now,
+        expires_at=now + timedelta(hours=24),
+    )
+
+
+class FakeAgent:
+    """`run_turn` 和真的 Agent 一樣先存執行中的紀錄再吐事件；結束後故意不刪（模擬重啟）。"""
+
+    def __init__(self, repo: SessionRepo, events: list[AgentEvent]) -> None:
+        self.repo = repo
+        self.events = events
+        self.proceeded: list[str] = []
+        self.cancelled: list[str] = []
+
+    async def run_turn(
+        self, inbound: InboundMessage, *, session_id: str
+    ) -> AsyncIterator[AgentEvent]:
+        await save_running(self.repo, session_id)
+        for event in self.events:
+            yield event
+
+    def resume(self, session_id: str, answers: Answers) -> AsyncIterator[AgentEvent]:
+        raise NotImplementedError
+
+    async def _proceed(self, session_id: str) -> AsyncIterator[AgentEvent]:
+        self.proceeded.append(session_id)
+        await self.repo.take_paused(session_id)
+        for event in self.events:
+            await asyncio.sleep(0)
+            yield event
+
+    def proceed(self, session_id: str) -> AsyncIterator[AgentEvent]:
+        return self._proceed(session_id)
+
+    async def cancel(self, session_id: str) -> None:
+        self.cancelled.append(session_id)
+        await self.repo.delete(session_id)
+
+
+def answer() -> list[AgentEvent]:
+    return [TextDelta("好"), TurnCompleted(text="好", model="m")]
+
+
+async def test_channel_card_position_is_recorded(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, answer())
+    handle = make_inbound_handler(
+        agent,  # type: ignore[arg-type]
+        lambda *_: None,  # type: ignore[arg-type,return-value]
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),  # type: ignore[arg-type]
+        sessions=session_repo,
+    )
+    await handle(INBOUND)
+    now = datetime.now(UTC)
+    [paused] = await session_repo.pause_running(now, now)
+    assert (paused.card_channel_id, paused.card_message_id) == (10, 99)
+
+
+def press_interaction(user_id: int, message: FakeMessage) -> Any:
+    interaction = MagicMock()
+    interaction.user.id = user_id
+    interaction.message = message
+    interaction.response = MagicMock()
+    for name in ("send_message", "defer", "edit_message"):
+        setattr(interaction.response, name, MagicMock(side_effect=_noop))
+    return interaction
+
+
+async def _noop(*args: Any, **kwargs: Any) -> None:
+    return None
+
+
+def tasks(repo: SessionRepo, agent: FakeAgent, channels: dict[int, FakeChannel]) -> PausedTasks:
+    return PausedTasks(agent, repo, RunningAnswers(agent), channels.__getitem__)  # type: ignore[arg-type]
+
+
+async def test_restart_turns_cards_into_paused(session_repo: SessionRepo) -> None:
+    channels = {10: FakeChannel(10), 20: FakeChannel(20, missing=True)}
+    await save_running(session_repo, "s1")
+    await session_repo.set_card("s1", 10, 99)
+    await save_running(session_repo, "gone")
+    await session_repo.set_card("gone", 20, 5)  # 卡片被刪掉了：記日誌，不影響其他
+    await save_running(session_repo, "nocard")  # 寫在 interaction 回覆上的：沒有位置可改
+
+    await tasks(session_repo, FakeAgent(session_repo, []), channels).restore()
+
+    [view] = channels[10].messages[99].views
+    ids = [c.custom_id for c in view.walk_children() if isinstance(c, discord.ui.Button)]
+    assert ids == ["sa:1:task:s1:proceed", "sa:1:task:s1:stop"]
+    assert await session_repo.peek_paused("nocard") is not None
+
+
+async def test_owner_proceeds_on_same_card(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, answer())
+    paused = tasks(session_repo, agent, {10: channel})
+    await save_running(session_repo, "s1")
+    await paused.restore()
+    message = channel.get_partial_message(99)
+
+    interaction = press_interaction(1, message)
+    await paused.press(interaction, "s1", PROCEED)
+
+    assert agent.proceeded == ["s1"]
+    interaction.response.defer.assert_called_once()
+    assert message.views  # 在同一張卡片上接著畫，沒有另外發訊息
+
+
+async def test_others_and_ended_tasks_are_refused(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, answer())
+    paused = tasks(session_repo, agent, {10: channel})
+    await save_running(session_repo, "s1")
+    await paused.restore()
+    message = channel.get_partial_message(99)
+
+    other = press_interaction(2, message)
+    await paused.press(other, "s1", PROCEED)
+    other.response.send_message.assert_called_once_with(task_not_owner(1), ephemeral=True)
+
+    ended = press_interaction(1, message)
+    await paused.press(ended, "nope", PROCEED)
+    ended.response.send_message.assert_called_once_with(TASK_ENDED, ephemeral=True)
+    assert agent.proceeded == [] and agent.cancelled == []
+
+
+async def test_owner_stops_paused_task(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, [])
+    paused = tasks(session_repo, agent, {10: channel})
+    await save_running(session_repo, "s1")
+    await paused.restore()
+
+    interaction = press_interaction(1, channel.get_partial_message(99))
+    await paused.press(interaction, "s1", STOP)
+
+    assert agent.cancelled == ["s1"]
+    view = interaction.response.edit_message.call_args.kwargs["view"]
+    texts = [c.content for c in view.walk_children() if isinstance(c, discord.ui.TextDisplay)]
+    assert f"❌ {STOPPED}" in texts
+    assert await session_repo.peek_paused("s1") is None

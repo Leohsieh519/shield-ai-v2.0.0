@@ -9,6 +9,7 @@
 - 回覆別人的回答卡、或按卡片上的「💬 接著問」→ 先從那張卡片分支（`fork`），再照常回答（11 §2.2）。
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
+- 卡片送出後記下位置（`track_card`）；bot 重啟後 `app/tasks.py` 把它改成暫停（#255）。
 - 前綴指令、私訊、`/問` 都先經過 `guard_inbound` 的存取控制（#130）。
 - 回合結束時，這回合記住的記憶顯示成「🧠 已記住 ・ [復原]」（`TurnWrites`，10 §4.1）。
 - 回答完成後在背景自動擷取記憶（`AutoLearner`），下一次在同一個地方回答時
@@ -22,6 +23,7 @@ from contextlib import aclosing, contextmanager
 from typing import Any, cast
 
 import discord
+import structlog
 from discord import ui
 
 from shield_ai.adapters.discord.ask import Waiting
@@ -62,6 +64,8 @@ from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.storage.sessions import SessionRepo
+
+log = structlog.get_logger(__name__)
 
 ChannelLookup = Callable[[int], discord.abc.Messageable]
 FirstTime = Callable[[int], Awaitable[bool]]
@@ -155,8 +159,34 @@ async def note_memories(
             yield event
 
 
+async def track_card(
+    events: AsyncIterator[AgentEvent],
+    renderer: AnswerRenderer,
+    sessions: SessionRepo | None,
+    session_id: str,
+) -> AsyncIterator[AgentEvent]:
+    """記下卡片的位置（#255）：bot 重啟後要把這張卡片改成暫停。
+
+    收到 Agent 第一個事件時才記：那時執行中的紀錄已經存進 DB。寫在 interaction 回覆上的
+    卡片 15 分鐘後就改不了，不記（那種卡片重啟後不能繼續，等過期）。
+    """
+    async with aclosing(cast(AsyncGenerator[AgentEvent, None], events)) as stream:
+        recorded = False
+        async for event in stream:
+            card = renderer.card
+            if not recorded and sessions is not None and isinstance(renderer.sink, ChannelSink):
+                recorded = True
+                if card is not None:
+                    try:
+                        await sessions.set_card(session_id, card.channel.id, card.id)
+                    except Exception as exc:
+                        # 記不下來只是重啟後不能繼續，不影響這次回答
+                        log.warning("card_track_failed", error=type(exc).__name__)
+            yield event
+
+
 class RunningAnswers:
-    """進行中的回答（只在記憶體；Session 持久化是 Phase 3，bot 重啟後舊卡片不能停止）。"""
+    """這個行程裡進行中的回答（停止按鈕用）。bot 重啟後的卡片由 `app/tasks.py` 改成暫停。"""
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -193,6 +223,7 @@ def make_inbound_handler(
     first_time: FirstTime | None = None,
     prefixes: PrefixLookup = default_prefixes,
     notifier: Notifier | None = None,
+    sessions: SessionRepo | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -208,6 +239,7 @@ def make_inbound_handler(
     `first_time` 是 `ConversationMemory.first_time`：第一次使用時回答卡附上引導區塊（11 §3.1）。
     `notifier` 有值時遵守 `/設定` 的通知設定：長任務完成時 @ 或私訊、不允許私訊時不轉私訊。
     `prefixes` 是伺服器可用的前綴（`&說明` 顯示用，D10）。
+    `sessions` 有值時記下卡片位置，bot 重啟後把卡片改成暫停（#255）。
     """
 
     async def notify(
@@ -310,7 +342,9 @@ def make_inbound_handler(
             renderer.state.forget_id = undo_custom_id(inbound.user.id, learned)
         if notifier is not None and isinstance(renderer.sink, InteractionSink):
             renderer.sink.allow_dm = await notifier.allows_dm(inbound.user.id)
-        events = agent.run_turn(inbound, session_id=session_id)
+        events = track_card(
+            agent.run_turn(inbound, session_id=session_id), renderer, sessions, session_id
+        )
         with running.track(session_id):
             state = await run_card(
                 agent,
@@ -417,7 +451,9 @@ class PendingQuestions:
             )
             if self._notifier is not None and isinstance(renderer.sink, InteractionSink):
                 renderer.sink.allow_dm = await self._notifier.allows_dm(owner_id)
-            resumed = self._agent.resume(session_id, answers)
+            resumed = track_card(
+                self._agent.resume(session_id, answers), renderer, self._sessions, session_id
+            )
             events = note_memories(resumed, renderer, self._writes, session_id, owner_id)
             with self._running.track(session_id):
                 state = await run_card(self._agent, session_id, renderer, events)
