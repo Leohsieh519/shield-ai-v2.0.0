@@ -23,7 +23,7 @@ from shield_ai.adapters.discord.ui.cards.question import (
     summarize,
 )
 from shield_ai.adapters.discord.ui.ids import MAX_LENGTH, decode
-from shield_ai.agent.events import Option, Question
+from shield_ai.agent.events import FormField, Option, Question
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
 SESSION = "f" * 32
@@ -51,6 +51,12 @@ TOPICS = Question(
 )
 WHO = Question("who", "要通知誰？", "user", min_values=1, max_values=3)
 WHERE = Question("where", "貼到哪個頻道？", "channel", allow_other=False)
+SIGNUP = Question(
+    "signup",
+    "填寫報名資料",
+    "form",
+    fields=(FormField("name", "姓名", "text"), FormField("news", "訂閱電子報", "checkbox")),
+)
 
 CASES: dict[str, tuple[tuple[Question, ...], str | None]] = {
     "single_buttons": ((PERIOD,), None),
@@ -60,6 +66,7 @@ CASES: dict[str, tuple[tuple[Question, ...], str | None]] = {
     "single_multi": ((TOPICS,), None),
     "single_user": ((WHO,), None),
     "single_channel": ((WHERE,), None),
+    "single_form": ((SIGNUP,), None),
     "multi_new_kinds": ((TOPICS, WHO, WHERE), None),
     "multi": ((PERIOD, FORMAT, OK, NOTE), "為了讓報告符合你的需求"),
 }
@@ -183,3 +190,9 @@ def test_entity_answers_carry_ids() -> None:
     assert entity_answer("channel", resolved_entities("channel", channel)) == "#公告 <#9>"
     role = {"values": ["5"], "resolved": {"roles": {"5": {"name": "管理員"}}}}
     assert entity_answer("role", resolved_entities("role", role)) == "@管理員 <@&5>"
+
+
+def test_form_has_fill_button_and_no_recommended() -> None:
+    text = _text((SIGNUP,))
+    assert "📝 填寫" in text and "⏭ 用推薦值" not in text
+    assert recommended(SIGNUP) is None

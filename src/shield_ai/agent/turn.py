@@ -10,7 +10,7 @@ import json
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
-from shield_ai.agent.events import Option, PlanItem, Question
+from shield_ai.agent.events import FormField, Option, PlanItem, Question
 from shield_ai.agent.inbound import (
     AttachmentRef,
     InboundMessage,
@@ -119,6 +119,12 @@ def _question(d: dict[str, Any]) -> Question:
         d["allow_other"],
         d.get("min_values", 1),  # #265 之前存的等待紀錄沒有這兩個欄位
         d.get("max_values", 1),
+        tuple(
+            FormField(
+                f["id"], f["label"], f["kind"], tuple(f["options"]), f["required"], f["placeholder"]
+            )
+            for f in d.get("fields", [])
+        ),
     )
 
 
