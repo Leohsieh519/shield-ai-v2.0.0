@@ -257,6 +257,12 @@ def _validation_message(exc: ValidationError) -> str:
     return "參數不正確：" + "；".join(parts)
 
 
+def _question(turn: Turn) -> str:
+    """存進對話紀錄的問題：原本的問題接上中途的補充指示（#259），下一回合才看得到使用者改過要求。"""
+    added = "".join(f"\n\n（補充指示）{text}" for text in turn.instructions)
+    return turn.inbound.text + added
+
+
 def _summary_message(summary: str) -> Message:
     """較早輪次的滾動摘要（#259）。摘要是模型寫的、可能帶到回答裡的外部內容，標成不可信。"""
     body = wrap_untrusted(summary, source="先前對話的摘要")
@@ -660,7 +666,7 @@ class AgentLoop:
                     await self._save(
                         self._memory,
                         turn.loaded,
-                        inbound.text,
+                        _question(turn),
                         final,
                         "".join(reasoning) or None,
                         stored,
@@ -863,6 +869,7 @@ class AgentLoop:
                 return
             if instruction:
                 turn.messages.append(Message("user", instruction))
+                turn.instructions.append(instruction)
             if self._planner is not None:
                 self._planner.restore(session_id, turn.plan)
             self._running.add(session_id)
