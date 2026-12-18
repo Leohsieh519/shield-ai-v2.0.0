@@ -1876,3 +1876,31 @@ async def test_pause_when_not_running_does_nothing(session_repo: SessionRepo) ->
     await loop.pause("s1")
     events = await collect(loop.run_turn(INBOUND, session_id="s1"))
     assert isinstance(events[-1], TurnCompleted)
+
+
+# ── 回合內壓縮（#259 C2）──
+
+
+def page_tool() -> ToolSpec:
+    async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        return ToolResult(f"{args.value}:" + "x" * 600)
+
+    return ToolSpec(
+        name="page", description="長結果", args_model=EchoArgs, func=func, risk=Risk.NONE
+    )
+
+
+async def test_full_context_compacts_older_tool_results() -> None:
+    full = [*calls(("c3", "page", {"value": "p3"}))[:-1]]
+    full.append(ChatChunk(usage=Usage(60_000, 5), finish_reason="tool_calls"))
+    provider = FakeProvider(
+        calls(("c1", "page", {"value": "p1"})),
+        calls(("c2", "page", {"value": "p2"})),
+        full,
+        text("好"),
+    )
+    await run(provider, [page_tool()])
+    third, last = tool_messages(provider.requests[2]), tool_messages(provider.requests[3])
+    assert third["c1"].startswith("p1:xxx")  # 還沒滿：原樣送出
+    assert last["c1"].startswith("〔已壓縮")
+    assert last["c2"].startswith("p2:xxx") and last["c3"].startswith("p3:xxx")  # 最近兩步不動
