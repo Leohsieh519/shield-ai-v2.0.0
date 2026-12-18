@@ -146,3 +146,18 @@ def test_session_states_upgrade_and_downgrade(tmp_path: Path) -> None:
     command.downgrade(config, "0010")
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT id, status FROM sessions").fetchall() == [("s1", "waiting")]
+
+
+def test_conversation_summary_upgrade_and_downgrade(tmp_path: Path) -> None:
+    """0012 只在 `conversations` 加兩個欄位（#259）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+
+    def columns() -> set[str]:
+        with sqlite3.connect(db_path) as conn:
+            return {row[1] for row in conn.execute("PRAGMA table_info(conversations)")}
+
+    command.upgrade(config, "0012")
+    assert {"summary", "summary_upto"} <= columns()
+    command.downgrade(config, "0011")
+    assert not {"summary", "summary_upto"} & columns()
