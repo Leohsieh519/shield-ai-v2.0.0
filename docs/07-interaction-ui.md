@@ -195,12 +195,14 @@ Agent 呼叫 `ask_user` 之後：
 | 題型 | 情境 | 選項少（≤ 5） | 選項多（6–25） |
 |---|---|---|---|
 | `single` | 選一個 | 一排 **Button**，推薦項用 primary 色並標「（推薦）」 | **String Select** |
-| `multi` | 選多個 | String Select（`max_values > 1`），加一顆「確認」按鈕 | 同左 |
+| `multi` | 選多個 | String Select（`min_values` / `max_values`），關掉選單時送出（#265：不另外放「確認」按鈕，選到一半的狀態不用存在記憶體）；選了「其他…」開 Modal 補上自己輸入的 | 同左 |
 | `confirm` | 是 / 否 | 兩顆 Button：✅ 確定 / ✖ 取消 | — |
 | `text` | 需要自由輸入 | 一顆「✏️ 輸入回答」Button → 開啟 **Modal**（TextInput） | — |
 | `form` | 一次要好幾個欄位 | 「📝 填寫」Button → Modal，每個欄位用 **Label** 包住 TextInput / Select / Checkbox | — |
 | `file` | 請使用者上傳檔案 | 「📎 上傳檔案」Button → Modal 中的 **File Upload** | — |
-| `user` / `channel` / `role` | 選 Discord 對象 | **User / Channel / Role Select** | — |
+| `user` / `channel` / `role` | 選 Discord 對象 | **User / Channel / Role Select**（`min_values` / `max_values`），答案是「名稱 <@id>」「#名稱 <#id>」「@名稱 <@&id>」，模型拿得到 ID | — |
+
+答案一律是文字（只有 `confirm` 是布林值），多個答案用「、」連起來，所以 `Agent.resume` 的答案型別不用改（#265）。好幾題時一個 Modal 一次填完，`multi` 與對象選單也放得進去。
 
 **Modal 的寬度**：Modal 現在可以放 Label、TextDisplay、Select、Checkbox / Checkbox Group、Radio Group、File Upload。所以「一次問好幾題」可以整個放進一個 Modal，不必一題一題問。
 

@@ -13,10 +13,12 @@ from shield_ai.adapters.discord.ui.budget import MAX_COMPONENTS
 from shield_ai.adapters.discord.ui.cards.question import (
     Choice,
     choice_id,
+    entity_answer,
     parse_choice,
     recommended,
     recommended_answers,
     render_questions,
+    resolved_entities,
     select_options,
     summarize,
 )
@@ -40,12 +42,25 @@ FORMAT = Question(
 )
 OK = Question("ok", "要寄出嗎？", "confirm")
 NOTE = Question("note", "還有什麼要補充？", "text")
+TOPICS = Question(
+    "topics",
+    "要涵蓋哪些主題？",
+    "multi",
+    (Option("營收", recommended=True), Option("成本", recommended=True), Option("人力")),
+    max_values=3,
+)
+WHO = Question("who", "要通知誰？", "user", min_values=1, max_values=3)
+WHERE = Question("where", "貼到哪個頻道？", "channel", allow_other=False)
 
 CASES: dict[str, tuple[tuple[Question, ...], str | None]] = {
     "single_buttons": ((PERIOD,), None),
     "single_select": ((FORMAT,), None),
     "single_confirm": ((OK,), None),
     "single_text": ((NOTE,), None),
+    "single_multi": ((TOPICS,), None),
+    "single_user": ((WHO,), None),
+    "single_channel": ((WHERE,), None),
+    "multi_new_kinds": ((TOPICS, WHO, WHERE), None),
     "multi": ((PERIOD, FORMAT, OK, NOTE), "為了讓報告符合你的需求"),
 }
 
@@ -131,3 +146,40 @@ def test_recommended_values() -> None:
 def test_summarize() -> None:
     line = summarize((PERIOD, OK, NOTE), {"period": "只看下半年", "ok": False})
     assert line == "✔ 報告要涵蓋哪段期間？：只看下半年 ・ 要寄出嗎？：否 ・ 還有什麼要補充？：—"
+
+
+def test_multi_select_bounds_include_other() -> None:
+    row, _ = [c for c in _components((TOPICS,))[0]["components"] if c["type"] == 1]  # 推薦值鈕
+    (select,) = row["components"]
+    assert (select["min_values"], select["max_values"]) == (1, 3)
+    assert [o["value"] for o in select["options"]] == ["0", "1", "2", "other"]
+
+
+@pytest.mark.parametrize(("question", "kind"), [(WHO, 5), (WHERE, 8)])
+def test_entity_select_type(question: Question, kind: int) -> None:
+    (row,) = [c for c in _components((question,))[0]["components"] if c["type"] == 1]
+    (select,) = row["components"]
+    assert select["type"] == kind
+    assert decode(select["custom_id"]) is not None and select["custom_id"].endswith("_0_ent")
+
+
+def test_new_kinds_recommended_and_choices() -> None:
+    assert recommended(TOPICS) == "營收、成本"
+    assert recommended(WHO) is None
+    text = _text((TOPICS, WHO, WHERE))
+    assert "（可選 1–3 個）" in text and "選擇成員（可選 1–3 個）" in text and "選擇頻道" in text
+
+
+def test_entity_answers_carry_ids() -> None:
+    data = {
+        "values": ["1", "2"],
+        "resolved": {
+            "users": {"1": {"username": "ming", "global_name": "小明"}, "2": {"username": "hua"}},
+            "members": {"2": {"nick": "阿華"}},
+        },
+    }
+    assert entity_answer("user", resolved_entities("user", data)) == "小明 <@1>、阿華 <@2>"
+    channel = {"values": ["9"], "resolved": {"channels": {"9": {"name": "公告"}}}}
+    assert entity_answer("channel", resolved_entities("channel", channel)) == "#公告 <#9>"
+    role = {"values": ["5"], "resolved": {"roles": {"5": {"name": "管理員"}}}}
+    assert entity_answer("role", resolved_entities("role", role)) == "@管理員 <@&5>"

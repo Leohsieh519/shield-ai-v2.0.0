@@ -17,7 +17,10 @@ from shield_ai.adapters.discord.renderer import MessageSink
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.adapters.discord.ui.cards.question import (
     ASK,
+    ENTITY,
+    ENTITY_KINDS,
     FORM,
+    JOIN,
     NO,
     OTHER,
     RECOMMENDED,
@@ -25,8 +28,12 @@ from shield_ai.adapters.discord.ui.cards.question import (
     TEXT,
     YES,
     Answer,
+    entity_answer,
+    entity_select,
     parse_choice,
     recommended_answers,
+    resolved_entities,
+    select_bounds,
     select_options,
 )
 from shield_ai.agent.events import Question
@@ -101,7 +108,7 @@ async def _submit(
 
 
 class TextModal(ui.Modal):
-    """一題的自由輸入：`text` 題型，或 `single` 選了「其他…」。"""
+    """一題的自由輸入：`text` 題型，或 `single` / `multi` 選了「其他…」。"""
 
     def __init__(
         self,
@@ -110,10 +117,13 @@ class TextModal(ui.Modal):
         owner_id: int,
         questions: tuple[Question, ...],
         question: Question,
+        picked: Sequence[str] = (),
     ) -> None:
         super().__init__(title="回答問題")
         self._args = (handler, session_id, owner_id, questions)
         self._question = question
+        self._picked = tuple(picked)
+        """`multi` 除了「其他…」還選了哪些選項。"""
         self.input = ui.TextInput[ui.Modal](
             style=discord.TextStyle.paragraph, max_length=TEXT_ANSWER_CHARS
         )
@@ -122,7 +132,8 @@ class TextModal(ui.Modal):
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         handler, session_id, owner_id, questions = self._args
-        answers: dict[str, Answer] = {self._question.id: self.input.value}
+        answer = JOIN.join([*self._picked, self.input.value])
+        answers: dict[str, Answer] = {self._question.id: answer}
         await _submit(handler, interaction, session_id, owner_id, questions, answers)
 
 
@@ -138,13 +149,15 @@ class FormModal(ui.Modal):
     ) -> None:
         super().__init__(title="回答問題")
         self._args = (handler, session_id, owner_id, questions)
-        self.fields: list[
-            ui.Select[ui.Modal] | ui.RadioGroup[ui.Modal] | ui.TextInput[ui.Modal]
-        ] = []
+        self.fields: list[FormField] = []
         for i, q in enumerate(questions):
-            field: ui.Select[ui.Modal] | ui.RadioGroup[ui.Modal] | ui.TextInput[ui.Modal]
-            if q.kind == "single":
-                field = ui.Select(options=select_options(q))
+            field: FormField
+            if q.kind in ("single", "multi"):
+                options = select_options(q)
+                low, high = select_bounds(q, len(options))
+                field = ui.Select(options=options, min_values=low, max_values=high)
+            elif q.kind in ENTITY_KINDS:
+                field = entity_select(q)
             elif q.kind == "confirm":
                 field = ui.RadioGroup(
                     options=[
@@ -160,7 +173,7 @@ class FormModal(ui.Modal):
             text, description = _label(q.prompt, f"{i + 1}. ")
             self.add_item(ui.Label(text=text, description=description, component=field))
         self.other: ui.TextInput[ui.Modal] | None = None
-        if any(q.kind == "single" and q.allow_other for q in questions):
+        if any(q.kind in ("single", "multi") and q.allow_other for q in questions):
             self.other = ui.TextInput(required=False, max_length=TEXT_ANSWER_CHARS)
             self.add_item(
                 ui.Label(
@@ -175,11 +188,12 @@ class FormModal(ui.Modal):
         answers: dict[str, Answer] = {}
         for q, field in zip(questions, self.fields, strict=True):
             if isinstance(field, ui.Select):
-                value = field.values[0] if field.values else None
-                if value == OTHER:
-                    answers[q.id] = other
-                elif value is not None:
-                    answers[q.id] = q.options[int(value)].label
+                labels = [other if v == OTHER else q.options[int(v)].label for v in field.values]
+                if labels:
+                    answers[q.id] = JOIN.join(label for label in labels if label)
+            elif isinstance(field, ui.UserSelect | ui.ChannelSelect | ui.RoleSelect):
+                if field.values:
+                    answers[q.id] = entity_answer(q.kind, _entities(q.kind, field.values))
             elif isinstance(field, ui.RadioGroup):
                 if field.value is not None:
                     answers[q.id] = field.value == YES
@@ -190,6 +204,21 @@ class FormModal(ui.Modal):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         handler, session_id, owner_id, questions = self._args
         await _submit(handler, interaction, session_id, owner_id, questions, self.answers())
+
+
+FormField = (
+    ui.Select[ui.Modal]
+    | ui.UserSelect[ui.Modal]
+    | ui.ChannelSelect[ui.Modal]
+    | ui.RoleSelect[ui.Modal]
+    | ui.RadioGroup[ui.Modal]
+    | ui.TextInput[ui.Modal]
+)
+
+
+def _entities(kind: str, values: Sequence[Any]) -> list[tuple[str, int]]:
+    """Modal 裡對象選單選到的物件 → （名稱、ID）。成員用顯示名稱（伺服器暱稱優先）。"""
+    return [(v.display_name if kind == "user" else v.name, v.id) for v in values]
 
 
 async def _on_choice(
@@ -225,16 +254,25 @@ async def _on_choice(
         await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
         return
     question = questions[choice.question]
-    if picked == SELECT:
-        picked = values[0]
-    if picked in (OTHER, TEXT):
-        modal = TextModal(handler, session_id, owner_id, questions, question)
-        await interaction.response.send_modal(modal)
-        return
-    if picked in (YES, NO):
-        answer: Answer = picked == YES
+    answer: Answer
+    if picked == ENTITY:
+        data: Any = interaction.data or {}
+        answer = entity_answer(question.kind, resolved_entities(question.kind, data))
+    elif picked == SELECT and question.kind == "multi":
+        labels = [question.options[int(v)].label for v in values if v != OTHER]
+        if OTHER in values:
+            modal = TextModal(handler, session_id, owner_id, questions, question, labels)
+            await interaction.response.send_modal(modal)
+            return
+        answer = JOIN.join(labels)
     else:
-        answer = question.options[int(picked)].label
+        if picked == SELECT:
+            picked = values[0]
+        if picked in (OTHER, TEXT):
+            modal = TextModal(handler, session_id, owner_id, questions, question)
+            await interaction.response.send_modal(modal)
+            return
+        answer = picked == YES if picked in (YES, NO) else question.options[int(picked)].label
     await _submit(handler, interaction, session_id, owner_id, questions, {question.id: answer})
 
 
@@ -244,7 +282,7 @@ _BUTTON_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", ASK).replace(
     _PARAM.format(choice=rf"(?:[0-9]+|{OTHER}|{YES}|{NO}|{TEXT}|{FORM}|{RECOMMENDED})"),
 )
 _SELECT_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", ASK).replace(
-    "(?P<param>[^:]*)", _PARAM.format(choice=SELECT)
+    "(?P<param>[^:]*)", _PARAM.format(choice=f"(?:{SELECT}|{ENTITY})")
 )
 
 
