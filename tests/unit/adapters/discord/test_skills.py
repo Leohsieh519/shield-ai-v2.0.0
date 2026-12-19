@@ -6,7 +6,7 @@ from typing import Any
 from shield_ai.adapters.discord.inbound import parse
 from shield_ai.adapters.discord.skills import NO_SKILLS, make_skills_command, skills_text
 from shield_ai.skills import BUILTIN_DIR, Skill, load_skills
-from shield_ai.tools.registry import TOOL_NAMES
+from shield_ai.tools.registry import SKILL_TOOL_NAMES
 
 SKILL = Skill("translate", "翻譯時使用", "內文", Path("."))
 
@@ -32,7 +32,7 @@ class FakeResponse:
 
 
 async def test_list_command_is_ephemeral_and_lists_builtin_skills() -> None:
-    skills = load_skills(BUILTIN_DIR, TOOL_NAMES)
+    skills = load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES)
     group = make_skills_command(skills)
     [command] = group.commands
     interaction = type("I", (), {"response": FakeResponse()})()

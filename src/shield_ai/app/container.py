@@ -80,7 +80,7 @@ from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
-from shield_ai.tools.registry import TOOL_NAMES, ToolDeps, build_tools
+from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
 
 log = structlog.get_logger(__name__)
 
@@ -457,7 +457,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             episode_writer = EpisodeWriter(episodes, extraction, moderator)
             tools = build_tools(tool_deps)
             # 內建 Skill 從檔案載入、啟動時讀一次；宣告的工具對照所有內建工具（#280）
-            skills = tuple(load_skills(BUILTIN_DIR, TOOL_NAMES))
+            skills = tuple(load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES))
             agents = load_agents(CONFIG_DIR / "agents", {t.name for t in tools})
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
