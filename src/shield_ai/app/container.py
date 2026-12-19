@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 
 import aiohttp
 import structlog
@@ -15,6 +16,7 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.adapters.discord.directory import Directory
+from shield_ai.agent.delegate import load_agents
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
@@ -451,9 +453,14 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 episodes=episodes,
             )
             episode_writer = EpisodeWriter(episodes, extraction, moderator)
+            tools = build_tools(tool_deps)
+            agents = load_agents(Path("config/agents"), {t.name for t in tools})
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
-                tools=build_tools(tool_deps),
+                tools=tools,
+                agents=list(agents.values()),
+                agent_router=lambda role: Router(catalog_source(catalog, role=role), stats=stats),
+                writes=writes,
                 system_prompt=SYSTEM_PROMPT,
                 max_input_chars=settings.agent_max_input_chars,
                 memory=memory,
