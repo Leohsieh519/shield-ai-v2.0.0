@@ -9,6 +9,7 @@ from shield_ai.app.settings import Settings, SettingsError, load_settings
 KEY = secrets.token_urlsafe(32)
 ENV_NAMES = [
     "APP_ENV",
+    "MAX_DELEGATES",
     "LOG_LEVEL",
     "DISCORD_TOKEN",
     "DEV_GUILD_ID",
@@ -141,6 +142,7 @@ def test_repo_default_yaml_is_valid() -> None:
     repo_yaml = Path(__file__).parents[3] / "config" / "default.yaml"
     data = yaml.safe_load(repo_yaml.read_text(encoding="utf-8"))
     assert set(data) <= set(Settings.model_fields)
+    assert data["max_delegates"] == 3
     Settings(_env_file=None, discord_token="t", master_key=KEY, **data)
 
 
@@ -158,3 +160,11 @@ def test_bad_owner_ids_names_field(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SettingsError) as exc:
         load_settings()
     assert "OWNER_IDS" in str(exc.value) and "abc" not in str(exc.value)
+
+
+def test_max_delegates_must_be_positive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _required(monkeypatch)
+    assert load_settings().max_delegates == 3
+    _yaml(tmp_path, "max_delegates: 0")
+    with pytest.raises(SettingsError, match="MAX_DELEGATES"):
+        load_settings()

@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
-from pathlib import Path
 
 import aiohttp
 import structlog
@@ -19,7 +18,7 @@ from shield_ai.adapters.discord.directory import Directory
 from shield_ai.agent.delegate import load_agents
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
-from shield_ai.app.settings import Settings, decode_key
+from shield_ai.app.settings import CONFIG_DIR, Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.approval import LayeredApproval
 from shield_ai.control.debug_mode import DebugMode
@@ -81,7 +80,7 @@ from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
-from shield_ai.tools.registry import TOOL_NAMES, ToolDeps, build_tools
+from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
 
 log = structlog.get_logger(__name__)
 
@@ -458,12 +457,13 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             episode_writer = EpisodeWriter(episodes, extraction, moderator)
             tools = build_tools(tool_deps)
             # 內建 Skill 從檔案載入、啟動時讀一次；宣告的工具對照所有內建工具（#280）
-            skills = tuple(load_skills(BUILTIN_DIR, TOOL_NAMES))
-            agents = load_agents(Path("config/agents"), {t.name for t in tools})
+            skills = tuple(load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES))
+            agents = load_agents(CONFIG_DIR / "agents", {t.name for t in tools})
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
                 tools=tools,
                 agents=list(agents.values()),
+                max_delegates=settings.max_delegates,
                 agent_router=lambda role: Router(catalog_source(catalog, role=role), stats=stats),
                 writes=writes,
                 system_prompt=SYSTEM_PROMPT,

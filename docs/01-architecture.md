@@ -300,12 +300,17 @@ Agent 有一個內建 `plan` 工具，可建立 / 更新待辦清單。每次更
 # config/agents/researcher.yaml
 name: researcher
 description: 針對一個問題做多來源搜尋並回傳附來源的摘要
-model: fast            # 模型角色或別名（DB 的 model_roles / models.alias）
+model: fast            # 模型角色（沿用角色的路由與備援）
 tools: [web_search, fetch_url]
 max_steps: 8
 ```
 
 主 Agent 透過 `delegate(agent="researcher", task=...)` 工具呼叫；子 Agent 有**獨立 context**，只回傳結論，避免主 context 被搜尋結果塞爆。多個 `delegate` 可並行。
+
+- 從專案根目錄（部署時為 `/home/container`）啟動。與 `config/default.yaml` 共用設定目錄，啟動時讀一次 `config/agents/*.yaml`。`name` 要與檔名相同，`max_steps` 為正整數，工具必須已註冊。無效的宣告記 warning 並略過。內建研究員需要 `EXA_API_KEY` 才有 `web_search`，也要在模型目錄設定可用的 `fast` 角色。
+- `config/default.yaml` 的 `max_delegates`（預設 3，正整數，可用 `MAX_DELEGATES` 覆寫）限制**同一步**派出的數量，超過的呼叫以錯誤交回主模型。每次委派限時 120 秒，逾時、失敗或用完步數仍要求工具時回報錯誤。
+- 子 Agent 只收到自己的系統提示與 `task`，不帶主回合的歷史、記憶、附件或個人設定。工具權限見 06 §2.1。只取最後回答的前 4,000 字，包進 `<untrusted_content>` 並將主回合標為讀過外部內容（§6.3）。
+- 模型用量與工具次數記入原使用者的同一個 Session。停止主任務會取消子任務。子任務沒有獨立存檔，重啟後繼續主任務時從上次檢查點重跑未完成的步驟。
 
 ### 5.7 記憶
 

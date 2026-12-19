@@ -10,6 +10,8 @@ database_url: sqlite+aiosqlite:///data/shield.db
 # 模型、供應商與金鑰在 /admin 的模型目錄管理；金鑰依廠商放 .env 的 <廠商>_API_KEYS（#104）
 # 輸入長度上限（字）；更長的文件交給 Phase 2 的輸入管線
 agent_max_input_chars: 50000
+# 同一步可同時派出的子 Agent 上限（正整數）；停用請關閉 tools.delegate
+max_delegates: 3
 # 對話記憶：送進模型的歷史最多幾輪、總字數上限（含思考內容）、閒置多久算結束
 memory_max_turns: 10
 memory_max_chars: 30000

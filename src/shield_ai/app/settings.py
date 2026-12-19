@@ -9,9 +9,10 @@ YAML 只放不敏感的預設值。
 
 import base64
 import binascii
+from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import SecretStr, ValidationError, field_validator, model_validator
+from pydantic import PositiveInt, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import (
     BaseSettings,
     NoDecode,
@@ -20,6 +21,7 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
+CONFIG_DIR = Path("config")  # 部署時從專案根目錄 /home/container 啟動
 _KEY_BYTES = 32
 
 
@@ -52,7 +54,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        yaml_file="config/default.yaml",
+        yaml_file=CONFIG_DIR / "default.yaml",
         yaml_file_encoding="utf-8",
         # .env 裡有其他 Phase 才用到的金鑰（.env.example），這裡先忽略
         extra="ignore",
@@ -78,6 +80,7 @@ class Settings(BaseSettings):
     # 模型與供應商在模型目錄（/admin）管理；金鑰依廠商放 `<廠商>_API_KEYS`
     # （providers/vendors.py，#104）
     agent_max_input_chars: int = 50_000
+    max_delegates: PositiveInt = 3
     memory_max_turns: int = 10
     memory_max_chars: int = 30_000
     memory_idle_hours: float = 12

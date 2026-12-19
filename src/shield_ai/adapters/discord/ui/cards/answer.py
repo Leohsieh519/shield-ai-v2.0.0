@@ -295,4 +295,11 @@ def render_answer(
 
 def tool_status(name: str) -> str:
     """工具執行中的狀態行。只放工具名稱：參數可能含不可信內容（#30）。"""
+    if name == "delegate":
+        return "🔀 派子 Agent…"
+    agent, separator, tool = name.partition(" › ")
+    if separator:
+        label = "研究員" if agent == "researcher" else agent
+        action = {"web_search": "網路搜尋", "fetch_url": "讀取連結"}.get(tool, tool)
+        return f"🔎 {label} › {action}…"
     return f"🔎 使用 {name}…"

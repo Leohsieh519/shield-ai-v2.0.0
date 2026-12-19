@@ -101,7 +101,10 @@ TOOL_NAMES: tuple[str, ...] = (
     "forget",
     "discord_lookup",
 )
-"""所有內建工具的名稱，不管有沒有設定金鑰（依賴都齊全時 `build_tools` 的結果，測試檢查）。
+"""所有內建工具的名稱，不管有沒有設定金鑰（依賴都齊全時 `build_tools` 的結果，測試檢查）。"""
+
+SKILL_TOOL_NAMES = (*TOOL_NAMES, "delegate")
+"""delegate 由 AgentLoop 動態提供（#288）。
 
 Skill 宣告的工具用這份檢查（#280）：沒設定金鑰的工具只是這次沒提供，不是打錯字，
 Skill 不該因此整個被略過；載入 Skill 時本來就只帶入看得到的工具。

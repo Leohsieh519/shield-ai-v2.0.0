@@ -1,4 +1,5 @@
 import secrets
+import shutil
 from pathlib import Path
 
 import pytest
@@ -310,3 +311,26 @@ def test_tool_guide_names_real_tools() -> None:
     for name in ("recall", "remember", "ask_user", "discord_lookup"):
         assert name in TOOL_GUIDE and name in names
     assert SYSTEM_PROMPT.endswith(TOOL_GUIDE)
+
+
+async def test_researcher_from_deployment_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 模擬部署的專案根目錄。使用 repo 的實際宣告，不讀開發者的 .env。
+    monkeypatch.delenv("MAX_DELEGATES", raising=False)
+    config = tmp_path / "config"
+    (config / "agents").mkdir(parents=True)
+    file = Path("config/agents/researcher.yaml")
+    shutil.copyfile(Path(__file__).parents[3] / file, file)
+    (config / "default.yaml").write_text("max_delegates: 2", encoding="utf-8")
+    async with agent_services(_settings(tmp_path, exa_api_key="fake")) as services:
+        agent = services.agent
+        assert agent._max_delegates == 2
+        assert agent._tools["delegate"].flag == "tools.delegate"
+        researcher = agent._agents["researcher"]
+        assert researcher.model == "fast" and researcher.max_steps == 8
+        assert researcher.tools == ["web_search", "fetch_url"]
+    async with agent_services(_settings(tmp_path)) as services:
+        assert "delegate" not in services.agent._tools  # 沒有註冊 web_search
+        research = next(s for s in services.skills if s.name == "deep-research")
+        assert set(research.tools) == {"delegate", "web_search", "fetch_url", "create_file"}

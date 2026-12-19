@@ -434,3 +434,19 @@ async def test_running_task_card_shows_tool_calls_and_elapsed() -> None:
     assert state.tool_calls == 2
     assert any("用了 2 次工具 ・ 已" in m for m in seen)  # 進行中的卡片
     assert "次工具" not in sink.messages[0]  # 暫停後不顯示進度
+
+
+async def test_researcher_activity_on_task_card() -> None:
+    sink = FakeSink()
+    events: list[AgentEvent] = [
+        PlanUpdated((PlanItem("研究", "in_progress"),)),
+        ToolCallStarted("d", "delegate", {}),
+        ToolCallStarted("d:s", "researcher › web_search", {"query": "私密"}),
+        ToolCallFinished("d:s", "researcher › web_search", ok=True),
+        ToolCallStarted("d:f", "researcher › fetch_url", {}),
+    ]
+    state = await AnswerRenderer(sink).run(_events(events))
+    assert state.tool_calls == 3
+    assert "研究員 › 網路搜尋" in sink.messages[0]
+    assert "研究員 › 讀取連結" in sink.messages[0]
+    assert "私密" not in sink.messages[0]

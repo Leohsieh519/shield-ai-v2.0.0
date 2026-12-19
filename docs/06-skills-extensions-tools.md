@@ -50,6 +50,10 @@
 | | `browser_login`（鑰匙圈登入，模型看不到密碼，見 08 文件 §4.2） | WRITE | P4 |
 | **排程** | `schedule_task`、`list_tasks`、`cancel_task` | WRITE | P4（主動型功能） |
 
+**子 Agent（#288）**：至少有一份有效宣告才提供 `delegate(agent, task)`。工具說明列出可選的 `name: description`。在 `/admin` →「🎛️ 功能與配額」→「🔀 派子 Agent」可關閉 `tools.delegate`，預設開啟。每步並行上限由 `max_delegates` 設定（預設 3，見 01 §5.6）。
+
+研究員宣告 `web_search` 與 `fetch_url`。子 Agent 只能使用宣告與主 Agent 當步實際可用工具的交集，仍受功能旗標與核准規則限制。子任務不能暫停，不提供 `ask_user`、`delegate`、`plan`、`tool_search`、`use_skill`、`DANGEROUS` 或其他需要核准的工具。
+
 ### 2.2 工具的設計規則
 
 1. **單一職責**：一個工具只做一件事，回傳精簡、給模型讀的文字。大型內容寫進工作區，只回傳路徑和摘要（Manus 原則：壓縮要可還原）。
@@ -135,7 +139,13 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 - 手動：`/技能 執行 weekly-report`（前綴：`&技能 執行 weekly-report`）。不支援在一般訊息裡打 `#weekly-report` 觸發（D8：所有輸入都要透過指令或元件）。
 - 管理：`/技能 列表`、`/技能 建立`（Modal 或上傳 zip）、`/技能 編輯`、`/技能 分享`。
 
-> **目前進度（#280）**：內建 `translate`、`taiwan-weather-brief`、`code-helper`、`deep-research`（單一 Agent 版：搜尋 → 讀網頁 → 附來源的報告檔）；`/技能 列表`（ephemeral）與 `&技能`（Skill 不是私密內容，直接回覆在頻道）已完成。Skill 宣告的工具對照**所有內建工具**（`tools/registry.py` 的 `TOOL_NAMES`）檢查，不是只看這次有提供的：沒設定金鑰的工具只是這次看不到，Skill 不會因此整個被略過。`/技能 執行` 要讓 Agent 在這回合先載入指定的 Skill，會動到 `InboundMessage`，另外確認後再做；`建立`、`編輯`、`分享` 是 P3-11。
+> **目前進度（#280、#288）**：已內建 `translate`、`taiwan-weather-brief`、`code-helper`、`deep-research`，並完成 `/技能 列表`（ephemeral）與 `&技能`（直接回覆在頻道）。
+>
+> `deep-research` 把題目拆成 2～3 個子問題，在同一步用 `delegate` 並行派給 `researcher`（每步上限為 `max_delegates`）。主 Agent 將研究員回覆和網頁都視為不可信資料，核對後用 `create_file` 交付逐點附來源的 Markdown 報告。無法委派時由主 Agent 自行搜尋、讀網頁。缺少 Exa 金鑰時也無法搜尋，可讀取使用者提供的連結。
+>
+> Skill 宣告的工具對照 `tools/registry.py` 的 `SKILL_TOOL_NAMES`（`TOOL_NAMES` 加上 Agent 動態提供的 `delegate`）檢查。工具當下不可用仍可載入 Skill，實際使用仍受權限與開關限制。
+>
+> `/技能 執行` 要讓 Agent 在這回合先載入指定的 Skill，會動到 `InboundMessage`，另外確認後再做；`建立`、`編輯`、`分享` 是 P3-11。
 
 ### 3.4 使用者建立 Skill 的審查流程
 
