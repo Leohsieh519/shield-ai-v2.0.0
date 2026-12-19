@@ -122,6 +122,7 @@ class ShieldBot(commands.Bot):
         settings: SettingsOpener | None = None,
         prefixes: PrefixLookup = default_prefixes,
         server: app_commands.Command[Any, ..., None] | None = None,
+        skills: app_commands.Group | None = None,
         reply_channels: ReplyChannels = no_reply_channels,
         mention_hint: MentionHint = hint_on,
         on_task: TaskHandler | None = None,
@@ -141,6 +142,7 @@ class ShieldBot(commands.Bot):
         `profiles` 是 `/設定`、`&設定` 的「🔒 開啟」與引導區塊的「⚙️ 快速設定」讀寫的設定；
         `settings` 開 `/設定` 面板（沒有給的話只用 `profiles` 組一個沒有審查與外部按鈕的）。
         `prefixes` 是伺服器可用的前綴（自訂前綴，D10）；`server` 是 `/伺服器設定`。
+        `skills` 是 `/技能`（和 `/問` 一樣只在啟用 Agent 時註冊，#280）。
         `reply_channels` 是開放 @ 回覆的頻道（11 §1.4）；`mention_hint` 是其他頻道要不要提示。
         `on_task` 是暫停卡片的「▶ 繼續」「⏹ 停止」；`on_start` 在登入後、連上 gateway 前
         呼叫一次（把上次執行中的任務改成暫停，#255）。`on_approve` 是核准區塊的三顆按鈕（#269）。
@@ -170,6 +172,7 @@ class ShieldBot(commands.Bot):
         self._on_ask = on_ask
         self._admin = admin
         self._model = model
+        self._skills = skills
         self._on_incognito = on_incognito
         self._on_undo = on_undo
         self._memory_panel = memory_panel
@@ -230,6 +233,8 @@ class ShieldBot(commands.Bot):
             self.add_dynamic_items(*make_ask_items(self._on_ask))
         if self._model is not None:
             self.tree.add_command(self._model)
+        if self._skills is not None:
+            self.tree.add_command(self._skills)
         if self._server is not None:
             self.tree.add_command(self._server)
         if self._admin is not None:

@@ -88,7 +88,7 @@ def test_commands_page_lists_only_available_commands() -> None:
     ):
         assert command in COMMANDS_TEXT
     # 還沒實作的指令不列（11 §1.6）
-    for later in ("/技能", "/瀏覽器"):
+    for later in ("/瀏覽器",):
         assert later not in COMMANDS_TEXT
 
 

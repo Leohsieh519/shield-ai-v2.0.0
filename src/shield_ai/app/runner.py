@@ -16,6 +16,7 @@ from shield_ai.adapters.discord.memory import make_panel_opener
 from shield_ai.adapters.discord.model_command import make_model_command, make_model_opener
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
 from shield_ai.adapters.discord.settings import make_screen, make_settings_opener
+from shield_ai.adapters.discord.skills import make_skills_command
 from shield_ai.adapters.discord.tasks_panel import make_panel_opener as make_tasks_opener
 from shield_ai.app.approvals import Approvers, PendingApprovals
 from shield_ai.app.backup import daily_backup, seconds_until_next
@@ -119,6 +120,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         prefixes=servers.prefixes,
         notifier=notifier,
         sessions=services.sessions,
+        skills=services.skills,
     )
     tasks = PausedTasks(
         services.agent,
@@ -165,6 +167,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         settings=open_settings,
         prefixes=servers.prefixes,
         server=make_server_command(servers, overrides),
+        skills=make_skills_command(services.skills),
         reply_channels=servers.reply_channels,
         mention_hint=servers.mention_hint,
         on_task=tasks.press,

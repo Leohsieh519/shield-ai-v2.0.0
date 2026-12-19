@@ -1890,6 +1890,7 @@ async def test_developer_can_use_model_page_views(catalog: Catalog, home: Home) 
     views = [
         panel,
         ProviderPick(panel, [provider]),
+        ProviderPick(panel, [provider], purpose="balance"),
         VendorPick(panel),
         RolesView(panel),
         KeysModal(panel, provider),
@@ -4037,3 +4038,56 @@ async def test_disable_delegate(catalog: Catalog, home: Home) -> None:
     assert not await home.flags.enabled(
         "tools.delegate", guild_id=GUILD, channel_id=None, user_id=None
     )
+
+
+async def test_balance_picker(
+    catalog: Catalog, home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from decimal import Decimal
+
+    from shield_ai.providers.balance import Balance
+
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    provider = catalog.providers()[0]
+    lookup = AsyncMock(
+        return_value=[("et-1", [Balance(Decimal("1.23"), "USD")]), ("et-2", "HTTP 401")]
+    )
+    monkeypatch.setattr(catalog.key_pool(provider.id), "balances", lookup)
+    start = FakeInteraction()
+    await panel._balance(start)  # type: ignore[arg-type]
+    assert start.response.sent_kwargs[0]["ephemeral"]
+    pick = start.response.sent[0][1]
+    lookup.assert_not_called()
+    for rows, note in [
+        (lookup.return_value, "剩餘 1.23 USD"),
+        (None, "這家不提供查詢"),
+        ([], "尚未設定金鑰"),
+    ]:
+        lookup.return_value = rows
+        interaction = FakeInteraction(values=[str(provider.id)])
+        await pick._picked(interaction)
+        (view,) = interaction.original
+        text = json.dumps(view.to_components(), ensure_ascii=False)
+        assert note in text and "sk-secret" not in text
+        if rows:
+            assert "…et-1" in text and "…et-2" in text and "HTTP 401" in text
+        assert "admin:balance_provider" in text
+
+
+async def test_balance_pages_do_not_repeat_requests(
+    catalog: Catalog, home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    provider = catalog.providers()[0]
+    lookup = AsyncMock(return_value=[(f"{i:04}", "HTTP 429") for i in range(100)])
+    monkeypatch.setattr(catalog.key_pool(provider.id), "balances", lookup)
+    pick = ProviderPick(panel, [provider], purpose="balance")
+    interaction = FakeInteraction(values=[str(provider.id)])
+    await pick._picked(interaction)  # type: ignore[arg-type]
+    (first,) = interaction.original
+    assert "…0000" in str(first.to_components()) and "…0099" not in str(first.to_components())
+    nxt = next(item for item in first.walk_children() if getattr(item, "label", "") == "下一頁")
+    await nxt.callback(interaction)
+    (second,) = interaction.response.edited
+    assert "…0099" in str(second.to_components())
+    lookup.assert_awaited_once()

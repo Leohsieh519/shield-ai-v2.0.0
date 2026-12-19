@@ -54,11 +54,13 @@ from shield_ai.adapters.discord.prefix import (
     MEMORY,
     NEW_CHAT,
     SETTINGS,
+    SKILLS,
     TASKS,
 )
 from shield_ai.adapters.discord.quote import Quote, with_quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.settings import open_prompt as settings_prompt
+from shield_ai.adapters.discord.skills import skills_text
 from shield_ai.adapters.discord.tasks_panel import open_prompt as tasks_prompt
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
@@ -74,6 +76,7 @@ from shield_ai.memory.extract import AutoLearner
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import place_id
 from shield_ai.memory.writes import TurnWrites
+from shield_ai.skills import Skill
 from shield_ai.storage.sessions import SessionRepo
 
 log = structlog.get_logger(__name__)
@@ -241,6 +244,7 @@ def make_inbound_handler(
     prefixes: PrefixLookup = default_prefixes,
     notifier: Notifier | None = None,
     sessions: SessionRepo | None = None,
+    skills: Sequence[Skill] = (),
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -257,6 +261,7 @@ def make_inbound_handler(
     `notifier` 有值時遵守 `/設定` 的通知設定：長任務完成時 @ 或私訊、不允許私訊時不轉私訊。
     `prefixes` 是伺服器可用的前綴（`&說明` 顯示用，D10）。
     `sessions` 有值時記下卡片位置，bot 重啟後把卡片改成暫停（#255）。
+    `skills` 是 `&技能` 列出的可用 Skill（#280）。
     """
 
     async def notify(
@@ -299,6 +304,9 @@ def make_inbound_handler(
             return
         if inbound.command == TASKS:
             await notify(inbound, anchor, None, tasks_prompt())
+            return
+        if inbound.command == SKILLS:
+            await notify(inbound, anchor, skills_text(skills))
             return
         if inbound.command == HELP:
             await notify(inbound, anchor, None, help_prompt(await prefixes(inbound.scope.guild_id)))

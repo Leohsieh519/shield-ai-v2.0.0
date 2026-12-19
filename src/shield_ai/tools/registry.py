@@ -84,6 +84,29 @@ BUILDERS: tuple[Builder, ...] = (
 )
 """順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）。"""
 
+TOOL_NAMES: tuple[str, ...] = (
+    "web_search",
+    "fetch_url",
+    "calculate",
+    "current_time",
+    "create_file",
+    "read_attachment",
+    "ncdr_alerts",
+    "cwa_forecast",
+    "cwa_observation",
+    "image_gen",
+    "image_edit",
+    "remember",
+    "recall",
+    "forget",
+    "discord_lookup",
+)
+"""所有內建工具的名稱，不管有沒有設定金鑰（依賴都齊全時 `build_tools` 的結果，測試檢查）。
+
+Skill 宣告的工具用這份檢查（#280）：沒設定金鑰的工具只是這次沒提供，不是打錯字，
+Skill 不該因此整個被略過；載入 Skill 時本來就只帶入看得到的工具。
+"""
+
 
 def build_tools(deps: ToolDeps, builders: tuple[Builder, ...] = BUILDERS) -> list[ToolSpec]:
     """依 `builders` 的順序建立工具；名稱重複就啟動失敗。

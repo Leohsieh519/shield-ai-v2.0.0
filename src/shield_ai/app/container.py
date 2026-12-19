@@ -67,7 +67,7 @@ from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
-from shield_ai.skills import BUILTIN_DIR, load_skills
+from shield_ai.skills import BUILTIN_DIR, Skill, load_skills
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
@@ -80,7 +80,7 @@ from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.usage import UsageRepo
-from shield_ai.tools.registry import ToolDeps, build_tools
+from shield_ai.tools.registry import TOOL_NAMES, ToolDeps, build_tools
 
 log = structlog.get_logger(__name__)
 
@@ -174,6 +174,8 @@ class AgentServices:
     """`/admin` 系統頁的除錯模式：Developer 在時效內查看單一使用者的對話（#132）。"""
     episodes: EpisodeStore
     """回顧記憶（#281）：`/記憶` 的回顧分類。"""
+    skills: tuple[Skill, ...] = ()
+    """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
 
 def quota_defaults(settings: Settings) -> dict[str, float]:
@@ -454,6 +456,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             )
             episode_writer = EpisodeWriter(episodes, extraction, moderator)
             tools = build_tools(tool_deps)
+            # 內建 Skill 從檔案載入、啟動時讀一次；宣告的工具對照所有內建工具（#280）
+            skills = tuple(load_skills(BUILTIN_DIR, TOOL_NAMES))
             agents = load_agents(CONFIG_DIR / "agents", {t.name for t in tools})
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
@@ -486,8 +490,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 approval=LayeredApproval(flag_repo),
                 # 回顧記憶的摘要和自動擷取共用 `fast` 角色（#281）
                 episodes=episode_writer,
-                # 內建 Skill 從檔案載入、啟動時讀一次（#280）
-                skills=load_skills(BUILTIN_DIR, [t.name for t in tools]),
+                skills=skills,
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:
@@ -533,6 +536,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 fail_open,
                 DebugMode(DebugRepo(sessions, retention_days=RETENTION_DAYS)),
                 episodes,
+                skills=skills,
             )
     finally:
         await engine.dispose()
