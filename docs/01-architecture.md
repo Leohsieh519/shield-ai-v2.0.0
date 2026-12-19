@@ -393,6 +393,8 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 
 開發者可針對任一工具覆寫等級與核准規則（例如某伺服器完全停用 `code_exec`）。
 
+目前（#269）只有 `DANGEROUS` 要核准、核准者只限觸發者本人，等待 30 分鐘後過期；覆寫等級與核准規則之後另開 PR。核准紀錄寫進 `audit_log`，不另外開 `approvals` 表。
+
 ### 6.3 不可信內容與 Prompt Injection
 
 - 所有外部內容（網頁、搜尋、MCP 回傳、使用者上傳檔案）包上 `<untrusted_content>` 標記。
