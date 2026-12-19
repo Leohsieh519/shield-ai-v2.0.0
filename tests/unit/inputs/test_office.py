@@ -1,7 +1,13 @@
-"""Word / Excel / PowerPoint 附件抽字（12 §4）：範例檔在測試裡用同一組套件產生。"""
+"""Word / Excel / PowerPoint 附件抽字（12 §4）。
+
+範例檔用 python-docx、openpyxl、python-pptx 產生（只是開發相依），確認標準函式庫的解析器
+讀得懂真正的套件寫出來的檔案。
+"""
 
 import io
 import zipfile
+from collections.abc import Callable
+from datetime import datetime
 
 import pytest
 from docx import Document
@@ -145,14 +151,33 @@ def test_zip_bomb_is_not_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_large_xml_is_not_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", 1024)
-    big = _zip({"[Content_Types].xml": b"x", "word/document.xml": b" " * 2048})
+    styles = {"[Content_Types].xml": b"x", "word/document.xml": b"x"}
+    big = _zip({**styles, "word/styles.xml": b" " * 2048})
     assert to_input_file(1, "a.docx", big).note == OFFICE_TOO_BIG
-    # Excel 的工作表逐列串流，不算進整份載入的上限
-    data = _xlsx(rows=500)
+
+
+@pytest.mark.parametrize(
+    ("make", "streamed"), [(_docx, "word/document.xml"), (_xlsx, "xl/worksheets/sheet1.xml")]
+)
+def test_streamed_parts_have_no_xml_limit(
+    make: Callable[[], bytes], streamed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Word 本文與 Excel 工作表逐段串流，不受整份載入的上限限制。"""
+    data = make()
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        sizes = {e.filename: e.file_size for e in archive.infolist()}
-    others = sum(size for name, size in sizes.items() if not name.startswith("xl/worksheets/"))
-    assert sizes["xl/worksheets/sheet1.xml"] > others
-    monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", others)
-    sheets = to_input_file(1, "a.xlsx", data)
-    assert sheets.kind == "text" and "列 502：蘋果 | 502" in sheets.text
+        sizes = {e.filename: e.file_size for e in archive.infolist() if e.filename != streamed}
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", max(sizes.values()))
+    assert to_input_file(1, "a", data).kind == "text"
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", max(sizes.values()) - 1)
+    assert to_input_file(1, "a", data).note == OFFICE_TOO_BIG
+
+
+def test_xlsx_dates_and_booleans() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append([datetime(2026, 12, 19), datetime(2026, 12, 19, 8, 30), True, 1.5, 46000])
+    buf = io.BytesIO()
+    workbook.save(buf)
+    file = to_input_file(1, "a.xlsx", buf.getvalue())
+    assert "列 1：2026-12-19 | 2026-12-19 08:30:00 | TRUE | 1.5 | 46000\n" in file.text

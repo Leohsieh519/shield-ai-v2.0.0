@@ -22,8 +22,6 @@ cryptography==51.0.1
     # via shield-ai
 discord-py==2.7.1
     # via shield-ai
-et-xmlfile==2.0.0
-    # via openpyxl
 frozenlist==1.8.0
     # via
     #   aiohttp
@@ -32,10 +30,6 @@ greenlet==3.5.6
     # via sqlalchemy
 idna==3.22
     # via yarl
-lxml==6.2.1
-    # via
-    #   python-docx
-    #   python-pptx
 mako==1.4.3
     # via alembic
 markupsafe==3.0.4
@@ -44,10 +38,6 @@ multidict==7.2.1
     # via
     #   aiohttp
     #   yarl
-openpyxl==3.1.5
-    # via shield-ai
-pillow==13.0.0
-    # via python-pptx
 propcache==0.5.4
     # via
     #   aiohttp
@@ -62,14 +52,10 @@ pydantic-settings==2.16.4
     # via shield-ai
 pypdf==7.4.0
     # via shield-ai
-python-docx==1.2.0
-    # via shield-ai
 python-dotenv==1.2.4
     # via
     #   pydantic-settings
     #   shield-ai
-python-pptx==1.0.2
-    # via shield-ai
 pyyaml==6.0.5
     # via shield-ai
 sqlalchemy==2.1.10
@@ -86,15 +72,11 @@ typing-extensions==4.16.0
     #   pydantic
     #   pydantic-core
     #   pydantic-settings
-    #   python-docx
-    #   python-pptx
     #   sqlalchemy
     #   typing-inspection
 typing-inspection==0.4.5
     # via
     #   pydantic
     #   pydantic-settings
-xlsxwriter==3.3.7
-    # via python-pptx
 yarl==1.25.1
     # via aiohttp

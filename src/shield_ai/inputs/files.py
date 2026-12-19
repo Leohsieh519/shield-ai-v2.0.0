@@ -18,8 +18,8 @@ MAX_TEXT_CHARS = 200_000
 MAX_UNZIPPED = 100 * 1024 * 1024
 """Word / Excel / PowerPoint 解壓後的總大小上限：擋住壓縮炸彈。"""
 MAX_XML = 10 * 1024 * 1024
-"""解析器整份載入記憶體的 XML 上限（Excel 的工作表逐列串流，不算）。實測載入後約占 XML 大小的
-5 倍，10 MB 約 50 MB；純文字的 docx 壓縮率很高，8 MB 的檔案解壓後可能上百 MB（12 §4）。"""
+"""每個整份載入記憶體的 XML 部分的大小上限（Word 本文、Excel 工作表逐段串流，不算）。
+XML 壓縮率很高，8 MB 的檔案解壓後可能上百 MB，整份解析會撐爆主機記憶體（12 §4）。"""
 
 TOO_MANY = f"每次最多處理 {MAX_FILES} 個附件，這個沒有處理"
 TOO_BIG = f"檔案超過 {MAX_BYTES // 1024 // 1024} MB 的上限"
@@ -152,10 +152,13 @@ def _zip(index: int, name: str, data: bytes) -> InputFile | None:
     fmt = office.format_of(names)
     if fmt is None:
         return InputFile(index, name, "unsupported", size, note=OFFICE)
-    loaded = sum(
-        entry.file_size
-        for entry in entries
-        if entry.filename.endswith(".xml") and not entry.filename.startswith("xl/worksheets/")
+    loaded = max(
+        (
+            entry.file_size
+            for entry in entries
+            if entry.filename.endswith(".xml") and not entry.filename.startswith(office.STREAMED)
+        ),
+        default=0,
     )
     if sum(entry.file_size for entry in entries) > MAX_UNZIPPED or loaded > MAX_XML:
         return InputFile(index, name, "unsupported", size, note=OFFICE_TOO_BIG)
