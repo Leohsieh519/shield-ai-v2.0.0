@@ -5,6 +5,8 @@
 - 「⏸ 暫停」→ `Agent.pause`，這一步做完後卡片變成暫停。
 - 「💬 補充指示」→ Modal → 執行中的先暫停、等卡片停下，再帶著指示 `Agent.proceed`。
 - 「▶ 繼續」→ `Agent.proceed`，在同一張卡片上接著畫；暫停時的「⏹ 停止」→ `Agent.cancel`。
+- `/任務` 面板（#290）：列出這個人進行中的任務；面板上的「⏹ 停止」重新讀 DB 確認狀態與本人，
+  執行中的照回答卡的停止按鈕處理（卡片自己更新），其他狀態取消後把記得位置的卡片改成已停止。
 
 只有提問者本人能按：`custom_id` 裡沒有提問者，從 DB 的 Session 讀（伺服器端檢查）。
 """
@@ -27,6 +29,7 @@ from shield_ai.adapters.discord.task import (
     render_paused,
     task_not_owner,
 )
+from shield_ai.adapters.discord.tasks_panel import TaskRow
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
 from shield_ai.agent.loop import PAUSED_TTL
 from shield_ai.agent.protocol import Agent
@@ -40,7 +43,7 @@ from shield_ai.app.handler import (
     track_card,
 )
 from shield_ai.memory.writes import TurnWrites
-from shield_ai.storage.sessions import SessionRepo, StoredSession
+from shield_ai.storage.sessions import RUNNING, SessionRepo, StoredSession, TaskRecord
 
 log = structlog.get_logger(__name__)
 
@@ -84,6 +87,44 @@ class PausedTasks:
             except discord.HTTPException as exc:
                 # 卡片被刪掉、或沒有權限了：使用者沒辦法按繼續，等過期
                 log.warning("paused_card_edit_failed", status=exc.status)
+
+    async def listed(self, user_id: int, bot_dm: bool) -> list[TaskRow]:
+        """`/任務` 的清單。和 bot 私訊裡的任務，在私訊以外不顯示問題（10 §6.1）。"""
+        records = await self._sessions.list_user(user_id, datetime.now(UTC))
+        return [_row(record, bot_dm) for record in records]
+
+    async def stop_listed(self, user_id: int, session_id: str) -> bool:
+        """`/任務` 面板的停止：不是本人、已經結束、或正在處理別的操作時回傳 False。"""
+        record = await self._sessions.find(session_id, datetime.now(UTC))
+        if record is None or record.user_id != user_id:
+            return False
+        if record.status == RUNNING:
+            # 和回答卡的「⏹ 停止」一樣：停在下一個檢查點，卡片自己更新成已停止
+            return await self._running.stop(session_id)
+        # 檢查和加入之間不能有 await（和卡片上的繼續 / 停止共用，避免同時處理）
+        if session_id in self._pressed:
+            return False
+        self._pressed.add(session_id)
+        try:
+            await self._agent.cancel(session_id)
+            await self._mark_stopped(record)
+        finally:
+            self._pressed.discard(session_id)
+        return True
+
+    async def _mark_stopped(self, record: TaskRecord) -> None:
+        if record.card_channel_id is None or record.card_message_id is None:
+            return
+        turn = load(record.state)
+        state = AnswerState(status=None, plan=turn.plan if turn else (), error=STOPPED)
+        channel = self._channel(record.card_channel_id)
+        try:
+            await channel.get_partial_message(record.card_message_id).edit(  # type: ignore[attr-defined]
+                view=render_answer(state, "")
+            )
+        except discord.HTTPException as exc:
+            # 卡片被刪掉、或沒有權限了：任務已經停了，只是卡片沒更新
+            log.warning("stopped_card_edit_failed", status=exc.status)
 
     async def _find(self, session_id: str) -> tuple[StoredSession | None, bool]:
         """(Session, 是不是執行中)；已經結束或過期時 Session 是 None。"""
@@ -194,3 +235,15 @@ class PausedTasks:
             await self._agent.cancel(session_id)
         if self._writes is not None and not state.waiting and not state.paused:
             self._writes.end(session_id)
+
+
+def _row(record: TaskRecord, bot_dm: bool) -> TaskRow:
+    turn = load(record.state)
+    question: str | None = turn.inbound.text if turn is not None else ""
+    if turn is not None and turn.inbound.scope.bot_dm and not bot_dm:
+        question = None
+    url = None
+    if record.card_channel_id is not None and record.card_message_id is not None:
+        guild = record.guild_id or "@me"
+        url = f"https://discord.com/channels/{guild}/{record.card_channel_id}/{record.card_message_id}"
+    return TaskRow(record.session_id, record.status, question, record.created_at, url)

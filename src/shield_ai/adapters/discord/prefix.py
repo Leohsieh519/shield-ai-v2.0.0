@@ -19,6 +19,7 @@ INCOGNITO = "無痕"
 MEMORY = "記憶"
 HELP = "說明"
 SETTINGS = "設定"
+TASKS = "任務"
 
 _OPTIONS = {"-m": "model", "-a": "assistant"}
 
