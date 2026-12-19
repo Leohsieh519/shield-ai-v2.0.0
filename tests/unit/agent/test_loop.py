@@ -37,6 +37,7 @@ from shield_ai.agent.loop import (
 from shield_ai.agent.planner import Planner
 from shield_ai.agent.turn import load
 from shield_ai.control.quotas import TrialQuota
+from shield_ai.memory.episodes import Finished
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
@@ -1983,3 +1984,63 @@ async def test_full_context_compacts_older_tool_results() -> None:
     assert third["c1"].startswith("p1:xxx")  # 還沒滿：原樣送出
     assert last["c1"].startswith("〔已壓縮")
     assert last["c2"].startswith("p2:xxx") and last["c3"].startswith("p3:xxx")  # 最近兩步不動
+
+
+# ── 回顧記憶（#281）──
+
+
+class EpisodeSpy:
+    def __init__(self) -> None:
+        self.finished: list[Finished] = []
+
+    def schedule(self, task: Finished) -> None:
+        self.finished.append(task)
+
+
+async def test_finished_task_goes_to_episodes(conversation_repo: ConversationRepo) -> None:
+    spy = EpisodeSpy()
+    report = FileProduced("a.md", data=b"# hi")
+    provider = FakeProvider(
+        calls(("c1", "plan", {"steps": STEPS})),
+        calls(("c2", "make", {"value": "x"})),
+        text("好了"),
+    )
+    agent = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[file_tool(report, report)],
+        system_prompt="你是輝盾",
+        planner=Planner(),
+        memory=ConversationMemory(conversation_repo),
+        episodes=spy,  # type: ignore[arg-type]
+    )
+    events = [e async for e in agent.run_turn(INBOUND, session_id="s1")]
+    assert isinstance(events[-1], TurnCompleted)
+    [task] = spy.finished
+    assert (task.user_id, task.session_id, task.question, task.answer) == (
+        1,
+        "s1",
+        "台中天氣？",
+        "好了",
+    )
+    assert [p.text for p in task.plan] == ["查天氣", "整理建議"]
+    assert task.files == ("a.md",)  # 同名的檔案只記一次
+
+
+async def test_episodes_skipped_without_kept_history(
+    conversation_repo: ConversationRepo, profile_store: ProfileStore
+) -> None:
+    # 不保存對話（無痕同樣不載入對話）的回合不留回顧
+    await profile_store.update(1, retention_days=0)
+    spy = EpisodeSpy()
+    provider = FakeProvider(calls(("c1", "plan", {"steps": STEPS})), text("好了"))
+    await run_with(
+        provider,
+        ConversationMemory(conversation_repo),
+        ask("台中天氣？"),
+        profiles=profile_store,
+        planner=Planner(),
+        episodes=spy,
+    )
+    assert spy.finished == []

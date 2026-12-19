@@ -56,6 +56,7 @@ def test_round_trip_keeps_every_field() -> None:
         instructions=["改查台北"],
         approved=["code_exec"],
         approval_call_id="c2",
+        files=["報告.md"],
     )
     assert load(dump(turn)) == turn
 
@@ -99,4 +100,12 @@ def test_question_saved_before_multi_still_loads() -> None:
     del raw["questions"][0]["min_values"]
     del raw["questions"][0]["max_values"]
     del raw["questions"][0]["fields"]
+    assert load(json.dumps(raw)) == turn
+
+
+def test_state_saved_before_episodes_still_loads() -> None:
+    """#281 之前存的狀態沒有 files，讀回時是空的。"""
+    turn = Turn(InboundMessage("discord", UserRef(1, "u"), Scope(2), "q"), [], None)
+    raw = json.loads(dump(turn))
+    del raw["files"]
     assert load(json.dumps(raw)) == turn
