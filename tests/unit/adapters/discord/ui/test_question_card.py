@@ -19,7 +19,6 @@ from shield_ai.adapters.discord.ui.cards.question import (
     recommended,
     recommended_answers,
     render_questions,
-    resolved_entities,
     select_options,
     summarize,
 )
@@ -179,19 +178,17 @@ def test_new_kinds_recommended_and_choices() -> None:
     assert "（可選 1–3 個）" in text and "選擇成員（可選 1–3 個）" in text and "選擇頻道" in text
 
 
-def test_entity_answers_carry_ids() -> None:
-    data = {
-        "values": ["1", "2"],
-        "resolved": {
-            "users": {"1": {"username": "ming", "global_name": "小明"}, "2": {"username": "hua"}},
-            "members": {"2": {"nick": "阿華"}},
-        },
-    }
-    assert entity_answer("user", resolved_entities("user", data)) == "小明 <@1>、阿華 <@2>"
-    channel = {"values": ["9"], "resolved": {"channels": {"9": {"name": "公告"}}}}
-    assert entity_answer("channel", resolved_entities("channel", channel)) == "#公告 <#9>"
-    role = {"values": ["5"], "resolved": {"roles": {"5": {"name": "管理員"}}}}
-    assert entity_answer("role", resolved_entities("role", role)) == "@管理員 <@&5>"
+def test_entity_answers_only_mentions() -> None:
+    # 名稱是別人自己設的，不交給模型（#266 審查）
+    assert entity_answer("user", ["1", 2]) == "<@1>、<@2>"
+    assert entity_answer("channel", [9]) == "<#9>"
+    assert entity_answer("role", [5]) == "<@&5>"
+
+
+def test_file_has_upload_button() -> None:
+    upload = Question("doc", "請上傳報告", "file", max_values=2)
+    text = _text((upload,))
+    assert "📎 上傳檔案" in text and "_0_file" in text and "⏭ 用推薦值" not in text
 
 
 def test_form_has_fill_button_and_no_recommended() -> None:

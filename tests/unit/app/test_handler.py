@@ -1108,3 +1108,45 @@ async def test_missing_quote_answers_with_footer_note() -> None:
     await handle(inbound(Scope(channel_id=10)), quote=REFUSED_QUOTE)
     assert "<untrusted_content" not in agent.inbounds[-1].text
     assert REFUSED in json.dumps(views[-1].to_components(), ensure_ascii=False)
+
+
+class FakeUploads:
+    """`file` 題型的上傳：記下收到的附件，回傳附件清單（#265）。"""
+
+    def __init__(self) -> None:
+        self.prepared: list[tuple[str, InboundMessage]] = []
+        self.dropped: list[str] = []
+
+    async def prepare(self, session_id: str, inbound: InboundMessage) -> InboundMessage:
+        self.prepared.append((session_id, inbound))
+        return dataclasses.replace(inbound, text="使用者這次附上的檔案：\n[附件 1] a.pdf")
+
+    def unprocessed(self, session_id: str) -> tuple[str, ...]:
+        return ("b.exe（不支援）",)
+
+    def drop(self, session_id: str) -> None:
+        self.dropped.append(session_id)
+
+
+async def test_uploaded_files_are_prepared_like_attachments(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    agent = ResumingAgent([TextDelta("好"), TurnCompleted(text="好", model="m")])
+    uploads = FakeUploads()
+    pending = PendingQuestions(agent, session_repo, RunningAnswers(agent), inputs=uploads)  # type: ignore[arg-type]
+    await waiting(session_repo, "s1")
+    doc = Question("doc", "請上傳報告", "file")
+    ref = AttachmentRef(5, "a.pdf", 10, "https://cdn/a.pdf")
+    accepted = await pending.answer(
+        "s1",
+        1,
+        (doc,),
+        {"doc": "上傳了 1 個檔案"},
+        FakeMessage(channel),
+        files=(ref,),  # type: ignore[arg-type]
+    )
+    assert accepted
+    ((session_id, upload),) = uploads.prepared
+    assert session_id == "s1" and upload.attachments == (ref,) and upload.text == ""
+    assert upload.user.id == 1  # 用等待紀錄裡的提問者與地方
+    assert agent.resumed == [("s1", {"doc": "使用者這次附上的檔案：\n[附件 1] a.pdf"})]
+    assert uploads.dropped == ["s1"]  # 回合結束時丟掉

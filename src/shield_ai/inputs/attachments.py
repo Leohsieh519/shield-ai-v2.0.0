@@ -110,6 +110,8 @@ class Inputs:
         sources: list[AttachmentRef | str] = [*inbound.attachments, *find_links(inbound.text)]
         if not sources:
             return inbound
+        # 等待提問回答時上傳的檔案（`ask_user` 的 `file`，#265）：接在這回合已有的附件後面
+        earlier = self._files.get(session_id, ())
         start = 1
         if self._memory is not None and not incognito:
             try:
@@ -117,6 +119,8 @@ class Inputs:
             except Exception as exc:
                 # 和 Agent 讀對話紀錄失敗時一樣照常回答，只是編號從 1 開始
                 log.warning("attachment_seq_failed", error=type(exc).__name__)
+        if earlier:
+            start = max(start, max(f.index for f in earlier) + 1)
         files: list[InputFile] = []
         for position, source in enumerate(sources, 1):
             index = start + position - 1
@@ -136,7 +140,7 @@ class Inputs:
             if file.kind == "image":
                 files[position] = await self._check_image(file, images, rejected)
         log.info("attachments_loaded", kinds=[f.kind for f in files])
-        self._files[session_id] = tuple(files)
+        self._files[session_id] = (*earlier, *files)
         if images:
             self._images[session_id] = tuple(images)
         if rejected:

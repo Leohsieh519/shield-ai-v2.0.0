@@ -29,6 +29,7 @@ from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import (
     MAX_INPUT_CHARS,
     NEXT_STEP,
+    NO_VISION,
     UNTRUSTED_NOTICE,
     AgentLoop,
     today_block,
@@ -44,6 +45,7 @@ from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
     ChatChunk,
     ChatRequest,
+    ImagePart,
     Message,
     ProviderError,
     ProviderMeta,
@@ -931,6 +933,24 @@ async def test_ask_user_pauses_and_resume_continues(
     # 同一個提問只能回答一次
     again = await collect(ask_loop(provider, session_repo).resume("s1", {}))
     assert again == [TurnFailed("這個提問已經結束或過期了，請重新提問。")]
+
+
+async def test_resume_adds_uploaded_images_as_text(session_repo: SessionRepo) -> None:
+    # file 題型上傳的圖片：工具結果不能帶圖片，改成文字描述接在答案後面（#265）
+    uploaded: dict[str, tuple[tuple[int, ImagePart], ...]] = {}
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)), text("看過了"))
+    await collect(
+        ask_loop(provider, session_repo, images=lambda s: uploaded.pop(s, ())).run_turn(
+            INBOUND, session_id="s1"
+        )
+    )
+    uploaded["s1"] = ((3, ImagePart("image/png", b"png")),)
+    agent = ask_loop(provider, session_repo, images=lambda s: uploaded.pop(s, ()))
+    resumed = await collect(agent.resume("s1", {"period": "今年", "ok": True}))
+    assert isinstance(resumed[-1], TurnCompleted)
+    result = tool_messages(provider.requests[1])["c1"]
+    assert result.endswith("\n\n" + NO_VISION.format("3"))
+    assert all(not m.images for m in provider.requests[1].messages)
 
 
 META = ProviderMeta("fake", {"signature": "c2ln"})

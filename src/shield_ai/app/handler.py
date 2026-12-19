@@ -20,6 +20,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import aclosing, contextmanager
+from dataclasses import replace
 from typing import Any, cast
 
 import discord
@@ -52,7 +53,7 @@ from shield_ai.adapters.discord.settings import open_prompt as settings_prompt
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
 from shield_ai.agent.events import AgentEvent, Question, TurnCompleted, TurnFailed
-from shield_ai.agent.inbound import InboundMessage, MessageRef, Scope
+from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
 from shield_ai.app.notify import Notifier
@@ -417,12 +418,14 @@ class PendingQuestions:
         running: RunningAnswers,
         writes: TurnWrites | None = None,
         notifier: Notifier | None = None,
+        inputs: Inputs | None = None,
     ) -> None:
         self._agent = agent
         self._sessions = sessions
         self._running = running
         self._writes = writes
         self._notifier = notifier
+        self._inputs = inputs
         self._answering: set[str] = set()
 
     async def waiting(self, session_id: str) -> Waiting | None:
@@ -440,6 +443,7 @@ class PendingQuestions:
         answers: dict[str, Answer],
         message: discord.Message | None,
         sink: MessageSink | None = None,
+        files: tuple[AttachmentRef, ...] = (),
     ) -> bool:
         # 連點兩下、或「送出」和「用推薦值」同時按：只處理第一次
         if session_id in self._answering or message is None:
@@ -448,20 +452,34 @@ class PendingQuestions:
         self._answering.add(session_id)
         try:
             # 已經回答完才送到的答案（例如另一個裝置先按了）：不要把寫好的回答蓋成錯誤
-            if await self.waiting(session_id) is None:
+            waiting = await self._sessions.peek_waiting(session_id)
+            turn = load(waiting.state) if waiting is not None else None
+            if turn is None:
                 return False
+            answered = summarize(questions, answers)  # 卡片上寫「上傳了 N 個檔案」，不放清單
+            unprocessed: tuple[str, ...] = ()
+            if files and self._inputs is not None:
+                # `file` 題型：和一般附件一樣下載、審查圖片（#265），附件清單當成那一題的答案
+                upload = replace(turn.inbound, text="", attachments=files)
+                prepared = await self._inputs.prepare(session_id, upload)
+                answers = {
+                    **answers,
+                    **{q.id: prepared.text for q in questions if q.kind == "file"},
+                }
+                unprocessed = self._inputs.unprocessed(session_id)
             renderer = AnswerRenderer(
                 sink or ChannelSink(message.channel),
                 stop_id=stop_custom_id(session_id, owner_id),
                 follow_id=follow_custom_id(session_id, owner_id),
                 asker=(session_id, owner_id),
                 handles=[message],
-                answered=summarize(questions, answers),
+                answered=answered,
             )
             if self._notifier is not None and isinstance(renderer.sink, InteractionSink):
                 renderer.sink.allow_dm = await self._notifier.allows_dm(owner_id)
             if isinstance(renderer.sink, ChannelSink):
                 renderer.state.task_id = session_id
+            renderer.state.unprocessed = unprocessed
             resumed = track_card(
                 self._agent.resume(session_id, answers), renderer, self._sessions, session_id
             )
@@ -470,8 +488,11 @@ class PendingQuestions:
                 state = await run_card(self._agent, session_id, renderer, events)
             if state.deleted:
                 await self._agent.cancel(session_id)
-            if self._writes is not None and not state.waiting and not state.paused:
-                self._writes.end(session_id)
+            if not state.waiting and not state.paused:
+                if self._inputs is not None:
+                    self._inputs.drop(session_id)
+                if self._writes is not None:
+                    self._writes.end(session_id)
             if self._notifier is not None and state.done and state.plan:
                 await self._notifier.task_done(owner_id, message.channel.id, message)
         finally:
