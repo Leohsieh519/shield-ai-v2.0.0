@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.control.flags import LayeredFlags
+from shield_ai.memory.episodes import EpisodeStore
 from shield_ai.memory.privacy import DELETED_TABLES, KEPT_TABLES, UserData
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
@@ -50,6 +51,14 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     await store.add(user_id, f"私密{user_id}", category="fact", visibility=DM_ONLY)
     await store.delete(user_id, memory_id, visibilities=(ANYWHERE,))  # 留下 memory_events
     await store.add(user_id, f"記憶{user_id}", category="fact", visibility=ANYWHERE)
+    await EpisodeStore(sessions).add(
+        user_id,
+        f"s{user_id}",
+        title=f"回顧{user_id}",
+        summary=f"做了報告{user_id}",
+        artifacts=[f"報告{user_id}.md"],
+        visibility=ANYWHERE,
+    )
     await ProfileStore(sessions).update(user_id, display_name=f"名字{user_id}")
     async with sessions.begin() as session:
         session.add(UserGuildProfile(user_id=user_id, guild_id=7, tone="casual", updated_at=NOW))
@@ -110,6 +119,7 @@ async def test_delete_removes_only_my_rows(
     ).get(ME)
     exported = await user_data(migrated_sessions).export(ME)
     assert exported["memories"] == [] and exported["conversations"] == []
+    assert exported["episodes"] == []
     assert exported["settings"] is None and exported["disabled_features"] == []
     # 審查事件保留，只清掉我的原文片段（#138）
     assert counts["moderation_excerpts"] == 1
@@ -136,6 +146,9 @@ async def test_export_has_my_data_only(
     assert (
         "名字2" not in text and "摘要2" not in text and "問題2" not in text and "記憶2" not in text
     )
+    assert "回顧2" not in text
+    [episode] = exported["episodes"]  # 回顧記憶也是我的資料（#281）
+    assert episode["title"] == "回顧1" and episode["artifacts_json"] == ["報告1.md"]
     assert exported["settings"]["display_name"] == "名字1"
     assert exported["server_settings"][0]["tone"] == "casual"
     assert exported["disabled_features"] == ["tools.web_search"]

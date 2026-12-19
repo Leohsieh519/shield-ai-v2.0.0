@@ -36,16 +36,16 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
-FTS_TABLE_PREFIX = "memories_fts"
-"""FTS5 虛擬表 `memories_fts` 和 SQLite 自動建立的影子表（`memories_fts_data`…）。
+FTS_TABLE_PREFIXES = ("memories_fts", "episodes_fts")
+"""FTS5 虛擬表 `memories_fts`、`episodes_fts` 和 SQLite 自動建立的影子表（`memories_fts_data`…）。
 
-它們用 raw SQL 建立（migration 0006），不在 ORM 裡；比對 ORM 與 DB 時要排除。
+它們用 raw SQL 建立（migration 0006、0014），不在 ORM 裡；比對 ORM 與 DB 時要排除。
 """
 
 
 def include_name(name: str | None, type_: str, _parent_names: object) -> bool:
     """Alembic 的 `include_name`：比對 ORM 與 DB 時略過 FTS5 的資料表。"""
-    return not (type_ == "table" and name is not None and name.startswith(FTS_TABLE_PREFIX))
+    return not (type_ == "table" and name is not None and name.startswith(FTS_TABLE_PREFIXES))
 
 
 class Conversation(Base):
@@ -436,6 +436,28 @@ class Memory(Base):
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     use_count: Mapped[int] = mapped_column(Integer, default=0)
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class Episode(Base):
+    """回顧記憶：一次有計畫或產出檔案的任務的摘要（10 §2、§9，#281）。
+
+    `title`、`summary` 由 trigger 同步到 FTS5 的 `episodes_fts`（migration 0014），不能壓縮。
+    摘要可能轉述了任務讀過的外部內容（網頁、附件），讀出來給模型時要當成不可信內容。
+    """
+
+    __tablename__ = "episodes"
+    __table_args__ = (Index("ix_episodes_user", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    session_id: Mapped[str] = mapped_column(Text)
+    title: Mapped[str] = mapped_column(Text)
+    summary: Mapped[str] = mapped_column(Text)
+    artifacts_json: Mapped[list[str]] = mapped_column(JSON)
+    """產出的檔名（檔案本身不在主機保存，09 §2）。"""
+    visibility: Mapped[str] = mapped_column(Text)
+    """`anywhere` 或 `dm_only`：和 bot 私訊裡做的任務只在私訊查得到（10 §6.1）。"""
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 

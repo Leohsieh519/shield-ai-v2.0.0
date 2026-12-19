@@ -161,3 +161,36 @@ def test_conversation_summary_upgrade_and_downgrade(tmp_path: Path) -> None:
     assert {"summary", "summary_upto"} <= columns()
     command.downgrade(config, "0011")
     assert not {"summary", "summary_upto"} & columns()
+
+
+def test_episodes_fts_and_downgrade(tmp_path: Path) -> None:
+    """0014：`episodes_fts` 跟著標題與摘要同步；退回時表與 trigger 一起移除（#281）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+    command.upgrade(config, "0014")
+    insert = (
+        "INSERT INTO episodes (id, user_id, session_id, title, summary, artifacts_json, "
+        "visibility, created_at) VALUES (?, 1, 's', ?, ?, '[]', 'anywhere', '2026-12-19 00:00:00')"
+    )
+
+    def search(conn: sqlite3.Connection, query: str) -> list[int]:
+        rows = conn.execute(
+            "SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH ? ORDER BY rowid", (query,)
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(insert, (1, "AI 政策研究", "整理各國的 AI 政策，產出報告"))
+        conn.execute(insert, (2, "旅遊規劃", "排了東京五天的行程"))
+        assert search(conn, "政策研究") == [1]
+        assert search(conn, "東京五天") == [2]
+        assert search(conn, "產出報告") == [1]  # 摘要也查得到
+        conn.execute("UPDATE episodes SET summary = '改成大阪三天' WHERE id = 2")
+        assert search(conn, "東京五天") == [] and search(conn, "大阪三天") == [2]
+        conn.execute("DELETE FROM episodes WHERE id = 1")
+        assert search(conn, "政策研究") == []
+
+    command.downgrade(config, "-1")
+    with sqlite3.connect(db_path) as conn:
+        left = conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'episodes%'").fetchall()
+        assert left == []

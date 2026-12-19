@@ -77,6 +77,7 @@ from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.audit import Audit
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
+from shield_ai.memory.episodes import EpisodeWriter, Finished
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import (
     Profile,
@@ -332,6 +333,7 @@ class AgentLoop:
         violations: ViolationLog | None = None,
         flags: Flags | None = None,
         audit: Audit | None = None,
+        episodes: EpisodeWriter | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`provider` 是 `Router` 時依它選模型與備援（#89）；是單一 `ChatProvider` 時固定用
@@ -354,6 +356,8 @@ class AgentLoop:
         `violations` 是 None 時不記錄審查事件（測試用，#138）。
         `sessions` 是 None 時 `DANGEROUS` 工具一律不執行（沒有地方存等待核准的狀態）；
         `audit` 有值時把核准的決定寫進 `audit_log`（#269）。
+        `episodes` 有值時，有計畫或產出檔案的任務完成後在背景寫一筆回顧記憶；
+        和對話紀錄一樣，無痕、不保存對話的回合不寫（#281）。
         """
         if planner is not None:
             tools = [*tools, planner.tool()]
@@ -386,6 +390,7 @@ class AgentLoop:
         self._violations = violations
         self._flags = flags
         self._audit = audit
+        self._episodes = episodes
         self._clock = clock
         self._running: set[str] = set()
         self._loaded_tools = LoadedTools()
@@ -715,6 +720,19 @@ class AgentLoop:
                         "".join(reasoning) or None,
                         stored,
                     )
+                if self._episodes is not None and turn.loaded is not None:
+                    plan = self._planner.get(session_id) if self._planner is not None else ()
+                    self._episodes.schedule(
+                        Finished(
+                            inbound.user.id,
+                            session_id,
+                            inbound.scope,
+                            _question(turn),
+                            final,
+                            tuple(plan),
+                            tuple(turn.files),
+                        )
+                    )
                 yield TurnCompleted(
                     final,
                     model=used.name if used is not None else choices[0].name,
@@ -755,6 +773,8 @@ class AgentLoop:
                     yield blocked
                     return
                 for file in files:
+                    if file.name not in turn.files:
+                        turn.files.append(file.name)
                     yield file
             if self._planner is not None and any(
                 p.call.name == PLAN_TOOL and not results[p.call.id].is_error for p in runnable

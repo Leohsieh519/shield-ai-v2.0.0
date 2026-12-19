@@ -33,6 +33,7 @@ from shield_ai.control.quotas import (
 )
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
+from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
@@ -467,6 +468,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 recorder=recorder,
                 # 核准的決定寫進 audit_log（#269）
                 audit=AuditRepo(sessions),
+                # 回顧記憶的摘要和自動擷取共用 `fast` 角色（#281）
+                episodes=EpisodeWriter(EpisodeStore(sessions), extraction, moderator),
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:
