@@ -393,7 +393,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 
 開發者可針對任一工具覆寫等級與核准規則（例如某伺服器完全停用 `code_exec`）。
 
-目前（#269）只有 `DANGEROUS` 要核准、核准者只限觸發者本人，等待 30 分鐘後過期；覆寫等級與核准規則之後另開 PR。核准紀錄寫進 `audit_log`，不另外開 `approvals` 表。
+實作（#269、#279）：哪些呼叫要核准由 `control/approval.py` 的 `ApprovalPolicy` 決定，規則**只能更嚴、不能更鬆**：`DANGEROUS` 一律要；其他工具在 `flags` 表的 `require_approval:<工具名稱>` 任何一層（`global`、`guild`，不做頻道層）是 True 就要；使用者開了 `require_approval:@write`（`user` 層，`/設定` →「功能」）時 `WRITE` 工具也要。讀不到規則時那一步不執行（fail-closed）。核准者規則存在 `guild_settings.approver`（`self` / `role` / `developer`）與 `approver_role_id`，私訊與沒有伺服器設定時一律觸發者本人。等待 30 分鐘後過期。要求與決定都寫進 `audit_log`（`tool_approval_requested`、`tool_approval`），不另外開 `approvals` 表。
 
 ### 6.3 不可信內容與 Prompt Injection
 

@@ -19,6 +19,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import Settings, decode_key
 from shield_ai.control.access import AccessControl
+from shield_ai.control.approval import LayeredApproval
 from shield_ai.control.debug_mode import DebugMode
 from shield_ai.control.fail_open import ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
@@ -473,6 +474,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 recorder=recorder,
                 # 核准的決定寫進 audit_log（#269）
                 audit=AuditRepo(sessions),
+                # 風險等級覆寫、`WRITE` 也先問存在 `flags` 的 `require_approval:`（#279）
+                approval=LayeredApproval(flag_repo),
                 # 回顧記憶的摘要和自動擷取共用 `fast` 角色（#281）
                 episodes=episode_writer,
             )
