@@ -30,7 +30,7 @@ UNITS: dict[Format, tuple[str, str]] = {"xlsx": ("個", "工作表"), "pptx": ("
 """分段的單位（量詞、名稱）：投影片、工作表各一段，`read_attachment` 可以用 page 跳過去；
 Word 不分段。"""
 STREAMED = ("xl/worksheets/", DOCUMENT)
-"""逐列、逐段串流，不整份載入記憶體的部分（呼叫端的 XML 大小上限不算它們）。"""
+"""逐列、逐段串流，讀過就丟的部分（呼叫端整份載入的 XML 大小上限不算它們）。"""
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -65,6 +65,24 @@ def extract(fmt: Format, data: bytes, limit: int) -> Extracted:
 
 def _xml(archive: zipfile.ZipFile, name: str) -> Element:
     return ElementTree.fromstring(archive.read(name))
+
+
+def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Iterator[Element]:
+    """依序讀出 `tags` 的元素（不含包在另一個 `tags` 裡的），讀完就從樹上拿掉。
+
+    只 `clear()` 不夠：清空的元素還掛在父節點上，幾百萬個空段落照樣撐爆記憶體。
+    """
+    parents: list[Element] = []
+    with archive.open(path) as stream:
+        for event, element in ElementTree.iterparse(stream, events=("start", "end")):
+            if event == "start":
+                parents.append(element)
+                continue
+            parents.pop()
+            if element.tag in tags and not any(p.tag in tags for p in parents):
+                yield element
+                if parents:
+                    parents[-1].remove(element)
 
 
 def _targets(archive: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str]]:
@@ -104,7 +122,6 @@ def _docx(archive: zipfile.ZipFile, limit: int) -> Extracted:
             break
         is_table = block.tag == f"{_W}tbl"
         text = _docx_table(block) if is_table else _docx_paragraph(block, headings)
-        block.clear()  # 逐段串流：讀過的段落不留在記憶體
         if text:
             chunks.append(text + "\n\n")
             length += len(chunks[-1])
@@ -131,17 +148,8 @@ def _heading_styles(archive: zipfile.ZipFile) -> dict[str, int]:
 
 
 def _docx_blocks(archive: zipfile.ZipFile) -> Iterator[Element]:
-    """本文裡依序的段落與表格（不含表格裡的段落），一段一段串流讀出；
-    內容控制項（`w:sdt`）裡的也讀得到。"""
-    blocks = (f"{_W}p", f"{_W}tbl")
-    depth = 0  # 目前在幾層段落或表格裡面
-    with archive.open(DOCUMENT) as stream:
-        for event, element in ElementTree.iterparse(stream, events=("start", "end")):
-            if element.tag not in blocks:
-                continue
-            depth += 1 if event == "start" else -1
-            if event == "end" and depth == 0:
-                yield element
+    """本文裡依序的段落與表格（不含表格裡的段落），逐段串流；內容控制項（`w:sdt`）裡的也讀得到。"""
+    return _stream(archive, DOCUMENT, (f"{_W}p", f"{_W}tbl"))
 
 
 def _docx_text(paragraph: Element) -> str:
@@ -238,13 +246,19 @@ def _date_styles(archive: zipfile.ZipFile, path: str | None) -> set[int]:
     }
 
 
+MAX_COLUMNS = 16_384
+"""Excel 的欄數上限（`XFD`）。"""
+
+
 def _column(reference: str) -> int:
-    """`C12` → 2。"""
+    """`C12` → 2。超過 Excel 的欄數上限就當壞檔：照欄號補空格，`ZZZZZ1` 會補出上億格。"""
     number = 0
     for char in reference:
         if not char.isalpha():
             break
         number = number * 26 + ord(char.upper()) - 64
+    if not 1 <= number <= MAX_COLUMNS:
+        raise ValueError(f"欄號超出範圍：{reference}")
     return number - 1
 
 
@@ -269,22 +283,19 @@ def _sheet_rows(
     archive: zipfile.ZipFile, path: str, strings: list[str], dates: set[int]
 ) -> Iterator[str]:
     """`列 3：品名 | 數量 | 單價`；空白列略過，所以標上列號，Agent 才對得到原本的位置。"""
-    with archive.open(path) as stream:
-        for _, element in ElementTree.iterparse(stream):
-            if element.tag != f"{_S}row":
-                continue
-            cells: list[str] = []
-            for cell in element.iter(f"{_S}c"):
-                reference = cell.get("r")
-                column = _column(reference) if reference else len(cells)
-                cells.extend([""] * (column + 1 - len(cells)))
-                cells[column] = _cell_value(cell, strings, dates)
-            number = element.get("r", "")
-            element.clear()  # 逐列串流：讀過的列不留在記憶體
-            while cells and not cells[-1].strip():
-                cells.pop()
-            if cells:
-                yield f"列 {number}：{_row(cells)}"
+    for row in _stream(archive, path, (f"{_S}row",)):
+        cells: list[str] = []
+        for cell in row.iter(f"{_S}c"):
+            reference = cell.get("r")
+            column = _column(reference) if reference else len(cells)
+            if column >= MAX_COLUMNS:
+                raise ValueError("欄數超出範圍")
+            cells.extend([""] * (column + 1 - len(cells)))
+            cells[column] = _cell_value(cell, strings, dates)
+        while cells and not cells[-1].strip():
+            cells.pop()
+        if cells:
+            yield f"列 {row.get('r', '')}：{_row(cells)}"
 
 
 # ── PowerPoint ──────────────────────────────────────────────────────────────

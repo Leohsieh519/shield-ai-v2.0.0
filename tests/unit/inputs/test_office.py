@@ -5,6 +5,7 @@
 """
 
 import io
+import tracemalloc
 import zipfile
 from collections.abc import Callable
 from datetime import datetime
@@ -170,3 +171,60 @@ def test_xlsx_dates_and_booleans() -> None:
     workbook.save(buf)
     file = to_input_file(1, "a.xlsx", buf.getvalue())
     assert "列 1：2026-12-19 | 2026-12-19 08:30:00 | TRUE | 1.5 | 46000\n" in file.text
+
+
+_W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+_S_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+_R_NS = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+_RELS_NS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
+
+
+def _sheet_zip(cell: str) -> bytes:
+    return _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "xl/workbook.xml": f"<workbook {_S_NS} {_R_NS}><sheets>"
+            '<sheet name="a" sheetId="1" r:id="rId1"/></sheets></workbook>'.encode(),
+            "xl/_rels/workbook.xml.rels": f'<Relationships {_RELS_NS}><Relationship Id="rId1" '
+            'Type="http://x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'.encode(),
+            "xl/worksheets/sheet1.xml": f'<worksheet {_S_NS}><sheetData><row r="1">'
+            f'<c r="{cell}" t="inlineStr"><is><t>x</t></is></c>'
+            "</row></sheetData></worksheet>".encode(),
+        }
+    )
+
+
+def test_xlsx_column_beyond_excel_limit_is_broken() -> None:
+    """照欄號補空格：`ZZZZZ1` 不擋的話 zip 不到 1 KB 就能吃掉幾百 MB。"""
+    assert to_input_file(1, "a.xlsx", _sheet_zip("XFD1")).text.endswith(
+        "列 1：" + " | " * 16383 + "x\n\n"
+    )
+    assert to_input_file(1, "a.xlsx", _sheet_zip("XFE1")).note == OFFICE_BROKEN
+    assert to_input_file(1, "a.xlsx", _sheet_zip("ZZZZZ1")).note == OFFICE_BROKEN
+
+
+def test_docx_streaming_drops_read_paragraphs() -> None:
+    """只 clear() 不夠，清空的段落還掛在本文上：幾十萬個空段落要讀完就丟。"""
+    body = "<w:p/>" * 200_000
+    document = f"<w:document {_W_NS}><w:body>{body}<w:p><w:r><w:t>尾</w:t></w:r></w:p>"
+    data = _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "word/document.xml": document.encode() + b"</w:body></w:document>",
+        }
+    )
+    tracemalloc.start()
+    try:
+        file = to_input_file(1, "a.docx", data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert file.text == "尾\n\n"
+    assert peak < 4 * 1024 * 1024  # 沒有拿掉的話約 14 MB
+
+
+def test_large_rels_counts_toward_xml_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", 1024)
+    parts = {"[Content_Types].xml": b"x", "word/document.xml": b"x"}
+    big = _zip({**parts, "word/_rels/document.xml.rels": b" " * 2048})
+    assert to_input_file(1, "a.docx", big).note == OFFICE_TOO_BIG

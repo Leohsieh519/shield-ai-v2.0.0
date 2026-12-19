@@ -157,7 +157,8 @@ def _zip(index: int, name: str, data: bytes) -> InputFile | None:
         (
             entry.file_size
             for entry in entries
-            if entry.filename.endswith(".xml") and not entry.filename.startswith(office.STREAMED)
+            if entry.filename.endswith((".xml", ".rels"))
+            and not entry.filename.startswith(office.STREAMED)
         ),
         default=0,
     )
