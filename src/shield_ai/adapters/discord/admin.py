@@ -98,6 +98,7 @@ from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import DAY, WEEK, counts
 from shield_ai.control.quotas import Period, QuotaScope, TrialQuota
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
+from shield_ai.providers.balance import Balance
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
@@ -1710,10 +1711,16 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("capabilities"),
         )
         capabilities.callback = self._capabilities  # type: ignore[method-assign]
+        balance = ui.Button[AdminPanel](
+            label="💰 查額度",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("balance"),
+        )
+        balance.callback = self._balance  # type: ignore[method-assign]
         items: list[ui.Item[AdminPanel]] = [
             ui.TextDisplay(page_text(self.catalog)),
             ui.ActionRow(explore, add, roles, test, keys),
-            ui.ActionRow(capabilities),
+            ui.ActionRow(capabilities, balance),
         ]
         if options := toggle_options(self.catalog):
             toggle = ui.Select[AdminPanel](
@@ -1744,12 +1751,20 @@ class AdminPanel(_StaffOnly, PanelView):
         view = ProviderPick(self, providers, purpose="test")
         await interaction.response.send_message(view=view, ephemeral=True)
 
+    async def _balance(self, interaction: discord.Interaction) -> None:
+        await self._key_picker(interaction, "balance")
+
     async def _keys(self, interaction: discord.Interaction) -> None:
+        await self._key_picker(interaction, "keys")
+
+    async def _key_picker(
+        self, interaction: discord.Interaction, purpose: Literal["balance", "keys"]
+    ) -> None:
         providers = list(self.catalog.providers())
         if not providers:
             await interaction.response.send_message("還沒有供應商。", ephemeral=True)
             return
-        view = ProviderPick(self, providers, purpose="keys")
+        view = ProviderPick(self, providers, purpose=purpose)
         await interaction.response.send_message(view=view, ephemeral=True)
 
     async def _capabilities(self, interaction: discord.Interaction) -> None:
@@ -2990,6 +3005,37 @@ class ProviderModal(_StaffOnly, ui.Modal, title="新增供應商"):
         await self._panel.refresh()
 
 
+def _balance_text(item: Balance) -> str:
+    if item.remaining is None:
+        return f"未設定金鑰上限，已用 {item.used} {item.unit}"
+    limit = f" / {item.limit}" if item.limit is not None else ""
+    reset = f"（{item.reset}重置）" if item.reset else ""
+    return f"剩餘 {item.remaining}{limit} {item.unit}{reset}"
+
+
+async def balance_pages(catalog: Catalog, provider: ProviderRecord) -> list[str]:
+    rows = await catalog.key_pool(provider.id).balances(provider.base_url)
+    if rows is None:
+        return ["這家不提供查詢。"]
+    if not rows:
+        return ["這家尚未設定金鑰。"]
+    pages = []
+    page = ""
+    for suffix, result in rows:
+        detail = (
+            f"查詢失敗（{result}）"
+            if isinstance(result, str)
+            else "、".join(_balance_text(item) for item in result)
+        )
+        line = f"\n- `…{suffix}` {detail}"
+        if len(page) + len(line) > 1600:
+            pages.append(page)
+            page = ""
+        page += line
+    pages.append(page)
+    return [f"### 💰 {provider.name}（{i}/{len(pages)}）{body}" for i, body in enumerate(pages, 1)]
+
+
 class ProviderPick(_StaffOnly, ui.LayoutView):
     """選供應商：🔍 新增模型的第一步，或 🧪 測試（結果顯示在選單上方，可以接著測下一個）。"""
 
@@ -2998,7 +3044,9 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
         panel: AdminPanel,
         providers: list[ProviderRecord],
         *,
-        purpose: Literal["explore", "test", "keys", "capabilities"] = "explore",
+        purpose: Literal["explore", "test", "keys", "capabilities", "balance"] = "explore",
+        pages: list[str] | None = None,
+        page: int = 0,
         note: str = "",
     ) -> None:
         super().__init__(timeout=TIMEOUT_S)
@@ -3007,6 +3055,7 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
         placeholder, custom_id = {
             "explore": ("要在哪個供應商底下新增模型？", "admin:pick_provider"),
             "test": ("要測試哪個供應商？", "admin:test_provider"),
+            "balance": ("要查哪個供應商的額度？", "admin:balance_provider"),
             "keys": ("要設定哪個供應商的金鑰？", "admin:keys_provider"),
             "capabilities": ("要編輯哪個供應商的模型能力？", "admin:capability_provider"),
         }[purpose]
@@ -3019,7 +3068,20 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
             ],
         )
         select.callback = self._picked  # type: ignore[method-assign]
+        if pages:
+            note = pages[page]
         items: list[ui.Item[ProviderPick]] = [ui.TextDisplay(note)] if note else []
+        if pages and len(pages) > 1:
+
+            async def move(interaction: discord.Interaction, *, target: int) -> None:
+                view = ProviderPick(panel, providers, purpose="balance", pages=pages, page=target)
+                await interaction.response.edit_message(view=view)
+
+            prev = ui.Button[ProviderPick](label="上一頁", disabled=page == 0)
+            nxt = ui.Button[ProviderPick](label="下一頁", disabled=page == len(pages) - 1)
+            prev.callback = functools.partial(move, target=page - 1)  # type: ignore[method-assign]
+            nxt.callback = functools.partial(move, target=page + 1)  # type: ignore[method-assign]
+            items.append(ui.ActionRow(prev, nxt))
         self.add_item(ui.Container(*items, ui.ActionRow(select), accent_color=theme.SLATE_BLUE))
 
     async def _picked(self, interaction: discord.Interaction) -> None:
@@ -3031,6 +3093,11 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
             await interaction.response.edit_message(view=CapabilityView(self._panel, provider))
             return
         await interaction.response.defer()
+        if self._purpose == "balance":
+            pages = await balance_pages(self._panel.catalog, provider)
+            view = ProviderPick(self._panel, self._list, purpose="balance", pages=pages)
+            await interaction.edit_original_response(view=view)
+            return
         if self._purpose == "test":
             note = await probe(self._panel.catalog, provider)
             view = ProviderPick(self._panel, self._list, purpose="test", note=note)
