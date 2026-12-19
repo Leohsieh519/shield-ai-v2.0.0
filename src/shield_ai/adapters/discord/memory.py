@@ -4,6 +4,7 @@
   參數放記憶編號，只有提問者本人能復原。
 - `/記憶` 面板（10 §6.2）：檢視、刪除自己的記憶，ephemeral。公開頻道不顯示 `dm_only` 的記憶。
   有推測的記憶時多一顆「📝 待確認（N）」，切到待確認頁逐條確認或說不對（#221）。
+  有回顧記憶時多一顆「📜 回顧（N）」，切到回顧頁列出過去的任務、可以單筆刪除（#281）。
   前綴指令 `&記憶` 不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
 
 按鈕用 `DynamicItem` 依 `custom_id` 樣式比對註冊，bot 重啟後舊訊息上的按鈕也能按（07 §8）。
@@ -21,6 +22,7 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.ui import ids, panel, theme
 from shield_ai.agent.inbound import Scope
+from shield_ai.memory.episodes import EpisodeStore, StoredEpisode
 from shield_ai.memory.retrieval import visibilities
 from shield_ai.memory.store import DM_ONLY, MemoryStore, StoredMemory
 
@@ -106,6 +108,8 @@ OPEN_PROMPT = "🧠 記憶面板只有你看得到，按下面的按鈕開啟。
 EMPTY = "還沒有任何記憶。聊天中對你以後有用的事會自動記住，也可以對我說「記住…」。"
 PENDING_HINT = "-# 這些是我從聊天中推測的，你確認後才會用到；說不對就會刪掉。"
 NO_PENDING = "沒有待確認的記憶了。"
+EPISODES_HINT = "-# 有計畫或產出檔案的任務完成後會留一筆回顧，之後問「上次那份報告」就找得到。"
+NO_EPISODES = "沒有回顧了。"
 DM_ONLY_HIDDEN = (
     "-# 🔒 只在私訊使用的記憶不會在這裡顯示；在和 bot 的私訊中開啟 `/記憶` 可以看到全部。"
 )
@@ -122,21 +126,46 @@ def _line(memory: StoredMemory) -> str:
     return f"・{content}\n-# {' ・ '.join(meta)}"
 
 
+def _episode_line(episode: StoredEpisode) -> str:
+    title = discord.utils.escape_markdown(" ".join(episode.title.split()))
+    summary = discord.utils.escape_markdown(" ".join(episode.summary.split()))
+    if len(summary) > MAX_LINE:
+        summary = summary[: MAX_LINE - 1] + "…"
+    meta = [episode.created_at.astimezone(TAIPEI).strftime("%m/%d")]
+    if episode.artifacts:
+        meta.append(f"📎 {len(episode.artifacts)} 個檔案")
+    if episode.visibility == DM_ONLY:
+        meta.append("🔒 僅私訊")
+    return f"・**{title}**：{summary}\n-# {' ・ '.join(meta)}"
+
+
 class MemoryPanel(ui.LayoutView):
     """按的人自己的記憶，新的在前；刪除是真的刪除（10 §6.2）。"""
 
-    def __init__(self, store: MemoryStore, user_id: int, scope: Scope) -> None:
+    def __init__(
+        self,
+        store: MemoryStore,
+        user_id: int,
+        scope: Scope,
+        episodes: EpisodeStore | None = None,
+    ) -> None:
         super().__init__(timeout=panel.TIMEOUT_S)
         self._store, self._user_id = store, user_id
+        self._episodes = episodes
         self._visibilities = visibilities(scope)
         self._dm = scope.bot_dm
         self._offset = 0
+        self._episode_offset = 0
         self._reviewing = False
+        self._recalling = False
 
     async def render(self) -> "MemoryPanel":
         self.clear_items()
         if self._reviewing:
             self.add_item(await self._pending_container())
+            return self
+        if self._recalling and self._episodes is not None:
+            self.add_item(await self._episodes_container(self._episodes))
             return self
         memories, total = await self._page()
         if not memories and self._offset:
@@ -145,6 +174,7 @@ class MemoryPanel(ui.LayoutView):
             memories, total = await self._page()
         items: list[ui.Item[MemoryPanel]] = [ui.TextDisplay(f"## 🧠 你的記憶（{total} 條）")]
         _, waiting = await self._pending(limit=0)
+        tabs: list[ui.Button[MemoryPanel]] = []
         if waiting:
             review = ui.Button[MemoryPanel](
                 emoji="📝",
@@ -152,7 +182,21 @@ class MemoryPanel(ui.LayoutView):
                 custom_id=panel.encode(PANEL, "list", "review"),
             )
             review.callback = self._switch(reviewing=True)  # type: ignore[method-assign,assignment]
-            items.append(ui.ActionRow(review))
+            tabs.append(review)
+        if self._episodes is not None:
+            _, past = await self._episodes.page(
+                self._user_id, visibilities=self._visibilities, offset=0, limit=0
+            )
+            if past:
+                recall = ui.Button[MemoryPanel](
+                    emoji="📜",
+                    label=f"回顧（{past}）",
+                    custom_id=panel.encode(PANEL, "list", "episodes"),
+                )
+                recall.callback = self._switch(recalling=True)  # type: ignore[method-assign,assignment]
+                tabs.append(recall)
+        if tabs:
+            items.append(ui.ActionRow(*tabs))
         for memory in memories:
             delete = ui.Button[MemoryPanel](
                 emoji="🗑", custom_id=panel.encode(PANEL, "list", f"del{memory.id}")
@@ -164,7 +208,7 @@ class MemoryPanel(ui.LayoutView):
         if not self._dm:
             items.append(ui.TextDisplay(DM_ONLY_HIDDEN))
         if total > PAGE_SIZE:
-            items.append(ui.ActionRow(*self._nav(total)))
+            items.append(ui.ActionRow(*self._nav(total, self._offset, "list")))
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
 
@@ -194,14 +238,56 @@ class MemoryPanel(ui.LayoutView):
         items.append(ui.ActionRow(back))
         return ui.Container(*items, accent_color=theme.SLATE_BLUE)
 
+    async def _episodes_container(self, store: EpisodeStore) -> ui.Container["MemoryPanel"]:
+        async def page() -> tuple[list[StoredEpisode], int]:
+            return await store.page(
+                self._user_id,
+                visibilities=self._visibilities,
+                offset=self._episode_offset,
+                limit=PAGE_SIZE,
+            )
+
+        episodes, total = await page()
+        if not episodes and self._episode_offset:
+            self._episode_offset = max(0, self._episode_offset - PAGE_SIZE)
+            episodes, total = await page()
+        items: list[ui.Item[MemoryPanel]] = [
+            ui.TextDisplay(f"## 📜 回顧（{total} 筆）"),
+            ui.TextDisplay(EPISODES_HINT if episodes else NO_EPISODES),
+        ]
+        for episode in episodes:
+            delete = ui.Button[MemoryPanel](
+                emoji="🗑", custom_id=panel.encode(PANEL, "episodes", f"del{episode.id}")
+            )
+            delete.callback = self._episode_deleter(store, episode.id)  # type: ignore[method-assign,assignment]
+            items.append(ui.Section(ui.TextDisplay(_episode_line(episode)), accessory=delete))
+        if not self._dm:
+            items.append(ui.TextDisplay(DM_ONLY_HIDDEN))
+        back = ui.Button[MemoryPanel](
+            emoji="◀", label="返回記憶", custom_id=panel.encode(PANEL, "episodes", "back")
+        )
+        back.callback = self._switch(recalling=False)  # type: ignore[method-assign,assignment]
+        row: list[ui.Button[Any]] = [back]
+        if total > PAGE_SIZE:
+            row = [*self._nav(total, self._episode_offset, "episodes"), back]
+        items.append(ui.ActionRow(*row))
+        return ui.Container(*items, accent_color=theme.SLATE_BLUE)
+
+    def _episode_deleter(self, store: EpisodeStore, episode_id: int) -> Callback:
+        async def delete(interaction: discord.Interaction) -> None:
+            await store.delete(self._user_id, episode_id, visibilities=self._visibilities)
+            await interaction.response.edit_message(view=await self.render())
+
+        return delete
+
     async def _pending(self, *, limit: int) -> tuple[list[StoredMemory], int]:
         return await self._store.pending(
             self._user_id, visibilities=self._visibilities, limit=limit
         )
 
-    def _switch(self, *, reviewing: bool) -> Callback:
+    def _switch(self, *, reviewing: bool = False, recalling: bool = False) -> Callback:
         async def switch(interaction: discord.Interaction) -> None:
-            self._reviewing = reviewing
+            self._reviewing, self._recalling = reviewing, recalling
             await interaction.response.edit_message(view=await self.render())
 
         return switch
@@ -218,25 +304,29 @@ class MemoryPanel(ui.LayoutView):
             self._user_id, visibilities=self._visibilities, offset=self._offset, limit=PAGE_SIZE
         )
 
-    def _nav(self, total: int) -> list[ui.Button[Any]]:
+    def _nav(self, total: int, offset: int, page: str) -> list[ui.Button[Any]]:
+        """`page` 是 `list`（記憶）或 `episodes`（回顧），各自記住在第幾頁。"""
         pages = -(-total // PAGE_SIZE)
-        current = self._offset // PAGE_SIZE + 1
+        current = offset // PAGE_SIZE + 1
         prev = ui.Button[MemoryPanel](
-            emoji="◀", custom_id=panel.encode(PANEL, "list", "prev"), disabled=current == 1
+            emoji="◀", custom_id=panel.encode(PANEL, page, "prev"), disabled=current == 1
         )
         label = ui.Button[MemoryPanel](
-            label=f"{current} / {pages}", custom_id=panel.encode(PANEL, "list", "at"), disabled=True
+            label=f"{current} / {pages}", custom_id=panel.encode(PANEL, page, "at"), disabled=True
         )
         after = ui.Button[MemoryPanel](
-            emoji="▶", custom_id=panel.encode(PANEL, "list", "next"), disabled=current == pages
+            emoji="▶", custom_id=panel.encode(PANEL, page, "next"), disabled=current == pages
         )
-        prev.callback = self._mover(-PAGE_SIZE)  # type: ignore[method-assign,assignment]
-        after.callback = self._mover(PAGE_SIZE)  # type: ignore[method-assign,assignment]
+        prev.callback = self._mover(-PAGE_SIZE, page)  # type: ignore[method-assign,assignment]
+        after.callback = self._mover(PAGE_SIZE, page)  # type: ignore[method-assign,assignment]
         return [prev, label, after]
 
-    def _mover(self, step: int) -> Callback:
+    def _mover(self, step: int, page: str) -> Callback:
         async def move(interaction: discord.Interaction) -> None:
-            self._offset = max(0, self._offset + step)
+            if page == "episodes":
+                self._episode_offset = max(0, self._episode_offset + step)
+            else:
+                self._offset = max(0, self._offset + step)
             await interaction.response.edit_message(view=await self.render())
 
         return move
@@ -258,9 +348,10 @@ def interaction_scope(interaction: discord.Interaction) -> Scope:
     )
 
 
-def make_panel_opener(store: MemoryStore) -> PanelOpener:
+def make_panel_opener(store: MemoryStore, episodes: EpisodeStore | None = None) -> PanelOpener:
     async def open_panel(interaction: discord.Interaction) -> None:
-        view = MemoryPanel(store, interaction.user.id, interaction_scope(interaction))
+        scope = interaction_scope(interaction)
+        view = MemoryPanel(store, interaction.user.id, scope, episodes)
         await interaction.response.send_message(view=await view.render(), ephemeral=True)
 
     return open_panel

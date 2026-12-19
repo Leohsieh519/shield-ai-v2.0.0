@@ -145,3 +145,32 @@ async def test_store_drops_oldest_over_limit(
     await store.add(2, "o", title="別人的", summary="x", artifacts=[], visibility=ANYWHERE)
     left = [(e.user_id, e.title) for e in await rows(migrated_sessions)]
     assert left == [(1, "t1"), (1, "t2"), (1, "t3"), (2, "別人的")]
+
+
+async def test_search_page_and_delete_respect_owner_and_visibility(
+    migrated_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    store = EpisodeStore(migrated_sessions)
+    public = await store.add(
+        1, "a", title="AI 政策研究", summary="產出報告", artifacts=[], visibility=ANYWHERE
+    )
+    private = await store.add(
+        1, "b", title="看診紀錄", summary="整理報告", artifacts=[], visibility=DM_ONLY
+    )
+    await store.add(2, "c", title="別人的報告", summary="x", artifacts=[], visibility=ANYWHERE)
+    both = (ANYWHERE, DM_ONLY)
+
+    async def found(query: list[str], visible: tuple[str, ...]) -> list[int]:
+        return [e.id for e in await store.search(1, query, visibilities=visible, limit=5)]
+
+    assert await found(["報告"], both) == [private, public]  # 兩個字走 LIKE，新的在前
+    assert await found(["政策研究"], both) == [public]  # 三個字以上走 FTS5
+    assert await found(["報告"], (ANYWHERE,)) == [public]
+    assert await found([], both) == []
+    page, total = await store.page(1, visibilities=(ANYWHERE,), offset=0, limit=5)
+    assert [e.id for e in page] == [public] and total == 1
+    # 公開頻道刪不到 dm_only 的；別人的也刪不到
+    assert not await store.delete(1, private, visibilities=(ANYWHERE,))
+    assert not await store.delete(2, public, visibilities=both)
+    assert await store.delete(1, public, visibilities=(ANYWHERE,))
+    assert [e.title for e in await rows(migrated_sessions)] == ["看診紀錄", "別人的報告"]
