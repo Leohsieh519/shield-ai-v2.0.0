@@ -57,6 +57,13 @@
             "disabled": false,
             "label": "🧩 能力",
             "custom_id": "sa:1:panel:admin:models.capabilities"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "💰 查額度",
+            "custom_id": "sa:1:panel:admin:models.balance"
           }
         ]
       },

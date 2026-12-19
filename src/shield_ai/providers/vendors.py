@@ -9,6 +9,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
+from shield_ai.providers import balance
 from shield_ai.storage.catalog import NewModel
 
 
@@ -24,6 +25,8 @@ class Vendor:
     """只有 DeepSeek 官方端點有離峰價（05 §7）。"""
     key_rpm: int | None = None
     """每把金鑰每分鐘的請求上限；None 是不限（#116）。"""
+    lookup: balance.Lookup | None = None
+    """Developer 手動查額度的端點與解析器（#303）。"""
 
 
 VENDORS: tuple[Vendor, ...] = (
@@ -33,6 +36,7 @@ VENDORS: tuple[Vendor, ...] = (
         "https://api.deepseek.com",
         "DEEPSEEK_API_KEYS",
         price_schedule="deepseek",
+        lookup=balance.Lookup("/user/balance", balance.deepseek),
     ),
     Vendor(
         "qwen",
@@ -42,7 +46,13 @@ VENDORS: tuple[Vendor, ...] = (
     ),
     Vendor("kimi", "Kimi（Moonshot 國際版）", "https://api.moonshot.ai/v1", "MOONSHOT_API_KEYS"),
     Vendor("glm", "GLM（Z.ai）", "https://api.z.ai/api/paas/v4", "ZAI_API_KEYS"),
-    Vendor("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEYS"),
+    Vendor(
+        "openrouter",
+        "OpenRouter",
+        "https://openrouter.ai/api/v1",
+        "OPENROUTER_API_KEYS",
+        lookup=balance.Lookup("/key", balance.openrouter),
+    ),
     Vendor("agnes", "Agnes", "https://apihub.agnes-ai.com/v1", "AGNES_API_KEYS"),
     Vendor(
         "nvidia-nim",
@@ -52,7 +62,13 @@ VENDORS: tuple[Vendor, ...] = (
         key_rpm=40,  # 免費金鑰每把 40 RPM（#116）
     ),
     Vendor("xai", "xAI（Grok）", "https://api.x.ai/v1", "XAI_API_KEYS", adapter="xai"),
-    Vendor("aither", "Aither", "https://api.aither.kairolab.lol/v1", "AITHER_API_KEYS"),
+    Vendor(
+        "aither",
+        "Aither",
+        "https://api.aither.kairolab.lol/v1",
+        "AITHER_API_KEYS",
+        lookup=balance.Lookup("/usage", balance.aither),
+    ),
     Vendor(
         "anthropic",
         "Anthropic（Claude）",
