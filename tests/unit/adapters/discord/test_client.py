@@ -8,6 +8,7 @@ from discord.components import _component_factory
 
 from shield_ai.adapters.discord.branch import follow_custom_id
 from shield_ai.adapters.discord.client import ShieldBot, ping
+from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
 from shield_ai.agent.inbound import InboundMessage
 
@@ -308,3 +309,16 @@ async def test_reply_without_prefix_that_does_not_trigger(tmp_path: Path) -> Non
     other = answer_card(bot_id=5)
     for replied in (hint, other):
         assert await reply_without_prefix(tmp_path, "這是什麼", replied) == []
+
+
+async def test_reply_to_running_card_without_prefix_passes_running_branch(tmp_path: Path) -> None:
+    # 執行中的卡片（只有停止鈕）也算回答卡：交給 handler 回「這個任務還在進行」，不會沒反應
+    stop = {"type": 2, "style": 4, "label": "停止", "custom_id": stop_custom_id("s1", 8)}
+    running = SimpleNamespace(
+        author=SimpleNamespace(id=999, bot=True),
+        components=[_component_factory({"type": 1, "components": [stop]})],
+        reference=None,
+    )
+    [(inbound, branch)] = await reply_without_prefix(tmp_path, "好了嗎？", running)
+    assert inbound.text == "好了嗎？"
+    assert branch.running is True
