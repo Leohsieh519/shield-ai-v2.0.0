@@ -36,7 +36,7 @@ from shield_ai.adapters.discord.ui.cards.question import (
     select_bounds,
     select_options,
 )
-from shield_ai.agent.events import Question
+from shield_ai.agent.events import FormField, Question
 
 ASK_FINISHED = "這個提問已經結束了。"
 ASK_BUSY = "已經收到回答，正在處理。"
@@ -149,9 +149,9 @@ class FormModal(ui.Modal):
     ) -> None:
         super().__init__(title="回答問題")
         self._args = (handler, session_id, owner_id, questions)
-        self.fields: list[FormField] = []
+        self.fields: list[ModalField] = []
         for i, q in enumerate(questions):
-            field: FormField
+            field: ModalField
             if q.kind in ("single", "multi"):
                 options = select_options(q)
                 low, high = select_bounds(q, len(options))
@@ -206,7 +206,7 @@ class FormModal(ui.Modal):
         await _submit(handler, interaction, session_id, owner_id, questions, self.answers())
 
 
-FormField = (
+ModalField = (
     ui.Select[ui.Modal]
     | ui.UserSelect[ui.Modal]
     | ui.ChannelSelect[ui.Modal]
@@ -219,6 +219,68 @@ FormField = (
 def _entities(kind: str, values: Sequence[Any]) -> list[tuple[str, int]]:
     """Modal 裡對象選單選到的物件 → （名稱、ID）。成員用顯示名稱（伺服器暱稱優先）。"""
     return [(v.display_name if kind == "user" else v.name, v.id) for v in values]
+
+
+EMPTY_FIELD = "（未填）"
+
+
+class FieldsModal(ui.Modal):
+    """`form` 題型：每個欄位一個元件（07 §6.2）。答案組成多行文字「欄位：值」。"""
+
+    def __init__(
+        self,
+        handler: AskHandler,
+        session_id: str,
+        owner_id: int,
+        questions: tuple[Question, ...],
+    ) -> None:
+        super().__init__(title=_clip(questions[0].prompt, 45))
+        self._args = (handler, session_id, owner_id, questions)
+        self.inputs: list[ui.TextInput[ui.Modal] | ui.Select[ui.Modal] | ui.Checkbox[ui.Modal]] = []
+        for f in questions[0].fields:
+            field: ui.TextInput[ui.Modal] | ui.Select[ui.Modal] | ui.Checkbox[ui.Modal]
+            if f.kind == "select":
+                field = ui.Select(
+                    options=[
+                        discord.SelectOption(label=o, value=str(i)) for i, o in enumerate(f.options)
+                    ],
+                    placeholder=f.placeholder,
+                    min_values=1 if f.required else 0,
+                    required=f.required,
+                )
+            elif f.kind == "checkbox":
+                field = ui.Checkbox()
+            else:
+                field = ui.TextInput(
+                    style=discord.TextStyle.paragraph,
+                    max_length=TEXT_ANSWER_CHARS,
+                    required=f.required,
+                    placeholder=f.placeholder,
+                )
+            self.inputs.append(field)
+            self.add_item(ui.Label(text=_clip(f.label, LABEL_CHARS), component=field))
+
+    def answers(self) -> dict[str, Answer]:
+        question = self._args[3][0]
+        lines = [
+            f"{f.label}：{_field_value(f, field)}"
+            for f, field in zip(question.fields, self.inputs, strict=True)
+        ]
+        return {question.id: "\n".join(lines)}
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        handler, session_id, owner_id, questions = self._args
+        await _submit(handler, interaction, session_id, owner_id, questions, self.answers())
+
+
+def _field_value(
+    f: FormField, field: ui.TextInput[ui.Modal] | ui.Select[ui.Modal] | ui.Checkbox[ui.Modal]
+) -> str:
+    if isinstance(field, ui.Checkbox):
+        return "是" if field.value else "否"
+    if isinstance(field, ui.Select):
+        return f.options[int(field.values[0])] if field.values else EMPTY_FIELD
+    return field.value.strip() or EMPTY_FIELD
 
 
 async def _on_choice(
@@ -248,7 +310,9 @@ async def _on_choice(
         await _submit(handler, interaction, session_id, owner_id, questions, answers)
         return
     if picked == FORM:
-        await interaction.response.send_modal(FormModal(handler, session_id, owner_id, questions))
+        # form 一定單獨問（ask_user 的參數檢查）
+        modal_cls = FieldsModal if questions[0].kind == "form" else FormModal
+        await interaction.response.send_modal(modal_cls(handler, session_id, owner_id, questions))
         return
     if not 0 <= choice.question < len(questions):
         await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
