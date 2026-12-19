@@ -151,6 +151,7 @@ class Recorder:
         anchor: int | None = None,
         sink: Any = None,
         branch: Any = None,
+        quote: Any = None,
     ) -> None:
         self.calls.append((inbound, anchor))
         self.sinks.append(sink)
