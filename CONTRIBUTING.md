@@ -12,7 +12,7 @@
 
 1. 讀 [`docs/DECISIONS.md`](docs/DECISIONS.md)，以及 [`docs/01-architecture.md`](docs/01-architecture.md) §10「模組邊界規則」。
 2. 工作一律從 **Issue** 開始。Issue 要寫清楚範圍與**驗收條件**，大小以「一個 AI 工作階段能完成」為準。兩位都可以開 Issue 並自己認領（範圍在 [`docs/03-roadmap.md`](docs/03-roadmap.md) 之內）。
-3. 會動到**共用介面**（`docs/01-architecture.md` §5 的 Protocol、DB schema、設定格式、指令名稱）的 Issue，要先在 Issue 取得另一位同意再動手；兩個任務有相依時，也先在 Issue 確認共用介面，再平行開發。
+3. 會動到**共用介面**（`docs/01-architecture.md` §5 的 Protocol、DB schema、設定格式、指令名稱）的 Issue，要**兩位開發者**都在 Issue 同意才開 PR（只有一位決定時，AI 會寫「等另一邊確認」，#275）；兩個任務有相依時，也先在 Issue 確認共用介面，再平行開發。
 4. 認領 Issue：把自己設為 Assignee，避免兩邊做同一件事。工作是依 Issue 動態分配，不固定誰負責哪個模組。
 5. 架構層級的變更先更新 `docs/DECISIONS.md` 或寫 ADR（`docs/adr/`）。
 6. 兩邊的協調（交接、請對方確認、卡住的地方）一律寫在 **Issue / PR 留言**。兩邊的 AI 開工前都會讀 Issue，留在個人對話裡的內容另一邊看不到。
