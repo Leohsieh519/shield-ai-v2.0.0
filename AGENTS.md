@@ -30,7 +30,7 @@ git worktree add ../shield-<issue 編號> -b <前綴>/<簡短名稱> origin/main
 - branch 前綴：`feat/`、`fix/`、`refactor/`、`docs/`、`chore/`。工具限制只能推到特定前綴時（例如 `claude/...`）可以例外，但 PR 標題仍須遵守 Conventional Commits（§5）。
 - **不要在別人的 branch 上工作**，也不要和另一個 Agent 共用同一個工作目錄。
 - 任務太大（預估超過一個工作階段、或 PR 會超過約 400 行變更）時，先在 Issue 留言提出拆分方式，不要硬做。
-- 任務會改到**共用介面**（`docs/01-architecture.md` §5 的 Protocol、DB schema、設定格式、指令名稱）時，先在 Issue 說明要怎麼改，等人類確認再動手，避免和另一邊平行開發的任務衝突。
+- 任務會改到**共用介面**（`docs/01-architecture.md` §5 的 Protocol、DB schema、設定格式、指令名稱）時，先在 Issue 說明要怎麼改，等**兩邊的人類**都在 Issue 確認再開 PR，避免和另一邊平行開發的任務衝突（#275）。只有自己這一邊的人類決定時，留言寫「等另一邊確認」，不要標成「決定」就動手。
 - 和另一邊的協調（交接、請對方確認、卡住的地方）寫在 **Issue / PR 留言**，不要只回報給自己的人類：另一邊的 AI 只看得到 GitHub。
 
 ## 3. 實作原則
