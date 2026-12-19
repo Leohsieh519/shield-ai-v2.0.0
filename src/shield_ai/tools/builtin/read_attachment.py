@@ -43,7 +43,9 @@ class ReadAttachmentArgs(BaseModel):
         description="Character offset to start from; use the value the previous result gives",
     )
     page: int | None = Field(
-        default=None, ge=1, description="PDF only: page to start from (ignores offset)"
+        default=None,
+        ge=1,
+        description="PDF page, PowerPoint slide or Excel sheet to start from (ignores offset)",
     )
 
 
@@ -72,7 +74,7 @@ async def _read(
     offset = args.offset
     if args.page is not None:
         if not file.pages:
-            return _error(f"附件 {args.id} 不是 PDF，不能用 page，請用 offset。")
+            return _error(f"附件 {args.id} 沒有分頁，不能用 page，請用 offset。")
         if args.page > len(file.pages):
             return _error(f"附件 {args.id} 只讀得到 {len(file.pages)} 頁。")
         offset = file.pages[args.page - 1]
@@ -139,7 +141,8 @@ def make_read_attachment(
         ),
         when_to_use=(
             "the answer needs its content. Long content comes in parts; the result gives the next "
-            "offset. PDF pages start with 〔第 N 頁〕; use page to jump. Read only what you need."
+            "offset. PDF pages start with 〔第 N 頁〕, slides with 〔投影片 N〕, sheets with "
+            "〔工作表 N：name〕; use page to jump. Read only what you need."
         ),
         examples=(ToolExample("「[附件 1] 第 3 頁在講什麼」", {"id": 1, "page": 3}),),
         args_model=ReadAttachmentArgs,

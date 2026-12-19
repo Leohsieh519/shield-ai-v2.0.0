@@ -1,0 +1,241 @@
+"""Word / Excel / PowerPoint 附件抽字（12 §4）。
+
+範例檔用 python-docx、openpyxl（開發相依）產生，pptx 是 python-pptx 產生後放在 `samples/`，
+確認標準函式庫的解析器讀得懂真正的套件寫出來的檔案。
+"""
+
+import io
+import time
+import tracemalloc
+import zipfile
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from docx import Document
+from openpyxl import Workbook
+
+from shield_ai.inputs.files import (
+    ARCHIVE,
+    OFFICE,
+    OFFICE_BROKEN,
+    OFFICE_LEGACY,
+    OFFICE_TOO_BIG,
+    TRUNCATED,
+    to_input_file,
+    unprocessed,
+)
+
+
+def _docx() -> bytes:
+    doc = Document()
+    doc.add_heading("年度報告", level=0)
+    doc.add_heading("一、營收", level=1)
+    doc.add_paragraph("今年營收成長 12%。")
+    table = doc.add_table(rows=2, cols=2)
+    for row, values in zip(table.rows, (("季度", "營收"), ("Q1", "100")), strict=True):
+        for cell, value in zip(row.cells, values, strict=True):
+            cell.text = value
+    doc.add_heading("二、展望", level=2)
+    doc.add_paragraph("明年持續\n擴張。")
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def _xlsx(rows: int = 2) -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "銷售"
+    sheet.append(["品名", "數量", None])
+    sheet.append([])  # 空白列略過，但列號要對得上
+    for n in range(rows):
+        sheet.append(["蘋果", 3 + n])
+    sheet["C3"] = "=B3*2"
+    workbook.create_sheet("備註").append(["只有一格"])
+    buf = io.BytesIO()
+    workbook.save(buf)
+    return buf.getvalue()
+
+
+def _pptx() -> bytes:
+    """python-pptx 1.0.2 產生的兩張投影片：第 1 張是「標題與內容」版面（標題「產品介紹」、
+    內文兩行、備忘稿「記得講價格」），第 2 張是空白版面上的群組文字方塊「群組裡」與
+    1×2 表格「甲 | 乙」。python-pptx 會帶進 Pillow，`pypdf` 偵測到 Pillow 就會載入它，
+    CI 的記憶體門檻量到的就不是主機的實際狀況，所以範例檔直接放在 repo，不當開發相依。"""
+    return (Path(__file__).parent / "samples" / "deck.pptx").read_bytes()
+
+
+def test_docx_keeps_headings_and_tables() -> None:
+    file = to_input_file(1, "報告.bin", _docx())  # 副檔名不影響判斷
+    assert (file.kind, file.label, file.note, file.pages) == ("text", "Word 文件", "", ())
+    assert file.text == (
+        "# 年度報告\n\n## 一、營收\n\n今年營收成長 12%。\n\n季度 | 營收\nQ1 | 100\n\n"
+        "### 二、展望\n\n明年持續\n擴張。\n\n"
+    )
+    assert file.describe().startswith("[附件 1] 報告.bin（Word 文件，")
+
+
+def test_xlsx_lists_sheets_with_row_numbers() -> None:
+    file = to_input_file(2, "a.xlsx", _xlsx())
+    assert (file.kind, file.label, file.note) == ("text", "Excel 試算表", "")
+    first, second = file.text[: file.pages[1]], file.text[file.pages[1] :]
+    # 公式沒有快取的計算結果（不是 Excel 存的檔）時讀到空白，不會讀到公式本身
+    assert first == "〔工作表 1：銷售〕\n列 1：品名 | 數量\n列 3：蘋果 | 3\n列 4：蘋果 | 4\n\n"
+    assert second == "〔工作表 2：備註〕\n列 1：只有一格\n\n"
+    assert file.pages == (0, len(first))
+
+
+def test_pptx_reads_titles_body_tables_and_notes() -> None:
+    file = to_input_file(3, "deck.pptx", _pptx())
+    assert (file.kind, file.label, file.note) == ("text", "PowerPoint 簡報", "")
+    first, second = file.text[: file.pages[1]], file.text[file.pages[1] :]
+    assert first == "〔投影片 1〕\n標題：產品介紹\n第一點\n第二點\n備忘稿：記得講價格\n\n"
+    assert second == "〔投影片 2〕\n群組裡\n甲 | 乙\n\n"
+
+
+def test_xlsx_stops_at_text_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_TEXT_CHARS", 40)
+    file = to_input_file(1, "a.xlsx", _xlsx(rows=50))
+    assert len(file.text) == 40 and len(file.pages) == 1
+    assert file.note.endswith("只讀取到第 1 個工作表（共 2 個）")
+    assert unprocessed((file,)) == (f"附件 1 只讀了一部分：{file.note}",)
+
+
+def test_docx_stops_at_text_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_TEXT_CHARS", 10)
+    file = to_input_file(1, "a.docx", _docx())
+    assert (len(file.text), file.note) == (10, TRUNCATED)
+
+
+def _zip(files: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("data", "note"),
+    [
+        (_zip({"[Content_Types].xml": b"x", "visio/document.xml": b"x"}), OFFICE),
+        (_zip({"[Content_Types].xml": b"x", "word/document.xml": b"<broken"}), OFFICE_BROKEN),
+        (_docx()[:-200], ARCHIVE),  # zip 目錄被截掉：當成一般壓縮檔，不解壓
+        (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00", OFFICE_LEGACY),
+    ],
+)
+def test_unreadable_office_files(data: bytes, note: str) -> None:
+    file = to_input_file(1, "a.docx", data)
+    assert (file.kind, file.note, file.text) == ("unsupported", note, "")
+
+
+def test_zip_bomb_is_not_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_UNZIPPED", 1024)
+    bomb = _zip(
+        {"[Content_Types].xml": b"x", "word/document.xml": b"x", "word/media/a.png": b" " * 2048}
+    )
+    assert to_input_file(1, "a.docx", bomb).note == OFFICE_TOO_BIG
+
+
+def test_large_xml_is_not_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", 1024)
+    styles = {"[Content_Types].xml": b"x", "word/document.xml": b"x"}
+    big = _zip({**styles, "word/styles.xml": b" " * 2048})
+    assert to_input_file(1, "a.docx", big).note == OFFICE_TOO_BIG
+
+
+@pytest.mark.parametrize(
+    ("make", "streamed"), [(_docx, "word/document.xml"), (_xlsx, "xl/worksheets/sheet1.xml")]
+)
+def test_streamed_parts_have_no_xml_limit(
+    make: Callable[[], bytes], streamed: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Word 本文與 Excel 工作表逐段串流，不受整份載入的上限限制。"""
+    data = make()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        sizes = {e.filename: e.file_size for e in archive.infolist() if e.filename != streamed}
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", max(sizes.values()))
+    assert to_input_file(1, "a", data).kind == "text"
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", max(sizes.values()) - 1)
+    assert to_input_file(1, "a", data).note == OFFICE_TOO_BIG
+
+
+def test_xlsx_dates_and_booleans() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append([datetime(2026, 12, 19), datetime(2026, 12, 19, 8, 30), True, 1.5, 46000])
+    buf = io.BytesIO()
+    workbook.save(buf)
+    file = to_input_file(1, "a.xlsx", buf.getvalue())
+    assert "列 1：2026-12-19 | 2026-12-19 08:30:00 | TRUE | 1.5 | 46000\n" in file.text
+
+
+_W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+_S_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+_R_NS = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+_RELS_NS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
+
+
+def _sheet_zip(cell: str) -> bytes:
+    return _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "xl/workbook.xml": f"<workbook {_S_NS} {_R_NS}><sheets>"
+            '<sheet name="a" sheetId="1" r:id="rId1"/></sheets></workbook>'.encode(),
+            "xl/_rels/workbook.xml.rels": f'<Relationships {_RELS_NS}><Relationship Id="rId1" '
+            'Type="http://x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'.encode(),
+            "xl/worksheets/sheet1.xml": f'<worksheet {_S_NS}><sheetData><row r="1">'
+            f'<c r="{cell}" t="inlineStr"><is><t>x</t></is></c>'
+            "</row></sheetData></worksheet>".encode(),
+        }
+    )
+
+
+def test_xlsx_column_beyond_excel_limit_is_broken() -> None:
+    """照欄號補空格：`ZZZZZ1` 不擋的話 zip 不到 1 KB 就能吃掉幾百 MB。"""
+    assert to_input_file(1, "a.xlsx", _sheet_zip("XFD1")).text.endswith(
+        "列 1：" + " | " * 16383 + "x\n\n"
+    )
+    assert to_input_file(1, "a.xlsx", _sheet_zip("XFE1")).note == OFFICE_BROKEN
+    assert to_input_file(1, "a.xlsx", _sheet_zip("ZZZZZ1")).note == OFFICE_BROKEN
+
+
+@pytest.mark.parametrize("filler", ["<w:p/>", "<w:bookmarkStart/>"])
+def test_docx_streaming_drops_read_elements(filler: str) -> None:
+    """只 clear() 不夠，清空的段落還掛在本文上；段落以外的兄弟元素也要讀完就丟。"""
+    body = filler * 200_000
+    document = f"<w:document {_W_NS}><w:body>{body}<w:p><w:r><w:t>尾</w:t></w:r></w:p>"
+    xml = document.encode() + b"</w:body></w:document>"
+    data = _zip({"[Content_Types].xml": b"x", "word/document.xml": xml})
+    tracemalloc.start()
+    try:
+        file = to_input_file(1, "a.docx", data)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert file.text == "尾\n\n"
+    assert peak < 4 * 1024 * 1024  # 沒有拿掉的話約 14 MB
+
+
+def test_large_rels_counts_toward_xml_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shield_ai.inputs.files.MAX_XML", 1024)
+    parts = {"[Content_Types].xml": b"x", "word/document.xml": b"x"}
+    big = _zip({**parts, "word/_rels/document.xml.rels": b" " * 2048})
+    assert to_input_file(1, "a.docx", big).note == OFFICE_TOO_BIG
+
+
+@pytest.mark.parametrize("depth", [900, 50_000])
+def test_deeply_nested_xml_is_fast(depth: int) -> None:
+    """每層都掃一次祖先鏈的話，5 萬層要好幾十秒，會卡住 bot（主機只有半顆 CPU）。"""
+    nested = "<a>" * depth + "</a>" * depth
+    document = f"<w:document {_W_NS}><w:body>{nested}<w:p><w:r><w:t>尾</w:t></w:r></w:p>"
+    xml = document.encode() + b"</w:body></w:document>"
+    data = _zip({"[Content_Types].xml": b"x", "word/document.xml": xml})
+    started = time.perf_counter()
+    file = to_input_file(1, "a.docx", data)
+    assert time.perf_counter() - started < 1
+    assert (file.text, file.note) == (("尾\n\n", "") if depth < 1000 else ("", OFFICE_BROKEN))

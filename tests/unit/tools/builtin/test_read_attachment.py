@@ -211,7 +211,7 @@ async def test_pdf_reads_from_page() -> None:
     beyond = await _read(inputs, id=1, page=3)
     assert beyond.is_error and "只讀得到 2 頁" in beyond.content
     not_pdf = await _read(inputs, id=2, page=1)
-    assert not_pdf.is_error and "不是 PDF" in not_pdf.content
+    assert not_pdf.is_error and "沒有分頁" in not_pdf.content
 
 
 async def test_rereading_blocked_attachment_does_not_cool_down(

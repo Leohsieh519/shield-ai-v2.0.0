@@ -7,7 +7,10 @@
     DEEPSEEK_API_KEYS=... uv run python tests/evals/tools/run.py
     DEEPSEEK_API_KEYS=... uv run python tests/evals/tools/run.py --kind ask --repeat 1
 
-其他相容 OpenAI 格式的供應商用 `--base-url`、`--model`、`--key-env` 指定。
+`--models` 一次比較多個模型（#283），用逗號分隔，最後印出每個模型的分數表（Markdown，可以直接貼在
+PR 或 Issue）。`廠商:模型` 用內建廠商（`providers/vendors.py`）的 base URL、金鑰環境變數與適配器，
+例如 `--models deepseek:deepseek-flash,qwen:qwen3-max`；沒寫廠商的模型用 `--base-url`、`--key-env`
+（預設 DeepSeek，其他相容 OpenAI 格式的供應商也用這兩個指定）。
 
 每題跑 `--repeat` 次（預設 3），**每次都通過**才算通過（pass^k）。題目分五類：
 use 該用、avoid 不該用、ask 該先問（`ask_user`）、missing 需要的工具不在、parallel 多個呼叫。
@@ -48,8 +51,8 @@ from shield_ai.app.container import SYSTEM_PROMPT
 from shield_ai.memory.profile import Profile, profile_block
 from shield_ai.memory.retrieval import context_block
 from shield_ai.memory.store import StoredMemory
-from shield_ai.providers.adapters.openai_chat import OpenAIChatProvider
 from shield_ai.providers.base import (
+    ChatProvider,
     ChatRequest,
     Effort,
     GenParams,
@@ -57,6 +60,9 @@ from shield_ai.providers.base import (
     ProviderError,
     ToolSchema,
 )
+from shield_ai.providers.catalog import default_adapters
+from shield_ai.providers.vendors import VENDORS
+from shield_ai.storage.catalog import ProviderRecord
 from shield_ai.tools.base import ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.registry import ToolDeps, build_tools
 
@@ -132,6 +138,54 @@ def messages(sample: Sample, now: datetime | None = None) -> tuple[Message, ...]
 
 
 @dataclass(frozen=True, slots=True)
+class Target:
+    """要評測的一個模型（`--models` 的一項，#283）。"""
+
+    label: str
+    """`--models` 裡原本寫的字，分數表用。"""
+    model: str
+    base_url: str
+    key_env: str
+    adapter: str = "openai_chat"
+
+
+def targets(models: str, base_url: str, key_env: str) -> list[Target]:
+    """`--models`：逗號分隔。`廠商:模型` 用內建廠商的設定；沒寫廠商（或冒號前不是內建廠商，
+    例如模型 ID 本身有冒號）的用 `base_url`、`key_env`。"""
+    vendors = {v.name: v for v in VENDORS}
+    out = []
+    for item in (m.strip() for m in models.split(",")):
+        vendor, sep, model = item.partition(":")
+        if sep and vendor in vendors:
+            v = vendors[vendor]
+            out.append(Target(item, model, v.base_url, v.key_env, v.adapter or "openai_chat"))
+        elif item:
+            out.append(Target(item, item, base_url, key_env))
+    return out
+
+
+def api_keys(targets_: Sequence[Target]) -> dict[str, str] | None:
+    """每個金鑰環境變數的第一把金鑰；有缺的就印出來並回傳 None。"""
+    keys = {t.key_env: os.environ.get(t.key_env, "").split(",")[0].strip() for t in targets_}
+    if missing := sorted(env for env, key in keys.items() if not key):
+        print(f"請設定 {', '.join(missing)}", file=sys.stderr)
+        return None
+    return keys
+
+
+def provider(http: aiohttp.ClientSession, target: Target, key: str) -> ChatProvider:
+    """和正式環境一樣用 `default_adapters` 建立（同一套適配器）。"""
+    record = ProviderRecord(0, target.label, target.adapter, target.base_url, None, True, {})
+    return default_adapters(http)[target.adapter](record, key)
+
+
+def table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> str:
+    """Markdown 表格，可以直接貼在 PR 或 Issue。"""
+    lines = [headers, ["---"] * len(headers), *rows]
+    return "\n".join("| " + " | ".join(str(c) for c in line) + " |" for line in lines)
+
+
+@dataclass(frozen=True, slots=True)
 class Attempt:
     failure: str | None
     calls: tuple[Call, ...]
@@ -141,7 +195,7 @@ class Attempt:
 
 
 async def attempt(
-    provider: OpenAIChatProvider, model: str, effort: Effort, sample: Sample, defer: Sequence[str]
+    provider: ChatProvider, model: str, effort: Effort, sample: Sample, defer: Sequence[str]
 ) -> Attempt:
     request = ChatRequest(
         model=model,
@@ -183,24 +237,25 @@ async def attempt(
     return Attempt(failure, tuple(calls), seconds, tokens_in, tokens_out)
 
 
-async def evaluate(args: argparse.Namespace, api_key: str) -> int:
-    samples = [parse(json.loads(line)) for line in SAMPLES.read_text("utf-8").splitlines() if line]
-    samples = [
-        s
-        for s in samples
-        if (args.holdout or not s.holdout) and (not args.kind or s.kind == args.kind)
-    ]
+KINDS = ("use", "avoid", "ask", "missing", "parallel")
+
+
+async def evaluate_model(
+    args: argparse.Namespace, target: Target, key: str, samples: Sequence[Sample]
+) -> list[object]:
+    """跑一個模型、印出每題結果，回傳分數表的一列。"""
     gate = asyncio.Semaphore(args.concurrency)
     async with aiohttp.ClientSession() as http:
-        provider = OpenAIChatProvider(http, base_url=args.base_url, api_key=api_key)
+        chat = provider(http, target, key)
 
         async def one(sample: Sample) -> Attempt:
             async with gate:
-                return await attempt(provider, args.model, args.effort, sample, args.defer)
+                return await attempt(chat, target.model, args.effort, sample, args.defer)
 
         runs = await asyncio.gather(*(one(s) for s in samples for _ in range(args.repeat)))
     by_sample = [runs[i * args.repeat : (i + 1) * args.repeat] for i in range(len(samples))]
     passed: dict[str, list[bool]] = defaultdict(list)
+    print(f"\n## {target.label}\n")
     for sample, tries in zip(samples, by_sample, strict=True):
         ok = all(t.failure is None for t in tries)
         passed[sample.kind].append(ok)
@@ -209,10 +264,10 @@ async def evaluate(args: argparse.Namespace, api_key: str) -> int:
         why = "　" + "；".join(reasons) if reasons else ""
         print(f"{'  ' if ok else '✗ '}{sample.id:24} {used}{why}")
     flat = [t for tries in by_sample for t in tries]
-    print(f"\n模型：{args.model}　思考強度：{args.effort}　每題 {args.repeat} 次（全部通過才算）")
+    print(f"\n模型：{target.label}　思考強度：{args.effort}　每題 {args.repeat} 次（全部通過才算）")
     later = ", ".join(t.name for t in deferred(args.defer))
     print(f"延遲載入：{later or '（沒有，全部一開始就提供）'}")
-    for kind in ("use", "avoid", "ask", "missing", "parallel"):
+    for kind in KINDS:
         if results := passed.get(kind):
             print(f"{kind:9} {sum(results)}/{len(results)}")
     total = [ok for results in passed.values() for ok in results]
@@ -221,18 +276,46 @@ async def evaluate(args: argparse.Namespace, api_key: str) -> int:
     errors = sum(bool(t.failure and t.failure.startswith("API 錯誤")) for t in flat)
     print(f"單次通過率：{once}/{len(flat)}　API 錯誤：{errors}")
     n = len(flat)
+    seconds = sum(t.seconds for t in flat) / n
     print(
-        f"平均：{sum(t.seconds for t in flat) / n:.1f} 秒、"
+        f"平均：{seconds:.1f} 秒、"
         f"{sum(len(t.calls) for t in flat) / n:.2f} 個工具呼叫、"
         f"輸入 {sum(t.tokens_in for t in flat) // n} / "
         f"輸出 {sum(t.tokens_out for t in flat) // n} token"
     )
+    scores = [f"{sum(r)}/{len(r)}" if (r := passed.get(k)) else "-" for k in KINDS]
+    return [
+        target.label,
+        *scores,
+        f"{sum(total)}/{len(total)}",
+        f"{once}/{n}",
+        errors,
+        f"{seconds:.1f}",
+    ]
+
+
+async def evaluate(args: argparse.Namespace, keys: dict[str, str]) -> int:
+    samples = [parse(json.loads(line)) for line in SAMPLES.read_text("utf-8").splitlines() if line]
+    samples = [
+        s
+        for s in samples
+        if (args.holdout or not s.holdout) and (not args.kind or s.kind == args.kind)
+    ]
+    rows = [await evaluate_model(args, t, keys[t.key_env], samples) for t in args.targets]
+    headers = ["模型", *KINDS, "total", "單次通過", "API 錯誤", "平均秒數"]
+    print(f"\n## 各模型比較（每題 {args.repeat} 次全部通過才算）\n")
+    print(table(headers, rows))
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--model", default="deepseek-flash")
+    parser.add_argument(
+        "--models",
+        "--model",
+        default="deepseek-flash",
+        help="要比較的模型，用逗號分隔；`廠商:模型` 用內建廠商的設定（例如 qwen:qwen3-max）",
+    )
     parser.add_argument("--base-url", default="https://api.deepseek.com")
     parser.add_argument("--key-env", default="DEEPSEEK_API_KEYS")
     parser.add_argument("--effort", default="high", choices=get_args(Effort))
@@ -251,11 +334,10 @@ def main() -> int:
     if unknown:
         print(f"沒有這些工具：{', '.join(unknown)}", file=sys.stderr)
         return 2
-    api_key = os.environ.get(args.key_env, "").split(",")[0].strip()
-    if not api_key:
-        print(f"請設定 {args.key_env}", file=sys.stderr)
+    args.targets = targets(args.models, args.base_url, args.key_env)
+    if (keys := api_keys(args.targets)) is None:
         return 2
-    return asyncio.run(evaluate(args, api_key))
+    return asyncio.run(evaluate(args, keys))
 
 
 if __name__ == "__main__":
