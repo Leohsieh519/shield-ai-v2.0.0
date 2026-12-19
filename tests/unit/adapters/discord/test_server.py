@@ -204,3 +204,37 @@ async def test_mention_hint_toggle(settings: ServerSettings) -> None:
     assert within_limits(interaction.response.edited[0])
     assert "提示已關閉" in dumped(interaction.response.edited[0])
     assert "其他頻道的提示：關" in dumped(interaction.response.edited[0])
+
+
+async def test_approver_page(settings: ServerSettings) -> None:
+    """「核准」頁：選本人 / Developer 直接存；角色要先選角色（#279）。"""
+    view = ServerPanel(settings, GUILD, ("&",))
+    view.page = view.panel.page("approver", "guild_admin") or view.page
+    assert within_limits(view.render())
+    assert "提問的人自己" in dumped(view)
+
+    # 還沒有角色時選「有指定角色的人」：提示先選角色，不存
+    pick = FakeInteraction()
+    pick.data = {"values": ["role"]}  # type: ignore[attr-defined]
+    await view._pick_approver(pick)  # type: ignore[arg-type]
+    assert pick.response.sent[0][0] == "請在下面的選單選一個角色。"
+    assert await settings.approver(GUILD) == ("self", None)
+
+    role = FakeInteraction()
+    role.data = {"values": ["77"]}  # type: ignore[attr-defined]
+    await view._pick_role(role)  # type: ignore[arg-type]
+    assert await settings.approver(GUILD) == ("role", 77)
+    assert "<@&77>" in dumped(role.response.edited[0])
+
+    dev = FakeInteraction()
+    dev.data = {"values": ["developer"]}  # type: ignore[attr-defined]
+    await view._pick_approver(dev)  # type: ignore[arg-type]
+    assert await settings.approver(GUILD) == ("developer", None)
+    assert within_limits(dev.response.edited[0])
+
+
+async def test_approver_page_checks_permission(settings: ServerSettings) -> None:
+    view = ServerPanel(settings, GUILD, ("&",))
+    interaction = FakeInteraction(manage_guild=False)
+    assert not await view.interaction_check(interaction)  # type: ignore[arg-type]
+    assert interaction.response.sent[0][0] == DENIED

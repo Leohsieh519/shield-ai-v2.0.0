@@ -6,6 +6,8 @@
   `guild_settings.prefixes` 存的是這個伺服器**實際可用的全部前綴**，空的就是 `&`。
 - 「@回覆頻道」頁：在選定的頻道裡 `@Shield AI 內容` 等同 `&問 內容`（11 §1.4，`mention.py`）；
   也可以關掉其他頻道的 D17 提示，關掉後其他頻道 @bot 不回應（11 §1.2，#140）。
+- 「核准」頁：誰能按核准卡（02 §3.3、#279）：觸發者本人（預設）、有指定角色的人、
+  只限 Developer。伺服器端的檢查在 `app/approvals.py`。
 - 每則伺服器訊息都要查前綴，所以 `ServerSettings` 把設定快取在記憶體；bot 是單一程序，
   寫入時順便更新快取即可。
 """
@@ -27,6 +29,12 @@ from shield_ai.storage.guild_settings import GuildConfig, GuildSettingsRepo
 PANEL = "server"
 PREFIX_PAGE = "prefix"
 REPLY_PAGE = "reply"
+APPROVER_PAGE = "approver"
+APPROVERS = {
+    "self": ("提問的人自己", "👤"),
+    "role": ("有指定角色的人", "🎭"),
+    "developer": ("只限 Developer", "🛠️"),
+}
 MAX_REPLY_CHANNELS = 25
 """頻道選單一次最多選 25 個。"""
 MAX_PREFIXES = 3
@@ -121,6 +129,17 @@ class ServerSettings:
         await self._repo.set_mention_hint(guild_id, enabled, change=change, now=self._clock())
         self._cache.pop(guild_id, None)
 
+    async def approver(self, guild_id: int) -> tuple[str, int | None]:
+        config = await self.config(guild_id)
+        return config.approver, config.approver_role_id
+
+    async def set_approver(
+        self, guild_id: int, approver: str, role_id: int | None, actor_id: int
+    ) -> None:
+        change = Change(actor_id, "guild_approver", f"guild:{guild_id}", None)
+        await self._repo.set_approver(guild_id, approver, role_id, change=change, now=self._clock())
+        self._cache.pop(guild_id, None)
+
 
 def can_manage(interaction: discord.Interaction) -> bool:
     return interaction.guild_id is not None and interaction.permissions.manage_guild
@@ -173,8 +192,23 @@ def reply_text(channels: Sequence[int], mention_hint: bool = True) -> str:
     )
 
 
+def approver_text(approver: str, role_id: int | None) -> str:
+    label, emoji = APPROVERS[approver]
+    shown = f"{emoji} {label}" + (f"：<@&{role_id}>" if approver == "role" else "")
+    return "\n".join(
+        [
+            "## 🛡️ 核准",
+            f"目前誰能按核准卡：{shown}",
+            "",
+            "・Agent 要執行需要核准的工具時，回答卡下面會出現「允許 / 拒絕」",
+            "・選「有指定角色的人」時，提問的人沒有這個角色也不能自己核准",
+            "-# 私訊、或 bot 不在的伺服器，一律由提問的人自己決定。",
+        ]
+    )
+
+
 class ServerPanel(_ManagersOnly, panel.PanelView):
-    """`/伺服器設定` 面板：「前綴」與「@回覆頻道」頁。"""
+    """`/伺服器設定` 面板：「前綴」、「@回覆頻道」與「核准」頁。"""
 
     def __init__(
         self,
@@ -183,12 +217,64 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         prefixes: Sequence[str],
         reply_channels: Sequence[int] = (),
         mention_hint: bool = True,
+        approver: tuple[str, int | None] = ("self", None),
     ) -> None:
         super().__init__(SERVER_PANEL, "guild_admin")
         self.settings, self.guild_id = settings, guild_id
         self.prefixes = tuple(prefixes)
         self.reply_channels = tuple(reply_channels)
         self.mention_hint = mention_hint
+        self.approver, self.approver_role_id = approver
+
+    def approver_page(self) -> list[ui.Item["ServerPanel"]]:
+        mode = ui.Select["ServerPanel"](
+            custom_id=self.custom_id("approver"),
+            options=[
+                discord.SelectOption(
+                    label=label, emoji=emoji, value=value, default=value == self.approver
+                )
+                for value, (label, emoji) in APPROVERS.items()
+            ],
+        )
+        mode.callback = self._pick_approver  # type: ignore[method-assign]
+        role = ui.RoleSelect["ServerPanel"](
+            custom_id=self.custom_id("approver_role"),
+            placeholder="選擇核准的角色（選了就改成「有指定角色的人」）…",
+            default_values=[discord.Object(id=self.approver_role_id)]
+            if self.approver_role_id is not None
+            else [],
+        )
+        role.callback = self._pick_role  # type: ignore[method-assign]
+        return [
+            ui.TextDisplay(approver_text(self.approver, self.approver_role_id)),
+            ui.ActionRow(mode),
+            ui.ActionRow(role),
+        ]
+
+    async def _save_approver(
+        self, interaction: discord.Interaction, approver: str, role_id: int | None
+    ) -> None:
+        await self.settings.set_approver(self.guild_id, approver, role_id, interaction.user.id)
+        self.approver, self.approver_role_id = await self.settings.approver(self.guild_id)
+        await interaction.response.edit_message(view=self.render())
+
+    async def _pick_approver(self, interaction: discord.Interaction) -> None:
+        data: dict[str, Any] = dict(interaction.data or {})
+        value = next(iter(data.get("values") or []), "self")
+        if value not in APPROVERS:
+            value = "self"
+        if value == "role" and self.approver_role_id is None:
+            await interaction.response.send_message("請在下面的選單選一個角色。", ephemeral=True)
+            return
+        await self._save_approver(interaction, value, self.approver_role_id)
+
+    async def _pick_role(self, interaction: discord.Interaction) -> None:
+        data: dict[str, Any] = dict(interaction.data or {})
+        values = data.get("values") or []
+        if not values:
+            await interaction.response.edit_message(view=self.render())
+            return
+        await self._save_approver(interaction, "role", int(values[0]))
 
     def reply_page(self) -> list[ui.Item["ServerPanel"]]:
         pick = ui.ChannelSelect["ServerPanel"](
@@ -263,11 +349,16 @@ def _reply_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
     return view.reply_page()
 
 
+def _approver_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
+    return view.approver_page()
+
+
 SERVER_PANEL = panel.Panel[ServerPanel](
     PANEL,
     (
         panel.Page(PREFIX_PAGE, "前綴", "⌨️", lambda role: True, _prefix_page),
         panel.Page(REPLY_PAGE, "@回覆頻道", "📣", lambda role: True, _reply_page),
+        panel.Page(APPROVER_PAGE, "核准", "🛡️", lambda role: True, _approver_page),
     ),
 )
 
@@ -317,7 +408,7 @@ class PrefixModal(_ManagersOnly, ui.Modal, title="設定前綴"):
 def make_server_command(settings: ServerSettings) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(
         name=locale_str("server", zh_TW="伺服器設定"),
-        description="伺服器管理員：自訂前綴、@回覆頻道",
+        description="伺服器管理員：自訂前綴、@回覆頻道、核准者",
     )
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.guild_only()
@@ -332,6 +423,7 @@ def make_server_command(settings: ServerSettings) -> app_commands.Command[Any, .
             await settings.prefixes(guild_id),
             await settings.reply_channels(guild_id),
             await settings.mention_hint(guild_id),
+            await settings.approver(guild_id),
         )
         view.origin = interaction
         await interaction.response.send_message(view=view.render(), ephemeral=True)

@@ -57,6 +57,6 @@ def render_approval(event: ApprovalRequested, session_id: str) -> ui.Container[u
         ui.TextDisplay(_code(event.preview)),
         ui.TextDisplay(note),
         buttons,
-        ui.TextDisplay("-# 只有提問的人可以決定 ・ 30 分鐘內沒有決定就不執行"),
+        ui.TextDisplay("-# 由核准者決定（預設是提問的人）・ 30 分鐘內沒有決定就不執行"),
         accent_color=theme.APPROVAL_COLOR,
     )

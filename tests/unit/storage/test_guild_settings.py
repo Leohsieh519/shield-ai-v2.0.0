@@ -63,3 +63,23 @@ async def test_mention_hint_defaults_on_and_toggles_with_audit(
         rows = list(await session.scalars(select(AuditLog).order_by(AuditLog.id)))
     # 伺服器 2 沒有實際變更：不寫
     assert [(r.old, r.new) for r in rows[1:]] == [(True, False)]
+
+
+async def test_approver_saved_with_role_and_audit(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """核准者和角色一起寫、一筆稽核；改回本人時不留角色（#279）。"""
+    repo = GuildSettingsRepo(db_sessions)
+    assert ((await repo.get(1)).approver, (await repo.get(1)).approver_role_id) == ("self", None)
+    change = Change(5, "guild_approver", "guild:1", None)
+    await repo.set_approver(1, "role", 77, change=change, now=NOW)
+    assert (await repo.get(1)).approver_role_id == 77
+    await repo.set_approver(1, "self", 77, change=change, now=NOW)
+    await repo.set_approver(1, "self", None, change=change, now=NOW)  # 沒有變更：不寫
+    assert ((await repo.get(1)).approver, (await repo.get(1)).approver_role_id) == ("self", None)
+    async with db_sessions() as session:
+        rows = list(await session.scalars(select(AuditLog).order_by(AuditLog.id)))
+    assert [(r.old, r.new) for r in rows] == [
+        ({"approver": "self", "role_id": None}, {"approver": "role", "role_id": 77}),
+        ({"approver": "role", "role_id": 77}, {"approver": "self", "role_id": None}),
+    ]
