@@ -238,3 +238,41 @@ async def test_approver_page_checks_permission(settings: ServerSettings) -> None
     interaction = FakeInteraction(manage_guild=False)
     assert not await view.interaction_check(interaction)  # type: ignore[arg-type]
     assert interaction.response.sent[0][0] == DENIED
+
+
+async def test_guild_tool_overrides(
+    settings: ServerSettings, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """伺服器把工具設成要核准：只影響這個伺服器；全域要求的伺服器關不掉（#279 PR C2b）。"""
+    from shield_ai.adapters.discord.features import ApprovalOverrides
+    from shield_ai.control.approval import LayeredApproval
+    from shield_ai.control.flags import LayeredFlags
+    from shield_ai.storage.flags import FlagRepo
+    from shield_ai.tools.base import Risk
+
+    repo = FlagRepo(db_sessions)
+    overrides = ApprovalOverrides(LayeredFlags(repo, defaults={}), repo)
+    view = ServerPanel(settings, GUILD, ("&",), overrides=overrides)
+    view.page = view.panel.page("approver", "guild_admin") or view.page
+    assert within_limits(view.render())
+
+    [search] = [
+        c for c in view.walk_children() if getattr(c, "custom_id", "").endswith("approve_search")
+    ]
+    await search.callback(FakeInteraction())
+    policy = LayeredApproval(repo)
+    kwargs: dict[str, Any] = {"channel_id": 6, "user_id": 1}
+    assert await policy.required("web_search", Risk.READ_EXTERNAL, guild_id=GUILD, **kwargs)
+    assert not await policy.required("web_search", Risk.READ_EXTERNAL, guild_id=31, **kwargs)
+    assert view.required["search"] is True
+
+    # 全域要求的：伺服器這層刪掉自己的設定，仍然要核准
+    await overrides.set(view_feature("links"), "global", 0, True, actor_id=9)
+    await overrides.set(view_feature("links"), "guild", GUILD, False, actor_id=5)
+    assert await policy.required("fetch_url", Risk.READ_EXTERNAL, guild_id=GUILD, **kwargs)
+
+
+def view_feature(key: str) -> Any:
+    from shield_ai.adapters.discord.features import ADMIN_FEATURES
+
+    return next(f for f in ADMIN_FEATURES if f.key == key)

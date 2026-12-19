@@ -11,6 +11,7 @@ import structlog
 
 from shield_ai.adapters.discord.admin import Home, make_admin_command
 from shield_ai.adapters.discord.client import ShieldBot
+from shield_ai.adapters.discord.features import ApprovalOverrides
 from shield_ai.adapters.discord.memory import make_panel_opener
 from shield_ai.adapters.discord.model_command import make_model_command, make_model_opener
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
@@ -76,6 +77,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     # handler 透過 bot 找頻道，bot 又要在建立時拿到 handler：用 closure 延後取用 bot。
     running = RunningAnswers(services.agent)
     servers = ServerSettings(services.guilds)
+    overrides = ApprovalOverrides(services.flags, services.flag_repo)
     memory_panel = make_panel_opener(services.store, services.episodes)
 
     async def dm(user_id: int) -> discord.abc.Messageable:
@@ -97,6 +99,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         models=make_model_opener(services.catalog, services.quota.turns_today),
         memory=memory_panel,
         flags=services.flags,
+        overrides=overrides,
         data=services.user_data,
         incognito=services.incognito,
         reasoning=services.agent.reasoning,
@@ -161,7 +164,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         profiles=services.profiles,
         settings=open_settings,
         prefixes=servers.prefixes,
-        server=make_server_command(servers),
+        server=make_server_command(servers, overrides),
         reply_channels=servers.reply_channels,
         mention_hint=servers.mention_hint,
         on_task=tasks.press,
