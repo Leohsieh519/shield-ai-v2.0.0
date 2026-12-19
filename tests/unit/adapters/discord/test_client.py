@@ -8,6 +8,7 @@ from discord.components import _component_factory
 
 from shield_ai.adapters.discord.branch import follow_custom_id
 from shield_ai.adapters.discord.client import ShieldBot, ping
+from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
 from shield_ai.agent.inbound import InboundMessage
 
@@ -239,3 +240,85 @@ async def test_reply_to_ordinary_message_passes_quote(tmp_path: Path) -> None:
     [(branch, quote)] = calls
     assert branch is None
     assert (quote.author, quote.text) == ("sangege", "羨慕了都用 Modded Mobile Discord")
+
+
+# ── 回覆 bot 的回答卡不用前綴（#304）──
+
+
+def answer_card(*, bot_id: int = 999) -> SimpleNamespace:
+    state = AnswerState(text="星巴克", done=True, follow_id=follow_custom_id("s1", 8))
+    payload = render_answer(state, state.text).to_components()  # type: ignore[no-untyped-call]
+    return SimpleNamespace(
+        author=SimpleNamespace(id=bot_id, bot=True),
+        components=[_component_factory(d) for d in payload],
+        reference=None,
+    )
+
+
+async def reply_without_prefix(
+    tmp_path: Path, content: str, replied: Any
+) -> list[tuple[InboundMessage, Any]]:
+    """伺服器裡回覆 `replied`、沒加前綴；`replied` 是 Discord 附在訊息上的那份。"""
+    message = FakeMessage(content)
+    message.guild = SimpleNamespace(id=1)  # type: ignore[assignment]
+    reference = discord.MessageReference(message_id=3, channel_id=2)
+    reference.resolved = replied
+    message.reference = reference  # type: ignore[assignment]
+    message.channel.fetch_message = AsyncMock(return_value=replied)  # type: ignore[attr-defined]
+    calls: list[tuple[InboundMessage, Any]] = []
+
+    async def handler(
+        inbound: InboundMessage, *, anchor: int | None = None, branch: Any = None, quote: Any = None
+    ) -> None:
+        calls.append((inbound, branch))
+
+    async def no_channels(guild_id: int) -> frozenset[int]:
+        return frozenset()
+
+    async def no_hint(guild_id: int) -> bool:
+        return False
+
+    bot = ShieldBot(
+        dev_guild_id=None,
+        sync_state_path=tmp_path / "s",
+        on_inbound=handler,
+        reply_channels=no_channels,
+        mention_hint=no_hint,
+    )
+    bot._connection.user = SimpleNamespace(id=999)  # type: ignore[assignment]
+    await bot.on_message(message)  # type: ignore[arg-type]
+    bot._connection.user = None
+    await bot.close()
+    return calls
+
+
+async def test_reply_to_answer_card_without_prefix_continues(tmp_path: Path) -> None:
+    # 不用前綴、沒開 @回覆頻道也算；@bot 會被去掉
+    for content in ("哪一家有插座？", "<@999> 哪一家有插座？"):
+        [(inbound, branch)] = await reply_without_prefix(tmp_path, content, answer_card())
+        assert (inbound.command, inbound.text) == ("問", "哪一家有插座？")
+        assert (branch.owner_id, branch.answer) == (8, "星巴克")
+
+
+async def test_reply_without_prefix_that_does_not_trigger(tmp_path: Path) -> None:
+    # 只有表情符號、貼圖（沒有文字）、空白
+    for content in ("👍", "<:ok:123> 🎉", "", "   "):
+        assert await reply_without_prefix(tmp_path, content, answer_card()) == [], content
+    # 回覆 bot 的非回答卡（提示、沒有按鈕的訊息）、別人的訊息
+    hint = SimpleNamespace(author=SimpleNamespace(id=999, bot=True), components=[], reference=None)
+    other = answer_card(bot_id=5)
+    for replied in (hint, other):
+        assert await reply_without_prefix(tmp_path, "這是什麼", replied) == []
+
+
+async def test_reply_to_running_card_without_prefix_passes_running_branch(tmp_path: Path) -> None:
+    # 執行中的卡片（只有停止鈕）也算回答卡：交給 handler 回「這個任務還在進行」，不會沒反應
+    stop = {"type": 2, "style": 4, "label": "停止", "custom_id": stop_custom_id("s1", 8)}
+    running = SimpleNamespace(
+        author=SimpleNamespace(id=999, bot=True),
+        components=[_component_factory({"type": 1, "components": [stop]})],
+        reference=None,
+    )
+    [(inbound, branch)] = await reply_without_prefix(tmp_path, "好了嗎？", running)
+    assert inbound.text == "好了嗎？"
+    assert branch.running is True

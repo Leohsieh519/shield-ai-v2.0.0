@@ -1,18 +1,24 @@
-"""從回答卡接續（分支）：回覆卡片加前綴，或按卡片上的「💬 接著問」（11 §2.2）。
+"""從回答卡接續（分支）：回覆卡片（不用前綴，#304），或按卡片上的「💬 接著問」（11 §2.2）。
 
 只從卡片讀**公開顯示的**問答：答案是卡片上的本文，問題是卡片回覆的那則使用者訊息。
 原擁有者的記憶、設定、工具輸出都不碰（10 §6.1）。
 """
 
 import dataclasses
+import re
+import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import discord
 
 from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES, parse
+from shield_ai.adapters.discord.interactions import STOP
 from shield_ai.adapters.discord.ui import ids
 from shield_ai.adapters.discord.ui.cards.answer import ANSWER_TEXT_ID
+from shield_ai.adapters.discord.ui.cards.approval import APPROVE
+from shield_ai.adapters.discord.ui.cards.question import ASK
+from shield_ai.adapters.discord.ui.cards.task_controls import TASK
 from shield_ai.agent.inbound import InboundMessage
 
 FOLLOW = "follow"
@@ -20,6 +26,9 @@ FOLLOW = "follow"
 BRANCH_RUNNING = "這個任務還在進行，完成後再接續。"
 UNKNOWN_QUESTION = "（這則回答的問題沒有顯示在頻道上）"
 """卡片的問題看不到時（`/問` 的確認訊息不顯示問題、原訊息被刪掉）放在問題的位置。"""
+_CUSTOM_EMOJI = re.compile(r"<a?:\w+:\d+>")
+CARD_ACTIONS = frozenset({FOLLOW, STOP, TASK, ASK, APPROVE})
+"""回答卡（完成或進行中）才有的按鈕；提示、歡迎訊息、面板按鈕不算（#304）。"""
 
 
 def follow_custom_id(session_id: str, owner_id: int) -> str:
@@ -125,3 +134,37 @@ async def replied_card(
         except (discord.NotFound, discord.Forbidden):
             return None
     return await read_card(card, bot_id, prefixes)
+
+
+def card_reply_text(content: str, bot_id: int) -> str | None:
+    """回覆回答卡、沒加前綴時要問的內容（#304）：去掉 @bot。
+
+    只有表情符號、貼圖或空白（沒有任何文字或數字）時回傳 `None`，不觸發。
+    """
+    text = re.sub(rf"<@!?{bot_id}>", "", content).strip()
+    bare = _CUSTOM_EMOJI.sub("", text)
+    if not any(unicodedata.category(c)[0] in "LN" for c in bare):
+        return None
+    return text
+
+
+def resolved_card(message: discord.Message, bot_id: int) -> discord.Message | None:
+    """`message` 回覆的 bot 回答卡（Discord 附在訊息上的那份）；回覆 bot 的其他訊息回傳 `None`。
+
+    沒加前綴的回覆不另外去抓被回覆的訊息：每則一般回覆都打一次 API 太浪費，
+    Discord 平常都會附上；沒附上（或已被刪除）時當成不是回覆 bot。
+    """
+    ref = message.reference
+    card = ref.resolved if ref is not None else None
+    if card is None or isinstance(card, discord.DeletedReferencedMessage):
+        return None
+    return card if card.author.id == bot_id and _is_answer_card(card) else None
+
+
+def _is_answer_card(card: discord.Message) -> bool:
+    for component in _walk(card.components):
+        if isinstance(component, discord.Button) and component.custom_id:
+            parsed = ids.decode(component.custom_id)
+            if parsed is not None and parsed.action in CARD_ACTIONS:
+                return True
+    return False
