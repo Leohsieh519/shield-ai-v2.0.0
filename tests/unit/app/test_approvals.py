@@ -1,0 +1,138 @@
+"""核准區塊的按鈕（07 §7，#269）：只有提問者本人能決定、在同一張卡片上接著畫。"""
+
+import asyncio
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import MagicMock
+
+from shield_ai.adapters.discord.approval import (
+    APPROVAL_BUSY,
+    APPROVAL_ENDED,
+    approval_not_owner,
+)
+from shield_ai.agent.events import AgentEvent, TextDelta, TurnCompleted
+from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.agent.protocol import Decision
+from shield_ai.agent.turn import Turn, dump
+from shield_ai.app.approvals import PendingApprovals
+from shield_ai.app.handler import RunningAnswers
+from shield_ai.storage.sessions import APPROVAL, SessionRepo
+
+INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "跑一下")
+
+
+class FakeMessage:
+    def __init__(self) -> None:
+        self.channel = MagicMock(id=10)
+        self.id = 99
+        self.views: list[Any] = []
+
+    async def edit(self, *, view: Any, **kwargs: Any) -> None:
+        self.views.append(view)
+
+
+class FakeAgent:
+    def __init__(self, repo: SessionRepo) -> None:
+        self.repo = repo
+        self.approved: list[tuple[str, str, Decision]] = []
+        self.gate: asyncio.Event | None = None
+        self.started = asyncio.Event()
+
+    async def _approve(
+        self, session_id: str, call_id: str, decision: Decision
+    ) -> AsyncIterator[AgentEvent]:
+        self.approved.append((session_id, call_id, decision))
+        await self.repo.take_approval(session_id)
+        self.started.set()
+        if self.gate is not None:
+            await self.gate.wait()
+        yield TextDelta("好了")
+        yield TurnCompleted(text="好了", model="m")
+
+    def approve(
+        self, session_id: str, call_id: str, decision: Decision
+    ) -> AsyncIterator[AgentEvent]:
+        return self._approve(session_id, call_id, decision)
+
+    async def cancel(self, session_id: str) -> None:
+        pass
+
+
+async def save_approval(repo: SessionRepo, session_id: str = "s1") -> None:
+    turn = Turn(INBOUND, [], None, approval_call_id="c1")
+    now = datetime.now(UTC)
+    await repo.save(
+        session_id,
+        status=APPROVAL,
+        user_id=1,
+        guild_id=None,
+        place_id=10,
+        state=dump(turn),
+        now=now,
+        expires_at=now + timedelta(minutes=30),
+    )
+
+
+async def _noop(*args: Any, **kwargs: Any) -> None:
+    return None
+
+
+def press(user_id: int, message: FakeMessage) -> Any:
+    interaction = MagicMock()
+    interaction.user.id = user_id
+    interaction.message = message
+    for name in ("send_message", "defer"):
+        setattr(interaction.response, name, MagicMock(side_effect=_noop))
+    return interaction
+
+
+def approvals(repo: SessionRepo, agent: FakeAgent) -> PendingApprovals:
+    return PendingApprovals(agent, repo, RunningAnswers(agent))  # type: ignore[arg-type]
+
+
+def _texts(view: Any) -> list[str]:
+    return [c.content for c in view.walk_children() if hasattr(c, "content")]
+
+
+async def test_owner_decides_on_same_card(session_repo: SessionRepo) -> None:
+    agent = FakeAgent(session_repo)
+    await save_approval(session_repo)
+    message = FakeMessage()
+    interaction = press(1, message)
+    await approvals(session_repo, agent).press(interaction, "s1", "session")
+    # 呼叫 Agent 之前先回應 interaction；等待的呼叫從 DB 讀
+    interaction.response.defer.assert_called_once()
+    assert agent.approved == [("s1", "c1", "session")]
+    assert _texts(message.views[-1])[:2] == ["-# ✔ 本任務都允許", "好了"]
+
+
+async def test_others_and_ended_are_refused(session_repo: SessionRepo) -> None:
+    agent = FakeAgent(session_repo)
+    await save_approval(session_repo)
+    handler = approvals(session_repo, agent)
+
+    other = press(2, FakeMessage())
+    await handler.press(other, "s1", "once")
+    other.response.send_message.assert_called_once_with(approval_not_owner(1), ephemeral=True)
+
+    ended = press(1, FakeMessage())
+    await handler.press(ended, "nope", "once")
+    ended.response.send_message.assert_called_once_with(APPROVAL_ENDED, ephemeral=True)
+    assert agent.approved == []
+
+
+async def test_second_press_while_deciding_is_busy(session_repo: SessionRepo) -> None:
+    agent = FakeAgent(session_repo)
+    agent.gate = asyncio.Event()
+    await save_approval(session_repo)
+    handler = approvals(session_repo, agent)
+    first = asyncio.create_task(handler.press(press(1, FakeMessage()), "s1", "once"))
+    await agent.started.wait()
+    await save_approval(session_repo)  # 模擬 Agent 還沒取走等待紀錄前的第二次點擊
+    second = press(1, FakeMessage())
+    await handler.press(second, "s1", "deny")
+    second.response.send_message.assert_called_once_with(APPROVAL_BUSY, ephemeral=True)
+    agent.gate.set()
+    await first
+    assert agent.approved == [("s1", "c1", "once")]

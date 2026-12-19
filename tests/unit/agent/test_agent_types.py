@@ -2,6 +2,7 @@ from typing import get_args
 
 from shield_ai.agent.events import (
     AgentEvent,
+    ApprovalRequested,
     FileProduced,
     Option,
     PlanItem,
@@ -17,6 +18,7 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.providers.base import Usage
+from shield_ai.tools.base import Risk
 
 
 def test_every_event_can_be_created() -> None:
@@ -30,6 +32,7 @@ def test_every_event_can_be_created() -> None:
             (Question("q1", "要哪一段期間？", "single", (Option("全年", recommended=True),)),),
             reason="確認範圍",
         ),
+        ApprovalRequested("c2", "code_exec", '{"code": "1+1"}', Risk.DANGEROUS, "要算一下"),
         StateChanged("paused"),
         TurnCompleted("答案", model="DeepSeek", fallback_from="Claude", usage=Usage(10, 5)),
         TurnFailed("審查暫時無法使用", retryable=True),

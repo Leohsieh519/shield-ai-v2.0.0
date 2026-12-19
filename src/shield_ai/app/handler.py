@@ -364,7 +364,7 @@ def make_inbound_handler(
         if state.deleted:
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
-        if state.asking is None and not state.paused:
+        if not state.waiting and not state.paused:
             # 這回合已經明確記住了就不再擷取，避免同一件事記兩次
             if learner is not None and state.done and not state.remembered:
                 learner.schedule(session_id, inbound.user.id, inbound.scope, own_text, state.text)
@@ -470,7 +470,7 @@ class PendingQuestions:
                 state = await run_card(self._agent, session_id, renderer, events)
             if state.deleted:
                 await self._agent.cancel(session_id)
-            if self._writes is not None and state.asking is None and not state.paused:
+            if self._writes is not None and not state.waiting and not state.paused:
                 self._writes.end(session_id)
             if self._notifier is not None and state.done and state.plan:
                 await self._notifier.task_done(owner_id, message.channel.id, message)

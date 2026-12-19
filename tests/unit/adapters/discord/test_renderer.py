@@ -15,6 +15,7 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT
 from shield_ai.agent.events import (
     AgentEvent,
+    ApprovalRequested,
     FileProduced,
     Option,
     PlanItem,
@@ -29,6 +30,7 @@ from shield_ai.agent.events import (
     TurnFailed,
 )
 from shield_ai.providers.base import Usage
+from shield_ai.tools.base import Risk
 
 
 class FakeSink:
@@ -260,6 +262,29 @@ async def test_question_without_asker_shows_error() -> None:
     sink = FakeSink()
     state = await AnswerRenderer(sink).run(_events([ASKED]))
     assert state.asking is None and state.error is not None
+
+
+APPROVAL = ApprovalRequested("c1", "code_exec", '{"code": "1+1"}', Risk.DANGEROUS, "算一下")
+
+
+async def test_approval_adds_orange_block_to_same_card() -> None:
+    sink = FakeSink()
+    state = await AnswerRenderer(sink, stop_id="stop", asker=("s" * 32, 7)).run(
+        _events([TextDelta("我要先執行程式。"), APPROVAL, TextDelta("不會畫到")])
+    )
+    assert state.approving is not None and sink.sends == 1
+    assert "不會畫到" not in state.text  # 等待核准時停止讀取
+    approval = json.loads(sink.messages[0])[1]
+    assert approval["accent_color"] == theme.APPROVAL_COLOR
+    assert "⏹" not in sink.messages[0]
+    for decision in ("once", "session", "deny"):
+        assert f"sa:1:approve:{'s' * 32}:{decision}" in sink.messages[0]
+
+
+async def test_approval_without_asker_shows_error() -> None:
+    sink = FakeSink()
+    state = await AnswerRenderer(sink).run(_events([APPROVAL]))
+    assert state.approving is None and state.error is not None
 
 
 async def test_resume_edits_existing_card_with_answered_line() -> None:

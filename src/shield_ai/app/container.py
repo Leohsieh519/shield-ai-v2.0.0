@@ -65,6 +65,7 @@ from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
 from shield_ai.storage.access import AccessRepo
+from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
@@ -464,6 +465,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 violations=violations,
                 flags=flags,
                 recorder=recorder,
+                # 核准的決定寫進 audit_log（#269）
+                audit=AuditRepo(sessions),
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:
