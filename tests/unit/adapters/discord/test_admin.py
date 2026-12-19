@@ -296,13 +296,19 @@ def test_panel_snapshot(catalog: Catalog, home: Home) -> None:
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    [("0.3 / 1.2", (0.3, 1.2, 0.0)), ("$0.3/$1.2/0.006", (0.3, 1.2, 0.006)), ("1，2", (1, 2, 0))],
+    [
+        ("0.3 / 1.2", (0.3, 1.2, 0.0)),
+        ("$0.3/$1.2/0.006", (0.3, 1.2, 0.006)),
+        ("1，2", (1, 2, 0)),
+        ("", (0, 0, 0)),  # 價格選填，留空存成 0（#298）
+        ("  ", (0, 0, 0)),
+    ],
 )
 def test_parse_prices(text: str, expected: tuple[float, float, float]) -> None:
     assert parse_prices(text) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("text", ["", "1", "1/2/3/4", "a/b", "-1/2"])
+@pytest.mark.parametrize("text", ["1", "1/2/3/4", "a/b", "-1/2"])
 def test_parse_prices_rejects(text: str) -> None:
     with pytest.raises(ValueError):
         parse_prices(text)
