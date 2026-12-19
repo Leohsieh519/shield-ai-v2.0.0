@@ -86,6 +86,20 @@ async def test_prepare_downloads_and_lists(base: str, session: aiohttp.ClientSes
     assert inputs.get("s1", 1) is None
 
 
+async def test_upload_while_waiting_appends_to_same_turn(
+    base: str, session: aiohttp.ClientSession
+) -> None:
+    # ask_user 的 file 題型：同一回合再上傳，接在原本的附件後面、編號接著排（#265）
+    inputs = Inputs(session)
+    await inputs.prepare("s1", _inbound("幫我摘要", _ref(f"{base}/a.txt")))
+    answer = await inputs.prepare("s1", _inbound("", _ref(f"{base}/a.txt")))
+    assert answer.text == (
+        "使用者這次附上的檔案（內容用 read_attachment 讀取）：\n"
+        "[附件 2] 報告.txt（文字，7 字，1 KB）"
+    )
+    assert inputs.get("s1", 1) is not None and inputs.get("s1", 2) is not None
+
+
 async def test_pdf_is_extracted(
     base: str,
     session: aiohttp.ClientSession,

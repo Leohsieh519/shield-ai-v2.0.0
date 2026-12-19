@@ -46,7 +46,8 @@ def test_multi_and_entity_kinds_keep_bounds() -> None:
             "只有 select 欄位可以有 options",
         ),
         ({"kind": "form", "fields": [{"id": str(i), "label": "A"} for i in range(6)]}, "at most 5"),
-        ({"kind": "file"}, "Input should be"),  # 還沒做的題型
+        ({"kind": "file", "max_values": 6}, "file 一次最多 5 個檔案"),
+        ({"kind": "file", "options": OPTIONS}, "只有 single、multi 可以有 options"),
     ],
 )
 def test_invalid_questions_are_rejected(question: dict[str, object], error: str) -> None:
@@ -77,11 +78,25 @@ def test_form_fields_become_event() -> None:
 
 
 def test_form_must_be_asked_alone() -> None:
-    with pytest.raises(ValidationError, match="form 要單獨問"):
+    with pytest.raises(ValidationError, match="form、file 要單獨問"):
         AskUserArgs.model_validate(
             {
                 "questions": [
                     {"id": "f", "prompt": "填寫", "kind": "form", "fields": FIELDS},
+                    {"id": "t", "prompt": "補充？", "kind": "text"},
+                ]
+            }
+        )
+
+
+def test_file_must_be_asked_alone() -> None:
+    (question,) = to_event(_args(kind="file", max_values=3)).questions
+    assert (question.kind, question.max_values) == ("file", 3)
+    with pytest.raises(ValidationError, match="form、file 要單獨問"):
+        AskUserArgs.model_validate(
+            {
+                "questions": [
+                    {"id": "f", "prompt": "上傳", "kind": "file"},
                     {"id": "t", "prompt": "補充？", "kind": "text"},
                 ]
             }

@@ -26,17 +26,18 @@ from shield_ai.adapters.discord.ui.cards.question import (
     RECOMMENDED,
     SELECT,
     TEXT,
+    UPLOAD,
     YES,
     Answer,
     entity_answer,
     entity_select,
     parse_choice,
     recommended_answers,
-    resolved_entities,
     select_bounds,
     select_options,
 )
 from shield_ai.agent.events import FormField, Question
+from shield_ai.agent.inbound import AttachmentRef
 
 ASK_FINISHED = "這個提問已經結束了。"
 ASK_BUSY = "已經收到回答，正在處理。"
@@ -66,10 +67,12 @@ class AskHandler(Protocol):
         answers: dict[str, Answer],
         message: discord.Message | None,
         sink: MessageSink | None = None,
+        files: tuple[AttachmentRef, ...] = (),
     ) -> bool:
         """交出答案並在同一張卡片（`message`）上繼續回答；已經有人交過答案時回傳 False。
 
         `sink` 有值時卡片經由它更新（bot 不能自己發訊息的地方，D6）。
+        `files` 是 `file` 題型上傳的檔案：app 層和一般附件一樣下載、審查，附件清單接在答案後面。
         """
         ...
 
@@ -97,12 +100,13 @@ async def _submit(
     owner_id: int,
     questions: tuple[Question, ...],
     answers: dict[str, Answer],
+    files: tuple[AttachmentRef, ...] = (),
 ) -> None:
     await interaction.response.defer()
     message = interaction.message
     # bot 不能自己發訊息的地方，卡片要經由這次 interaction 編輯（D6）
     sink = None if can_post(interaction) else InteractionSink(interaction, original=message)
-    accepted = await handler.answer(session_id, owner_id, questions, answers, message, sink)
+    accepted = await handler.answer(session_id, owner_id, questions, answers, message, sink, files)
     if not accepted:
         await interaction.followup.send(ASK_BUSY, ephemeral=True)
 
@@ -193,7 +197,7 @@ class FormModal(ui.Modal):
                     answers[q.id] = JOIN.join(label for label in labels if label)
             elif isinstance(field, ui.UserSelect | ui.ChannelSelect | ui.RoleSelect):
                 if field.values:
-                    answers[q.id] = entity_answer(q.kind, _entities(q.kind, field.values))
+                    answers[q.id] = entity_answer(q.kind, (v.id for v in field.values))
             elif isinstance(field, ui.RadioGroup):
                 if field.value is not None:
                     answers[q.id] = field.value == YES
@@ -216,9 +220,37 @@ ModalField = (
 )
 
 
-def _entities(kind: str, values: Sequence[Any]) -> list[tuple[str, int]]:
-    """Modal 裡對象選單選到的物件 → （名稱、ID）。成員用顯示名稱（伺服器暱稱優先）。"""
-    return [(v.display_name if kind == "user" else v.name, v.id) for v in values]
+class UploadModal(ui.Modal):
+    """`file` 題型：Modal 裡的 File Upload（07 §6.2）。檔案交給 app 層下載、審查。"""
+
+    def __init__(
+        self,
+        handler: AskHandler,
+        session_id: str,
+        owner_id: int,
+        questions: tuple[Question, ...],
+    ) -> None:
+        super().__init__(title="上傳檔案")
+        self._args = (handler, session_id, owner_id, questions)
+        question = questions[0]
+        self.upload = ui.FileUpload[ui.Modal](
+            min_values=question.min_values, max_values=question.max_values, required=True
+        )
+        text, description = _label(question.prompt)
+        self.add_item(ui.Label(text=text, description=description, component=self.upload))
+
+    def files(self) -> tuple[AttachmentRef, ...]:
+        return tuple(
+            AttachmentRef(a.id, a.filename, a.size, a.url, a.content_type)
+            for a in self.upload.values
+        )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        handler, session_id, owner_id, questions = self._args
+        files = self.files()
+        # 答案文字先寫幾個檔案；app 層下載後換成附件清單
+        answers: dict[str, Answer] = {questions[0].id: f"上傳了 {len(files)} 個檔案"}
+        await _submit(handler, interaction, session_id, owner_id, questions, answers, files)
 
 
 EMPTY_FIELD = "（未填）"
@@ -309,6 +341,10 @@ async def _on_choice(
         answers = recommended_answers(questions)
         await _submit(handler, interaction, session_id, owner_id, questions, answers)
         return
+    if picked == UPLOAD:
+        # file 一定單獨問（ask_user 的參數檢查）
+        await interaction.response.send_modal(UploadModal(handler, session_id, owner_id, questions))
+        return
     if picked == FORM:
         # form 一定單獨問（ask_user 的參數檢查）
         modal_cls = FieldsModal if questions[0].kind == "form" else FormModal
@@ -321,7 +357,7 @@ async def _on_choice(
     answer: Answer
     if picked == ENTITY:
         data: Any = interaction.data or {}
-        answer = entity_answer(question.kind, resolved_entities(question.kind, data))
+        answer = entity_answer(question.kind, data.get("values", []))
     elif picked == SELECT and question.kind == "multi":
         labels = [question.options[int(v)].label for v in values if v != OTHER]
         if OTHER in values:
@@ -343,7 +379,7 @@ async def _on_choice(
 _PARAM = r"(?P<param>[0-9]+_-?[0-9]+_{choice})"
 _BUTTON_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", ASK).replace(
     "(?P<param>[^:]*)",
-    _PARAM.format(choice=rf"(?:[0-9]+|{OTHER}|{YES}|{NO}|{TEXT}|{FORM}|{RECOMMENDED})"),
+    _PARAM.format(choice=rf"(?:[0-9]+|{OTHER}|{YES}|{NO}|{TEXT}|{FORM}|{UPLOAD}|{RECOMMENDED})"),
 )
 _SELECT_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", ASK).replace(
     "(?P<param>[^:]*)", _PARAM.format(choice=f"(?:{SELECT}|{ENTITY})")

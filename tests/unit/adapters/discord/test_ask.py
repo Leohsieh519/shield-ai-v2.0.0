@@ -12,6 +12,7 @@ from shield_ai.adapters.discord.ask import (
     FieldsModal,
     FormModal,
     TextModal,
+    UploadModal,
     Waiting,
     ask_not_owner,
     make_ask_items,
@@ -20,6 +21,7 @@ from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.cards.question import Answer, choice_id
 from shield_ai.agent.events import FormField, Option, Question
+from shield_ai.agent.inbound import AttachmentRef
 
 SESSION = "a" * 32
 OWNER = 7
@@ -99,6 +101,7 @@ class FakeHandler:
         self._accept = accept
         self.answers: list[dict[str, Answer]] = []
         self.sinks: list[Any] = []
+        self.files: list[tuple[Any, ...]] = []
 
     async def waiting(self, session_id: str) -> Waiting | None:
         if session_id != SESSION or self._questions is None:
@@ -113,11 +116,13 @@ class FakeHandler:
         answers: dict[str, Answer],
         message: Any,
         sink: Any = None,
+        files: tuple[Any, ...] = (),
     ) -> bool:
         assert (session_id, owner_id, questions) == (SESSION, OWNER, self._questions)
         assert message is not None
         self.answers.append(answers)
         self.sinks.append(sink)
+        self.files.append(files)
         return self._accept
 
 
@@ -291,7 +296,7 @@ async def test_entity_select_answers_with_ids() -> None:
     handler = FakeHandler((WHO,))
     resolved = {"users": {"3": {"username": "ming"}}, "members": {"3": {"nick": "小明"}}}
     await press(cid(0, "ent"), handler, values=["3"], resolved=resolved)
-    assert handler.answers == [{"who": "小明 <@3>"}]
+    assert handler.answers == [{"who": "<@3>"}]  # 只放 mention，不放別人設的暱稱
 
 
 async def test_entity_select_refuses_other_people() -> None:
@@ -319,8 +324,8 @@ async def test_form_modal_supports_multi_and_entities() -> None:
     role._values = [FakeEntity(5, "管理員")]  # type: ignore[list-item]
     assert modal.answers() == {
         "topics": "營收、行銷",
-        "who": "ming（暱稱） <@3>、hua（暱稱） <@4>",
-        "role": "@管理員 <@&5>",
+        "who": "<@3>、<@4>",
+        "role": "<@&5>",
     }
 
 
@@ -342,3 +347,35 @@ async def test_form_question_opens_fields_modal() -> None:
     size._values = ["1"]
     news._value = False
     assert modal.answers() == {"signup": "姓名：小明\n尺寸：M\n訂閱電子報：否"}
+
+
+class FakeAttachment:
+    def __init__(self, id_: int, filename: str) -> None:
+        self.id, self.filename, self.size = id_, filename, 10
+        self.url, self.content_type = f"https://cdn/{filename}", "application/pdf"
+
+
+async def test_file_question_uploads_through_modal() -> None:
+    upload = Question("doc", "請上傳報告", "file", min_values=1, max_values=2)
+    handler = FakeHandler((upload,))
+    interaction = await press(cid(0, "file"), handler)
+    modal = interaction.response.modal
+    assert isinstance(modal, UploadModal) and handler.answers == []
+    assert (modal.upload.min_values, modal.upload.max_values) == (1, 2)
+    modal.upload._values = [FakeAttachment(5, "a.pdf"), FakeAttachment(6, "b.pdf")]  # type: ignore[list-item]
+    await modal.on_submit(FakeInteraction(OWNER))  # type: ignore[arg-type]
+    assert handler.answers == [{"doc": "上傳了 2 個檔案"}]
+    assert handler.files == [
+        (
+            AttachmentRef(5, "a.pdf", 10, "https://cdn/a.pdf", "application/pdf"),
+            AttachmentRef(6, "b.pdf", 10, "https://cdn/b.pdf", "application/pdf"),
+        )
+    ]
+
+
+async def test_upload_button_refuses_other_people() -> None:
+    upload = Question("doc", "請上傳報告", "file")
+    handler = FakeHandler((upload,))
+    interaction = await press(cid(0, "file"), handler, user_id=8)
+    assert interaction.response.modal is None
+    assert interaction.response.sent == [(ask_not_owner(OWNER), True)]

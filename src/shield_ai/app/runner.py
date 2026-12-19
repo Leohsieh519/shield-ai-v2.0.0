@@ -135,7 +135,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_new_chat=services.memory.reset,
         on_stop=running.stop,
         on_ask=PendingQuestions(
-            services.agent, services.sessions, running, services.writes, notifier
+            services.agent, services.sessions, running, services.writes, notifier, services.inputs
         ),
         admin=make_admin_command(
             services.catalog,

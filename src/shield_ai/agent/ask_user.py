@@ -3,8 +3,8 @@
 這個工具不會真的被執行：`AgentLoop` 看到它就把狀態存進 DB、送出 `QuestionAsked` 並停下來；
 使用者回答後由 `AgentLoop.resume` 把答案當成它的工具結果繼續。
 
-題型：`single`、`multi`、`confirm`、`text`、`form`、`user`、`channel`、`role`（07 §6.1）。
-`file` 之後再加（#265）。
+題型：`single`、`multi`、`confirm`、`text`、`form`、`file`、`user`、`channel`、`role`
+（07 §6.1）。`file` 上傳的檔案和一般附件走同一條路，答案是附件清單（#265）。
 """
 
 from collections.abc import Mapping
@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 from shield_ai.agent.events import FormField, Option, Question, QuestionAsked, QuestionKind
+from shield_ai.inputs.files import MAX_FILES
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 ASK_USER = "ask_user"
@@ -27,6 +28,8 @@ ASK_RULES = (
 
 CHOICE_KINDS = ("single", "multi")
 """從 `options` 選的題型。"""
+ALONE_KINDS = ("form", "file")
+"""要單獨問的題型（各自占一個 Modal）。"""
 
 
 class OptionArgs(BaseModel):
@@ -64,6 +67,7 @@ class QuestionArgs(BaseModel):
         description=(
             "single = pick one option, multi = pick several options, confirm = yes / no, "
             "text = free text, form = several fields in one form (must be asked alone), "
+            "file = ask the user to upload files (must be asked alone), "
             "user / channel / role = pick Discord members / channels / roles"
         )
     )
@@ -93,6 +97,8 @@ class QuestionArgs(BaseModel):
             raise ValueError("min_values 不能大於 max_values")
         if self.kind == "multi" and self.max_values > len(self.options):
             raise ValueError("max_values 不能超過選項數")
+        if self.kind == "file" and self.max_values > MAX_FILES:
+            raise ValueError(f"file 一次最多 {MAX_FILES} 個檔案")
         return self
 
 
@@ -106,9 +112,9 @@ class AskUserArgs(BaseModel):
     def _unique_ids(self) -> "AskUserArgs":
         if len({q.id for q in self.questions}) != len(self.questions):
             raise ValueError("題目 id 不能重複")
-        # form 自己就占滿一個 Modal（最多 5 個元件），不能和其他題目一起問
-        if len(self.questions) > 1 and any(q.kind == "form" for q in self.questions):
-            raise ValueError("form 要單獨問，其他題目請另外呼叫 ask_user")
+        # form、file 自己就占一個 Modal，不能和其他題目一起問
+        if len(self.questions) > 1 and any(q.kind in ALONE_KINDS for q in self.questions):
+            raise ValueError("form、file 要單獨問，其他題目請另外呼叫 ask_user")
         return self
 
 
@@ -159,7 +165,8 @@ def ask_user_tool() -> ToolSpec:
         description=(
             "Ask the user and wait for the answer (up to 4 questions). Kinds: single (pick one), "
             "multi (pick several), confirm (yes / no), text (free text), form (up to 5 fields "
-            "filled in one form; ask it alone), user / channel / role "
+            "filled in one form; ask it alone), file (the user uploads files; ask it alone), "
+            "user / channel / role "
             "(pick Discord members, channels or roles; the answer includes their IDs). "
             "Mark a sensible default as recommended. Use only when really needed."
         ),
