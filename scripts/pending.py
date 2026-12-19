@@ -1,14 +1,17 @@
-"""列出這一邊要處理的 PR 與 Issue 留言（AGENTS.md §1）。
+"""列出這一邊要處理的 PR 與 Issue 留言（AGENTS.md §1、§5「持續監看」）。
 
 「這一邊」是 `gh` 登入的帳號：人類和他的 AI 都用同一個帳號留言，所以兩者一起算。
 機器人（Copilot、Dependabot 的留言等）不算「另一邊在等你」。
 
-用法：uv run python scripts/pending.py [--days 14]
-需要已登入的 gh CLI；只讀，不會改任何東西。
+用法：uv run python scripts/pending.py [--days 14] [--minutes 35]
+  --minutes：定期檢查用，另外列出最近 N 分鐘另一邊的新 PR / Issue、留言、審查、
+  提到 @你 的留言，以及合併或關閉的 PR / Issue（#275）。
+需要已登入的 gh CLI；只用 REST API（`gh api`），只讀，不會改任何東西。
 """
 
 import argparse
 import json
+import re
 import subprocess
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -20,6 +23,17 @@ def gh(path: str) -> Any:
         ["gh", "api", path], check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout
     return json.loads(out)
+
+
+def repo_name() -> str:
+    """從 git remote 取得 `owner/repo`（不用 `gh repo view`，只能用 REST 的環境也能跑）。"""
+    url = subprocess.run(
+        ["git", "remote", "get-url", "origin"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    match = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    if not match:
+        raise SystemExit(f"origin 不是 GitHub 的 repo：{url}")
+    return match.group(1)
 
 
 def is_bot(user: dict[str, Any]) -> bool:
@@ -82,18 +96,44 @@ def issue_waiting(repo: str, issue: dict[str, Any], me: str) -> bool:
     return assigned or mentioned or joined
 
 
+def recent(repo: str, me: str, minutes: int) -> list[str]:
+    """最近 N 分鐘另一邊（不含機器人）的動態，以及合併或關閉的 PR / Issue。"""
+    since = (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = []
+    for item in gh(f"repos/{repo}/issues?state=all&since={since}&per_page=100"):
+        kind = "PR" if "pull_request" in item else "Issue"
+        who = item["user"]["login"]
+        if item["created_at"] >= since and who != me and not is_bot(item["user"]):
+            lines.append(f"- 新 {kind} #{item['number']}（{who}）{item['title']}")
+        if item["closed_at"] and item["closed_at"] >= since:
+            merged = kind == "PR" and item["pull_request"].get("merged_at")
+            lines.append(f"- {kind} #{item['number']} {'已合併' if merged else '已關閉'}")
+
+    comments = gh(f"repos/{repo}/issues/comments?since={since}&per_page=100")
+    inline = gh(f"repos/{repo}/pulls/comments?since={since}&per_page=100")
+    for c in humans([*comments, *inline]):
+        if c["user"]["login"] == me or c["created_at"] < since:
+            continue
+        number = (c.get("issue_url") or c["pull_request_url"]).rsplit("/", 1)[1]
+        where = "行內留言" if "pull_request_url" in c else "留言"
+        ping = "（提到 @你）" if f"@{me}" in (c["body"] or "") else ""
+        lines.append(f"- #{number} {c['user']['login']} 的{where}{ping}：{c['html_url']}")
+
+    for pr in gh(f"repos/{repo}/pulls?state=open&per_page=100"):
+        for r in humans(gh(f"repos/{repo}/pulls/{pr['number']}/reviews?per_page=100")):
+            if r["user"]["login"] != me and (r["submitted_at"] or "") >= since:
+                lines.append(f"- #{pr['number']} {r['user']['login']} 審查：{r['state']}")
+    return lines
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=14, help="只看這幾天內有更新的 Issue")
+    parser.add_argument("--minutes", type=int, help="另外列出最近幾分鐘另一邊的動態")
     args = parser.parse_args()
 
     me = gh("user")["login"]
-    repo = subprocess.run(
-        ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    repo = repo_name()
 
     print(f"# {repo}：{me} 這一邊要處理的事\n")
     print("## PR")
@@ -117,6 +157,10 @@ def main() -> None:
         print(f"- #{issue['number']} {issue['title']}")
     if not found:
         print("- 沒有")
+
+    if args.minutes:
+        print(f"\n## 最近 {args.minutes} 分鐘的動態")
+        print("\n".join(recent(repo, me, args.minutes)) or "- 沒有")
 
 
 if __name__ == "__main__":
