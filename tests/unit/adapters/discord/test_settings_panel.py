@@ -488,3 +488,22 @@ async def test_guild_scope_keeps_global_only_fields_global(profile_store: Profil
     # 切回全部地方
     await item(view, "answer.scope").callback(FakeInteraction())
     assert "正在設定只套用在這個伺服器" not in dumped(view)
+
+
+async def test_reset_buttons_use_a_real_emoji(profile_store: ProfileStore) -> None:
+    """`↺` 不是 Discord 認得的 emoji，整個面板會 400（#301）。伺服器裡、每一頁都要檢查。"""
+    view = SettingsPanel(profile_store, 1, await profile_store.get(1), place=(5, 6))
+    for key in ("basic", "answer", "features", "memory", "notify", "privacy"):
+        page = view.panel.page(key, "user")
+        if page is None:
+            continue
+        view.page = page
+        await view.load_features()
+        emojis = [
+            str(child.emoji)
+            for child in view.render().walk_children()
+            if isinstance(child, ui.Button) and child.emoji is not None
+        ]
+        assert "↺" not in emojis, key
+    reset = item(await panel(profile_store), "reset")
+    assert str(reset.emoji) == "🔄"

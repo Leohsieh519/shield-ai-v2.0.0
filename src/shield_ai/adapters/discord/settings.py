@@ -1,7 +1,7 @@
 """`/設定` 個人化設定面板與「⚙️ 快速設定」（docs/10-memory-personalization.md §3，D21，#135）。
 
 - `/設定`：ephemeral 多頁面板（`ui/panel.py`），變更立即寫進 Profile，下一回合就套用。
-  每一頁都有「↺ 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧰 功能、
+  每一頁都有「🔄 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧰 功能、
   🧠 記憶、🔔 通知、🔒 隱私（匯出 / 刪除我的所有資料，刪除要二次確認）。
   在伺服器裡開的面板，👤 基本、💬 回答可以切到「只套用在這個伺服器」（D21）。
 - 自訂指令會帶進每一回合的 context，存之前先經過內容審查；審查無法使用時不存（fail-closed）。
@@ -645,7 +645,7 @@ class SettingsPanel(panel.PanelView):
 
     def feature_reset_button(self) -> ui.Button[Any]:
         button = ui.Button[SettingsPanel](
-            label="恢復預設", emoji="↺", custom_id=self.custom_id("reset")
+            label="恢復預設", emoji="🔄", custom_id=self.custom_id("reset")
         )
 
         async def reset(interaction: discord.Interaction) -> None:
@@ -749,7 +749,7 @@ class SettingsPanel(panel.PanelView):
 
     def reset_button(self, names: tuple[str, ...]) -> ui.Button[Any]:
         button = ui.Button[SettingsPanel](
-            label="恢復預設", emoji="↺", custom_id=self.custom_id("reset")
+            label="恢復預設", emoji="🔄", custom_id=self.custom_id("reset")
         )
 
         async def reset(interaction: discord.Interaction) -> None:
