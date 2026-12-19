@@ -334,6 +334,8 @@ max_steps: 8
 
 **完整設計見 [`06-skills-extensions-tools.md`](06-skills-extensions-tools.md)。** 一句話區分四者：Tool 是一個動作，Skill 是一份說明書（純文字），Extension 是一包程式，Connector 是外部服務（MCP）。
 
+- Skill 走漸進式載入：system prompt 只透過 `use_skill` 工具的說明列出 `name: description`，模型呼叫 `use_skill(name)` 才載入全文（`agent/use_skill.py`，讀檔在 `skills/`）。Skill 宣告的工具只會載入看得到的，不擴權（06 §3.4）。
+
 ### 5.10 主動型功能（Phase 4）
 
 ```
