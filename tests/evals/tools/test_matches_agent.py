@@ -76,3 +76,39 @@ def test_disabled_tools_are_not_offered_or_searchable() -> None:
     everything = [t.name for t in run.TOOLS if t.loading == "deferred"]
     names = [t.name for t in run.schemas((), disabled=everything)]
     assert "tool_search" not in names  # 延遲載入的工具都拿掉時不提供 tool_search
+
+
+def test_models_use_builtin_vendor_settings():
+    """`--models`（#283）：`廠商:模型` 用內建廠商；其他的用 `--base-url`、`--key-env`。"""
+    found = run.targets(
+        "deepseek-flash, qwen:qwen3-max,openrouter:meta/llama:free,,x:y",
+        "https://custom.example/v1",
+        "CUSTOM_API_KEYS",
+    )
+    assert [(t.model, t.base_url, t.key_env, t.adapter) for t in found] == [
+        ("deepseek-flash", "https://custom.example/v1", "CUSTOM_API_KEYS", "openai_chat"),
+        (
+            "qwen3-max",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "QWEN_API_KEYS",
+            "openai_chat",
+        ),
+        ("meta/llama:free", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEYS", "openai_chat"),
+        ("x:y", "https://custom.example/v1", "CUSTOM_API_KEYS", "openai_chat"),
+    ]
+    assert run.targets("anthropic:claude-x", "", "")[0].adapter == "anthropic"
+
+
+def test_missing_keys_are_reported(monkeypatch, capsys):
+    monkeypatch.setenv("QWEN_API_KEYS", " k1 ,k2")
+    monkeypatch.delenv("ZAI_API_KEYS", raising=False)
+    both = run.targets("qwen:a,glm:b", "", "")
+    assert run.api_keys(both) is None
+    assert "ZAI_API_KEYS" in capsys.readouterr().err
+    assert run.api_keys(both[:1]) == {"QWEN_API_KEYS": "k1"}
+
+
+def test_comparison_table_is_markdown():
+    assert run.table(["模型", "total"], [["a", "1/2"]]) == (
+        "| 模型 | total |\n| --- | --- |\n| a | 1/2 |"
+    )

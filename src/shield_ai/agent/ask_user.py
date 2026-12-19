@@ -3,15 +3,16 @@
 這個工具不會真的被執行：`AgentLoop` 看到它就把狀態存進 DB、送出 `QuestionAsked` 並停下來；
 使用者回答後由 `AgentLoop.resume` 把答案當成它的工具結果繼續。
 
-題型：`single`、`multi`、`confirm`、`text`、`user`、`channel`、`role`（07 §6.1）。
-`form`、`file` 之後再加（#265）。
+題型：`single`、`multi`、`confirm`、`text`、`form`、`user`、`channel`、`role`（07 §6.1）。
+`file` 之後再加（#265）。
 """
 
 from collections.abc import Mapping
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from shield_ai.agent.events import Option, Question, QuestionAsked, QuestionKind
+from shield_ai.agent.events import FormField, Option, Question, QuestionAsked, QuestionKind
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 ASK_USER = "ask_user"
@@ -34,13 +35,36 @@ class OptionArgs(BaseModel):
     recommended: bool = False
 
 
+class FormFieldArgs(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+    label: str = Field(min_length=1, max_length=45)
+    kind: Literal["text", "select", "checkbox"] = Field(
+        default="text",
+        description="text = free text, select = pick one option, checkbox = yes / no",
+    )
+    options: list[str] = Field(default_factory=list, max_length=25, description="select only")
+    required: bool = True
+    placeholder: str | None = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def _check_options(self) -> "FormFieldArgs":
+        if self.kind == "select" and len(self.options) < 2:
+            raise ValueError("select 欄位至少要有 2 個選項")
+        if self.kind != "select" and self.options:
+            raise ValueError("只有 select 欄位可以有 options")
+        if any(not 1 <= len(o) <= 100 for o in self.options):
+            raise ValueError("選項要 1 到 100 字")
+        return self
+
+
 class QuestionArgs(BaseModel):
     id: str = Field(min_length=1, max_length=40, description="Question ID; answers refer to it")
     prompt: str = Field(min_length=1, max_length=300)
     kind: QuestionKind = Field(
         description=(
             "single = pick one option, multi = pick several options, confirm = yes / no, "
-            "text = free text, user / channel / role = pick Discord members / channels / roles"
+            "text = free text, form = several fields in one form (must be asked alone), "
+            "user / channel / role = pick Discord members / channels / roles"
         )
     )
     options: list[OptionArgs] = Field(default_factory=list, max_length=25)
@@ -49,6 +73,7 @@ class QuestionArgs(BaseModel):
     )
     min_values: int = Field(default=1, ge=1, le=25, description="multi / user / channel / role")
     max_values: int = Field(default=1, ge=1, le=25, description="multi / user / channel / role")
+    fields: list[FormFieldArgs] = Field(default_factory=list, max_length=5, description="form only")
 
     @model_validator(mode="after")
     def _check_options(self) -> "QuestionArgs":
@@ -57,6 +82,13 @@ class QuestionArgs(BaseModel):
                 raise ValueError(f"{self.kind} 至少要有 2 個選項")
         elif self.options:
             raise ValueError("只有 single、multi 可以有 options")
+        if self.kind == "form":
+            if not self.fields:
+                raise ValueError("form 至少要有 1 個欄位")
+            if len({f.id for f in self.fields}) != len(self.fields):
+                raise ValueError("欄位 id 不能重複")
+        elif self.fields:
+            raise ValueError("只有 form 可以有 fields")
         if self.min_values > self.max_values:
             raise ValueError("min_values 不能大於 max_values")
         if self.kind == "multi" and self.max_values > len(self.options):
@@ -74,6 +106,9 @@ class AskUserArgs(BaseModel):
     def _unique_ids(self) -> "AskUserArgs":
         if len({q.id for q in self.questions}) != len(self.questions):
             raise ValueError("題目 id 不能重複")
+        # form 自己就占滿一個 Modal（最多 5 個元件），不能和其他題目一起問
+        if len(self.questions) > 1 and any(q.kind == "form" for q in self.questions):
+            raise ValueError("form 要單獨問，其他題目請另外呼叫 ask_user")
         return self
 
 
@@ -88,6 +123,10 @@ def to_event(args: AskUserArgs) -> QuestionAsked:
                 q.allow_other,
                 q.min_values,
                 q.max_values,
+                tuple(
+                    FormField(f.id, f.label, f.kind, tuple(f.options), f.required, f.placeholder)
+                    for f in q.fields
+                ),
             )
             for q in args.questions
         ),
@@ -119,7 +158,8 @@ def ask_user_tool() -> ToolSpec:
         name=ASK_USER,
         description=(
             "Ask the user and wait for the answer (up to 4 questions). Kinds: single (pick one), "
-            "multi (pick several), confirm (yes / no), text (free text), user / channel / role "
+            "multi (pick several), confirm (yes / no), text (free text), form (up to 5 fields "
+            "filled in one form; ask it alone), user / channel / role "
             "(pick Discord members, channels or roles; the answer includes their IDs). "
             "Mark a sensible default as recommended. Use only when really needed."
         ),

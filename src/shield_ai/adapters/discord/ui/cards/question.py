@@ -4,7 +4,8 @@
 
 - **只有一題**：直接在卡片上回答，選了就送出（`single` 用按鈕或下拉選單、`confirm` 兩顆按鈕、
   `text` 和「其他…」開 Modal、`multi` 用多選的下拉選單、`user` / `channel` / `role` 用
-  Discord 的對象選單；下拉選單關掉時才送出，所以多選不用另外放「確認」按鈕）。
+  Discord 的對象選單；下拉選單關掉時才送出，所以多選不用另外放「確認」按鈕；`form` 用
+  「📝 填寫」開 Modal，每個欄位一個元件，`form` 一定單獨問）。
 - **好幾題**：卡片列出題目，「📝 回答」開一個 Modal 一次填完（07 §6.2：Modal 可以放
   Select、對象選單、Radio Group、TextInput）。不用在記憶體保存「選到一半」的狀態，
   bot 重啟後照樣能回答。
@@ -43,7 +44,7 @@ JOIN = "、"
 """多個答案組成一段文字時的分隔。"""
 NAME_CHARS = 32
 FORM = "form"
-"""好幾題時的「📝 回答」：開 Modal 一次填完。"""
+"""好幾題時的「📝 回答」、`form` 題型的「📝 填寫」：開 Modal 一次填完。"""
 RECOMMENDED = "rec"
 """「⏭ 用推薦值」。"""
 
@@ -84,7 +85,8 @@ def recommended(question: Question) -> Answer | None:
     labels = [o.label for o in question.options if o.recommended]
     if question.kind == "single" and labels:
         return labels[0]
-    if question.kind == "multi" and labels:
+    # 推薦的選項不夠 min_values 時不算有推薦值（不然「⏭ 用推薦值」會送出少於下限的答案）
+    if question.kind == "multi" and len(labels) >= question.min_values:
         return JOIN.join(labels[: question.max_values])
     return None
 
@@ -154,6 +156,8 @@ def _choices_text(question: Question) -> str:
         return "-# 是 / 否"
     if question.kind == "text":
         return "-# 自由輸入"
+    if question.kind == "form":
+        return f"-# 填寫 {len(question.fields)} 個欄位"
     if question.kind in ENTITY_KINDS:
         return f"-# 選擇{ENTITY_NAMES[question.kind]}{_count(question)}"
     labels = [option_label(o.label, o.recommended) for o in question.options]
@@ -227,6 +231,8 @@ def _single_controls(
         )
     if question.kind == "text":
         return ui.ActionRow(_button("✏️ 輸入回答", cid(TEXT), discord.ButtonStyle.primary))
+    if question.kind == "form":
+        return ui.ActionRow(_button("📝 填寫", cid(FORM), discord.ButtonStyle.primary))
     if question.kind in ENTITY_KINDS:
         return ui.ActionRow(entity_select(question, cid(ENTITY)))
     if question.kind == "multi":

@@ -236,11 +236,14 @@ def _add(total: Usage | None, usage: Usage) -> Usage:
 
 
 def _shown(event: QuestionAsked) -> str:
-    """提問卡上會顯示的、模型寫的文字：原因、題目、選項。"""
+    """提問卡上會顯示的、模型寫的文字：原因、題目、選項，`form` 的欄位名稱、提示與選項。"""
     lines = [event.reason] if event.reason else []
     for q in event.questions:
         lines.append(q.prompt)
         lines.extend(f"{o.label} {o.description or ''}".rstrip() for o in q.options)
+        for f in q.fields:
+            lines.append(f"{f.label} {f.placeholder or ''}".rstrip())
+            lines.extend(f.options)
     return "\n".join(lines)
 
 
