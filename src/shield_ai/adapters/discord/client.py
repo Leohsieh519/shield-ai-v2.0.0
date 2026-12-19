@@ -14,7 +14,13 @@ from discord.ext import commands
 
 from shield_ai.adapters.discord.approval import ApproveHandler, make_approve_button
 from shield_ai.adapters.discord.ask import AskHandler, make_ask_items
-from shield_ai.adapters.discord.branch import replied_card
+from shield_ai.adapters.discord.branch import (
+    CardBranch,
+    card_reply_text,
+    read_card,
+    replied_card,
+    resolved_card,
+)
 from shield_ai.adapters.discord.commands import (
     InboundHandler,
     IncognitoToggle,
@@ -240,15 +246,17 @@ class ShieldBot(commands.Bot):
         if message.author.bot:
             return
         prefixes = await self._prefixes(message.guild.id if message.guild else None)
-        inbound = await to_inbound(message, prefixes) or await self._mention(message, prefixes)
+        inbound = await to_inbound(message, prefixes)
+        branch: CardBranch | None = None
+        if inbound is None and (card_reply := await self._card_reply(message, prefixes)):
+            inbound, branch = card_reply
+        if inbound is None:
+            inbound = await self._mention(message, prefixes)
         if inbound is None:
             return
         # 回覆 bot 的回答卡：從那張卡片分支（11 §2.2）
-        branch = (
-            await replied_card(message, self.user.id, prefixes)
-            if inbound.reply_to is not None and self.user is not None
-            else None
-        )
+        if branch is None and inbound.reply_to is not None and self.user is not None:
+            branch = await replied_card(message, self.user.id, prefixes)
         # 回覆其他訊息：引用那則訊息（11 §2.3、D16）
         quote = await fetch_quote(message) if branch is None else None
         if quote is not None and await self._refuses(quote, message.author.id):
@@ -266,6 +274,28 @@ class ShieldBot(commands.Bot):
         if self._profiles is None or quote.author_id is None or quote.author_id == asker_id:
             return False
         return not allows_quote(await self._profiles.get(quote.author_id))
+
+    async def _card_reply(
+        self, message: discord.Message, prefixes: Sequence[str]
+    ) -> tuple[InboundMessage, CardBranch] | None:
+        """伺服器裡回覆 bot 的回答卡、沒加前綴：當成 `問`，從那張卡片接續（11 §2.2、#304）。
+
+        所有頻道都算（回覆卡片本身就是在跟 bot 說話），不看有沒有開 @ 提及。
+        回覆 bot 的其他訊息（提示、錯誤）、只有表情符號或貼圖時不觸發。私訊本來就不用前綴。
+        """
+        if message.guild is None or self.user is None:
+            return None
+        card = resolved_card(message, self.user.id)
+        if card is None:
+            return None
+        text = card_reply_text(message.content, self.user.id)
+        if text is None:
+            return None
+        branch = await read_card(card, self.user.id, prefixes)
+        if branch is None:
+            return None
+        inbound = await to_inbound(message, prefixes, ask_text=text)
+        return None if inbound is None else (inbound, branch)
 
     async def _mention(
         self, message: discord.Message, prefixes: Sequence[str]

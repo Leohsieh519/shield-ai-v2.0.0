@@ -188,7 +188,7 @@ def reply_text(channels: Sequence[int], mention_hint: bool = True) -> str:
             f"開放的頻道：{shown}",
             "",
             "・在這些頻道裡 `@Shield AI 內容` 等同於 `&問 內容`",
-            "・單純 @、或只回覆 bot 的訊息不會觸發",
+            "・單純 @ 不會觸發；回覆 bot 的回答卡在任何頻道都不用前綴，直接接續",
             others,
         ]
     )
