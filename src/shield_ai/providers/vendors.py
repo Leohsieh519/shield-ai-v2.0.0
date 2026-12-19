@@ -52,6 +52,7 @@ VENDORS: tuple[Vendor, ...] = (
         key_rpm=40,  # 免費金鑰每把 40 RPM（#116）
     ),
     Vendor("xai", "xAI（Grok）", "https://api.x.ai/v1", "XAI_API_KEYS", adapter="xai"),
+    Vendor("aither", "Aither", "https://api.aither.kairolab.lol/v1", "AITHER_API_KEYS"),
     # 之後：適配器還沒做
     Vendor(
         "anthropic",
