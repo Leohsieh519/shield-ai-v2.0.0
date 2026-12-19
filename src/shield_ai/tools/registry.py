@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import aiohttp
 
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.memory.episodes import EpisodeStore
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import MemoryStore
@@ -58,6 +59,8 @@ class ToolDeps:
     exa_key: str | None = None
     cwa_key: str | None = None
     ncdr_proxy_url: str | None = None
+    episodes: EpisodeStore | None = None
+    """回顧記憶（#281）；None 時 `recall` 只查事實記憶。"""
 
 
 Builder = Callable[[ToolDeps], ToolSpec | None]

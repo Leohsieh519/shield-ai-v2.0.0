@@ -76,7 +76,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     # handler 透過 bot 找頻道，bot 又要在建立時拿到 handler：用 closure 延後取用 bot。
     running = RunningAnswers(services.agent)
     servers = ServerSettings(services.guilds)
-    memory_panel = make_panel_opener(services.store)
+    memory_panel = make_panel_opener(services.store, services.episodes)
 
     async def dm(user_id: int) -> discord.abc.Messageable:
         return await (await bot.fetch_user(user_id)).create_dm()

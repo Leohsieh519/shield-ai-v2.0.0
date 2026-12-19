@@ -169,6 +169,8 @@ class AgentServices:
     """`/admin` 系統頁的審查 fail-open 開關與首頁狀態（#132）。"""
     debug_mode: DebugMode
     """`/admin` 系統頁的除錯模式：Developer 在時效內查看單一使用者的對話（#132）。"""
+    episodes: EpisodeStore
+    """回顧記憶（#281）：`/記憶` 的回顧分類。"""
 
 
 def quota_defaults(settings: Settings) -> dict[str, float]:
@@ -377,6 +379,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 summarize=extraction,
             )
             store = MemoryStore(sessions)
+            episodes = EpisodeStore(sessions)
             profiles = ProfileStore(sessions)
             # 「預設開啟無痕」的使用者：重啟後也是無痕（10 §3）
             incognito = Incognito(await profiles.incognito_defaults())
@@ -444,6 +447,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 exa_key=_secret(settings.exa_api_key),
                 cwa_key=_secret(settings.cwa_api_key),
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
+                episodes=episodes,
             )
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
@@ -469,7 +473,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 # 核准的決定寫進 audit_log（#269）
                 audit=AuditRepo(sessions),
                 # 回顧記憶的摘要和自動擷取共用 `fast` 角色（#281）
-                episodes=EpisodeWriter(EpisodeStore(sessions), extraction, moderator),
+                episodes=EpisodeWriter(episodes, extraction, moderator),
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:
@@ -514,6 +518,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 quota_repo,
                 fail_open,
                 DebugMode(DebugRepo(sessions, retention_days=RETENTION_DAYS)),
+                episodes,
             )
     finally:
         await engine.dispose()
