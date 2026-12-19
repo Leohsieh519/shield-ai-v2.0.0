@@ -1,0 +1,397 @@
+"""Word / Excel / PowerPoint 抽字（docs/12-attachments-and-media.md §4）。
+
+docx / xlsx / pptx 是 zip 裡的 XML（Office Open XML），只用標準函式庫的 `zipfile` 與
+`xml.etree` 讀：`python-docx`、`openpyxl`、`python-pptx` 連同 `lxml`、`Pillow` 會讓主機的相依
+多約 40 MB，超過磁碟預算（09 §4），載入後記憶體也多約 25 MB（#282）。Excel 的工作表逐列串流。
+抽出的文字是不可信的外部內容，照舊由 `read_attachment` 包成 untrusted、經過輸入審查。
+"""
+
+import io
+import posixpath
+import re
+import zipfile
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Literal
+from xml.etree import ElementTree
+
+Format = Literal["docx", "xlsx", "pptx"]
+Element = ElementTree.Element
+DOCUMENT = "word/document.xml"
+
+_MAIN_PARTS: dict[str, Format] = {
+    DOCUMENT: "docx",
+    "xl/workbook.xml": "xlsx",
+    "ppt/presentation.xml": "pptx",
+}
+LABELS: dict[Format, str] = {"docx": "Word 文件", "xlsx": "Excel 試算表", "pptx": "PowerPoint 簡報"}
+UNITS: dict[Format, tuple[str, str]] = {"xlsx": ("個", "工作表"), "pptx": ("張", "投影片")}
+"""分段的單位（量詞、名稱）：投影片、工作表各一段，`read_attachment` 可以用 page 跳過去；
+Word 不分段。"""
+STREAMED = ("xl/worksheets/", DOCUMENT)
+"""逐列、逐段串流，讀過就丟的部分（呼叫端整份載入的 XML 大小上限不算它們）。"""
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+_S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def format_of(names: Iterable[str]) -> Format | None:
+    """依 zip 目錄裡的主要部分分辨格式；其他 Office Open XML（例如 .vsdx）回傳 None。"""
+    return next((fmt for part, fmt in _MAIN_PARTS.items() if part in names), None)
+
+
+@dataclass(frozen=True, slots=True)
+class Extracted:
+    chunks: list[str]
+    """投影片、工作表一個一段；Word 是一個段落或表格一段。累積到 `limit` 字就停。"""
+    total: int
+    """投影片或工作表的總數（Word 是 0），截斷時告訴使用者讀到哪裡。"""
+
+
+def extract(fmt: Format, data: bytes, limit: int) -> Extracted:
+    """抽字；壞掉的檔案會丟出 zip、XML 或缺少部分的各種例外，由呼叫端處理。"""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if fmt == "docx":
+            return _docx(archive, limit)
+        if fmt == "xlsx":
+            return _xlsx(archive, limit)
+        return _pptx(archive, limit)
+
+
+def _xml(archive: zipfile.ZipFile, name: str) -> Element:
+    return ElementTree.fromstring(archive.read(name))
+
+
+MAX_DEPTH = 1_000
+"""串流時 XML 的巢狀深度上限：正常的 Office 檔不到 20 層，太深就當壞檔。"""
+
+
+def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Iterator[Element]:
+    """依序讀出 `tags` 的元素（不含包在另一個 `tags` 裡的），讀完就從樹上拿掉。
+
+    只 `clear()` 不夠：清空的元素還掛在父節點上，幾百萬個空段落照樣撐爆記憶體。不在
+    `tags` 裡的元素（書籤、校對標記、自訂標籤）讀完也拿掉，樹上只留目前這條祖先鏈。
+    """
+    parents: list[Element] = []
+    inside = 0  # 目前在幾層 `tags` 元素裡面：用計數器，不要每次掃祖先鏈（深巢狀會變 O(n²)）
+    with archive.open(path) as stream:
+        for event, element in ElementTree.iterparse(stream, events=("start", "end")):
+            if event == "start":
+                parents.append(element)
+                inside += element.tag in tags
+                if len(parents) > MAX_DEPTH:
+                    raise ValueError("XML 巢狀太深")
+                continue
+            parents.pop()
+            if element.tag in tags:
+                inside -= 1
+            if inside:
+                continue  # 段落裡的文字等元素，跟著段落一起丟
+            if element.tag in tags:
+                yield element
+            if parents:  # 不是 `tags` 的兄弟元素（書籤、校對標記…）也要丟
+                parents[-1].remove(element)
+
+
+def _targets(archive: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str]]:
+    """部分的關聯：`rId` → （類型的最後一段，例如 `slide`；zip 裡的路徑）。"""
+    folder, name = posixpath.split(part)
+    rels = posixpath.join(folder, "_rels", f"{name}.rels")
+    if rels not in archive.namelist():
+        return {}
+    result = {}
+    for rel in _xml(archive, rels).iter(f"{_REL}Relationship"):
+        if rel.get("TargetMode") == "External":
+            continue
+        target = rel.get("Target", "")
+        path = target.lstrip("/") if target.startswith("/") else posixpath.join(folder, target)
+        kind = rel.get("Type", "").rsplit("/", 1)[-1]
+        result[rel.get("Id", "")] = (kind, posixpath.normpath(path))
+    return result
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _row(cells: Iterable[str]) -> str:
+    return " | ".join(_one_line(cell) for cell in cells)
+
+
+# ── Word ────────────────────────────────────────────────────────────────────
+
+
+def _docx(archive: zipfile.ZipFile, limit: int) -> Extracted:
+    headings = _heading_styles(archive)
+    chunks: list[str] = []
+    length = 0
+    for block in _docx_blocks(archive):
+        if length >= limit:
+            break
+        is_table = block.tag == f"{_W}tbl"
+        text = _docx_table(block) if is_table else _docx_paragraph(block, headings)
+        if text:
+            chunks.append(text + "\n\n")
+            length += len(chunks[-1])
+    return Extracted(chunks, 0)
+
+
+def _heading_styles(archive: zipfile.ZipFile) -> dict[str, int]:
+    """樣式 id → Markdown 的 `#` 數：「Title」是 1，「heading N」是 N+1。
+
+    中文版 Word 的樣式 id 可能是「1」，但 `w:name` 一律是英文的內建名稱。
+    """
+    if "word/styles.xml" not in archive.namelist():
+        return {}
+    levels = {}
+    for style in _xml(archive, "word/styles.xml").iter(f"{_W}style"):
+        style_name = style.find(f"{_W}name")
+        name = (style_name.get(f"{_W}val", "") if style_name is not None else "").lower()
+        level = name.removeprefix("heading ")
+        if name == "title":
+            levels[style.get(f"{_W}styleId", "")] = 1
+        elif level != name and level.isdigit():
+            levels[style.get(f"{_W}styleId", "")] = min(int(level) + 1, 6)
+    return levels
+
+
+def _docx_blocks(archive: zipfile.ZipFile) -> Iterator[Element]:
+    """本文裡依序的段落與表格（不含表格裡的段落），逐段串流；內容控制項（`w:sdt`）裡的也讀得到。"""
+    return _stream(archive, DOCUMENT, (f"{_W}p", f"{_W}tbl"))
+
+
+def _docx_text(paragraph: Element) -> str:
+    """段落文字；刪除的修訂（`w:delText`）不算。"""
+    parts = []
+    for element in paragraph.iter():
+        if element.tag == f"{_W}t":
+            parts.append(element.text or "")
+        elif element.tag == f"{_W}tab":
+            parts.append("\t")
+        elif element.tag in (f"{_W}br", f"{_W}cr"):
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
+def _docx_paragraph(paragraph: Element, headings: dict[str, int]) -> str:
+    """標題樣式轉成 Markdown 的 `#`，讓 Agent 看得出文件結構（12 §4「依標題結構讀取」）。"""
+    text = _docx_text(paragraph)
+    style = paragraph.find(f"{_W}pPr/{_W}pStyle")
+    level = headings.get(style.get(f"{_W}val", "")) if style is not None else None
+    return f"{'#' * level} {text}" if text and level else text
+
+
+def _docx_table(table: Element) -> str:
+    rows = []
+    for row in table.iter(f"{_W}tr"):
+        cells = (" ".join(_docx_text(p) for p in c.iter(f"{_W}p")) for c in row.iter(f"{_W}tc"))
+        rows.append(_row(cells))
+    return "\n".join(rows)
+
+
+# ── Excel ───────────────────────────────────────────────────────────────────
+
+_BUILTIN_DATES = {*range(14, 23), 45, 46, 47}
+"""內建的日期時間格式編號（ECMA-376 §18.8.30）。"""
+_LITERALS = re.compile(r'"[^"]*"|\[[^\]]*\]|\\.')
+"""格式代碼裡的字面文字與色彩、條件（`"元"`、`[Red]`），判斷是不是日期時要先拿掉。"""
+_EPOCH = datetime(1899, 12, 30)
+
+
+def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
+    workbook = "xl/workbook.xml"
+    targets = _targets(archive, workbook)
+    sheets = [
+        (sheet.get("name", ""), targets[rid][1])
+        for sheet in _xml(archive, workbook).iter(f"{_S}sheet")
+        if (rid := sheet.get(f"{_R}id", "")) in targets and targets[rid][0] == "worksheet"
+    ]
+    parts = dict(targets.values())
+    strings = _shared_strings(archive, parts.get("sharedStrings"))
+    dates = _date_styles(archive, parts.get("styles"))
+    chunks: list[str] = []
+    length = 0
+    for number, (title, path) in enumerate(sheets, 1):
+        if length >= limit:
+            break
+        lines = [f"〔工作表 {number}：{title}〕"]
+        size = len(lines[0])
+        for line in _sheet_rows(archive, path, strings, dates):
+            if length + size >= limit:
+                break
+            lines.append(line)
+            size += len(line) + 1
+        chunks.append("\n".join(lines) + "\n\n")
+        length += len(chunks[-1])
+    return Extracted(chunks, len(sheets))
+
+
+def _shared_strings(archive: zipfile.ZipFile, path: str | None) -> list[str]:
+    if path is None:
+        return []
+    strings = []
+    for item in _xml(archive, path).iter(f"{_S}si"):
+        # 注音／振假名（`rPh`）不是儲存格的內容
+        phonetic = {t for ph in item.iter(f"{_S}rPh") for t in ph.iter(f"{_S}t")}
+        strings.append("".join(t.text or "" for t in item.iter(f"{_S}t") if t not in phonetic))
+    return strings
+
+
+def _date_styles(archive: zipfile.ZipFile, path: str | None) -> set[int]:
+    """日期格式的儲存格樣式編號：數字要轉成日期，不然 Agent 只看到 46000 這種序號。"""
+    if path is None:
+        return set()
+    root = _xml(archive, path)
+    date_formats = set(_BUILTIN_DATES)
+    for fmt in root.iter(f"{_S}numFmt"):
+        if re.search(r"[dy]", _LITERALS.sub("", fmt.get("formatCode", "")).lower()):
+            date_formats.add(int(fmt.get("numFmtId", "0")))
+    xfs = root.find(f"{_S}cellXfs")
+    return {
+        index
+        for index, xf in enumerate(xfs if xfs is not None else ())
+        if int(xf.get("numFmtId", "0")) in date_formats
+    }
+
+
+MAX_COLUMNS = 16_384
+"""Excel 的欄數上限（`XFD`）。"""
+
+
+def _column(reference: str) -> int:
+    """`C12` → 2。超過 Excel 的欄數上限就當壞檔：照欄號補空格，`ZZZZZ1` 會補出上億格。"""
+    number = 0
+    for char in reference:
+        if not char.isalpha():
+            break
+        number = number * 26 + ord(char.upper()) - 64
+    if not 1 <= number <= MAX_COLUMNS:
+        raise ValueError(f"欄號超出範圍：{reference}")
+    return number - 1
+
+
+def _cell_value(cell: Element, strings: list[str], dates: set[int]) -> str:
+    kind = cell.get("t", "n")
+    if kind == "inlineStr":
+        return "".join(t.text or "" for t in cell.iter(f"{_S}t"))
+    value = cell.findtext(f"{_S}v")
+    if value is None:  # 沒有快取計算結果的公式（不是 Excel 存的檔）也讀不到值
+        return ""
+    if kind == "s":
+        return strings[int(value)]
+    if kind == "b":
+        return "TRUE" if value == "1" else "FALSE"
+    if kind == "n" and int(cell.get("s", "0")) in dates:
+        moment = _EPOCH + timedelta(seconds=round(float(value) * 86400))  # 浮點誤差取到秒
+        return str(moment.date()) if moment.time() == datetime.min.time() else str(moment)
+    return value
+
+
+def _sheet_rows(
+    archive: zipfile.ZipFile, path: str, strings: list[str], dates: set[int]
+) -> Iterator[str]:
+    """`列 3：品名 | 數量 | 單價`；空白列略過，所以標上列號，Agent 才對得到原本的位置。"""
+    for row in _stream(archive, path, (f"{_S}row",)):
+        cells: list[str] = []
+        for cell in row.iter(f"{_S}c"):
+            reference = cell.get("r")
+            column = _column(reference) if reference else len(cells)
+            if column >= MAX_COLUMNS:
+                raise ValueError("欄數超出範圍")
+            cells.extend([""] * (column + 1 - len(cells)))
+            cells[column] = _cell_value(cell, strings, dates)
+        while cells and not cells[-1].strip():
+            cells.pop()
+        if cells:
+            yield f"列 {row.get('r', '')}：{_row(cells)}"
+
+
+# ── PowerPoint ──────────────────────────────────────────────────────────────
+
+
+def _pptx(archive: zipfile.ZipFile, limit: int) -> Extracted:
+    presentation = "ppt/presentation.xml"
+    targets = _targets(archive, presentation)
+    slides = [
+        targets[rid][1]
+        for slide in _xml(archive, presentation).iter(f"{_P}sldId")
+        if (rid := slide.get(f"{_R}id", "")) in targets
+    ]
+    chunks: list[str] = []
+    length = 0
+    for number, path in enumerate(slides, 1):
+        if length >= limit:
+            break
+        lines = [f"〔投影片 {number}〕", *_slide_lines(_xml(archive, path))]
+        related = _targets(archive, path).values()
+        notes = next((part for kind, part in related if kind == "notesSlide"), None)
+        if notes is not None:
+            # 備忘稿頁的其他圖形是投影片縮圖、頁碼，只讀內文版面配置區
+            text = "\n".join(_shape_lines(_shapes_of(_xml(archive, notes)), body_only=True))
+            if text:
+                lines.append(f"備忘稿：{text}")
+        chunks.append("\n".join(lines) + "\n\n")
+        length += len(chunks[-1])
+    return Extracted(chunks, len(slides))
+
+
+def _shapes_of(root: Element) -> list[Element]:
+    tree = root.find(f"{_P}cSld/{_P}spTree")
+    return list(_shapes(tree)) if tree is not None else []
+
+
+def _shapes(tree: Element) -> Iterator[Element]:
+    """依序的圖形；群組裡的也要讀到。"""
+    for child in tree:
+        if child.tag == f"{_P}grpSp":
+            yield from _shapes(child)
+        elif child.tag in (f"{_P}sp", f"{_P}graphicFrame"):
+            yield child
+
+
+def _placeholder(shape: Element) -> str | None:
+    """版面配置區的類型（`title`、`body`…）；不是版面配置區就回傳 None。"""
+    ph = shape.find(f"{_P}nvSpPr/{_P}nvPr/{_P}ph")
+    return None if ph is None else ph.get("type", "body")
+
+
+def _paragraphs(body: Element) -> list[str]:
+    lines = []
+    for paragraph in body.iter(f"{_A}p"):
+        parts = [
+            (e.text or "") if e.tag == f"{_A}t" else "\n"
+            for e in paragraph.iter()
+            if e.tag in (f"{_A}t", f"{_A}br")
+        ]
+        lines += [line.strip() for line in "".join(parts).splitlines() if line.strip()]
+    return lines
+
+
+def _shape_lines(shapes: Iterable[Element], *, body_only: bool = False) -> list[str]:
+    lines: list[str] = []
+    for shape in shapes:
+        if shape.tag == f"{_P}graphicFrame":
+            if not body_only:
+                for row in shape.iter(f"{_A}tr"):
+                    lines.append(_row(" ".join(_paragraphs(c)) for c in row.iter(f"{_A}tc")))
+            continue
+        body = shape.find(f"{_P}txBody")
+        if body is not None and (not body_only or _placeholder(shape) == "body"):
+            lines += _paragraphs(body)
+    return lines
+
+
+def _slide_lines(root: Element) -> list[str]:
+    shapes = _shapes_of(root)
+    title = next((s for s in shapes if _placeholder(s) in ("title", "ctrTitle")), None)
+    if title is None:
+        return _shape_lines(shapes)
+    body = title.find(f"{_P}txBody")
+    text = " ".join(_paragraphs(body)) if body is not None else ""
+    rest = _shape_lines(s for s in shapes if s is not title)
+    return [f"標題：{text}", *rest] if text else rest
