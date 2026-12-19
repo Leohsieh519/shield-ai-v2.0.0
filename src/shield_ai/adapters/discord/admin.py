@@ -730,7 +730,12 @@ async def _probe_image(catalog: Catalog, provider: ProviderRecord, model: ModelR
 
 
 def parse_prices(text: str) -> tuple[float, float, float]:
-    """「輸入 / 輸出 / 快取命中」，每百萬 token；快取命中可省略（等於 0）。"""
+    """「輸入 / 輸出 / 快取命中」，每百萬 token；快取命中可省略（等於 0）。
+
+    留空表示不填價格，存成 0：成本算 0、不計入預算（#298）。
+    """
+    if not text.strip():
+        return 0.0, 0.0, 0.0
     parts = [p.strip() for p in text.replace("，", "/").replace(",", "/").split("/") if p.strip()]
     if not 2 <= len(parts) <= 3:
         raise ValueError("價格要填「輸入 / 輸出」或「輸入 / 輸出 / 快取命中」")
@@ -3174,8 +3179,9 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
         )
         self.prices: ui.TextInput[ModelModal] = ui.TextInput(
             label="每百萬 token 價格 USD（輸入 / 輸出 / 快取）",
-            placeholder="0.3 / 1.2 / 0.006",
+            placeholder="0.3 / 1.2 / 0.006（可留空，留空不計入預算）",
             default=price or None,
+            required=False,
         )
         self.add_item(self.model_id)
         self.add_item(self.display_name)
