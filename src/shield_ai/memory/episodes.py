@@ -223,15 +223,29 @@ class EpisodeWriter:
         self._store = store
         self._complete = complete
         self._moderator = moderator
-        self._tasks: set[asyncio.Task[int | None]] = set()
+        self._tasks: dict[int, set[asyncio.Task[int | None]]] = {}
 
     def schedule(self, task: Finished) -> None:
         """任務完成時呼叫：有計畫或產出檔案才在背景寫，不等它完成。"""
         if not task.plan and not task.files:
             return
         job = asyncio.create_task(self.write(task))
-        self._tasks.add(job)
-        job.add_done_callback(self._tasks.discard)
+        jobs = self._tasks.setdefault(task.user_id, set())
+        jobs.add(job)
+
+        def done(finished: asyncio.Task[int | None]) -> None:
+            jobs.discard(finished)
+            if not jobs and self._tasks.get(task.user_id) is jobs:
+                del self._tasks[task.user_id]
+
+        job.add_done_callback(done)
+
+    async def settle(self, user_id: int) -> None:
+        """等這位使用者還在背景寫的回顧寫完：「刪除我的所有資料」先等它，
+        否則剛完成的任務可能在刪除之後才寫進去（#285 Leo 的建議）。`write` 不會丟例外。"""
+        jobs = self._tasks.get(user_id)
+        if jobs:
+            await asyncio.gather(*jobs)
 
     async def write(self, task: Finished) -> int | None:
         try:

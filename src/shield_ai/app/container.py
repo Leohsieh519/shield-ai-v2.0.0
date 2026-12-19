@@ -449,6 +449,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
                 episodes=episodes,
             )
+            episode_writer = EpisodeWriter(episodes, extraction, moderator)
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
                 tools=build_tools(tool_deps),
@@ -473,7 +474,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 # 核准的決定寫進 audit_log（#269）
                 audit=AuditRepo(sessions),
                 # 回顧記憶的摘要和自動擷取共用 `fast` 角色（#281）
-                episodes=EpisodeWriter(episodes, extraction, moderator),
+                episodes=episode_writer,
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:
@@ -506,7 +507,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     conversations=memory,
                 ),
                 profiles,
-                UserData(sessions, moderation_repo),
+                UserData(sessions, moderation_repo, episodes=episode_writer),
                 moderator,
                 GuildSettingsRepo(sessions),
                 directory,

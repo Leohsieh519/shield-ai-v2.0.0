@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.memory.episodes import EpisodeWriter
 from shield_ai.storage.models import (
     AgentSession,
     Conversation,
@@ -80,10 +81,13 @@ class UserData:
         moderation: ModerationRepo,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        episodes: EpisodeWriter | None = None,
     ) -> None:
+        """`episodes` 有值時，刪除前先等這位使用者背景寫入中的回顧寫完（#281）。"""
         self._sessions = sessions
         self._moderation = moderation
         self._clock = clock
+        self._episodes = episodes
 
     async def export(self, user_id: int) -> dict[str, Any]:
         """可以直接 `json.dumps` 的字典。"""
@@ -162,6 +166,8 @@ class UserData:
     async def delete(self, user_id: int) -> dict[str, int]:
         """刪掉這位使用者的所有資料（一個交易）；回傳每張表刪了幾列。"""
         counts: dict[str, int] = {}
+        if self._episodes is not None:
+            await self._episodes.settle(user_id)
         async with self._sessions.begin() as session:
 
             async def run(name: str, statement: Any) -> None:
