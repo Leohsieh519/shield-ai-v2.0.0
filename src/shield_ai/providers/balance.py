@@ -4,12 +4,15 @@ import asyncio
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import aiohttp
 
 from shield_ai.safety import netguard
+
+TAIPEI = timezone(timedelta(hours=8))
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,18 +64,23 @@ def openrouter(body: dict[str, Any]) -> list[Balance]:
 
 
 def aither(body: dict[str, Any]) -> list[Balance]:
-    data = body.get("data", body)
-    balances = []
-    for period, reset in (("daily", "每日 UTC 00:00"), ("monthly", "每月 19 日")):
-        row = data.get(period)
-        if row is None:
-            row = {k: data.get(f"{period}_{k}") for k in ("limit", "remaining", "used")}
-        limit = _amount(row["limit"])
-        remaining = row.get("remaining")
-        if remaining is None:
-            remaining = limit - _amount(row["used"])
-        balances.append(Balance(_amount(remaining), "額度", limit, reset))
-    return balances
+    """`GET /v1/usage`（2026-12-19 用真實回應核對）：只有每日點數，UTC 00:00 重置。
+
+    `{"object": "usage", "day": ..., "credits_used": 0, "credits_limit": 800,
+    "credits_remaining": 800, "resets_at": "2026-12-20T00:00:00.000Z"}`；`name` 是帳號名稱，不讀。
+    """
+    if body["object"] != "usage":
+        raise ValueError
+    resets = datetime.fromisoformat(body["resets_at"]).astimezone(TAIPEI)
+    return [
+        Balance(
+            _amount(body["credits_remaining"]),
+            "點數",
+            _amount(body["credits_limit"]),
+            f"每日，下次 {resets:%m/%d %H:%M} ",
+            _amount(body["credits_used"]),
+        )
+    ]
 
 
 async def query(

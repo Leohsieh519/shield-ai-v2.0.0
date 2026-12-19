@@ -61,10 +61,20 @@ def response(body: object, status: int = 200) -> MagicMock:
             "aither",
             "https://api.aither.kairolab.lol/v1",
             "/usage",
-            {"daily": {"limit": 2, "used": 0.8}, "monthly": {"limit": 20, "remaining": 9}},
+            # 真實回應的格式（2026-12-19，帳號名稱已換掉）
+            {
+                "object": "usage",
+                "name": "某個帳號",
+                "day": "2026-12-19",
+                "credits_used": 120,
+                "credits_limit": 800,
+                "credits_remaining": 680,
+                "resets_at": "2026-12-20T00:00:00.000Z",
+            },
             [
-                Balance(Decimal("1.2"), "額度", Decimal(2), "每日 UTC 00:00"),
-                Balance(Decimal(9), "額度", Decimal(20), "每月 19 日"),
+                Balance(
+                    Decimal(680), "點數", Decimal(800), "每日，下次 12/20 08:00 ", Decimal(120)
+                ),
             ],
         ),
     ],
