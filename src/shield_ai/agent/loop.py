@@ -210,6 +210,9 @@ class _PartialCall:
     provider_meta: ProviderMeta | None = None
 
 
+type _Activity = ToolCallStarted | ToolCallFinished
+
+
 @dataclass(slots=True)
 class _Prepared:
     call: ToolCall
@@ -818,7 +821,7 @@ class AgentLoop:
                 await parent._charge_children(runnable, ctx, inbound)
             plan_before = self._planner.get(session_id) if self._planner is not None else ()
             durations: dict[str, float] = {}
-            async for event in self._execute(runnable, ctx, results, durations):
+            async for event in self._execute(runnable, ctx, results, durations, tools):
                 yield event
             # 一步一行：哪裡慢（第一個字、整步、各工具）直接看主控台就知道（提案第 7 節）
             log.info(
@@ -1001,7 +1004,7 @@ class AgentLoop:
             await self._limit_tools([p], inbound)
             ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
             results: dict[str, ToolResult] = {}
-            async for event in self._execute([p], ctx, results, {}):
+            async for event in self._execute([p], ctx, results, {}, tools):
                 yield event
             result = results[call.id]
             turn.messages.append(Message("tool", result.content, tool_call_id=call.id))
@@ -1356,14 +1359,36 @@ class AgentLoop:
         return run
 
     async def _delegate(
-        self, args: DelegateArgs, ctx: ToolContext, *, allowed: frozenset[str] = frozenset()
+        self,
+        args: DelegateArgs,
+        ctx: ToolContext,
+        *,
+        allowed: frozenset[str] = frozenset(),
+        call_id: str = "",
+        activity: asyncio.Queue[_Activity | None] | None = None,
     ) -> ToolResult:
         spec = self._agents.get(args.agent)
         if spec is None or self._agent_router is None:
             return ToolResult("沒有這個子 Agent", is_error=True)
         if ctx.session_id in self._cancelled:
             return ToolResult("已停止", is_error=True)
-        task = asyncio.create_task(self._subtask(spec, args.task, ctx, allowed))
+        # 同一步的子模型可能使用相同的工具呼叫 ID。只轉送已提供的工具名稱，
+        # 不把子任務的參數、錯誤原文或中間回答送到主卡片。
+        active: dict[str, str] = {}
+
+        def report(event: _Activity) -> None:
+            if activity is None:
+                return
+            key = f"{call_id}:{event.call_id}"
+            name = f"{spec.name} › {event.name}"
+            if isinstance(event, ToolCallStarted):
+                active[key] = name
+                activity.put_nowait(ToolCallStarted(key, name, {}))
+            else:
+                active.pop(key, None)
+                activity.put_nowait(ToolCallFinished(key, name, ok=event.ok))
+
+        task = asyncio.create_task(self._subtask(spec, args.task, ctx, allowed, report))
         running = self._children.setdefault(ctx.session_id, set())
         running.add(task)
         try:
@@ -1373,12 +1398,21 @@ class AgentLoop:
                 raise
             return ToolResult("已停止", is_error=True)
         finally:
+            # 逾時或被停止時，工具可能還沒送出結束事件。
+            if activity is not None:
+                for key, name in active.items():
+                    activity.put_nowait(ToolCallFinished(key, name, ok=False))
             running.discard(task)
             if not running:
                 self._children.pop(ctx.session_id, None)
 
     async def _subtask(
-        self, spec: AgentSpec, task: str, ctx: ToolContext, allowed: frozenset[str]
+        self,
+        spec: AgentSpec,
+        task: str,
+        ctx: ToolContext,
+        allowed: frozenset[str],
+        report: Callable[[_Activity], None],
     ) -> ToolResult:
         # 不複製主回合的訊息、附件、模型偏好、核准紀錄或 session 存檔。
         if len(task) > self._max_input_chars:
@@ -1407,6 +1441,8 @@ class AgentLoop:
         # 共用同一個回合，不能再扣一次回合數或每分鐘請求數。
         messages = [Message("system", child._system), Message("user", task)]
         async for event in child._steps(Turn(inbound, messages, None), ctx.session_id, parent=self):
+            if isinstance(event, ToolCallStarted | ToolCallFinished) and event.name in child._tools:
+                report(event)
             if isinstance(event, TurnCompleted) and event.text.strip():
                 if self._writes is not None:
                     self._writes.mark_external(ctx.session_id)
@@ -1471,8 +1507,6 @@ class AgentLoop:
             args = spec.args_model.model_validate(raw)
         except ValidationError as exc:
             return _Prepared(call, spec, None, raw, _validation_message(exc))
-        if call.name == DELEGATE and self._agents:
-            spec = replace(spec, func=partial(self._delegate, allowed=frozenset(tools)))
         return _Prepared(call, spec, args, raw, None)
 
     async def _limit_tools(self, prepared: list[_Prepared], inbound: InboundMessage) -> None:
@@ -1503,6 +1537,7 @@ class AgentLoop:
         ctx: ToolContext,
         results: dict[str, ToolResult],
         durations: dict[str, float],
+        tools: dict[str, ToolSpec],
     ) -> AsyncIterator[AgentEvent]:
         """`parallel_safe` 的工具一起並行，其餘依序執行。
 
@@ -1510,9 +1545,28 @@ class AgentLoop:
         """
         parallel = [p for p in prepared if p.spec is not None and p.spec.parallel_safe]
         serial = [p for p in prepared if p.spec is None or not p.spec.parallel_safe]
+        activity: asyncio.Queue[_Activity | None] | None = None
         for p in parallel:
+            if p.spec is not None and p.spec.name == DELEGATE and self._agents:
+                if activity is None:
+                    activity = asyncio.Queue()
+                run = partial(
+                    self._delegate, allowed=frozenset(tools), call_id=p.call.id, activity=activity
+                )
+                p.spec = replace(p.spec, func=run)
             yield ToolCallStarted(p.call.id, p.call.name, p.shown_args)
-        done = await asyncio.gather(*(self._run(p, ctx, durations) for p in parallel))
+        batch = asyncio.gather(*(self._run(p, ctx, durations) for p in parallel))
+        if activity is not None:
+            # 這一步的子任務共用佇列；最後一個結束才放入結束標記。
+            batch.add_done_callback(lambda _: activity.put_nowait(None))
+            try:
+                while (event := await activity.get()) is not None:
+                    yield event
+            finally:
+                if not batch.done():
+                    batch.cancel()
+                    await asyncio.gather(batch, return_exceptions=True)
+        done = await batch
         for p, result in zip(parallel, done, strict=True):
             results[p.call.id] = result
             yield self._finished(p, result)

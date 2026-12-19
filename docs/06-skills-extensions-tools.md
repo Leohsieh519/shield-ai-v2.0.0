@@ -50,6 +50,10 @@
 | | `browser_login`（鑰匙圈登入，模型看不到密碼，見 08 文件 §4.2） | WRITE | P4 |
 | **排程** | `schedule_task`、`list_tasks`、`cancel_task` | WRITE | P4（主動型功能） |
 
+**子 Agent（#288）**：至少有一份有效宣告才提供 `delegate(agent, task)`。工具說明列出可選的 `name: description`。在 `/admin` →「🎛️ 功能與配額」→「🔀 派子 Agent」可關閉 `tools.delegate`，預設開啟。每步並行上限由 `max_delegates` 設定（預設 3，見 01 §5.6）。
+
+研究員宣告 `web_search` 與 `fetch_url`。子 Agent 只能使用宣告與主 Agent 當步實際可用工具的交集，仍受功能旗標與核准規則限制。子任務不能暫停，不提供 `ask_user`、`delegate`、`plan`、`tool_search`、`use_skill`、`DANGEROUS` 或其他需要核准的工具。
+
 ### 2.2 工具的設計規則
 
 1. **單一職責**：一個工具只做一件事，回傳精簡、給模型讀的文字。大型內容寫進工作區，只回傳路徑和摘要（Manus 原則：壓縮要可還原）。

@@ -2393,3 +2393,86 @@ async def test_loaded_skill_survives_ask_user_pause(
     assert stored is not None and load(stored.state).skills_loaded == ["weather"]
     await collect(loop_.resume("s1", {"period": "今年", "ok": True}))
     assert offered(provider.requests[2]) == ["ask_user", "use_skill", "tool_search", "air"]
+
+
+async def test_delegate_activity_streams_before_parallel_tools_finish() -> None:
+    release = asyncio.Event()
+
+    async def wait_for_card(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        await release.wait()
+        return ToolResult("內部搜尋結果")
+
+    def router(role: str) -> Router:
+        child = FakeProvider(calls(("same", "search", {"value": "私密"})), text("結論"))
+        return Router.fixed(child, role, role)
+
+    loop = AgentLoop(
+        FakeProvider(calls(delegation(), delegation(1)), text("主答案")),
+        tools=[dataclasses.replace(make_tool("search"), func=wait_for_card)],
+        system_prompt="主",
+        agents=[RESEARCHER],
+        agent_router=router,
+    )
+    name = "researcher › search"
+    starts, ends = [], []
+    async with asyncio.timeout(3):
+        async for event in loop.run_turn(INBOUND, session_id="s"):
+            if isinstance(event, ToolCallStarted) and event.name == name:
+                assert not event.arguments
+                starts.append(event.call_id)
+                if len(starts) == 2:
+                    release.set()
+            elif isinstance(event, ToolCallFinished) and event.name == name:
+                assert event.ok
+                ends.append(event.call_id)
+    assert sorted(starts) == sorted(ends) == ["0:same", "1:same"]
+
+
+async def test_cancel_pairs_child_tool_activity() -> None:
+    child = FakeProvider(calls(("s", "search", {"value": "x"})))
+    loop = AgentLoop(
+        FakeProvider(calls(delegation())),
+        tools=[make_tool("search", delay=10)],
+        system_prompt="主",
+        agents=[RESEARCHER],
+        agent_router=lambda role: Router.fixed(child, role, role),
+    )
+    events = []
+    async with asyncio.timeout(3):
+        async for event in loop.run_turn(INBOUND, session_id="s"):
+            events.append(event)
+            if isinstance(event, ToolCallStarted) and event.name == "researcher › search":
+                await loop.cancel("s")
+    assert ToolCallFinished("0:s", "researcher › search", ok=False) in events
+    assert events[-1] == TurnFailed("已停止")
+
+
+async def test_approved_delegate_rechecks_visibility_and_forwards_activity(
+    session_repo: SessionRepo,
+) -> None:
+    class Policy:
+        async def required(self, tool: str, risk: Risk, **kwargs: Any) -> bool:
+            return tool == "delegate"
+
+    flags = FakeFlags()
+    child = FakeProvider(
+        calls(("x", "hidden", {"value": "x"}), ("s", "search", {"value": "x"})),
+        text("結論"),
+    )
+    loop = AgentLoop(
+        FakeProvider(calls(delegation()), text("回答")),
+        tools=[flagged("hidden"), make_tool("search", fail=True)],
+        system_prompt="主",
+        agents=[RESEARCHER.model_copy(update={"tools": ["hidden", "search"]})],
+        agent_router=lambda role: Router.fixed(child, role, role),
+        sessions=session_repo,
+        approval=Policy(),
+        flags=flags,
+    )
+    _ = [e async for e in loop.run_turn(INBOUND, session_id="s")]
+    assert not child.requests
+    flags.disabled.add("tools.hidden")
+    events = [e async for e in loop.approve("s", "0", "once")]
+    assert [t.name for t in child.requests[0].tools] == ["search"]
+    assert ToolCallFinished("0:s", "researcher › search", ok=False) in events
+    assert not any(isinstance(e, ToolCallStarted) and "hidden" in e.name for e in events)

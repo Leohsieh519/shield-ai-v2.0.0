@@ -5,7 +5,7 @@
 不直接隱藏（10 §3）。
 
 `/admin` 的「🎛️ 功能與配額」頁（#132）用同一份分類，
-另外加上記憶工具與 Discord 資訊（`ADMIN_FEATURES`），
+另外加上記憶工具、Discord 資訊與子 Agent（`ADMIN_FEATURES`），
 讀寫全域 / 伺服器 / 頻道三層；使用者層不在那裡改。
 
 「要核准的工具」（02 §3.3、10 §3、#279）也用同一份分類：`ApprovalOverrides` 讀寫 `flags` 的
@@ -49,8 +49,9 @@ MEMORY_TOOLS = Feature(
     "memory", "記憶工具", "🧠", ("tools.remember", "tools.recall", "tools.forget")
 )
 DISCORD_TOOLS = Feature("discord", "Discord 資訊", "ℹ️", ("tools.discord_lookup",))
-ADMIN_FEATURES = (*FEATURES, MEMORY_TOOLS, DISCORD_TOOLS)
-"""`/admin` 能管的功能：使用者的類別加上記憶工具與 Discord 資訊查詢。"""
+DELEGATE = Feature("delegate", "派子 Agent", "🔀", ("tools.delegate",))
+ADMIN_FEATURES = (*FEATURES, MEMORY_TOOLS, DISCORD_TOOLS, DELEGATE)
+"""`/admin` 能管的功能：使用者的類別加上記憶工具、Discord 資訊查詢與子 Agent。"""
 
 CLOSED_GLOBAL = "目前不開放"
 CLOSED_GUILD = "此伺服器已關閉"

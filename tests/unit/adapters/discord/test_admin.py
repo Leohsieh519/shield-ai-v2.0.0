@@ -4027,3 +4027,13 @@ def test_vendor_pick_hides_empty_later_line(catalog: Catalog, home: Home) -> Non
     """內建廠商都有適配器時，不顯示空的「之後支援：。」（#307）。"""
     pick = VendorPick(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     assert "之後支援" not in _text(pick)
+
+
+async def test_disable_delegate(catalog: Catalog, home: Home) -> None:
+    panel = await _flags_panel(catalog, home, layer="guild")
+    assert "派子 Agent" in _text(panel)
+    await _pick_feature(panel, "delegate")
+    await panel._flag_set(False, FakeInteraction())  # type: ignore[arg-type]
+    assert not await home.flags.enabled(
+        "tools.delegate", guild_id=GUILD, channel_id=None, user_id=None
+    )
