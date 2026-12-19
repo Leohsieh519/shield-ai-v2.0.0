@@ -166,7 +166,7 @@ shield-ai/
 └── tests/
     ├── unit/
     ├── integration/            # 用 FakeProvider / 錄製的回應
-    └── evals/                  # Agent 行為評測（工具選擇是否正確等）
+    └── evals/                  # Agent 行為評測（工具選擇、injection 防禦、記憶、審查；README.md）
 ```
 
 ## 5. 核心概念與介面
