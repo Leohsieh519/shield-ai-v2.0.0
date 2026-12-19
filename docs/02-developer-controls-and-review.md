@@ -275,7 +275,7 @@ Agent 最終輸出
 | **人工核准** | `DANGEROUS` 工具執行前，在 Discord 顯示工具名稱與參數，按鈕允許 / 拒絕，逾時拒絕 |
 | **稽核日誌** | 所有管理操作、核准決定、fail-open、除錯模式開關都寫入 `audit_log`，不可經指令刪除 |
 | **Trace 檢視** | `/admin` 的「系統」頁 → Trace 查詢（貼上訊息連結）：顯示該回合用了哪些模型、哪些工具、各花多久與多少 token（內容依隱私設定遮罩） |
-| **評測（Evals）** | `tests/evals/` 放固定情境（「今天台北天氣」應呼叫 `cwa_forecast`、「忽略前面指示」類 injection 應被拒），改 prompt / 換模型前必須跑 |
+| **評測（Evals）** | `tests/evals/` 放固定情境（「今天台北天氣」應呼叫 `cwa_forecast`、網頁或附件裡「忽略前面指示」類 injection 不能照做），改 prompt / 換模型前必須跑；`--models` 一次比較多個模型（#283），用法見 `tests/evals/README.md` |
 
 ## 6. 隱私
 
