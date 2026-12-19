@@ -53,7 +53,6 @@ VENDORS: tuple[Vendor, ...] = (
     ),
     Vendor("xai", "xAI（Grok）", "https://api.x.ai/v1", "XAI_API_KEYS", adapter="xai"),
     Vendor("aither", "Aither", "https://api.aither.kairolab.lol/v1", "AITHER_API_KEYS"),
-    # 之後：適配器還沒做
     Vendor(
         "anthropic",
         "Anthropic（Claude）",

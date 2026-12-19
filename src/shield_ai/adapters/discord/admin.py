@@ -3064,7 +3064,10 @@ class VendorPick(_StaffOnly, ui.LayoutView):
         select.callback = self._picked  # type: ignore[method-assign]
         self.add_item(
             ui.Container(
-                ui.TextDisplay(f"### ➕ 新增供應商\n-# 之後支援：{later}。"),
+                # 適配器都做好時沒有「之後支援」的廠商，不顯示這行
+                ui.TextDisplay(
+                    "### ➕ 新增供應商" + (f"\n-# 之後支援：{later}。" if later else "")
+                ),
                 ui.ActionRow(select),
                 accent_color=theme.SLATE_BLUE,
             )
