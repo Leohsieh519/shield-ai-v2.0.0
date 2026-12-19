@@ -116,6 +116,8 @@
 | 大檔案、掃描檔需要 OCR、複雜轉換 | **Colab 執行環境** | 主機記憶體不夠；OCR 可以用 GPU |
 
 > 主機上的解析器要加進 CI 的記憶體門檻檢查（09 文件 §3.2）。如果實測 `openpyxl` 或 `python-docx` 太占記憶體，就改成全部送 Colab。
+>
+> **實測**（#282，Linux）：三個解析器載入後合計約 +7 MB（共用 `lxml`、`Pillow`）。解析時，`python-docx` / `python-pptx` 會把 XML 整份載入，約占 XML 大小的 5 倍（純文字 docx 解壓後 9.6 MB → 約 46 MB）；`openpyxl` read-only 逐列串流，45 MB 的工作表約 15 MB。所以主機只解析「整份載入的 XML ≤ 10 MB、解壓後總大小 ≤ 100 MB」的檔案（工作表不算進前者），超過的告訴使用者讀不了；之後要讀這種大檔案再送 Colab。抽出的文字照舊不可信，由 `read_attachment` 讀；投影片、工作表各算一頁，可以用 `page` 跳。
 
 ## 5. 影片製作（用程式產生）
 

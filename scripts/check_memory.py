@@ -34,7 +34,10 @@ def main() -> None:
     args = parser.parse_args()
 
     # 執行期會載入的模組：入口（設定、日誌、Discord）與 storage；
-    # 收到附件才延遲載入的解析器（pypdf）也算進去（docs/12-attachments-and-media.md §4）
+    # 收到附件才延遲載入的解析器（pypdf、docx、xlsx、pptx）也算進去（docs/12-attachments-and-media.md §4）
+    import docx  # noqa: F401
+    import openpyxl  # noqa: F401
+    import pptx  # noqa: F401
     import pypdf  # noqa: F401
 
     import shield_ai.__main__  # noqa: F401

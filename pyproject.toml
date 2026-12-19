@@ -19,6 +19,9 @@ dependencies = [
     "structlog>=24.4",
     "cryptography>=44",
     "pypdf>=7.3.1",
+    "python-docx>=1.2.0",
+    "openpyxl>=3.1.5",
+    "python-pptx>=1.0.2",
 ]
 
 [dependency-groups]
@@ -33,6 +36,7 @@ dev = [
     "types-pyyaml",
     # 只用來在測試中比對 R2 SigV4 簽章，不會裝到主機上
     "botocore>=1.35",
+    "types-openpyxl>=3.1.5.20261216",
 ]
 
 [build-system]

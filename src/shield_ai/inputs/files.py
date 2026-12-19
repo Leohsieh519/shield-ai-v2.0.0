@@ -1,10 +1,12 @@
-"""檔案內容 → `InputFile`：看 magic bytes 辨識類型（不看副檔名），文字解碼、PDF 抽字（12 §2.2）。"""
+"""檔案內容 → `InputFile`：看 magic bytes 辨識類型（不看副檔名），文字解碼、PDF 與
+Word / Excel / PowerPoint 抽字（12 §2.2、§4）。"""
 
 import io
 import zipfile
 from dataclasses import dataclass, field
 from typing import Literal
 
+from shield_ai.inputs import office
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE
 
 MAX_FILES = 5
@@ -13,6 +15,11 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_TEXT_CHARS = 200_000
 """抽出的文字超過就截斷（12 §2.1）。"""
+MAX_UNZIPPED = 100 * 1024 * 1024
+"""Word / Excel / PowerPoint 解壓後的總大小上限：擋住壓縮炸彈。"""
+MAX_XML = 10 * 1024 * 1024
+"""解析器整份載入記憶體的 XML 上限（Excel 的工作表逐列串流，不算）。實測載入後約占 XML 大小的
+5 倍，10 MB 約 50 MB；純文字的 docx 壓縮率很高，8 MB 的檔案解壓後可能上百 MB（12 §4）。"""
 
 TOO_MANY = f"每次最多處理 {MAX_FILES} 個附件，這個沒有處理"
 TOO_BIG = f"檔案超過 {MAX_BYTES // 1024 // 1024} MB 的上限"
@@ -27,7 +34,13 @@ IMAGE_READY = "圖片不用 read_attachment 讀取"
 """通過圖片審查、這回合會交給模型看（或轉成文字描述）的圖片（#127）。"""
 _WITHHELD = (IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE)
 """沒有審查到、所以沒交給模型的圖片：頁尾列為未處理，但 `image_edit` 照常用得到。"""
-OFFICE = "Word / Excel / PowerPoint 檔案之後才支援"
+OFFICE = "這種 Office 格式不支援，只讀得了 .docx、.xlsx、.pptx"
+OFFICE_LEGACY = (
+    "舊版 Office 格式（.doc、.xls、.ppt）或有密碼保護的 Office 檔案讀不到，"
+    "請另存成 .docx、.xlsx、.pptx"
+)
+OFFICE_BROKEN = "檔案損毀，讀不到內容"
+OFFICE_TOO_BIG = "檔案內容太大（解壓後），主機上讀不了"
 ARCHIVE = "壓縮檔與執行檔不支援，不會解壓或執行"
 MEDIA = "音訊與影片檔暫不支援"
 UNKNOWN = "無法辨識的檔案格式"
@@ -44,6 +57,8 @@ _IMAGES = (
 _ARCHIVES = (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")
 _EXECUTABLES = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 _MEDIA = (b"ID3", b"OggS", b"fLaC", b"\x1a\x45\xdf\xa3")
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+"""舊版 Office 與加密的 Office Open XML 都是 OLE 複合文件。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,9 +78,9 @@ class InputFile:
     url: str = ""
     """圖片的 Discord 附件網址：`image_edit` 要用時才重新下載，原圖不留在記憶體（#125）。"""
     label: str = ""
-    """文字類的類型名稱，例如「網頁」「Google 文件」；空的 = 「文字」或「CSV」。"""
+    """文字類的類型名稱，例如「網頁」「Google 文件」「Word 文件」；空的 = 「文字」或「CSV」。"""
     pages: tuple[int, ...] = ()
-    """PDF 每一頁在 `text` 裡的開始位置，`read_attachment` 依頁讀取用。"""
+    """PDF 每頁、每張投影片、每個工作表在 `text` 裡的開始位置，`read_attachment` 依頁讀取用。"""
     data: bytes = field(default=b"", repr=False)
     """圖片的原始內容：只在 `Inputs.prepare` 裡短暫存在，審查後交給這回合的模型（#127）。"""
 
@@ -109,24 +124,62 @@ def _decode(data: bytes) -> str | None:
     return None
 
 
-def _is_office(data: bytes) -> bool:
-    """docx / xlsx / pptx 也是 zip，用目錄裡的 `[Content_Types].xml` 分辨（只讀目錄，不解壓）。"""
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            return "[Content_Types].xml" in archive.namelist()
-    except zipfile.BadZipFile:
-        return False
-
-
 def _unsupported(data: bytes) -> str:
     if data.startswith(b"PK\x03\x04"):
-        return OFFICE if _is_office(data) else ARCHIVE
+        return ARCHIVE
+    if data.startswith(_OLE):
+        return OFFICE_LEGACY
     if data.startswith(_ARCHIVES + _EXECUTABLES):
         return ARCHIVE
     is_riff_media = data.startswith(b"RIFF") and data[8:12] in (b"WAVE", b"AVI ")
     if data.startswith(_MEDIA) or data[4:8] == b"ftyp" or is_riff_media:
         return MEDIA
     return UNKNOWN
+
+
+def _zip(index: int, name: str, data: bytes) -> InputFile | None:
+    """docx / xlsx / pptx 也是 zip，用目錄裡的 `[Content_Types].xml` 分辨；不是 Office 就回傳
+    None（當成一般壓縮檔，不解壓）。抽出的投影片、工作表各標上編號，`pages` 記下開始位置。"""
+    size = len(data)
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+    except zipfile.BadZipFile:
+        return None
+    names = {entry.filename for entry in entries}
+    if "[Content_Types].xml" not in names:
+        return None
+    fmt = office.format_of(names)
+    if fmt is None:
+        return InputFile(index, name, "unsupported", size, note=OFFICE)
+    loaded = sum(
+        entry.file_size
+        for entry in entries
+        if entry.filename.endswith(".xml") and not entry.filename.startswith("xl/worksheets/")
+    )
+    if sum(entry.file_size for entry in entries) > MAX_UNZIPPED or loaded > MAX_XML:
+        return InputFile(index, name, "unsupported", size, note=OFFICE_TOO_BIG)
+    try:
+        extracted = office.extract(fmt, data, MAX_TEXT_CHARS)
+    except Exception:  # 壞掉的檔案會讓解析器丟出各種例外（zip、XML、缺少部分）
+        return InputFile(index, name, "unsupported", size, note=OFFICE_BROKEN)
+    unit = office.UNITS.get(fmt)
+    starts: list[int] = []
+    length = 0
+    for chunk in extracted.chunks:
+        starts.append(length)
+        length += len(chunk)
+    text = "".join(extracted.chunks)
+    note = ""
+    if len(text) > MAX_TEXT_CHARS or len(starts) < extracted.total:
+        text, note = text[:MAX_TEXT_CHARS], TRUNCATED
+        if unit:
+            measure, noun = unit
+            read = f"第 {len(starts)} {measure}{noun}（共 {extracted.total} {measure}）"
+            note = f"{_OVER}，只讀取到{read}"
+    label = office.LABELS[fmt]
+    pages = tuple(starts) if unit else ()
+    return InputFile(index, name, "text", size, text=text, note=note, label=label, pages=pages)
 
 
 def _pdf(index: int, name: str, data: bytes) -> InputFile:
@@ -164,13 +217,15 @@ def _pdf(index: int, name: str, data: bytes) -> InputFile:
 
 
 def to_input_file(index: int, name: str, data: bytes) -> InputFile:
-    """依內容辨識類型；文字直接解碼、PDF 抽字，超過 `MAX_TEXT_CHARS` 截斷。
+    """依內容辨識類型；文字直接解碼、PDF 與 Office 檔案抽字，超過 `MAX_TEXT_CHARS` 截斷。
 
-    PDF 抽字會花幾秒 CPU，呼叫端要用 `asyncio.to_thread` 執行，不要卡住事件迴圈。
+    抽字會花幾秒 CPU，呼叫端要用 `asyncio.to_thread` 執行，不要卡住事件迴圈。
     """
     size = len(data)
     if data.startswith(b"%PDF-"):
         return _pdf(index, name, data)
+    if data.startswith(b"PK\x03\x04") and (file := _zip(index, name, data)) is not None:
+        return file
     media_type = next((t for magic, t in _IMAGES if data.startswith(magic)), "")
     if not media_type and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         media_type = "image/webp"
