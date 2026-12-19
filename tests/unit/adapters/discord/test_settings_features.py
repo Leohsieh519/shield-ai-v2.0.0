@@ -107,3 +107,40 @@ async def test_blocked_button_is_disabled_and_cannot_turn_on(
     await files.callback(FakeInteraction())
     assert not await flags.enabled("tools.create_file", guild_id=None, channel_id=None, user_id=1)
     assert "目前不開放" in json.dumps(view.to_components(), ensure_ascii=False)
+
+
+async def test_write_confirm_toggle(
+    db_sessions: async_sessionmaker[AsyncSession], profile_store: ProfileStore
+) -> None:
+    """「寫入前先問我」：`WRITE` 工具要核准、`READ` 不用；只影響自己（10 §3、#279 PR C2b）。"""
+    from shield_ai.adapters.discord.features import ApprovalOverrides
+    from shield_ai.control.approval import LayeredApproval
+    from shield_ai.tools.base import Risk
+
+    repo = FlagRepo(db_sessions)
+    flags = LayeredFlags(repo, defaults={})
+    view = SettingsPanel(
+        profile_store,
+        1,
+        await profile_store.get(1),
+        flags=flags,
+        overrides=ApprovalOverrides(flags, repo),
+        place=(GUILD, CHANNEL),
+    )
+    await view.load_features()
+    view.page = view.panel.page("features", "user") or view.page
+    view.render()
+    assert within_limits(view)
+    assert view.write_confirm is False
+
+    [button] = [
+        c for c in view.walk_children() if getattr(c, "custom_id", "").endswith("write_confirm")
+    ]
+    await button.callback(FakeInteraction())
+    assert view.write_confirm is True
+    assert "執行前先問我：開" in json.dumps(view.to_components(), ensure_ascii=False)
+    policy = LayeredApproval(repo)
+    place: dict[str, Any] = {"guild_id": GUILD, "channel_id": CHANNEL}
+    assert await policy.required("create_file", Risk.WRITE, user_id=1, **place)
+    assert not await policy.required("web_search", Risk.READ_EXTERNAL, user_id=1, **place)
+    assert not await policy.required("create_file", Risk.WRITE, user_id=2, **place)

@@ -52,6 +52,7 @@ from sqlalchemy.exc import IntegrityError
 
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
+    ApprovalOverrides,
     Feature,
     FlagLayer,
     FlagRow,
@@ -1522,8 +1523,20 @@ class AdminPanel(_StaffOnly, PanelView):
             button.callback = callback  # type: ignore[method-assign, assignment]
             row.add_item(button)
         items.append(row)
+        approvals = ui.Button[AdminPanel](
+            label="🛡️ 要核准的工具…",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("approvals"),
+        )
+        approvals.callback = self._approvals  # type: ignore[method-assign]
+        items.append(ui.ActionRow(approvals))
         items += self.quota_items()
         return items
+
+    async def _approvals(self, interaction: discord.Interaction) -> None:
+        view = ApprovalOverrideView(self)
+        await view.load()
+        await interaction.response.send_message(view=view.render(), ephemeral=True)
 
     def quota_items(self) -> list[ui.Item["AdminPanel"]]:
         edit = ui.Button[AdminPanel](
@@ -2108,6 +2121,60 @@ class PendingFlag:
     enabled: bool | None
     """None = 沿用上層。"""
     reason: str | None
+
+
+class ApprovalOverrideView(_StaffOnly, ui.LayoutView):
+    """🛡️ 要核准的工具（全域，02 §3.3、#279）：亮起的類別，所有地方使用前都要先核准，
+    伺服器與使用者取消不了。`DANGEROUS` 工具一律要核准，不在這裡列。"""
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel = panel
+        self._overrides = ApprovalOverrides(panel.home.flags, panel.home.flag_repo)
+        self.required: dict[str, bool] = {}
+
+    async def load(self) -> None:
+        self.required = await self._overrides.required("global", 0)
+
+    def render(self) -> "ApprovalOverrideView":
+        self.clear_items()
+        lines = ["### 🛡️ 要核准的工具（全域）"]
+        lines += [
+            f"- {f.emoji} {f.label}：{'**要核准**' if self.required.get(f.key) else '不用'}"
+            for f in ADMIN_FEATURES
+        ]
+        lines.append(
+            "-# 要核准的工具，執行前回答卡下面會出現「允許 / 拒絕」。"
+            "伺服器可以另外加，但取消不了這裡要求的。每個變更都寫進稽核日誌。"
+        )
+        buttons = [self._button(f) for f in ADMIN_FEATURES]
+        rows = [ui.ActionRow(*buttons[i : i + 4]) for i in range(0, len(buttons), 4)]
+        self.add_item(ui.Container(ui.TextDisplay("\n".join(lines)), *rows))
+        return self
+
+    def _button(self, feature: Feature) -> ui.Button["ApprovalOverrideView"]:
+        on = bool(self.required.get(feature.key))
+        button = ui.Button["ApprovalOverrideView"](
+            label=feature.label,
+            emoji=feature.emoji,
+            style=discord.ButtonStyle.danger if on else discord.ButtonStyle.secondary,
+            custom_id=f"admin:approve:{feature.key}",
+        )
+
+        async def toggle(interaction: discord.Interaction) -> None:
+            await self._overrides.set(feature, "global", 0, not on, actor_id=interaction.user.id)
+            log.info(
+                "admin_change",
+                user_id=interaction.user.id,
+                action="approval_set",
+                feature=feature.key,
+                required=not on,
+            )
+            await self.load()
+            await interaction.response.edit_message(view=self.render())
+
+        button.callback = toggle  # type: ignore[method-assign]
+        return button
 
 
 class FlagConfirm(_StaffOnly, ui.LayoutView):

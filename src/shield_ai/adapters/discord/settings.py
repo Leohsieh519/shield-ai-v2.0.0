@@ -26,6 +26,7 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.features import (
     FEATURES,
+    ApprovalOverrides,
     Feature,
     FeatureState,
     load_features,
@@ -386,13 +387,19 @@ def _features(view: "SettingsPanel") -> list[ui.Item[Any]]:
         else:
             lines.append(f"・{f.emoji} {f.label}：{'開' if state.on else '關'}")
         buttons.append(view.feature_button(state))
+    if view.write_confirm is not None:
+        shown = "開" if view.write_confirm else "關"
+        lines.append(f"・✍️ 產生檔案、生圖、記住或忘記這類會寫入的操作，執行前先問我：{shown}")
     lines.append("-# 灰色的是伺服器或系統關掉的，這裡不能打開。設定套用到所有地方。")
     rows: list[ui.Item[Any]] = [ui.TextDisplay("\n".join(lines))]
     # 一列最多 5 顆按鈕
     for i in range(0, len(buttons), 4):
         rows.append(ui.ActionRow(*buttons[i : i + 4]))
     if view.features:
-        rows.append(ui.ActionRow(view.feature_reset_button()))
+        bottom: list[ui.Item[Any]] = [view.feature_reset_button()]
+        if view.write_confirm is not None:
+            bottom.insert(0, view.write_confirm_button())
+        rows.append(ui.ActionRow(*bottom))
     return rows
 
 
@@ -574,6 +581,7 @@ class SettingsPanel(panel.PanelView):
         models: Opener | None = None,
         memory: Opener | None = None,
         flags: LayeredFlags | None = None,
+        overrides: ApprovalOverrides | None = None,
         place: tuple[int | None, int | None] = (None, None),
         data: UserData | None = None,
         incognito: Incognito | None = None,
@@ -587,7 +595,10 @@ class SettingsPanel(panel.PanelView):
         self._screen = screen or make_screen(None)
         self.models, self.memory = models, memory
         self._flags, self._place = flags, place
+        self._overrides = overrides
         self.features: list[FeatureState] = []
+        self.write_confirm: bool | None = None
+        """「寫入前先問我」（`require_approval:@write`，10 §3）；沒有 `overrides` 時是 None。"""
         self.data = data
         self._incognito = incognito
         self.reasoning = reasoning
@@ -618,6 +629,8 @@ class SettingsPanel(panel.PanelView):
         self.features = await load_features(
             self._flags, self._user_id, guild_id=guild_id, channel_id=channel_id
         )
+        if self._overrides is not None:
+            self.write_confirm = await self._overrides.write_confirm(self._user_id)
 
     async def _set_features(self, features: tuple[Feature, ...], on: bool) -> None:
         assert self._flags is not None  # 沒有 flags 時不會有按鈕
@@ -638,6 +651,24 @@ class SettingsPanel(panel.PanelView):
         async def toggle(interaction: discord.Interaction) -> None:
             if state.blocked is None:
                 await self._set_features((f,), not state.on)
+            await interaction.response.edit_message(view=self.render())
+
+        button.callback = toggle  # type: ignore[method-assign]
+        return button
+
+    def write_confirm_button(self) -> ui.Button[Any]:
+        on = bool(self.write_confirm)
+        button = ui.Button[SettingsPanel](
+            label="寫入前先問我",
+            emoji="✍️",
+            custom_id=self.custom_id("write_confirm"),
+            style=discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+        )
+
+        async def toggle(interaction: discord.Interaction) -> None:
+            assert self._overrides is not None  # 沒有 overrides 時不會有按鈕
+            await self._overrides.set_write_confirm(self._user_id, not on)
+            self.write_confirm = await self._overrides.write_confirm(self._user_id)
             await interaction.response.edit_message(view=self.render())
 
         button.callback = toggle  # type: ignore[method-assign]
@@ -772,6 +803,7 @@ def make_settings_opener(
     models: Opener | None = None,
     memory: Opener | None = None,
     flags: LayeredFlags | None = None,
+    overrides: ApprovalOverrides | None = None,
     data: UserData | None = None,
     incognito: Incognito | None = None,
     reasoning: Callable[[int], Awaitable[str]] | None = None,
@@ -791,6 +823,7 @@ def make_settings_opener(
             models=models,
             memory=memory,
             flags=flags,
+            overrides=overrides,
             place=(interaction.guild_id, interaction.channel_id),
             data=data,
             incognito=incognito,
