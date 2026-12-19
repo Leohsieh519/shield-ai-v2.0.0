@@ -89,14 +89,17 @@ def offered(
     visible: AbstractSet[str],
     finder: ToolSpec | None,
     loaded: Sequence[str],
+    extra: Sequence[ToolSpec] = (),
 ) -> dict[str, ToolSpec]:
     """這一步提供給模型的工具，也是這一步能呼叫的工具（Agent 迴圈與工具評測共用，#248）。
 
-    順序固定：一開始就提供的照 `tools` 的順序，再來是 `tool_search`，最後是它載入的工具
-    （依載入的順序）。同一個地方每回合的清單相同，prompt 快取才會命中（05 §7）。
+    順序固定：一開始就提供的照 `tools` 的順序，再來是 `extra`（`use_skill`，#280）、
+    `tool_search`，最後是載入的工具（依載入的順序）。同一個地方每回合的清單相同，
+    prompt 快取才會命中（05 §7）。
     """
     by_name = {t.name: t for t in tools}
     shown = {name: t for name, t in by_name.items() if name in visible and t.loading == "always"}
+    shown.update((t.name, t) for t in extra)
     if finder is not None:
         shown[finder.name] = finder
         shown.update((name, by_name[name]) for name in loaded if name in visible)

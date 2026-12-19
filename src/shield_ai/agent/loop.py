@@ -77,6 +77,7 @@ from shield_ai.agent.tool_search import (
     tool_search_tool,
 )
 from shield_ai.agent.turn import Turn, dump, load
+from shield_ai.agent.use_skill import UseSkillArgs, use_skill_tool, wrap_skill
 from shield_ai.control.approval import ApprovalPolicy
 from shield_ai.control.audit import Audit
 from shield_ai.control.flags import Flags
@@ -122,6 +123,7 @@ from shield_ai.safety.moderation.violations import (
     penalty_reply,
     report,
 )
+from shield_ai.skills import Skill, read_reference
 from shield_ai.storage.conversations import StoredAttachment
 from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING, SessionRepo
 from shield_ai.tools.base import (
@@ -344,6 +346,7 @@ class AgentLoop:
         audit: Audit | None = None,
         approval: ApprovalPolicy | None = None,
         episodes: EpisodeWriter | None = None,
+        skills: Sequence[Skill] = (),
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`provider` 是 `Router` 時依它選模型與備援（#89）；是單一 `ChatProvider` 時固定用
@@ -370,6 +373,7 @@ class AgentLoop:
         None 時只有 `DANGEROUS` 要核准。
         `episodes` 有值時，有計畫或產出檔案的任務完成後在背景寫一筆回顧記憶；
         和對話紀錄一樣，無痕、不保存對話的回合不寫（#281）。
+        `skills` 有值時提供 `use_skill`（06 §3.2、#280）。
         """
         if planner is not None:
             tools = [*tools, planner.tool()]
@@ -415,6 +419,9 @@ class AgentLoop:
         self._clock = clock
         self._running: set[str] = set()
         self._loaded_tools = LoadedTools()
+        self._skills = {s.name: s for s in skills}
+        self._loaded_skills = LoadedTools()
+        """同一段對話載入過的 Skill（和 `tool_search` 載入的工具同一套，#280）。"""
         self._cancelled: set[str] = set()
         self._pausing: set[str] = set()
 
@@ -465,6 +472,11 @@ class AgentLoop:
             turn = Turn(inbound, [], loaded)
             if loaded is not None:  # 同一段對話之前用 tool_search 載入的工具（#233）
                 turn.tools_loaded = self._loaded_tools.get(_place(loaded), new=loaded.is_new)
+                kept = self._loaded_skills.get(_place(loaded), new=loaded.is_new)
+                turn.skills_loaded = [n for n in kept if n in self._skills]
+            # 之前回合載入的 Skill：全文只在當時的工具結果裡，新回合要再帶一次（#280）
+            skills = [self._skills[n] for n in turn.skills_loaded]
+            skill_block = "\n\n".join(wrap_skill(s, s.body) for s in skills)
             turn.images = tuple(self._images(session_id)) if self._images else ()
             turn.messages = [
                 # 日期接在固定的 system prompt 最後：前面的部分和工具清單仍然命中快取（05 §7）
@@ -472,6 +484,7 @@ class AgentLoop:
                 *([settings] if settings else []),
                 *([remembered] if remembered else []),
                 *([_summary_message(loaded.summary)] if loaded and loaded.summary else []),
+                *([Message("system", skill_block)] if skill_block else []),
                 *history,
                 await self._user_message(turn, session_id),
             ]
@@ -613,6 +626,11 @@ class AgentLoop:
         # 延遲載入的工具要先 `tool_search` 找到才提供（#233）
         deferred = deferred_of(self._tools.values(), visible)
         finder = tool_search_tool(deferred, self._finder(turn, deferred)) if deferred else None
+        skill_tool = (
+            use_skill_tool(list(self._skills.values()), self._skill_runner(turn, deferred))
+            if self._skills
+            else None
+        )
         ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
         messages = turn.messages
         # 每次都明確送出使用者選的思考強度，不交給模型預設，上限才有意義（#115）
@@ -631,12 +649,19 @@ class AgentLoop:
             # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
             recitation = self._planner.recitation(session_id) if self._planner is not None else None
             choices = await self._router.choices(inbound.user.id)
-            tools = offered(self._tools.values(), visible, finder, turn.tools_loaded)
+            tools = offered(
+                self._tools.values(),
+                visible,
+                finder,
+                turn.tools_loaded,
+                [skill_tool] if skill_tool is not None else [],
+            )
             request = ChatRequest(
                 model="",  # Router 換成實際模型的 ID
                 messages=(*messages, recitation) if recitation else tuple(messages),
                 tools=tuple(
-                    self._schemas[t.name] if t is not finder else _schema(t) for t in tools.values()
+                    _schema(t) if t is finder or t is skill_tool else self._schemas[t.name]
+                    for t in tools.values()
                 ),
                 tool_choice="none" if last else "auto",
                 params=params,
@@ -735,6 +760,7 @@ class AgentLoop:
                 # 這個 generator，yield 之後的程式不一定會執行。
                 if turn.loaded is not None:
                     self._loaded_tools.keep(_place(turn.loaded), turn.tools_loaded)
+                    self._loaded_skills.keep(_place(turn.loaded), turn.skills_loaded)
                 if self._memory is not None and turn.loaded is not None:
                     stored = self._attachments(session_id) if self._attachments else ()
                     await self._save(
@@ -1402,6 +1428,34 @@ class AgentLoop:
                     await self._quota.record_tool(
                         ctx.user.id, ctx.scope.guild_id, ctx.session_id, p.spec.name
                     )
+
+    def _skill_runner(self, turn: Turn, deferred: Sequence[ToolSpec]) -> ToolFunc:
+        # 只有看得到的延遲載入工具會跟著 Skill 載入：被關掉的不會因此出現（#280 第 1 點）
+        deferred_names = [t.name for t in deferred]
+
+        async def run(args: UseSkillArgs, ctx: ToolContext) -> ToolResult:
+            skill = self._skills.get(args.name)
+            if skill is None:
+                return ToolResult(f"沒有名為 {args.name} 的 Skill", is_error=True)
+            if args.file is not None:
+                text = read_reference(skill, args.file)
+                if text is None:
+                    return ToolResult(
+                        "讀不到這個參考檔：只能讀這個 Skill 資料夾裡的文字檔。", is_error=True
+                    )
+                return ToolResult(wrap_skill(skill, text, file=args.file))
+            if skill.name not in turn.skills_loaded:
+                turn.skills_loaded.append(skill.name)
+            added = [t for t in skill.tools if t in deferred_names and t not in turn.tools_loaded]
+            turn.tools_loaded.extend(added)
+            parts = [wrap_skill(skill, skill.body)]
+            if refs := skill.references():
+                parts.append(f"參考檔（用 use_skill 的 file 參數讀）：{'、'.join(refs)}")
+            if added:
+                parts.append(f"下一步可以使用這些工具：{'、'.join(added)}")
+            return ToolResult("\n\n".join(parts))
+
+        return run
 
     def _prepare(self, call: ToolCall, tools: dict[str, ToolSpec]) -> _Prepared:
         spec = tools.get(call.name)

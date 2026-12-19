@@ -68,6 +68,7 @@ from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
+from shield_ai.skills import BUILTIN_DIR, load_skills
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
@@ -485,6 +486,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 approval=LayeredApproval(flag_repo),
                 # 回顧記憶的摘要和自動擷取共用 `fast` 角色（#281）
                 episodes=episode_writer,
+                # 內建 Skill 從檔案載入、啟動時讀一次（#280）
+                skills=load_skills(BUILTIN_DIR, [t.name for t in tools]),
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:
