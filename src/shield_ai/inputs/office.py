@@ -70,7 +70,8 @@ def _xml(archive: zipfile.ZipFile, name: str) -> Element:
 def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Iterator[Element]:
     """依序讀出 `tags` 的元素（不含包在另一個 `tags` 裡的），讀完就從樹上拿掉。
 
-    只 `clear()` 不夠：清空的元素還掛在父節點上，幾百萬個空段落照樣撐爆記憶體。
+    只 `clear()` 不夠：清空的元素還掛在父節點上，幾百萬個空段落照樣撐爆記憶體。不在
+    `tags` 裡的元素（書籤、校對標記、自訂標籤）讀完也拿掉，樹上只留目前這條祖先鏈。
     """
     parents: list[Element] = []
     with archive.open(path) as stream:
@@ -79,10 +80,12 @@ def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Itera
                 parents.append(element)
                 continue
             parents.pop()
-            if element.tag in tags and not any(p.tag in tags for p in parents):
+            if any(p.tag in tags for p in parents):
+                continue  # 段落裡的文字等元素，跟著段落一起丟
+            if element.tag in tags:
                 yield element
-                if parents:
-                    parents[-1].remove(element)
+            if parents:  # 不是 `tags` 的兄弟元素（書籤、校對標記…）也要丟
+                parents[-1].remove(element)
 
 
 def _targets(archive: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str]]:

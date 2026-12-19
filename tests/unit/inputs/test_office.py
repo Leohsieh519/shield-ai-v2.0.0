@@ -203,16 +203,13 @@ def test_xlsx_column_beyond_excel_limit_is_broken() -> None:
     assert to_input_file(1, "a.xlsx", _sheet_zip("ZZZZZ1")).note == OFFICE_BROKEN
 
 
-def test_docx_streaming_drops_read_paragraphs() -> None:
-    """只 clear() 不夠，清空的段落還掛在本文上：幾十萬個空段落要讀完就丟。"""
-    body = "<w:p/>" * 200_000
+@pytest.mark.parametrize("filler", ["<w:p/>", "<w:bookmarkStart/>"])
+def test_docx_streaming_drops_read_elements(filler: str) -> None:
+    """只 clear() 不夠，清空的段落還掛在本文上；段落以外的兄弟元素也要讀完就丟。"""
+    body = filler * 200_000
     document = f"<w:document {_W_NS}><w:body>{body}<w:p><w:r><w:t>尾</w:t></w:r></w:p>"
-    data = _zip(
-        {
-            "[Content_Types].xml": b"x",
-            "word/document.xml": document.encode() + b"</w:body></w:document>",
-        }
-    )
+    xml = document.encode() + b"</w:body></w:document>"
+    data = _zip({"[Content_Types].xml": b"x", "word/document.xml": xml})
     tracemalloc.start()
     try:
         file = to_input_file(1, "a.docx", data)
