@@ -110,7 +110,7 @@ class ConversationAttachment(Base):
     """`text` 的字數：`text` 壓縮過，SQL 算不出長度，每位使用者的總量上限要用。"""
     note: Mapped[str | None] = mapped_column(Text)
     pages: Mapped[list[int] | None] = mapped_column(JSON)
-    """PDF 每頁在 `text` 裡的開始位置。"""
+    """PDF 每頁、每張投影片、每個工作表在 `text` 裡的開始位置。"""
     text: Mapped[str | None] = mapped_column(CompressedText)
     """NULL = 超過保存上限被清掉（列保留，讀取時請使用者重新上傳）。"""
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
