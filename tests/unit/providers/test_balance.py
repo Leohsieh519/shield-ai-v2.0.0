@@ -115,3 +115,42 @@ async def test_unsupported_and_wrong_destination(http: MagicMock) -> None:
     assert await pool.balances("https://api.deepseek.com.example.org") is None
     assert await KeyPool([], name="deepseek").balances("https://api.deepseek.com") == []
     http.get.assert_not_called()
+
+
+# 官方文件的範例回應（2026-12-19 核對）：DeepSeek 的金額是字串，OpenRouter 是數字
+DEEPSEEK_DOC = {
+    "is_available": True,
+    "balance_infos": [
+        {
+            "currency": "CNY",
+            "total_balance": "110.00",
+            "granted_balance": "10.00",
+            "topped_up_balance": "100.00",
+        }
+    ],
+}
+OPENROUTER_DOC = {
+    "data": {
+        "label": "sk-or-v1-au7...890",
+        "limit": 100,
+        "limit_remaining": 74.5,
+        "limit_reset": "monthly",
+        "usage": 25.5,
+        "usage_daily": 25.5,
+        "usage_weekly": 25.5,
+        "usage_monthly": 25.5,
+        "byok_usage": 17.38,
+        "is_free_tier": False,
+        "expires_at": "2027-12-31T23:59:59Z",
+        "free_model_daily_requests": {"limit": 50, "remaining": 38, "used": 12},
+        "rate_limit": {"interval": "1h", "note": "deprecated", "requests": 1000},
+    }
+}
+
+
+def test_official_examples_parse() -> None:
+    from shield_ai.providers.balance import deepseek, openrouter
+
+    assert deepseek(DEEPSEEK_DOC) == [Balance(Decimal("110.00"), "CNY")]
+    parsed = json.loads(json.dumps(OPENROUTER_DOC), parse_float=Decimal)
+    assert openrouter(parsed) == [Balance(Decimal("74.5"), "USD", Decimal(100), "每月")]
