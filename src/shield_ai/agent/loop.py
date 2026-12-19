@@ -1013,13 +1013,17 @@ class AgentLoop:
             ):
                 yield blocked
                 return
-            turn.messages.append(
-                Message(
-                    "tool",
-                    format_answers(turn.questions, answers),
-                    tool_call_id=turn.ask_call_id,
-                )
-            )
+            # `file` 題型上傳的檔案（app 層已經下載、審查過圖片）：被擋的圖片寫審查事件，
+            # 通過的圖片改成文字描述接在答案後面（工具結果不能帶圖片，#265）
+            if (penalty := await self._report_images(turn.inbound, session_id)) is not None:
+                yield TurnFailed(penalty_reply(penalty))
+                return
+            result = format_answers(turn.questions, answers)
+            if uploaded := (tuple(self._images(session_id)) if self._images else ()):
+                turn.images, turn.described = uploaded, None
+                result += "\n\n" + await self._describe(turn, session_id)
+                turn.images, turn.described = (), None
+            turn.messages.append(Message("tool", result, tool_call_id=turn.ask_call_id))
             if self._planner is not None:
                 self._planner.restore(session_id, turn.plan)
             turn.step += 1

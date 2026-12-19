@@ -69,7 +69,9 @@ class Option:
     recommended: bool = False
 
 
-QuestionKind = Literal["single", "multi", "confirm", "text", "form", "user", "channel", "role"]
+QuestionKind = Literal[
+    "single", "multi", "confirm", "text", "form", "file", "user", "channel", "role"
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,7 +89,7 @@ class FormField:
 
 @dataclass(frozen=True, slots=True)
 class Question:
-    """`ask_user` 的一題（docs/07-interaction-ui.md §6.1）。`file` 還沒做（#265）。"""
+    """`ask_user` 的一題（docs/07-interaction-ui.md §6.1）。"""
 
     id: str
     prompt: str
@@ -98,7 +100,7 @@ class Question:
     """`single`、`multi` 是否附加「其他（自己輸入）」。"""
     min_values: int = 1
     max_values: int = 1
-    """`multi`、`user`、`channel`、`role` 最少 / 最多選幾個。"""
+    """`multi`、`file`、`user`、`channel`、`role` 最少 / 最多選（上傳）幾個。"""
     fields: tuple[FormField, ...] = ()
     """只有 `form` 使用。"""
 

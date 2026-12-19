@@ -5,7 +5,8 @@
 - **只有一題**：直接在卡片上回答，選了就送出（`single` 用按鈕或下拉選單、`confirm` 兩顆按鈕、
   `text` 和「其他…」開 Modal、`multi` 用多選的下拉選單、`user` / `channel` / `role` 用
   Discord 的對象選單；下拉選單關掉時才送出，所以多選不用另外放「確認」按鈕；`form` 用
-  「📝 填寫」開 Modal，每個欄位一個元件，`form` 一定單獨問）。
+  「📝 填寫」開 Modal，每個欄位一個元件；`file` 用「📎 上傳檔案」開 Modal 的 File Upload；
+  `form`、`file` 一定單獨問）。
 - **好幾題**：卡片列出題目，「📝 回答」開一個 Modal 一次填完（07 §6.2：Modal 可以放
   Select、對象選單、Radio Group、TextInput）。不用在記憶體保存「選到一半」的狀態，
   bot 重啟後照樣能回答。
@@ -14,7 +15,7 @@
 handler 只靠它判斷是誰、哪一題、選了什麼。
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,9 +43,11 @@ ENTITY = "ent"
 ENTITY_KINDS = ("user", "channel", "role")
 JOIN = "、"
 """多個答案組成一段文字時的分隔。"""
-NAME_CHARS = 32
+
 FORM = "form"
 """好幾題時的「📝 回答」、`form` 題型的「📝 填寫」：開 Modal 一次填完。"""
+UPLOAD = "file"
+"""`file` 題型的「📎 上傳檔案」：開 Modal 上傳。"""
 RECOMMENDED = "rec"
 """「⏭ 用推薦值」。"""
 
@@ -100,30 +103,13 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def entity_answer(kind: str, picked: list[tuple[str, int]]) -> str:
-    """選到的 Discord 對象（名稱、ID）→ 答案文字，模型拿得到 ID：「名稱 <@id>」。"""
-    if kind == "user":
-        parts = [f"{_clip(name, NAME_CHARS)} <@{id_}>" for name, id_ in picked]
-    elif kind == "channel":
-        parts = [f"#{_clip(name, NAME_CHARS)} <#{id_}>" for name, id_ in picked]
-    else:
-        parts = [f"@{_clip(name, NAME_CHARS)} <@&{id_}>" for name, id_ in picked]
-    return JOIN.join(parts)
+MENTION = {"user": "<@{}>", "channel": "<#{}>", "role": "<@&{}>"}
 
 
-def resolved_entities(kind: str, data: Mapping[str, Any]) -> list[tuple[str, int]]:
-    """對象選單 interaction 的原始資料 → （名稱、ID）。成員優先用伺服器暱稱。"""
-    resolved = data.get("resolved", {})
-    picked = []
-    for raw in data.get("values", []):
-        if kind == "user":
-            user = resolved["users"][raw]
-            nick = resolved.get("members", {}).get(raw, {}).get("nick")
-            name = nick or user.get("global_name") or user["username"]
-        else:
-            name = resolved["channels" if kind == "channel" else "roles"][raw]["name"]
-        picked.append((name, int(raw)))
-    return picked
+def entity_answer(kind: str, ids: Iterable[int | str]) -> str:
+    """選到的 Discord 對象 → 答案文字，只放 mention（`<@id>`）。名稱是別人自己設的，不交給
+    模型；要名稱時模型用 `discord_lookup` 查（結果標成外部內容，#266 審查、#265）。"""
+    return JOIN.join(MENTION[kind].format(id_) for id_ in ids)
 
 
 def summarize(questions: tuple[Question, ...], answers: Mapping[str, Answer]) -> str:
@@ -158,6 +144,8 @@ def _choices_text(question: Question) -> str:
         return "-# 自由輸入"
     if question.kind == "form":
         return f"-# 填寫 {len(question.fields)} 個欄位"
+    if question.kind == "file":
+        return f"-# 上傳檔案{_count(question)}"
     if question.kind in ENTITY_KINDS:
         return f"-# 選擇{ENTITY_NAMES[question.kind]}{_count(question)}"
     labels = [option_label(o.label, o.recommended) for o in question.options]
@@ -233,6 +221,8 @@ def _single_controls(
         return ui.ActionRow(_button("✏️ 輸入回答", cid(TEXT), discord.ButtonStyle.primary))
     if question.kind == "form":
         return ui.ActionRow(_button("📝 填寫", cid(FORM), discord.ButtonStyle.primary))
+    if question.kind == "file":
+        return ui.ActionRow(_button("📎 上傳檔案", cid(UPLOAD), discord.ButtonStyle.primary))
     if question.kind in ENTITY_KINDS:
         return ui.ActionRow(entity_select(question, cid(ENTITY)))
     if question.kind == "multi":
