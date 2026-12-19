@@ -22,6 +22,7 @@ from shield_ai.adapters.discord.ui.budget import split_text, within_limits
 from shield_ai.adapters.discord.ui.cards.answer import (
     MAX_ACTIVITY,
     AnswerState,
+    Approving,
     Asking,
     attached,
     render_answer,
@@ -30,6 +31,7 @@ from shield_ai.adapters.discord.ui.cards.answer import (
 from shield_ai.adapters.discord.ui.cards.task_controls import USER_PAUSED
 from shield_ai.agent.events import (
     AgentEvent,
+    ApprovalRequested,
     FileProduced,
     PlanUpdated,
     QuestionAsked,
@@ -125,9 +127,9 @@ class AnswerRenderer:
                         # 任務卡的「已 X 秒」跟著每次更新刷新，不為了時間另外編輯訊息
                         self.state.elapsed_s = self._clock() - start
                     self._dirty = True
-                    if isinstance(event, TurnCompleted | TurnFailed | QuestionAsked) or (
-                        isinstance(event, StateChanged) and event.state == "paused"
-                    ):
+                    if isinstance(
+                        event, TurnCompleted | TurnFailed | QuestionAsked | ApprovalRequested
+                    ) or (isinstance(event, StateChanged) and event.state == "paused"):
                         break
         finally:
             ticker.cancel()
@@ -176,6 +178,12 @@ class AnswerRenderer:
                     s.asking = Asking(event, session_id, owner_id)
                 else:
                     s.error = "需要回答問題，但這裡沒辦法顯示提問卡"
+            case ApprovalRequested():
+                s.status = None
+                if self._asker is not None:
+                    s.approving = Approving(event, self._asker[0])
+                else:
+                    s.error = "需要你的核准，但這裡沒辦法顯示核准卡"
 
     @contextlib.asynccontextmanager
     async def locked(self) -> AsyncIterator[None]:

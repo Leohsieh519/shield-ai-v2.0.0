@@ -192,5 +192,5 @@ class PausedTasks:
             state = await run_card(self._agent, session_id, renderer, events)
         if state.deleted:
             await self._agent.cancel(session_id)
-        if self._writes is not None and state.asking is None and not state.paused:
+        if self._writes is not None and not state.waiting and not state.paused:
             self._writes.end(session_id)
