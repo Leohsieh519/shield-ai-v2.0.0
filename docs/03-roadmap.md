@@ -66,7 +66,7 @@
 - [ ] **Skills**：格式、漸進式載入、`use_skill`、`/技能` 指令、內建第一批 Skills
 - [ ] 使用者自建 Skill + 審查流程
 - [ ] 正式計費模式：等級 + 點數倍率、試用活動（`campaigns`、公告、到期告知、成效統計），可在 `/admin` 切換（M7）
-- [ ] Evals 基準集（工具選擇、injection 防禦、各模型比較）
+- [x] Evals 基準集（工具選擇、injection 防禦、各模型比較）
 
 **完成標準**：給 Agent 一個「研究 X 並整理成報告」的任務，它會套用 `deep-research` Skill，派子 Agent 研究並產出檔案，全程可以在同一張卡片上看到進度。
 
