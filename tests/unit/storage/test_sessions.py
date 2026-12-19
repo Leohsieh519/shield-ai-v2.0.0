@@ -92,3 +92,52 @@ async def test_delete_running_keeps_waiting(session_repo: SessionRepo) -> None:
 async def test_set_card_on_ended_session_does_nothing(session_repo: SessionRepo) -> None:
     await session_repo.set_card("gone", 10, 20)
     assert await session_repo.pause_running(NOW, NOW) == []
+
+
+async def test_list_user_only_own_unexpired_newest_first(session_repo: SessionRepo) -> None:
+    # `/任務`（#290）：只列本人、沒過期的，新的在前；`find` 不論狀態
+    await session_repo.save(
+        "old",
+        status=RUNNING,
+        user_id=1,
+        guild_id=7,
+        place_id=2,
+        state="{}",
+        now=NOW,
+        expires_at=NOW + timedelta(hours=1),
+    )
+    later = NOW + timedelta(minutes=5)
+    await session_repo.save(
+        "new",
+        status=WAITING,
+        user_id=1,
+        guild_id=None,
+        place_id=2,
+        state="{}",
+        now=later,
+        expires_at=later + timedelta(hours=1),
+    )
+    await session_repo.save(
+        "other",
+        status=WAITING,
+        user_id=2,
+        guild_id=None,
+        place_id=2,
+        state="{}",
+        now=later,
+        expires_at=later + timedelta(hours=1),
+    )
+    await session_repo.set_card("old", 10, 99)
+
+    listed = await session_repo.list_user(1, later)
+    assert [(r.session_id, r.status) for r in listed] == [("new", WAITING), ("old", RUNNING)]
+    old = listed[1]
+    assert (old.guild_id, old.card_channel_id, old.card_message_id) == (7, 10, 99)
+
+    expired = NOW + timedelta(hours=1, minutes=1)
+    assert [r.session_id for r in await session_repo.list_user(1, expired)] == ["new"]
+
+    found = await session_repo.find("other", later)
+    assert found is not None and found.user_id == 2
+    assert await session_repo.find("old", expired) is None
+    assert await session_repo.find("nope", later) is None

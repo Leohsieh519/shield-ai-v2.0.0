@@ -23,7 +23,7 @@ from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump
 from shield_ai.app.handler import RunningAnswers, make_inbound_handler
 from shield_ai.app.tasks import STOPPED, PausedTasks
-from shield_ai.storage.sessions import RUNNING, SessionRepo
+from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING, SessionRepo
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "整理報告")
 PLAN = (PlanItem("查資料", "done"), PlanItem("寫報告", "in_progress"))
@@ -263,3 +263,84 @@ async def test_instruction_while_running_waits_for_pause(session_repo: SessionRe
     assert agent.paused == ["s1"]
     assert agent.instructions == ["改查台北"]
     assert message.views  # 在同一張卡片上接著畫
+
+
+async def save_status(
+    repo: SessionRepo, session_id: str, status: str, inbound: InboundMessage = INBOUND
+) -> None:
+    now = datetime.now(UTC)
+    await repo.save(
+        session_id,
+        status=status,
+        user_id=1,
+        guild_id=7,
+        place_id=10,
+        state=dump(Turn(inbound, [], None, plan=PLAN)),
+        now=now,
+        expires_at=now + timedelta(hours=24),
+    )
+
+
+async def test_tasks_list_rows_hide_dm_questions_outside_dm(session_repo: SessionRepo) -> None:
+    # `/任務`（#290）：卡片連結、私訊任務在私訊以外不顯示問題（10 §6.1）
+    dm = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=5, bot_dm=True), "私事")
+    await save_status(session_repo, "public", WAITING)
+    await session_repo.set_card("public", 10, 99)
+    await save_status(session_repo, "private", PAUSED, dm)
+    paused = tasks(session_repo, FakeAgent(session_repo, []), {})
+
+    rows = {r.session_id: r for r in await paused.listed(1, False)}
+    assert rows["public"].question == "整理報告"
+    assert rows["public"].card_url == "https://discord.com/channels/7/10/99"
+    assert rows["private"].question is None and rows["private"].card_url is None
+    in_dm = {r.session_id: r for r in await paused.listed(1, True)}
+    assert in_dm["private"].question == "私事"
+    assert await paused.listed(2, True) == []
+
+
+async def test_tasks_stop_checks_owner_on_server(session_repo: SessionRepo) -> None:
+    await save_status(session_repo, "s1", WAITING)
+    agent = FakeAgent(session_repo, [])
+    paused = tasks(session_repo, agent, {})
+    assert not await paused.stop_listed(2, "s1")  # 別人的：伺服器端拒絕
+    assert not await paused.stop_listed(1, "nope")
+    assert agent.cancelled == []
+    assert await session_repo.peek_waiting("s1") is not None
+
+
+async def test_tasks_stop_paused_marks_card_stopped(session_repo: SessionRepo) -> None:
+    channel = FakeChannel()
+    await save_status(session_repo, "s1", PAUSED)
+    await session_repo.set_card("s1", 10, 99)
+    await save_status(session_repo, "nocard", APPROVAL)
+    agent = FakeAgent(session_repo, [])
+    paused = tasks(session_repo, agent, {10: channel})
+
+    assert await paused.stop_listed(1, "s1")
+    assert await paused.stop_listed(1, "nocard")  # 沒有卡片位置：只取消
+    assert agent.cancelled == ["s1", "nocard"]
+    [view] = channel.messages[99].views
+    texts = [c.content for c in view.walk_children() if isinstance(c, discord.ui.TextDisplay)]
+    assert f"❌ {STOPPED}" in texts
+    assert await session_repo.list_user(1, datetime.now(UTC)) == []
+
+
+async def test_tasks_stop_card_gone_still_stops(session_repo: SessionRepo) -> None:
+    await save_status(session_repo, "s1", PAUSED)
+    await session_repo.set_card("s1", 20, 5)
+    agent = FakeAgent(session_repo, [])
+    paused = tasks(session_repo, agent, {20: FakeChannel(20, missing=True)})
+    assert await paused.stop_listed(1, "s1")
+    assert agent.cancelled == ["s1"]
+
+
+async def test_tasks_stop_running_goes_through_running_answers(session_repo: SessionRepo) -> None:
+    agent = FakeAgent(session_repo, [])
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    paused = PausedTasks(agent, session_repo, running, {}.__getitem__)  # type: ignore[arg-type]
+    await save_status(session_repo, "s1", RUNNING)
+    # 這個行程裡沒有在跑（例如已經做完、只剩紀錄）：當成已經結束
+    assert not await paused.stop_listed(1, "s1")
+    with running.track("s1"):
+        assert await paused.stop_listed(1, "s1")
+    assert agent.cancelled == ["s1"]

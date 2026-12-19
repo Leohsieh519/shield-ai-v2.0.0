@@ -75,10 +75,20 @@ def test_start_page_adds_space_after_word_prefix() -> None:
 
 
 def test_commands_page_lists_only_available_commands() -> None:
-    for command in ("/問", "/新對話", "/無痕", "/記憶", "/設定", "/模型", "/說明", "/伺服器設定"):
+    for command in (
+        "/問",
+        "/新對話",
+        "/無痕",
+        "/記憶",
+        "/設定",
+        "/任務",
+        "/模型",
+        "/說明",
+        "/伺服器設定",
+    ):
         assert command in COMMANDS_TEXT
     # 還沒實作的指令不列（11 §1.6）
-    for later in ("/任務", "/技能", "/瀏覽器"):
+    for later in ("/技能", "/瀏覽器"):
         assert later not in COMMANDS_TEXT
 
 

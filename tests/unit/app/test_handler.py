@@ -22,6 +22,7 @@ from shield_ai.adapters.discord.quote import MISSING as QUOTE_MISSING
 from shield_ai.adapters.discord.quote import NOT_FOUND, REFUSED, REFUSED_QUOTE, Quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.settings import open_custom_id as settings_open_custom_id
+from shield_ai.adapters.discord.tasks_panel import open_custom_id as tasks_open_custom_id
 from shield_ai.adapters.discord.ui.cards.welcome import dismiss_custom_id
 from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
@@ -241,7 +242,7 @@ async def test_ignores_unimplemented_commands() -> None:
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
     handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     scope = Scope(channel_id=10)
-    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="任務")
+    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="技能")
     await handle(message)
     assert agent.sessions == [] and channel.sent == 0
 
@@ -365,6 +366,11 @@ async def test_prefix_memory_replies_with_private_open_button() -> None:
     await handle(settings, anchor=6)
     assert agent.sessions == []
     assert settings_open_custom_id() in json.dumps(views[1].to_components(), ensure_ascii=False)
+
+    tasks = dataclasses.replace(message, command="任務")
+    await handle(tasks, anchor=7)
+    assert agent.sessions == []
+    assert tasks_open_custom_id() in json.dumps(views[2].to_components(), ensure_ascii=False)
 
 
 async def test_first_time_card_carries_welcome_once(conversation_repo: ConversationRepo) -> None:

@@ -161,6 +161,19 @@ async def test_memory_controls_registered(tmp_path: Path) -> None:
     await bot.close()
 
 
+async def test_tasks_panel_registered(tmp_path: Path) -> None:
+    async def open_panel(interaction: Any) -> None:
+        pass
+
+    bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", tasks_panel=open_panel)
+    bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+    await bot.setup_hook()
+    assert {c.name for c in bot.tree.get_commands()} == {"ping", "tasks"}
+    # `&任務` 的「🔒 開啟」
+    assert len(bot._connection._view_store._dynamic_items) == 1
+    await bot.close()
+
+
 async def test_task_button_registered_and_start_hook_runs_once(tmp_path: Path) -> None:
     started: list[bool] = []
 
