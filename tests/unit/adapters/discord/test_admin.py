@@ -4021,3 +4021,9 @@ async def test_approval_overrides_are_staff_only(catalog: Catalog, home: Home) -
     stranger = FakeInteraction(user_id=99)
     assert not await view.interaction_check(stranger)  # type: ignore[arg-type]
     assert stranger.response.sent[0][0] == DENIED
+
+
+def test_vendor_pick_hides_empty_later_line(catalog: Catalog, home: Home) -> None:
+    """內建廠商都有適配器時，不顯示空的「之後支援：。」（#307）。"""
+    pick = VendorPick(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    assert "之後支援" not in _text(pick)
