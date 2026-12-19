@@ -11,12 +11,15 @@ from shield_ai.adapters.discord.approval import (
     APPROVAL_ENDED,
     approval_not_owner,
 )
+from shield_ai.adapters.discord.server import ServerSettings
 from shield_ai.agent.events import AgentEvent, TextDelta, TurnCompleted
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Decision
 from shield_ai.agent.turn import Turn, dump
-from shield_ai.app.approvals import PendingApprovals
+from shield_ai.app.approvals import ONLY_DEVELOPER, Approvers, PendingApprovals, only_role
 from shield_ai.app.handler import RunningAnswers
+from shield_ai.control.access import Role
+from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.sessions import APPROVAL, SessionRepo
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "跑一下")
@@ -136,3 +139,69 @@ async def test_second_press_while_deciding_is_busy(session_repo: SessionRepo) ->
     agent.gate.set()
     await first
     assert agent.approved == [("s1", "c1", "once")]
+
+
+GUILD = 30
+
+
+def press_in_guild(user_id: int, roles: tuple[int, ...] = ()) -> Any:
+    interaction = press(user_id, FakeMessage())
+    interaction.guild_id = GUILD
+    interaction.user.roles = [MagicMock(id=r) for r in roles]
+    return interaction
+
+
+async def _role_of(user_id: int) -> Role:
+    return Role.DEVELOPER if user_id == 9 else Role.USER
+
+
+async def test_approver_rules_are_checked_on_server(
+    session_repo: SessionRepo, db_sessions: Any
+) -> None:
+    """伺服器設定的核准者：角色 / Developer；提問者本人沒有角色也不能自己核准（#279）。"""
+    servers = ServerSettings(GuildSettingsRepo(db_sessions))
+    agent = FakeAgent(session_repo)
+    await save_approval(session_repo)
+    handler = PendingApprovals(
+        agent,  # type: ignore[arg-type]
+        session_repo,
+        RunningAnswers(agent),  # type: ignore[arg-type]
+        approvers=Approvers(servers, _role_of),
+    )
+
+    await servers.set_approver(GUILD, "role", 77, actor_id=5)
+    owner = press_in_guild(1)
+    await handler.press(owner, "s1", "once")
+    owner.response.send_message.assert_called_once_with(only_role(77), ephemeral=True)
+
+    await servers.set_approver(GUILD, "developer", None, actor_id=5)
+    member = press_in_guild(2, roles=(77,))
+    await handler.press(member, "s1", "once")
+    member.response.send_message.assert_called_once_with(ONLY_DEVELOPER, ephemeral=True)
+    assert agent.approved == []
+
+    developer = press_in_guild(9)
+    await handler.press(developer, "s1", "once")
+    developer.response.defer.assert_called_once()
+    assert agent.approved == [("s1", "c1", "once")]
+
+
+async def test_role_member_can_approve(session_repo: SessionRepo, db_sessions: Any) -> None:
+    servers = ServerSettings(GuildSettingsRepo(db_sessions))
+    await servers.set_approver(GUILD, "role", 77, actor_id=5)
+    approvers = Approvers(servers, _role_of)
+    assert await approvers.refusal(press_in_guild(2, roles=(77,)), owner_id=1) is None
+    assert await approvers.refusal(press_in_guild(2, roles=(78,)), owner_id=1) == only_role(77)
+
+
+async def test_dm_and_unset_guild_are_owner_only(db_sessions: Any) -> None:
+    servers = ServerSettings(GuildSettingsRepo(db_sessions))
+    await servers.set_approver(GUILD, "developer", None, actor_id=5)
+    approvers = Approvers(servers, _role_of)
+    dm = press(9, FakeMessage())
+    dm.guild_id = None
+    # 私訊：設定是 Developer 的伺服器也不影響，只有提問者本人
+    assert await approvers.refusal(dm, owner_id=1) == approval_not_owner(1)
+    other_guild = press_in_guild(1)
+    other_guild.guild_id = 31
+    assert await approvers.refusal(other_guild, owner_id=1) is None
