@@ -148,8 +148,12 @@ async def _ask(
     attachments: tuple[AttachmentRef, ...] = (),
     card: discord.Message | None = None,
     prefixes: PrefixLookup = default_prefixes,
+    quote: Quote | None = None,
 ) -> None:
-    """`card` 是按了「💬 接著問」的那張回答卡；先回應 interaction（3 秒內）才讀卡片。"""
+    """`card` 是按了「💬 接著問」的那張回答卡；先回應 interaction（3 秒內）才讀卡片。
+
+    `quote` 是右鍵「交給 Agent 處理」的那則訊息（#290）。
+    """
     inbound = InboundMessage(
         platform="discord",
         user=user_ref(interaction.user),
@@ -161,13 +165,13 @@ async def _ask(
         # bot 不能自己發訊息：卡片就是 interaction 的回覆，約 13 分鐘後轉私訊（D6）
         await interaction.response.defer(thinking=True)
         branch = await _branch(interaction, card, prefixes)
-        await handle(inbound, sink=InteractionSink(interaction), branch=branch)
+        await handle(inbound, sink=InteractionSink(interaction), branch=branch, quote=quote)
         return
     # 先回 interaction（3 秒內），卡片由 bot 自己發，之後的更新沒有 15 分鐘限制（D13）
     await interaction.response.send_message(ASK_CONFIRMATION)
     confirmation = await interaction.original_response()
     branch = await _branch(interaction, card, prefixes)
-    await handle(inbound, anchor=confirmation.id, branch=branch)
+    await handle(inbound, anchor=confirmation.id, branch=branch, quote=quote)
 
 
 class AskModal(ui.Modal, title="問"):

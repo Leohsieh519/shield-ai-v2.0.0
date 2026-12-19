@@ -25,6 +25,7 @@ from shield_ai.adapters.discord.commands import (
     make_incognito_command,
     make_newchat_command,
 )
+from shield_ai.adapters.discord.context_menu import make_context_menus
 from shield_ai.adapters.discord.help import (
     make_help_button,
     make_help_command,
@@ -61,7 +62,7 @@ from shield_ai.adapters.discord.tasks_panel import make_open_button as make_task
 from shield_ai.adapters.discord.tasks_panel import make_tasks_command
 from shield_ai.adapters.discord.welcome import DismissButton
 from shield_ai.agent.inbound import InboundMessage
-from shield_ai.memory.profile import ProfileStore, allows_quote
+from shield_ai.memory.profile import LANGUAGES, ProfileStore, allows_quote
 
 ReplyChannels = Callable[[int], Awaitable[Collection[int]]]
 """`guild_id` → 開放 @ 回覆的頻道（`ServerSettings.reply_channels`）。"""
@@ -82,6 +83,16 @@ async def hint_on(guild_id: int) -> bool:
 @app_commands.command(name="ping", description="確認 bot 是否在線")
 async def ping(interaction: discord.Interaction) -> None:
     await interaction.response.send_message("pong")
+
+
+LOCALE_LANGUAGES = {
+    discord.Locale.taiwan_chinese: "繁體中文",
+    discord.Locale.chinese: "简体中文",
+    discord.Locale.american_english: "English",
+    discord.Locale.british_english: "English",
+    discord.Locale.japanese: "日本語",
+}
+"""沒設定 `/設定` 語言時，Discord 介面語言對應的翻譯目標；其他語言用 locale 代碼。"""
 
 
 class ShieldBot(commands.Bot):
@@ -174,6 +185,9 @@ class ShieldBot(commands.Bot):
         # 沒有啟用 Agent（沒有模型金鑰）時不會回答、也沒有對話可以結束，不註冊
         if self._on_inbound is not None:
             self.tree.add_command(make_ask_command(self._on_inbound))
+            # 右鍵選單：摘要、翻譯、交給 Agent 處理（#290）
+            for menu in make_context_menus(self._on_inbound, self._refuses, self._language_of):
+                self.tree.add_command(menu)
             self.add_dynamic_items(make_follow_button(self._on_inbound, self._prefixes))
             self.add_dynamic_items(
                 make_send_button(self._ask_message, lambda: self.user.id if self.user else None)
@@ -241,6 +255,11 @@ class ShieldBot(commands.Bot):
             quote = REFUSED_QUOTE
         # 回答卡回覆使用者這則訊息並提及，頻道熱鬧時才看得出在回答誰（#113）
         await self._on_inbound(inbound, anchor=message.id, branch=branch, quote=quote)
+
+    async def _language_of(self, user_id: int, locale: discord.Locale) -> str:
+        """翻譯的目標語言：`/設定` 的語言，沒設定時用 Discord 介面語言（#290）。"""
+        language = (await self._profiles.get(user_id)).language if self._profiles else None
+        return LANGUAGES.get(language or "", "") or LOCALE_LANGUAGES.get(locale, str(locale))
 
     async def _refuses(self, quote: Quote, asker_id: int) -> bool:
         """被回覆的人在 `/設定` 關掉「可以被引用」（11 §2.3 第 6 點）；引用自己的不受影響。"""

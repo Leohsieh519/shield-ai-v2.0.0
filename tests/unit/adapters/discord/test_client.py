@@ -124,7 +124,23 @@ async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> N
     cases: list[tuple[Any, Any, Any, Any, set[str], int]] = [
         (None, None, None, None, {"ping"}, 0),
         # 接著問、📨 直接送出（D17）、📖 完整說明、👌 知道了、停止鈕、提問按鈕、下拉選單
-        (handler, reset, stop, ask, {"ping", "ask", "help", "newchat"}, 7),
+        # 右鍵選單三個（#290）也只在有 Agent 時註冊
+        (
+            handler,
+            reset,
+            stop,
+            ask,
+            {
+                "ping",
+                "ask",
+                "help",
+                "newchat",
+                "Summarize with Shield AI",
+                "Translate",
+                "Send to Agent",
+            },
+            7,
+        ),
     ]
     for on_inbound, on_new_chat, on_stop, on_ask, expected, dynamic_items in cases:
         bot = ShieldBot(

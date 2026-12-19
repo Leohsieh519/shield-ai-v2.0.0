@@ -326,7 +326,7 @@ src/shield_ai/adapters/discord/
 
 前綴指令無法回 ephemeral，所以私密面板會先回一顆「🔒 開啟（只有你看得到）」按鈕。
 
-**右鍵選單指令**（Message Context Menu）：在任何訊息上按右鍵 →「用 Shield AI 摘要」「翻譯」「交給 Agent 處理」。
+**右鍵選單指令**（Message Context Menu）：在任何訊息上按右鍵 →「用 Shield AI 摘要」「翻譯」「交給 Agent 處理」。英文註冊名 `Summarize with Shield AI`、`Translate`、`Send to Agent`，在地化成繁中（#290）。摘要、翻譯只給自己看（ephemeral），交給 Agent 處理是公開卡片；細節見 11 §1.6。
 
 ## 11. 待驗證事項（Phase 1 開工前要做一次技術驗證）
 

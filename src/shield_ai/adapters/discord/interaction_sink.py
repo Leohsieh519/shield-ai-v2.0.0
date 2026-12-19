@@ -63,11 +63,15 @@ class InteractionSink:
     """`AnswerRenderer` 的 `MessageSink`。
 
     `original` 是已經存在的卡片訊息（按提問卡按鈕繼續回答時），沒有時第一則寫在
-    interaction 的原始回覆上（呼叫端要先 `defer`）。
+    interaction 的原始回覆上（呼叫端要先 `defer`）。`ephemeral` 時長答案的 followup
+    也只給本人看（右鍵「摘要」「翻譯」，#290；原始回覆是否 ephemeral 由 `defer` 決定）。
     """
 
-    def __init__(self, interaction: discord.Interaction, *, original: Any = None) -> None:
+    def __init__(
+        self, interaction: discord.Interaction, *, original: Any = None, ephemeral: bool = False
+    ) -> None:
         self._interaction = interaction
+        self._ephemeral = ephemeral
         self._original: Any = original if original is not None else interaction
         self._original_used = original is not None
         self._views: dict[int, tuple[Any, ui.LayoutView]] = {}
@@ -102,11 +106,14 @@ class InteractionSink:
             handle = self._original
         else:
             handle = await self._interaction.followup.send(
-                view=view, wait=True, **with_files(files)
+                view=view, wait=True, **self._private(), **with_files(files)
             )
             self._followups += 1
         self._views[id(handle)] = (handle, view)
         return handle
+
+    def _private(self) -> dict[str, Any]:
+        return {"ephemeral": True} if self._ephemeral else {}
 
     def _followups_full(self) -> bool:
         return self._followups >= FOLLOWUP_LIMIT and not self._interaction.is_guild_integration()
