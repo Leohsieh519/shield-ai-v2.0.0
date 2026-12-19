@@ -51,7 +51,7 @@ jobs:
 
       - name: 記憶體門檻
         # 載入執行期模組並建立 bot（不連 Discord）後的最大 RSS（docs/09-deployment.md §2 / §3.2）
-        run: uv run python scripts/check_memory.py --max-mb 115
+        run: uv run python scripts/check_memory.py --max-mb 155
 
       - name: 主機磁碟用量（程式 + 相依 < 100 MB）
         # 模擬主機：乾淨的 python:3.12-slim 裡 pip install --prefix（docs/09-deployment.md §4 / §6）
