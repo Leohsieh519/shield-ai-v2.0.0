@@ -17,6 +17,7 @@ from shield_ai.adapters.discord.prefix import (
     MEMORY,
     NEW_CHAT,
     SETTINGS,
+    SKILLS,
     TASKS,
     ParsedCommand,
     parse_prefix_command,
@@ -46,6 +47,8 @@ PREFIX_COMMANDS = {
     HELP: HELP,
     SETTINGS: SETTINGS,
     TASKS: TASKS,
+    SKILLS: SKILLS,
+    "skill": SKILLS,
 }
 """前綴可用的指令名稱與別名（D18）。其他指令在各自的 Issue 實作時再加。"""
 

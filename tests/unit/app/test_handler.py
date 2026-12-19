@@ -242,7 +242,7 @@ async def test_ignores_unimplemented_commands() -> None:
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
     handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     scope = Scope(channel_id=10)
-    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="技能")
+    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="助理")
     await handle(message)
     assert agent.sessions == [] and channel.sent == 0
 
@@ -1156,3 +1156,23 @@ async def test_uploaded_files_are_prepared_like_attachments(session_repo: Sessio
     assert upload.user.id == 1  # 用等待紀錄裡的提問者與地方
     assert agent.resumed == [("s1", {"doc": "使用者這次附上的檔案：\n[附件 1] a.pdf"})]
     assert uploads.dropped == ["s1"]  # 回合結束時丟掉
+
+
+async def test_prefix_skills_lists_skills_without_calling_agent() -> None:
+    from pathlib import Path
+
+    from shield_ai.skills import Skill
+
+    agent = FakeAgent([])
+    channel = FakeChannel()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        skills=[Skill("translate", "翻譯時使用", "內文", Path("."))],
+    )
+    message = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "", command="技能")
+    await handle(message, anchor=5)
+    assert agent.sessions == []
+    assert "**translate**：翻譯時使用" in channel.texts[0]

@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
-from shield_ai.tools.registry import ToolDeps, build_tools
+from shield_ai.tools.registry import TOOL_NAMES, ToolDeps, build_tools
 
 X: Any = None
 CTX = ToolContext(session_id="s", user=UserRef(1, "u"), scope=Scope(channel_id=2))
@@ -41,7 +41,7 @@ def deps(writes: TurnWrites | None = None, **fields: Any) -> ToolDeps:
 
 def test_all_tools_in_fixed_order() -> None:
     full = deps(images=lambda: [], exa_key="k", cwa_key="k", ncdr_proxy_url="http://p")
-    assert [t.name for t in build_tools(full)] == ALL
+    assert [t.name for t in build_tools(full)] == ALL == list(TOOL_NAMES)
 
 
 def test_tools_without_dependencies_are_left_out() -> None:
