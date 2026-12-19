@@ -1,19 +1,18 @@
 """Word / Excel / PowerPoint 附件抽字（12 §4）。
 
-範例檔用 python-docx、openpyxl、python-pptx 產生（只是開發相依），確認標準函式庫的解析器
-讀得懂真正的套件寫出來的檔案。
+範例檔用 python-docx、openpyxl（開發相依）產生，pptx 是 python-pptx 產生後放在 `samples/`，
+確認標準函式庫的解析器讀得懂真正的套件寫出來的檔案。
 """
 
 import io
 import zipfile
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from docx import Document
 from openpyxl import Workbook
-from pptx import Presentation
-from pptx.util import Inches
 
 from shield_ai.inputs.files import (
     ARCHIVE,
@@ -60,21 +59,11 @@ def _xlsx(rows: int = 2) -> bytes:
 
 
 def _pptx() -> bytes:
-    prs = Presentation()
-    slide = prs.slides.add_slide(prs.slide_layouts[1])  # 標題與內容
-    assert slide.shapes.title is not None
-    slide.shapes.title.text = "產品介紹"
-    slide.placeholders[1].text_frame.text = "第一點\n第二點"
-    slide.notes_slide.notes_text_frame.text = "記得講價格"  # type: ignore[union-attr]
-    blank = prs.slides.add_slide(prs.slide_layouts[6])
-    group = blank.shapes.add_group_shape()
-    group.shapes.add_textbox(Inches(1), Inches(1), Inches(2), Inches(1)).text_frame.text = "群組裡"
-    table = blank.shapes.add_table(1, 2, Inches(1), Inches(3), Inches(4), Inches(1)).table
-    table.cell(0, 0).text = "甲"
-    table.cell(0, 1).text = "乙"
-    buf = io.BytesIO()
-    prs.save(buf)
-    return buf.getvalue()
+    """python-pptx 1.0.2 產生的兩張投影片：第 1 張是「標題與內容」版面（標題「產品介紹」、
+    內文兩行、備忘稿「記得講價格」），第 2 張是空白版面上的群組文字方塊「群組裡」與
+    1×2 表格「甲 | 乙」。python-pptx 會帶進 Pillow，`pypdf` 偵測到 Pillow 就會載入它，
+    CI 的記憶體門檻量到的就不是主機的實際狀況，所以範例檔直接放在 repo，不當開發相依。"""
+    return (Path(__file__).parent / "samples" / "deck.pptx").read_bytes()
 
 
 def test_docx_keeps_headings_and_tables() -> None:

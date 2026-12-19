@@ -6,7 +6,6 @@ import zipfile
 from dataclasses import dataclass, field
 from typing import Literal
 
-from shield_ai.inputs import office
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE
 
 MAX_FILES = 5
@@ -140,6 +139,8 @@ def _unsupported(data: bytes) -> str:
 def _zip(index: int, name: str, data: bytes) -> InputFile | None:
     """docx / xlsx / pptx 也是 zip，用目錄裡的 `[Content_Types].xml` 分辨；不是 Office 就回傳
     None（當成一般壓縮檔，不解壓）。抽出的投影片、工作表各標上編號，`pages` 記下開始位置。"""
+    from shield_ai.inputs import office  # 延遲載入：只有收到 zip 才載入 XML 解析器（12 §4）
+
     size = len(data)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
