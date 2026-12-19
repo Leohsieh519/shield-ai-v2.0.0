@@ -103,7 +103,7 @@ skills/
 ---
 name: weekly-report
 description: 當使用者要整理週報、工作摘要、進度報告時使用
-tools: [discord_read_history, create_file]   # 此 Skill 需要的工具（只能縮小範圍，不能擴權）
+tools: [discord_read_history, create_file]   # 此 Skill 用到的工具（載入時一起載入看得到的，不擴權）
 model_role: default                          # 選用
 version: 1.2.0
 author: 123456789012345678
@@ -123,7 +123,10 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 
 1. System prompt 裡只放每個 Skill 的 `name + description`，一行一個。
 2. 模型判斷需要時，呼叫 `use_skill(name)`，這時才把 `SKILL.md` 全文載入。
-3. 參考檔（`template.md`）要等 Skill 指示時，才透過 `workspace_read` 讀取。
+3. 參考檔（`template.md`）要等 Skill 指示時，才用 `use_skill(name, file="template.md")` 讀取：只能讀那個 Skill 自己資料夾裡的文字檔（擋 `..`、絕對路徑、連結）。`workspace_read` 做好之前先用這個（#280）。
+   - 載入過的 Skill 在同一回合（`ask_user`、核准暫停時跟著回合狀態存）與同一段對話之後的回合保留，和 `tool_search` 載入的工具同一套；之後的回合會再帶一次全文。新對話從頭開始。
+   - 內建 Skill 放 `src/shield_ai/skills/builtin/<name>/`，啟動時從檔案讀一次，不進 DB；格式不對的（frontmatter、`name` 和資料夾不同名、宣告了沒註冊的工具、超過長度上限）記 warning 並略過。
+   - `model_role` 目前只讀不用（換模型要動到路由，等有需要的 Skill 再做）；`visibility`、`author` 給使用者自建 Skill（P3-11）用。
 4. Skill 數量超過約 50 個時，先用 Jev / 小模型預篩相關的 Skill，再放進清單（見 `05-model-management.md` §6）。
 
 ### 3.3 使用方式
@@ -142,7 +145,7 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
   → 申請 public（市集）→ 開發者在 `/admin` 的「審查」頁審核
 ```
 
-Skill 只能**縮小**可用工具範圍，不能授予使用者原本沒有的權限。Skill 文字在 context 中標記為「使用者提供的指示」，優先順序低於 system prompt 與安全規則。
+Skill **不能擴權**：載入 Skill 時，它宣告的 `tools` 裡**目前看得到的**工具一起載入（延遲載入的工具不用再 `tool_search`）；被功能旗標關掉、權限不足的工具不會因此出現。載入 Skill 不會拿掉其他工具（#280 第 1 點，取代 #253 第 4 點「只能縮小可用工具」的寫法）。Skill 文字在 context 中標記為「使用者提供的指示」（`<skill_instructions>`），優先順序低於 system prompt 與安全規則。
 
 ### 3.5 內建 Skills（第一批規劃）
 

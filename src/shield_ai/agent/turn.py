@@ -36,6 +36,8 @@ class Turn:
     usage: Usage | None = None
     tools_loaded: list[str] = field(default_factory=list)
     """`tool_search` 載入的工具名稱，依載入的順序（#233）。"""
+    skills_loaded: list[str] = field(default_factory=list)
+    """`use_skill` 載入的 Skill 名稱，依載入的順序（#280）。"""
     plan: tuple[PlanItem, ...] = ()
     """存檔當下的計畫（Planner 只在記憶體），恢復時放回去。"""
     instructions: list[str] = field(default_factory=list)
@@ -74,6 +76,7 @@ def dump(turn: Turn) -> str:
         "answer": turn.answer,
         "usage": None if turn.usage is None else asdict(turn.usage),
         "tools_loaded": turn.tools_loaded,
+        "skills_loaded": turn.skills_loaded,
         "ask_call_id": turn.ask_call_id,
         "questions": [asdict(q) for q in turn.questions],
         "plan": [asdict(p) for p in turn.plan],
@@ -152,6 +155,7 @@ def load(raw: str) -> Turn | None:
         usage=None if data["usage"] is None else Usage(**data["usage"]),
         # `.get`：#233 之前存的等待狀態沒有這一項
         tools_loaded=list(data.get("tools_loaded", [])),
+        skills_loaded=list(data.get("skills_loaded", [])),
         ask_call_id=data["ask_call_id"],
         questions=tuple(_question(q) for q in data["questions"]),
         plan=tuple(PlanItem(**p) for p in data["plan"]),
