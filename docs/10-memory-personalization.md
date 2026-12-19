@@ -147,6 +147,8 @@
 
 `recall(query, scope)` 工具：Agent 覺得需要時，可以自己去搜尋事實記憶和回顧記憶。例如使用者問「上次那份報告的結論是什麼？」，Agent 會用 recall 找到那次 Session 的摘要和產出檔案的位置。
 
+**回顧記憶的寫入（#281）**：有計畫或產出檔案的任務完成時，`memory/episodes.py` 在背景用 `fast` 角色寫標題與 2～4 句摘要（附產出的檔名），經過輸出審查（擋下或無法使用時不寫，fail-open 也不放行）再存進 `episodes`；簡單問答、無痕、對話選「不保存」的回合不寫。每人最多 50 筆，超過刪最舊的（§8）。摘要可能轉述任務讀過的網頁或附件，`recall` 讀出來時要當成不可信內容。
+
 ## 6. 隱私：最重要的規則
 
 ### 6.1 不在公開場合說溜嘴
@@ -255,8 +257,9 @@ memories(id, owner_type[user|guild|channel|assistant], owner_id,
 memories_fts  -- FTS5 虛擬表（trigram tokenizer），external content 指向 memories.content，
               -- 由 memories 上的 trigger 同步（migration 0006）
 
-episodes(id, user_id, session_id, title, summary, artifacts_json, created_at)
-episodes_fts
+episodes(id, user_id, session_id, title, summary, artifacts_json,
+         visibility[anywhere|dm_only], created_at)   -- migration 0014（#281）；和 bot 私訊裡的任務是 dm_only
+episodes_fts  -- FTS5（trigram），external content 指向 episodes 的 title、summary，trigger 同步
 
 memory_events(id, memory_id, action[create|update|delete|use|reject|confirm|dismiss],
               actor[user|system], at)          -- 只有統計用，不含內容；memory_id 不設外鍵

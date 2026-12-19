@@ -1,7 +1,7 @@
 """`/設定` →「🔒 隱私」：匯出 / 刪除我的所有資料（10 §3，#135）。
 
-「我的資料」= 使用者本人的記憶、對話（含附件文字）、等待回答的 Session、設定、選的模型、
-自己關掉的功能。下列是營運紀錄，不算使用者資料，**不刪也不匯出**：
+「我的資料」= 使用者本人的記憶（含回顧，#281）、對話（含附件文字）、等待回答的 Session、設定、
+選的模型、自己關掉的功能。下列是營運紀錄，不算使用者資料，**不刪也不匯出**：
 用量（`usage_events`，計費與配額）、稽核日誌、黑名單與內測名單、角色、配額覆寫。
 審查事件（`moderation_events`，濫用處理）的事件保留，但**原文片段刪除**；匯出只有中繼資料
 （時間、對象、分類、狀態，#138、02 §4.1）。瀏覽器 profile、鑰匙圈、連接器授權還沒有實作（P3 之後），
@@ -20,6 +20,7 @@ from shield_ai.storage.models import (
     Conversation,
     ConversationAttachment,
     ConversationMessage,
+    Episode,
     Flag,
     Memory,
     MemoryEvent,
@@ -38,6 +39,7 @@ DELETED_TABLES = frozenset(
         "conversation_attachments",
         "memories",
         "memory_events",
+        "episodes",
         "sessions",
         "user_profiles",
         "user_guild_profiles",
@@ -99,6 +101,9 @@ class UserData:
                 .where(Memory.owner_type == USER, Memory.owner_id == user_id)
                 .order_by(Memory.id)
             )
+            episodes = await rows(
+                select(Episode).where(Episode.user_id == user_id).order_by(Episode.id)
+            )
             conversations = await rows(
                 select(Conversation)
                 .where(Conversation.user_id == user_id)
@@ -130,6 +135,10 @@ class UserData:
             "memories": [
                 _row(m, "id", "category", "content", "visibility", "source", "status", "created_at")
                 for m in memories
+            ],
+            "episodes": [
+                _row(e, "id", "title", "summary", "artifacts_json", "visibility", "created_at")
+                for e in episodes
             ],
             "conversations": [
                 {
@@ -184,6 +193,7 @@ class UserData:
                 "memories",
                 delete(Memory).where(Memory.owner_type == USER, Memory.owner_id == user_id),
             )
+            await run("episodes", delete(Episode).where(Episode.user_id == user_id))
             await run("sessions", delete(AgentSession).where(AgentSession.user_id == user_id))
             await run("user_profiles", delete(UserProfile).where(UserProfile.user_id == user_id))
             await run(
