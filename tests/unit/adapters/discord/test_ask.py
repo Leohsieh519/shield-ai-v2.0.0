@@ -9,6 +9,7 @@ from discord import app_commands, ui
 from shield_ai.adapters.discord.ask import (
     ASK_BUSY,
     ASK_FINISHED,
+    FieldsModal,
     FormModal,
     TextModal,
     Waiting,
@@ -18,7 +19,7 @@ from shield_ai.adapters.discord.ask import (
 from shield_ai.adapters.discord.interaction_sink import InteractionSink
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.cards.question import Answer, choice_id
-from shield_ai.agent.events import Option, Question
+from shield_ai.agent.events import FormField, Option, Question
 
 SESSION = "a" * 32
 OWNER = 7
@@ -35,6 +36,16 @@ TOPICS = Question(
 )
 WHO = Question("who", "要通知誰？", "user", max_values=2)
 ROLE = Question("role", "哪個身分組？", "role")
+SIGNUP = Question(
+    "signup",
+    "填寫報名資料",
+    "form",
+    fields=(
+        FormField("name", "姓名", "text", placeholder="王小明"),
+        FormField("size", "尺寸", "select", ("S", "M"), required=False),
+        FormField("news", "訂閱電子報", "checkbox"),
+    ),
+)
 
 
 class FakeResponse:
@@ -311,3 +322,23 @@ async def test_form_modal_supports_multi_and_entities() -> None:
         "who": "ming（暱稱） <@3>、hua（暱稱） <@4>",
         "role": "@管理員 <@&5>",
     }
+
+
+async def test_form_question_opens_fields_modal() -> None:
+    handler = FakeHandler((SIGNUP,))
+    interaction = await press(cid(0, "form"), handler)
+    modal = interaction.response.modal
+    assert isinstance(modal, FieldsModal) and handler.answers == []
+    name, size, news = modal.inputs
+    assert isinstance(name, ui.TextInput) and name.required and name.placeholder == "王小明"
+    assert isinstance(size, ui.Select) and not size.required and size.min_values == 0
+    assert isinstance(news, ui.Checkbox)
+
+    name._value = " 小明 "
+    news._value = True
+    await modal.on_submit(FakeInteraction(OWNER))  # type: ignore[arg-type]
+    assert handler.answers == [{"signup": "姓名：小明\n尺寸：（未填）\n訂閱電子報：是"}]
+
+    size._values = ["1"]
+    news._value = False
+    assert modal.answers() == {"signup": "姓名：小明\n尺寸：M\n訂閱電子報：否"}

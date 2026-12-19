@@ -69,12 +69,25 @@ class Option:
     recommended: bool = False
 
 
-QuestionKind = Literal["single", "multi", "confirm", "text", "user", "channel", "role"]
+QuestionKind = Literal["single", "multi", "confirm", "text", "form", "user", "channel", "role"]
+
+
+@dataclass(frozen=True, slots=True)
+class FormField:
+    """`form` 題型的一個欄位（07 §6.2）。"""
+
+    id: str
+    label: str
+    kind: Literal["text", "select", "checkbox"]
+    options: tuple[str, ...] = ()
+    """只有 `select` 使用。"""
+    required: bool = True
+    placeholder: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class Question:
-    """`ask_user` 的一題（docs/07-interaction-ui.md §6.1）。`form`、`file` 還沒做（#265）。"""
+    """`ask_user` 的一題（docs/07-interaction-ui.md §6.1）。`file` 還沒做（#265）。"""
 
     id: str
     prompt: str
@@ -86,6 +99,8 @@ class Question:
     min_values: int = 1
     max_values: int = 1
     """`multi`、`user`、`channel`、`role` 最少 / 最多選幾個。"""
+    fields: tuple[FormField, ...] = ()
+    """只有 `form` 使用。"""
 
 
 @dataclass(frozen=True, slots=True)
