@@ -199,8 +199,8 @@ Agent 呼叫 `ask_user` 之後：
 | `confirm` | 是 / 否 | 兩顆 Button：✅ 確定 / ✖ 取消 | — |
 | `text` | 需要自由輸入 | 一顆「✏️ 輸入回答」Button → 開啟 **Modal**（TextInput） | — |
 | `form` | 一次要好幾個欄位 | 「📝 填寫」Button → Modal，每個欄位用 **Label** 包住 TextInput / Select / Checkbox（`fields` 最多 5 個：`id`、`label`、`kind`（`text` / `select` / `checkbox`）、`options`、`required`、`placeholder`）。答案是多行文字「欄位：值」，沒填的寫「（未填）」。`form` 占滿一個 Modal，**要單獨問**（#265） | — |
-| `file` | 請使用者上傳檔案 | 「📎 上傳檔案」Button → Modal 中的 **File Upload** | — |
-| `user` / `channel` / `role` | 選 Discord 對象 | **User / Channel / Role Select**（`min_values` / `max_values`），答案是「名稱 <@id>」「#名稱 <#id>」「@名稱 <@&id>」，模型拿得到 ID | — |
+| `file` | 請使用者上傳檔案 | 「📎 上傳檔案」Button → Modal 中的 **File Upload**（`min_values` / `max_values`，最多 5 個）。檔案和一般附件走同一條路（netguard 下載、圖片審查 fail-closed、文字用 `read_attachment` 讀），答案是附件清單；通過審查的圖片改成文字描述接在答案後面。**要單獨問**（#265） | — |
+| `user` / `channel` / `role` | 選 Discord 對象 | **User / Channel / Role Select**（`min_values` / `max_values`），答案只放 mention（`<@id>`、`<#id>`、`<@&id>`），不放別人自己設的名稱；模型要名稱時用 `discord_lookup` 查（#265） | — |
 
 答案一律是文字（只有 `confirm` 是布林值），多個答案用「、」連起來，所以 `Agent.resume` 的答案型別不用改（#265）。好幾題時一個 Modal 一次填完，`multi` 與對象選單也放得進去。
 

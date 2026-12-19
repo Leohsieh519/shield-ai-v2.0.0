@@ -1,17 +1,22 @@
 """匯出 / 刪除我的所有資料（10 §3、#135 驗收條件 1）。"""
 
+import asyncio
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.agent.events import PlanItem
+from shield_ai.agent.inbound import Scope
 from shield_ai.control.flags import LayeredFlags
-from shield_ai.memory.episodes import EpisodeStore
+from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter, Finished
 from shield_ai.memory.privacy import DELETED_TABLES, KEPT_TABLES, UserData
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
+from shield_ai.providers.base import Message
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.models import Base, ModerationEvent, UserGuildProfile
@@ -167,3 +172,25 @@ async def test_export_has_my_data_only(
         }
     ]
     assert "片段" not in text
+
+
+async def test_delete_waits_for_episode_being_written(
+    migrated_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """任務剛完成就按「刪除我的所有資料」：背景寫入的回顧不能在刪除之後才落地（#285）。"""
+    release = asyncio.Event()
+
+    async def slow(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
+        await release.wait()
+        return json.dumps({"title": "剛完成的任務", "summary": "摘要"})
+
+    writer = EpisodeWriter(EpisodeStore(migrated_sessions), slow, None)
+    writer.schedule(
+        Finished(ME, "s", Scope(channel_id=1), "問題", "回答", (PlanItem("步驟", "done"),), ())
+    )
+    deleting = asyncio.create_task(user_data(migrated_sessions, episodes=writer).delete(ME))
+    await asyncio.sleep(0)
+    assert not deleting.done()
+    release.set()
+    counts = await deleting
+    assert counts["episodes"] == 1 and await count(migrated_sessions, "episodes") == 0

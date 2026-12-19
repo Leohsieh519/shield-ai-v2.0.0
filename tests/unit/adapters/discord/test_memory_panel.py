@@ -7,6 +7,7 @@ from typing import Any
 from shield_ai.adapters.discord.memory import (
     DM_ONLY_HIDDEN,
     EMPTY,
+    EPISODES_HINT,
     NO_PENDING,
     PAGE_SIZE,
     PENDING_HINT,
@@ -19,6 +20,7 @@ from shield_ai.adapters.discord.memory import (
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.agent.inbound import Scope
+from shield_ai.memory.episodes import EpisodeStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, PENDING, MemoryStore
 
 DM = Scope(channel_id=5, bot_dm=True)
@@ -168,3 +170,40 @@ async def test_review_fits_message_limits(memory_store: MemoryStore) -> None:
     await button(view, "review").callback(interaction)
     assert within_limits(interaction.response.edited[0])
     assert dumped(interaction.response.edited[0]).count("✅") == PENDING_SIZE
+
+
+# ── 回顧（#281）──
+
+
+async def test_episodes_tab_lists_and_deletes(
+    memory_store: MemoryStore, migrated_sessions: Any
+) -> None:
+    episodes = EpisodeStore(migrated_sessions)
+    for i in range(PAGE_SIZE + 1):
+        await episodes.add(
+            1, f"s{i}", title=f"任務{i}", summary="摘要", artifacts=["a.md"], visibility=ANYWHERE
+        )
+    await episodes.add(1, "p", title="私事", summary="x", artifacts=[], visibility=DM_ONLY)
+    await episodes.add(2, "o", title="別人的任務", summary="x", artifacts=[], visibility=ANYWHERE)
+
+    view = await MemoryPanel(memory_store, 1, PUBLIC, episodes).render()
+    assert f"回顧（{PAGE_SIZE + 1}）" in dumped(view)  # 公開頻道不算 dm_only 的
+    interaction = FakeInteraction()
+    await button(view, "list.episodes").callback(interaction)
+    text = dumped(view)
+    assert EPISODES_HINT in text and f"任務{PAGE_SIZE}" in text and "📎 1 個檔案" in text
+    assert "私事" not in text and "別人的" not in text
+    assert within_limits(view)
+
+    [newest], _ = await episodes.page(1, visibilities=(ANYWHERE,), offset=0, limit=1)
+    await button(view, f"del{newest.id}").callback(interaction)
+    assert f"任務{PAGE_SIZE}" not in dumped(view)
+    await button(view, "episodes.back").callback(interaction)
+    assert f"回顧（{PAGE_SIZE}）" in dumped(view)
+
+
+async def test_no_episodes_tab_without_episodes(
+    memory_store: MemoryStore, migrated_sessions: Any
+) -> None:
+    view = await MemoryPanel(memory_store, 1, DM, EpisodeStore(migrated_sessions)).render()
+    assert "回顧" not in dumped(view)

@@ -24,13 +24,13 @@ from datetime import UTC, datetime
 
 import structlog
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import ColumnElement, Integer, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.agent.events import PlanItem
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.extract import Complete
-from shield_ai.memory.store import ANYWHERE, DM_ONLY
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, _like, _match
 from shield_ai.providers.base import Message
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
@@ -97,6 +97,22 @@ class Finished:
     files: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class StoredEpisode:
+    id: int
+    title: str
+    summary: str
+    artifacts: tuple[str, ...]
+    visibility: str
+    created_at: datetime
+
+
+def _stored(e: Episode) -> StoredEpisode:
+    return StoredEpisode(
+        e.id, e.title, e.summary, tuple(e.artifacts_json), e.visibility, e.created_at
+    )
+
+
 class EpisodeStore:
     def __init__(
         self,
@@ -143,6 +159,61 @@ class EpisodeStore:
             )
             return episode.id
 
+    def _visible(self, user_id: int, visibilities: Sequence[str]) -> ColumnElement[bool]:
+        return (Episode.user_id == user_id) & Episode.visibility.in_(visibilities)
+
+    async def search(
+        self, user_id: int, terms: Sequence[str], *, visibilities: Sequence[str], limit: int
+    ) -> list[StoredEpisode]:
+        """標題或摘要含有任一個詞的回顧，新的在前。三個字以上用 FTS5，更短的用 `LIKE`。"""
+        conditions: list[ColumnElement[bool]] = []
+        for t in (t for t in terms if len(t) < 3):
+            pattern = _like(t)
+            conditions += [
+                Episode.title.like(pattern, escape="\\"),
+                Episode.summary.like(pattern, escape="\\"),
+            ]
+        long = [t for t in terms if len(t) >= 3]
+        if long:
+            fts = (
+                text("SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH :q")
+                .bindparams(q=_match(long))
+                .columns(rowid=Integer)
+            )
+            conditions.append(Episode.id.in_(fts))
+        if not conditions:
+            return []
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(Episode)
+                .where(self._visible(user_id, visibilities), or_(*conditions))
+                .order_by(Episode.id.desc())
+                .limit(limit)
+            )
+            return [_stored(e) for e in rows]
+
+    async def page(
+        self, user_id: int, *, visibilities: Sequence[str], offset: int, limit: int
+    ) -> tuple[list[StoredEpisode], int]:
+        """`/記憶` 回顧分類的一頁（新的在前）與總筆數。"""
+        where = self._visible(user_id, visibilities)
+        async with self._sessions() as session:
+            total = await session.scalar(select(func.count()).select_from(Episode).where(where))
+            rows = await session.scalars(
+                select(Episode).where(where).order_by(Episode.id.desc()).offset(offset).limit(limit)
+            )
+            return [_stored(e) for e in rows], total or 0
+
+    async def delete(self, user_id: int, episode_id: int, *, visibilities: Sequence[str]) -> bool:
+        """真的刪除（10 §6.2）。看不到的回顧（公開頻道裡的 `dm_only`）不能刪。"""
+        async with self._sessions.begin() as session:
+            deleted = await session.scalar(
+                delete(Episode)
+                .where(Episode.id == episode_id, self._visible(user_id, visibilities))
+                .returning(Episode.id)
+            )
+            return deleted is not None
+
 
 class EpisodeWriter:
     def __init__(
@@ -152,15 +223,29 @@ class EpisodeWriter:
         self._store = store
         self._complete = complete
         self._moderator = moderator
-        self._tasks: set[asyncio.Task[int | None]] = set()
+        self._tasks: dict[int, set[asyncio.Task[int | None]]] = {}
 
     def schedule(self, task: Finished) -> None:
         """任務完成時呼叫：有計畫或產出檔案才在背景寫，不等它完成。"""
         if not task.plan and not task.files:
             return
         job = asyncio.create_task(self.write(task))
-        self._tasks.add(job)
-        job.add_done_callback(self._tasks.discard)
+        jobs = self._tasks.setdefault(task.user_id, set())
+        jobs.add(job)
+
+        def done(finished: asyncio.Task[int | None]) -> None:
+            jobs.discard(finished)
+            if not jobs and self._tasks.get(task.user_id) is jobs:
+                del self._tasks[task.user_id]
+
+        job.add_done_callback(done)
+
+    async def settle(self, user_id: int) -> None:
+        """等這位使用者還在背景寫的回顧寫完：「刪除我的所有資料」先等它，
+        否則剛完成的任務可能在刪除之後才寫進去（#285 Leo 的建議）。`write` 不會丟例外。"""
+        jobs = self._tasks.get(user_id)
+        if jobs:
+            await asyncio.gather(*jobs)
 
     async def write(self, task: Finished) -> int | None:
         try:
