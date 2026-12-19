@@ -13,6 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 
 import structlog
 
+from shield_ai.providers import balance
 from shield_ai.providers.base import (
     ChatChunk,
     ChatProvider,
@@ -20,6 +21,7 @@ from shield_ai.providers.base import (
     ImageProvider,
     ProviderError,
 )
+from shield_ai.providers.vendors import VENDORS
 
 log = structlog.get_logger(__name__)
 
@@ -87,6 +89,15 @@ class KeyPool:
 
     def __len__(self) -> int:
         return len(self._keys)
+
+    async def balances(self, base_url: str) -> list[tuple[str, list[balance.Balance] | str]] | None:
+        """只查名稱與網址都相符的內建廠商。包含冷卻中的金鑰，不影響輪替。"""
+        vendor = next((v for v in VENDORS if v.name == self._name), None)
+        if vendor is None or vendor.lookup is None or base_url.rstrip("/") != vendor.base_url:
+            return None
+        if not self._keys:
+            return []
+        return await balance.query(vendor.lookup, vendor.base_url, self._keys)
 
     def _recent(self, key: str, now: float) -> deque[float]:
         sent = self._sent.setdefault(key, deque())
