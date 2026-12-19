@@ -5,6 +5,7 @@
 """
 
 import io
+import time
 import tracemalloc
 import zipfile
 from collections.abc import Callable
@@ -225,3 +226,16 @@ def test_large_rels_counts_toward_xml_limit(monkeypatch: pytest.MonkeyPatch) -> 
     parts = {"[Content_Types].xml": b"x", "word/document.xml": b"x"}
     big = _zip({**parts, "word/_rels/document.xml.rels": b" " * 2048})
     assert to_input_file(1, "a.docx", big).note == OFFICE_TOO_BIG
+
+
+@pytest.mark.parametrize("depth", [900, 50_000])
+def test_deeply_nested_xml_is_fast(depth: int) -> None:
+    """每層都掃一次祖先鏈的話，5 萬層要好幾十秒，會卡住 bot（主機只有半顆 CPU）。"""
+    nested = "<a>" * depth + "</a>" * depth
+    document = f"<w:document {_W_NS}><w:body>{nested}<w:p><w:r><w:t>尾</w:t></w:r></w:p>"
+    xml = document.encode() + b"</w:body></w:document>"
+    data = _zip({"[Content_Types].xml": b"x", "word/document.xml": xml})
+    started = time.perf_counter()
+    file = to_input_file(1, "a.docx", data)
+    assert time.perf_counter() - started < 1
+    assert (file.text, file.note) == (("尾\n\n", "") if depth < 1000 else ("", OFFICE_BROKEN))

@@ -67,6 +67,10 @@ def _xml(archive: zipfile.ZipFile, name: str) -> Element:
     return ElementTree.fromstring(archive.read(name))
 
 
+MAX_DEPTH = 1_000
+"""串流時 XML 的巢狀深度上限：正常的 Office 檔不到 20 層，太深就當壞檔。"""
+
+
 def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Iterator[Element]:
     """依序讀出 `tags` 的元素（不含包在另一個 `tags` 裡的），讀完就從樹上拿掉。
 
@@ -74,13 +78,19 @@ def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Itera
     `tags` 裡的元素（書籤、校對標記、自訂標籤）讀完也拿掉，樹上只留目前這條祖先鏈。
     """
     parents: list[Element] = []
+    inside = 0  # 目前在幾層 `tags` 元素裡面：用計數器，不要每次掃祖先鏈（深巢狀會變 O(n²)）
     with archive.open(path) as stream:
         for event, element in ElementTree.iterparse(stream, events=("start", "end")):
             if event == "start":
                 parents.append(element)
+                inside += element.tag in tags
+                if len(parents) > MAX_DEPTH:
+                    raise ValueError("XML 巢狀太深")
                 continue
             parents.pop()
-            if any(p.tag in tags for p in parents):
+            if element.tag in tags:
+                inside -= 1
+            if inside:
                 continue  # 段落裡的文字等元素，跟著段落一起丟
             if element.tag in tags:
                 yield element
