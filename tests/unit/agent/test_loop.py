@@ -1317,6 +1317,30 @@ async def test_question_text_is_moderated(session_repo: SessionRepo) -> None:
     assert await session_repo.peek_waiting("s1") is None
 
 
+async def test_form_fields_are_moderated(session_repo: SessionRepo) -> None:
+    # form 的欄位名稱、提示、選項也是模型寫的、會顯示在 Modal 上（#273）
+    form = {
+        "questions": [
+            {
+                "id": "f",
+                "prompt": "填寫資料",
+                "kind": "form",
+                "fields": [
+                    {"id": "a", "label": "姓名", "placeholder": "王小明"},
+                    {"id": "b", "label": "尺寸", "kind": "select", "options": ["S", "去年"]},
+                ],
+            }
+        ]
+    }
+    guard = GuardStub("去年")
+    provider = FakeProvider(calls(("c1", "ask_user", form)))
+    agent = ask_loop(provider, session_repo, moderator=Moderator([guard]))
+    events = await collect(agent.run_turn(INBOUND, session_id="s1"))
+    assert events[-1] == REMOVED
+    assert guard.answers == [("台中天氣？", "填寫資料\n姓名 王小明\n尺寸\nS\n去年")]
+    assert await session_repo.peek_waiting("s1") is None
+
+
 async def test_question_moderation_unavailable_fails_closed(session_repo: SessionRepo) -> None:
     guard = GuardStub()
     provider = FakeProvider(calls(("c1", "ask_user", ASK)))
