@@ -74,6 +74,7 @@ from shield_ai.agent.tool_search import (
     tool_search_tool,
 )
 from shield_ai.agent.turn import Turn, dump, load
+from shield_ai.control.approval import ApprovalPolicy
 from shield_ai.control.audit import Audit
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
@@ -333,6 +334,7 @@ class AgentLoop:
         violations: ViolationLog | None = None,
         flags: Flags | None = None,
         audit: Audit | None = None,
+        approval: ApprovalPolicy | None = None,
         episodes: EpisodeWriter | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -355,7 +357,9 @@ class AgentLoop:
         `flags` 是 None 時不過濾工具（測試用）；`ToolSpec.flag` 是 None 的工具一律提供。
         `violations` 是 None 時不記錄審查事件（測試用，#138）。
         `sessions` 是 None 時 `DANGEROUS` 工具一律不執行（沒有地方存等待核准的狀態）；
-        `audit` 有值時把核准的決定寫進 `audit_log`（#269）。
+        `audit` 有值時把核准的要求與決定寫進 `audit_log`（#269、#279）。
+        `approval` 決定哪些呼叫要核准（風險等級覆寫、`WRITE` 也先問，#279）；
+        None 時只有 `DANGEROUS` 要核准。
         `episodes` 有值時，有計畫或產出檔案的任務完成後在背景寫一筆回顧記憶；
         和對話紀錄一樣，無痕、不保存對話的回合不寫（#281）。
         """
@@ -390,6 +394,7 @@ class AgentLoop:
         self._violations = violations
         self._flags = flags
         self._audit = audit
+        self._approval = approval
         self._episodes = episodes
         self._clock = clock
         self._running: set[str] = set()
@@ -745,7 +750,13 @@ class AgentLoop:
 
             prepared = [self._prepare(c, tools) for c in calls]
             ask = self._pick_ask(prepared)
-            approval = self._pick_approval(prepared, ask, turn)
+            try:
+                approval = await self._pick_approval(prepared, ask, turn)
+            except Exception as exc:
+                # 讀不到核准規則時拒絕（fail-closed）：放行等於要核准的工具不經核准就執行
+                log.error("approval_check_failed", error=type(exc).__name__)
+                yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+                return
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask and p is not approval]
             await self._limit_tools(runnable, inbound)
@@ -821,20 +832,21 @@ class AgentLoop:
             p.error = "一次只能呼叫一個 ask_user，請把題目合併"
         return asks[0] if asks else None
 
-    def _pick_approval(
+    async def _pick_approval(
         self, prepared: list[_Prepared], ask: _Prepared | None, turn: Turn
     ) -> _Prepared | None:
-        """要使用者核准的呼叫（`DANGEROUS`，#269）：一次只問一個，其餘當成錯誤交回模型。
+        """要使用者核准的呼叫（#269、#279）：一次只問一個，其餘當成錯誤交回模型。
 
         這個 Session 已經選了「本任務都允許」的工具不用再問。
         """
         pending = [
             p
             for p in prepared
-            if p.error is None
+            if p is not ask
+            and p.error is None
             and p.spec is not None
-            and p.spec.risk is Risk.DANGEROUS
             and p.spec.name not in turn.approved
+            and await self._needs_approval(p.spec, turn.inbound)
         ]
         if self._sessions is None:
             first, reason = None, "這個工具需要使用者核准，目前不能執行"
@@ -847,6 +859,18 @@ class AgentLoop:
             if p is not first:
                 p.error = reason
         return first
+
+    async def _needs_approval(self, spec: ToolSpec, inbound: InboundMessage) -> bool:
+        if self._approval is None:
+            return spec.risk is Risk.DANGEROUS
+        scope = inbound.scope
+        return await self._approval.required(
+            spec.name,
+            spec.risk,
+            guild_id=scope.guild_id,
+            channel_id=scope.channel_id,
+            user_id=inbound.user.id,
+        )
 
     async def _wait_approval(
         self, turn: Turn, session_id: str, p: _Prepared, text: str
@@ -864,7 +888,7 @@ class AgentLoop:
         turn.approval_call_id = p.call.id
         if not await self._checkpoint(turn, session_id, APPROVAL, APPROVAL_TTL):
             return TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
-        log.info("approval_requested", tool=p.spec.name)
+        await self._record_request(inbound.user.id, session_id, p.spec.name)
         return event
 
     async def approve(
@@ -932,6 +956,18 @@ class AgentLoop:
             yield _failed(exc)
         finally:
             await self._end(session_id)
+
+    async def _record_request(self, user_id: int, session_id: str, tool: str) -> None:
+        """要求核准也寫進 `audit_log`：逾時沒人按的就是「有要求、沒有決定」（#279）。"""
+        log.info("approval_requested", tool=tool)
+        if self._audit is None:
+            return
+        try:
+            await self._audit.record(
+                user_id, "tool_approval_requested", tool, None, {"session_id": session_id}, None
+            )
+        except Exception as exc:
+            log.error("approval_audit_failed", error=type(exc).__name__)
 
     async def _record_approval(
         self, user_id: int, session_id: str, tool: str, decision: Decision

@@ -232,6 +232,63 @@ async def test_decision_is_audited(
     assert row.new == {"decision": "deny", "session_id": "s1"}
 
 
+async def test_request_is_audited(
+    session_repo: SessionRepo, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """要求核准也寫一筆：逾時沒人按的就是「有要求、沒有決定」（#279）。"""
+    audit = AuditRepo(db_sessions)
+    provider = FakeProvider(calls(DANGER))
+    await collect(agent(provider, session_repo, [], audit=audit).run_turn(INBOUND, session_id="s1"))
+    [row] = await audit.recent(10)
+    assert (row.actor_id, row.action, row.target) == (1, "tool_approval_requested", "danger")
+    assert row.new == {"session_id": "s1"}
+
+
+class Policy:
+    """`ApprovalPolicy` 的 fake：`echo` 要核准；記下問了什麼。"""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.asked: list[tuple[str, Risk, int | None, int | None, int]] = []
+
+    async def required(
+        self, tool: str, risk: Risk, *, guild_id: int | None, channel_id: int | None, user_id: int
+    ) -> bool:
+        if self.fail:
+            raise RuntimeError("db down")
+        self.asked.append((tool, risk, guild_id, channel_id, user_id))
+        return tool == "echo"
+
+
+async def test_policy_decides_which_calls_need_approval(session_repo: SessionRepo) -> None:
+    """注入 `ApprovalPolicy` 時由它決定（風險等級覆寫、WRITE 也先問，#279）。"""
+    ran: list[str] = []
+    policy = Policy()
+    provider = FakeProvider(calls(("c2", "echo", {"value": "y"})))
+    inbound = InboundMessage(
+        "discord", UserRef(1, "Leo"), Scope(channel_id=2, guild_id=9), "幫我跑一下"
+    )
+    events = await collect(
+        agent(provider, session_repo, ran, approval=policy).run_turn(inbound, session_id="s1")
+    )
+    assert ran == []
+    assert isinstance(events[-1], ApprovalRequested) and events[-1].tool == "echo"
+    assert ("echo", Risk.NONE, 9, 2, 1) in policy.asked
+
+
+async def test_policy_failure_runs_nothing(session_repo: SessionRepo) -> None:
+    """讀不到核准規則時不執行（fail-closed）：放行等於要核准的工具不經核准就執行。"""
+    ran: list[str] = []
+    provider = FakeProvider(calls(("c2", "echo", {"value": "y"})))
+    events = await collect(
+        agent(provider, session_repo, ran, approval=Policy(fail=True)).run_turn(
+            INBOUND, session_id="s1"
+        )
+    )
+    assert ran == []
+    assert events[-1] == TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+
+
 class Guard:
     """回答裡有 `needle` 就擋下。"""
 

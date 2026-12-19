@@ -194,3 +194,24 @@ def test_episodes_fts_and_downgrade(tmp_path: Path) -> None:
     with sqlite3.connect(db_path) as conn:
         left = conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'episodes%'").fetchall()
         assert left == []
+
+
+def test_approver_upgrade_and_downgrade(tmp_path: Path) -> None:
+    """0013 接在 0014 後面，只在 `guild_settings` 加兩欄；既有的列預設 `self`（#279）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+    command.upgrade(config, "0014")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO guild_settings (guild_id, prefixes, reply_channels, updated_by, "
+            "updated_at) VALUES (1, '[]', '[]', 2, '2026-12-19 00:00:00')"
+        )
+    command.upgrade(config, "0013")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT approver, approver_role_id FROM guild_settings").fetchall() == [
+            ("self", None)
+        ]
+    command.downgrade(config, "0014")
+    with sqlite3.connect(db_path) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(guild_settings)")}
+    assert not {"approver", "approver_role_id"} & columns

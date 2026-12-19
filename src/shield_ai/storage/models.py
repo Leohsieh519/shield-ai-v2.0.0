@@ -15,6 +15,7 @@ from sqlalchemy import (
     MetaData,
     Text,
     UniqueConstraint,
+    text,
     true,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -352,6 +353,11 @@ class GuildSettings(Base):
     """可以 @bot 回應的頻道 ID（D3）。"""
     mention_hint: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     """沒開放的頻道 @bot 時是否顯示 D17 提示。"""
+    approver: Mapped[str] = mapped_column(Text, default="self", server_default=text("'self'"))
+    """誰能按核准卡：`self`（觸發者本人）、`role`（有 `approver_role_id` 的人）、
+    `developer`（Owner / Developer）。私訊與沒有伺服器設定時一律 `self`（#279）。"""
+    approver_role_id: Mapped[int | None] = mapped_column(BigInteger)
+    """`approver = role` 時的 Discord 角色。"""
     updated_by: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
