@@ -35,6 +35,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
+from functools import partial
 from typing import Any
 
 import structlog
@@ -49,6 +50,7 @@ from shield_ai.agent.ask_user import (
     to_event,
 )
 from shield_ai.agent.compaction import compact, needs_compaction
+from shield_ai.agent.delegate import DELEGATE, AgentSpec, DelegateArgs, delegate_tool
 from shield_ai.agent.events import (
     AgentEvent,
     ApprovalRequested,
@@ -66,6 +68,7 @@ from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.planner import PLAN_TOOL, Planner
 from shield_ai.agent.protocol import Answers, Decision
 from shield_ai.agent.tool_search import (
+    TOOL_SEARCH,
     LoadedTools,
     ToolSearchArgs,
     deferred_of,
@@ -91,6 +94,7 @@ from shield_ai.memory.profile import (
 )
 from shield_ai.memory.retrieval import MemoryRetriever, context_block
 from shield_ai.memory.session import ConversationMemory, LoadedConversation, place_id
+from shield_ai.memory.writes import TurnWrites
 from shield_ai.observability.cost import UsageRecorder
 from shield_ai.observability.logging import masked
 from shield_ai.providers.base import (
@@ -318,6 +322,10 @@ class AgentLoop:
         tools: Sequence[ToolSpec],
         system_prompt: str,
         max_steps: int = 12,
+        agents: Sequence[AgentSpec] = (),
+        agent_router: Callable[[str], Router] | None = None,
+        max_delegates: int = 3,
+        writes: TurnWrites | None = None,
         max_input_chars: int = MAX_INPUT_CHARS,
         params: GenParams | None = None,
         memory: ConversationMemory | None = None,
@@ -375,6 +383,14 @@ class AgentLoop:
         self._router = (
             provider if isinstance(provider, Router) else Router.fixed(provider, model, model_name)
         )
+        self._agents = {a.name: a for a in agents}
+        self._agent_router = agent_router
+        self._max_delegates = max_delegates
+        self._writes = writes
+        self._child_quota_lock = asyncio.Lock()
+        self._children: dict[str, set[asyncio.Task[ToolResult]]] = {}
+        if agents and agent_router is not None:
+            tools = [*tools, delegate_tool(self._agents, self._delegate)]
         self._tools = {t.name: t for t in tools}
         self._weights = {t.name: t.cost_weight for t in tools}
         self._schemas = {t.name: _schema(t) for t in tools}
@@ -595,7 +611,9 @@ class AgentLoop:
         if self._planner is not None:
             self._planner.clear(session_id)
 
-    async def _steps(self, turn: Turn, session_id: str) -> AsyncIterator[AgentEvent]:
+    async def _steps(
+        self, turn: Turn, session_id: str, *, parent: "AgentLoop | None" = None
+    ) -> AsyncIterator[AgentEvent]:
         """從 `turn.step` 開始跑到回合結束，或停在 `ask_user` 等待回答、等待核准。"""
         inbound = turn.inbound
         try:
@@ -624,7 +642,7 @@ class AgentLoop:
         used: Choice | None = None
         for step in range(turn.step, self._max_steps):
             turn.step = step
-            last = step == self._max_steps - 1
+            last = parent is None and step == self._max_steps - 1
             if last and step > 0:
                 # 前面每一步都在用工具，步數用完：這一步強制直接回答（#259 決定維持自動總結）
                 yield StateChanged("limit")
@@ -681,6 +699,8 @@ class AgentLoop:
                 if chunk.usage:
                     step_usage = _add(step_usage, chunk.usage)
             model_s = time.monotonic() - started
+            if parent is not None:
+                turn.answer.clear()  # 只回傳最後一步的結論
             turn.answer.extend(text)
             if used is not None and used.key != choices[0].key:
                 fallback_from = choices[0].name
@@ -774,7 +794,14 @@ class AgentLoop:
                 )
                 return
 
+            if parent is not None and step + 1 == self._max_steps:
+                # 沒有下一步能讀工具結果，不再執行有副作用或要計費的操作。
+                yield StateChanged("limit")
+                return
             prepared = [self._prepare(c, tools) for c in calls]
+            delegates = [p for p in prepared if p.call.name == DELEGATE and not p.error]
+            for p in delegates[self._max_delegates :]:
+                p.error = f"每一步最多派出 {self._max_delegates} 個子 Agent"
             ask = self._pick_ask(prepared)
             try:
                 approval = await self._pick_approval(prepared, ask, turn)
@@ -785,7 +812,10 @@ class AgentLoop:
                 return
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask and p is not approval]
-            await self._limit_tools(runnable, inbound)
+            if parent is None:
+                await self._limit_tools(runnable, inbound)
+            else:
+                await parent._charge_children(runnable, ctx, inbound)
             plan_before = self._planner.get(session_id) if self._planner is not None else ()
             durations: dict[str, float] = {}
             async for event in self._execute(runnable, ctx, results, durations):
@@ -952,7 +982,14 @@ class AgentLoop:
                 yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
                 return
             # 等待期間工具被關掉了就不執行（當成沒有這個工具）
-            p = self._prepare(call, {n: t for n, t in self._tools.items() if n in visible})
+            tools = {n: t for n, t in self._tools.items() if n in visible}
+            if call.name == DELEGATE:
+                tools = {
+                    n: t
+                    for n, t in tools.items()
+                    if t.loading == "always" or n in turn.tools_loaded
+                }
+            p = self._prepare(call, tools)
             if decision == "deny":
                 p.error = DENIED
             elif decision == "session" and p.spec is not None:
@@ -1284,6 +1321,8 @@ class AgentLoop:
         """執行中的停在下一個檢查點；等待回答、等待核准的直接刪掉等待狀態。"""
         if session_id in self._running:
             self._cancelled.add(session_id)
+            for child in self._children.get(session_id, set()):
+                child.cancel()
         if self._sessions is not None:
             await self._sessions.delete(session_id)
 
@@ -1315,6 +1354,80 @@ class AgentLoop:
             return ToolResult(f"下一步可以使用這些工具：\n{lines}")
 
         return run
+
+    async def _delegate(
+        self, args: DelegateArgs, ctx: ToolContext, *, allowed: frozenset[str] = frozenset()
+    ) -> ToolResult:
+        spec = self._agents.get(args.agent)
+        if spec is None or self._agent_router is None:
+            return ToolResult("沒有這個子 Agent", is_error=True)
+        if ctx.session_id in self._cancelled:
+            return ToolResult("已停止", is_error=True)
+        task = asyncio.create_task(self._subtask(spec, args.task, ctx, allowed))
+        running = self._children.setdefault(ctx.session_id, set())
+        running.add(task)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if ctx.session_id not in self._cancelled:
+                raise
+            return ToolResult("已停止", is_error=True)
+        finally:
+            running.discard(task)
+            if not running:
+                self._children.pop(ctx.session_id, None)
+
+    async def _subtask(
+        self, spec: AgentSpec, task: str, ctx: ToolContext, allowed: frozenset[str]
+    ) -> ToolResult:
+        # 不複製主回合的訊息、附件、模型偏好、核准紀錄或 session 存檔。
+        if len(task) > self._max_input_chars:
+            return ToolResult("子 Agent 任務過長", is_error=True)
+        inbound = InboundMessage("discord", ctx.user, ctx.scope, task)
+        tools = []
+        for name in dict.fromkeys(spec.tools):
+            if name not in allowed or name in {ASK_USER, DELEGATE, PLAN_TOOL, TOOL_SEARCH}:
+                continue
+            tool = self._tools[name]
+            if tool.risk is Risk.DANGEROUS or await self._needs_approval(tool, inbound):
+                continue
+            tools.append(replace(tool, loading="always"))
+        assert self._agent_router is not None
+        child = AgentLoop(
+            self._agent_router(spec.model),
+            tools=tools,
+            system_prompt=f"你的任務：{spec.description}。只回傳結論與來源。",
+            max_steps=spec.max_steps,
+            recorder=self._recorder,
+            flags=self._flags,
+            approval=self._approval,
+            moderator=self._moderator,
+            violations=self._violations,
+        )
+        # 共用同一個回合，不能再扣一次回合數或每分鐘請求數。
+        messages = [Message("system", child._system), Message("user", task)]
+        async for event in child._steps(Turn(inbound, messages, None), ctx.session_id, parent=self):
+            if isinstance(event, TurnCompleted) and event.text.strip():
+                if self._writes is not None:
+                    self._writes.mark_external(ctx.session_id)
+                return ToolResult.untrusted(event.text[:4000], source=f"delegate:{spec.name}")
+            if isinstance(event, StateChanged) and event.state == "limit":
+                return ToolResult("子 Agent 已達步數上限", is_error=True)
+        return ToolResult("子 Agent 執行失敗", is_error=True)
+
+    async def _charge_children(
+        self, prepared: list[_Prepared], ctx: ToolContext, inbound: InboundMessage
+    ) -> None:
+        if self._quota is None:
+            return
+        # 同時派出的子 Agent 不能重複花掉最後一次額度。只序列化查詢與記帳。
+        async with self._child_quota_lock:
+            await self._limit_tools(prepared, inbound)
+            for p in prepared:
+                if p.error is None and p.spec is not None and p.spec.cost_weight > 0:
+                    await self._quota.record_tool(
+                        ctx.user.id, ctx.scope.guild_id, ctx.session_id, p.spec.name
+                    )
 
     def _skill_runner(self, turn: Turn, deferred: Sequence[ToolSpec]) -> ToolFunc:
         # 只有看得到的延遲載入工具會跟著 Skill 載入：被關掉的不會因此出現（#280 第 1 點）
@@ -1358,6 +1471,8 @@ class AgentLoop:
             args = spec.args_model.model_validate(raw)
         except ValidationError as exc:
             return _Prepared(call, spec, None, raw, _validation_message(exc))
+        if call.name == DELEGATE and self._agents:
+            spec = replace(spec, func=partial(self._delegate, allowed=frozenset(tools)))
         return _Prepared(call, spec, args, raw, None)
 
     async def _limit_tools(self, prepared: list[_Prepared], inbound: InboundMessage) -> None:
