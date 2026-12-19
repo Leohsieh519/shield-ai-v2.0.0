@@ -158,6 +158,8 @@ config/default.yaml（進版控的預設）
 | 網域規則 | `fetch_url` 的允許 / 封鎖網域清單 |
 | 個人瀏覽器 | 啟用範圍、後端、資源上限、唯讀網域清單、核准規則（見 [`08-personal-browser.md`](08-personal-browser.md) §6） |
 
+風險等級覆寫與核准者的實作（#279）：覆寫存在 `flags` 的 `require_approval:<工具名稱>`（`global`、`guild` 兩層，任何一層要求就要核准，下層取消不了）；核准者存在 `guild_settings.approver` / `approver_role_id`，選角色時觸發者沒有那個角色也不能自己核准。規則細節見 01 §6.2。核准者在 `/伺服器設定` →「🛡️ 核准」設定（只有 Guild Admin，寫稽核 `guild_approver`），按下核准卡時在 `app/approvals.py` 伺服器端檢查；工具覆寫依 `/設定` →「🧰 功能」的類別設定：全域在 `/admin` →「🎛️ 功能與配額」→「🛡️ 要核准的工具…」，伺服器在 `/伺服器設定` →「🛡️ 核准」；只能設成要求或刪除（不寫 False），寫稽核 `flag.set`。
+
 ### 3.4 配額與成本
 
 | 控制項 | 單位 | 範圍 |

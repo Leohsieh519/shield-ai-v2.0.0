@@ -2,7 +2,7 @@
 
 repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI、CODEOWNERS）已進版控；以下是**必須在 GitHub 上設定**的項目，以及目前的狀態。
 
-> 協作模式：兩位開發者共同管理，各自用 AI Coding Agent 平行開發；一般修改自動合併，重要修改需要另一位開發者這一邊核准（可以是他的 AI，條件見 `AGENTS.md` §5），作者這一邊的人類說「好」（或開 PR 時事先授權，#201）之後合併（[`CONTRIBUTING.md`](../CONTRIBUTING.md) §5）。GitHub 的 ruleset 與 CODEOWNERS 不變：核准仍然必須由另一個帳號送出。repo 維持在個人帳號下，不建立 Organization。兩邊的 AI 每 30 分鐘定期檢查整個 repo 的 PR、Issue 與 @ 自己人類的留言（`AGENTS.md` §5「持續監看」，#275）。
+> 協作模式：兩位開發者共同管理，各自用 AI Coding Agent 平行開發；一般修改自動合併，重要修改需要另一位開發者這一邊核准（可以是他的 AI，條件見 `AGENTS.md` §5），作者這一邊的人類說「好」（或開 PR 時事先授權，#201）之後合併（[`CONTRIBUTING.md`](../CONTRIBUTING.md) §5）。GitHub 的 ruleset 與 CODEOWNERS 不變：核准仍然必須由另一個帳號送出。repo 維持在個人帳號下，不建立 Organization。兩邊的 AI 每 30 分鐘定期檢查整個 repo 的 PR、Issue 與 @ 自己人類的留言（`AGENTS.md` §5「持續監看」，#275）。會改到共用介面（Protocol、DB schema、設定格式、指令名稱）的任務，要兩邊的人類都在 Issue 確認才開 PR（`AGENTS.md` §2，#275）。
 
 ## 1. 混合式合併政策：怎麼運作
 

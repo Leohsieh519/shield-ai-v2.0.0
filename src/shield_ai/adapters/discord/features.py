@@ -8,12 +8,17 @@
 另外加上記憶工具與 Discord 資訊（`ADMIN_FEATURES`），
 讀寫全域 / 伺服器 / 頻道三層；使用者層不在那裡改。
 
-這個模組不 import `discord`：面板在 `settings.py` 與 `admin.py`。
+「要核准的工具」（02 §3.3、10 §3、#279）也用同一份分類：`ApprovalOverrides` 讀寫 `flags` 的
+`require_approval:<工具>`（`/admin` 的全域、`/伺服器設定` 的伺服器）與使用者的
+`require_approval:@write`（`/設定` →「🧰 功能」）。判斷要不要核准在 `control/approval.py`。
+
+這個模組不 import `discord`：面板在 `settings.py`、`server.py` 與 `admin.py`。
 """
 
 from dataclasses import dataclass
 from typing import Literal
 
+from shield_ai.control.approval import PREFIX, WRITE_KEY
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.storage.flags import FlagRepo
 
@@ -188,3 +193,48 @@ async def set_flag(
         changed = changed or old != enabled
         await flags.set(layer, scope_id, key, enabled, actor_id=actor_id, reason=reason)
     return changed
+
+
+def approval_keys(feature: Feature) -> list[str]:
+    """類別裡每個工具的 `require_approval:<工具名稱>`（工具名稱就是旗標去掉 `tools.`）。"""
+    return [PREFIX + flag.removeprefix("tools.") for flag in feature.flags]
+
+
+ApprovalLayer = Literal["global", "guild"]
+"""工具覆寫只有全域與伺服器兩層（#279 第 3 點）。"""
+
+
+class ApprovalOverrides:
+    """「要核准的工具」與「寫入前先問我」的讀寫。只能設成要求（True）或刪除，不寫 False：
+    False 和沒設定一樣，免得看起來像能取消上層的要求（07 §7「只能更嚴」）。"""
+
+    def __init__(self, flags: LayeredFlags, repo: FlagRepo) -> None:
+        self._flags = flags
+        self._repo = repo
+
+    async def required(self, layer: ApprovalLayer, scope_id: int) -> dict[str, bool]:
+        """這一層自己設定的：類別 key → 有沒有要求核准（類別裡任何一個工具要求就算）。"""
+        result: dict[str, bool] = {}
+        for feature in ADMIN_FEATURES:
+            values = [
+                any((await self._repo.values(key, [(layer, scope_id)])).values())
+                for key in approval_keys(feature)
+            ]
+            result[feature.key] = any(values)
+        return result
+
+    async def set(
+        self, feature: Feature, layer: ApprovalLayer, scope_id: int, on: bool, *, actor_id: int
+    ) -> None:
+        for key in approval_keys(feature):
+            await self._flags.set(
+                layer, scope_id, key, True if on else None, actor_id=actor_id, reason="要核准的工具"
+            )
+
+    async def write_confirm(self, user_id: int) -> bool:
+        return any((await self._repo.values(WRITE_KEY, [("user", user_id)])).values())
+
+    async def set_write_confirm(self, user_id: int, on: bool) -> None:
+        await self._flags.set(
+            "user", user_id, WRITE_KEY, True if on else None, actor_id=user_id, reason="/設定"
+        )

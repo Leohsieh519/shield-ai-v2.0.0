@@ -296,13 +296,19 @@ def test_panel_snapshot(catalog: Catalog, home: Home) -> None:
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    [("0.3 / 1.2", (0.3, 1.2, 0.0)), ("$0.3/$1.2/0.006", (0.3, 1.2, 0.006)), ("1，2", (1, 2, 0))],
+    [
+        ("0.3 / 1.2", (0.3, 1.2, 0.0)),
+        ("$0.3/$1.2/0.006", (0.3, 1.2, 0.006)),
+        ("1，2", (1, 2, 0)),
+        ("", (0, 0, 0)),  # 價格選填，留空存成 0（#298）
+        ("  ", (0, 0, 0)),
+    ],
 )
 def test_parse_prices(text: str, expected: tuple[float, float, float]) -> None:
     assert parse_prices(text) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("text", ["", "1", "1/2/3/4", "a/b", "-1/2"])
+@pytest.mark.parametrize("text", ["1", "1/2/3/4", "a/b", "-1/2"])
 def test_parse_prices_rejects(text: str) -> None:
     with pytest.raises(ValueError):
         parse_prices(text)
@@ -2722,6 +2728,7 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "📝 附原因…",
         "🔄 重新整理",
         "✏️ 設定配額…",
+        "🛡️ 要核准的工具…",
     }
     # 上層（全域預設）關掉的功能，伺服器層沿用上層仍然是關
     assert "📄 產生檔案 · ⛔ 關（全域）" in _text(panel)
@@ -2733,6 +2740,7 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "📝 附原因…",
         "🔄 重新整理",
         "✏️ 設定配額…",
+        "🛡️ 要核准的工具…",
     }
 
 
@@ -3968,3 +3976,54 @@ async def test_logged_event_has_no_excerpt_button(catalog: Catalog, home: Home) 
     await panel._mod_pick(FakeInteraction(values=[str(logged)]))  # type: ignore[arg-type]
     assert "判定：警告" in _text(panel) and "狀態：只記錄" in _text(panel)
     assert set(_buttons(panel)) == {"🔍 指定使用者", "🔄 重新整理"}
+
+
+# ── 🛡️ 要核准的工具（#279 PR C2b）──
+
+LINKS = "admin:approve:links"
+
+
+async def test_global_approval_overrides(catalog: Catalog, home: Home) -> None:
+    """全域要求核准後，`LayeredApproval` 在任何地方都要核准；再按一次刪除設定。"""
+    from shield_ai.adapters.discord.admin import ApprovalOverrideView
+    from shield_ai.control.approval import LayeredApproval
+    from shield_ai.tools.base import Risk
+
+    panel = await _flags_panel(catalog, home)
+    opener = FakeInteraction()
+    await panel._approvals(opener)  # type: ignore[arg-type]
+    view = opener.response.sent[0][1]
+    assert isinstance(view, ApprovalOverrideView)
+    assert within_limits(view)
+    [links] = [
+        c for c in view.walk_children() if getattr(c, "custom_id", "") == "admin:approve:links"
+    ]
+    await links.callback(FakeInteraction())
+    policy = LayeredApproval(home.flag_repo)
+    assert await policy.required(
+        "fetch_url", Risk.READ_EXTERNAL, guild_id=5, channel_id=6, user_id=1
+    )
+    assert view.required["links"] is True
+
+    [links] = [
+        c for c in view.walk_children() if getattr(c, "custom_id", "") == "admin:approve:links"
+    ]
+    await links.callback(FakeInteraction())
+    assert not await policy.required(
+        "fetch_url", Risk.READ_EXTERNAL, guild_id=5, channel_id=6, user_id=1
+    )
+
+
+async def test_approval_overrides_are_staff_only(catalog: Catalog, home: Home) -> None:
+    from shield_ai.adapters.discord.admin import ApprovalOverrideView
+
+    view = ApprovalOverrideView(await _flags_panel(catalog, home))
+    stranger = FakeInteraction(user_id=99)
+    assert not await view.interaction_check(stranger)  # type: ignore[arg-type]
+    assert stranger.response.sent[0][0] == DENIED
+
+
+def test_vendor_pick_hides_empty_later_line(catalog: Catalog, home: Home) -> None:
+    """內建廠商都有適配器時，不顯示空的「之後支援：。」（#307）。"""
+    pick = VendorPick(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    assert "之後支援" not in _text(pick)

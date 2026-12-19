@@ -52,6 +52,7 @@ from sqlalchemy.exc import IntegrityError
 
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
+    ApprovalOverrides,
     Feature,
     FlagLayer,
     FlagRow,
@@ -730,7 +731,12 @@ async def _probe_image(catalog: Catalog, provider: ProviderRecord, model: ModelR
 
 
 def parse_prices(text: str) -> tuple[float, float, float]:
-    """「輸入 / 輸出 / 快取命中」，每百萬 token；快取命中可省略（等於 0）。"""
+    """「輸入 / 輸出 / 快取命中」，每百萬 token；快取命中可省略（等於 0）。
+
+    留空表示不填價格，存成 0：成本算 0、不計入預算（#298）。
+    """
+    if not text.strip():
+        return 0.0, 0.0, 0.0
     parts = [p.strip() for p in text.replace("，", "/").replace(",", "/").split("/") if p.strip()]
     if not 2 <= len(parts) <= 3:
         raise ValueError("價格要填「輸入 / 輸出」或「輸入 / 輸出 / 快取命中」")
@@ -1517,8 +1523,20 @@ class AdminPanel(_StaffOnly, PanelView):
             button.callback = callback  # type: ignore[method-assign, assignment]
             row.add_item(button)
         items.append(row)
+        approvals = ui.Button[AdminPanel](
+            label="🛡️ 要核准的工具…",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("approvals"),
+        )
+        approvals.callback = self._approvals  # type: ignore[method-assign]
+        items.append(ui.ActionRow(approvals))
         items += self.quota_items()
         return items
+
+    async def _approvals(self, interaction: discord.Interaction) -> None:
+        view = ApprovalOverrideView(self)
+        await view.load()
+        await interaction.response.send_message(view=view.render(), ephemeral=True)
 
     def quota_items(self) -> list[ui.Item["AdminPanel"]]:
         edit = ui.Button[AdminPanel](
@@ -2103,6 +2121,60 @@ class PendingFlag:
     enabled: bool | None
     """None = 沿用上層。"""
     reason: str | None
+
+
+class ApprovalOverrideView(_StaffOnly, ui.LayoutView):
+    """🛡️ 要核准的工具（全域，02 §3.3、#279）：亮起的類別，所有地方使用前都要先核准，
+    伺服器與使用者取消不了。`DANGEROUS` 工具一律要核准，不在這裡列。"""
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__(timeout=TIMEOUT_S)
+        self._panel = panel
+        self._overrides = ApprovalOverrides(panel.home.flags, panel.home.flag_repo)
+        self.required: dict[str, bool] = {}
+
+    async def load(self) -> None:
+        self.required = await self._overrides.required("global", 0)
+
+    def render(self) -> "ApprovalOverrideView":
+        self.clear_items()
+        lines = ["### 🛡️ 要核准的工具（全域）"]
+        lines += [
+            f"- {f.emoji} {f.label}：{'**要核准**' if self.required.get(f.key) else '不用'}"
+            for f in ADMIN_FEATURES
+        ]
+        lines.append(
+            "-# 要核准的工具，執行前回答卡下面會出現「允許 / 拒絕」。"
+            "伺服器可以另外加，但取消不了這裡要求的。每個變更都寫進稽核日誌。"
+        )
+        buttons = [self._button(f) for f in ADMIN_FEATURES]
+        rows = [ui.ActionRow(*buttons[i : i + 4]) for i in range(0, len(buttons), 4)]
+        self.add_item(ui.Container(ui.TextDisplay("\n".join(lines)), *rows))
+        return self
+
+    def _button(self, feature: Feature) -> ui.Button["ApprovalOverrideView"]:
+        on = bool(self.required.get(feature.key))
+        button = ui.Button["ApprovalOverrideView"](
+            label=feature.label,
+            emoji=feature.emoji,
+            style=discord.ButtonStyle.danger if on else discord.ButtonStyle.secondary,
+            custom_id=f"admin:approve:{feature.key}",
+        )
+
+        async def toggle(interaction: discord.Interaction) -> None:
+            await self._overrides.set(feature, "global", 0, not on, actor_id=interaction.user.id)
+            log.info(
+                "admin_change",
+                user_id=interaction.user.id,
+                action="approval_set",
+                feature=feature.key,
+                required=not on,
+            )
+            await self.load()
+            await interaction.response.edit_message(view=self.render())
+
+        button.callback = toggle  # type: ignore[method-assign]
+        return button
 
 
 class FlagConfirm(_StaffOnly, ui.LayoutView):
@@ -2992,7 +3064,10 @@ class VendorPick(_StaffOnly, ui.LayoutView):
         select.callback = self._picked  # type: ignore[method-assign]
         self.add_item(
             ui.Container(
-                ui.TextDisplay(f"### ➕ 新增供應商\n-# 之後支援：{later}。"),
+                # 適配器都做好時沒有「之後支援」的廠商，不顯示這行
+                ui.TextDisplay(
+                    "### ➕ 新增供應商" + (f"\n-# 之後支援：{later}。" if later else "")
+                ),
                 ui.ActionRow(select),
                 accent_color=theme.SLATE_BLUE,
             )
@@ -3174,8 +3249,9 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
         )
         self.prices: ui.TextInput[ModelModal] = ui.TextInput(
             label="每百萬 token 價格 USD（輸入 / 輸出 / 快取）",
-            placeholder="0.3 / 1.2 / 0.006",
+            placeholder="0.3 / 1.2 / 0.006（可留空，留空不計入預算）",
             default=price or None,
+            required=False,
         )
         self.add_item(self.model_id)
         self.add_item(self.display_name)

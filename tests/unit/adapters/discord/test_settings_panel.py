@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from discord import ui
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.adapters.discord.settings import (
     BAD_TIMEZONE,
@@ -28,6 +29,7 @@ from shield_ai.adapters.discord.settings import (
 )
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.adapters.discord.ui.budget import within_limits
+from shield_ai.control.flags import LayeredFlags
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import Profile, ProfileStore
@@ -35,6 +37,7 @@ from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailabl
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
+from shield_ai.storage.flags import FlagRepo
 
 
 class FakeResponse:
@@ -488,3 +491,26 @@ async def test_guild_scope_keeps_global_only_fields_global(profile_store: Profil
     # 切回全部地方
     await item(view, "answer.scope").callback(FakeInteraction())
     assert "正在設定只套用在這個伺服器" not in dumped(view)
+
+
+async def test_reset_buttons_use_a_real_emoji(
+    profile_store: ProfileStore, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """`↺` 不是 Discord 認得的 emoji，整個面板會 400（#301）。
+
+    在伺服器裡（多一顆套用範圍按鈕）逐頁渲染，有 `flags` 才會畫出「🧰 功能」的恢復預設。
+    """
+    flags = LayeredFlags(FlagRepo(db_sessions), defaults={})
+    view = SettingsPanel(profile_store, 1, await profile_store.get(1), flags=flags, place=(5, 6))
+    await view.load_features()
+    found: dict[str, str] = {}
+    for key in ("basic", "answer", "models", "features", "memory", "notify", "privacy"):
+        page = view.panel.page(key, "user")
+        if page is None:
+            continue
+        view.page = page
+        for child in view.render().walk_children():
+            if isinstance(child, ui.Button) and str(child.custom_id).endswith(".reset"):
+                found[key] = str(child.emoji)
+    assert {"basic", "features"} <= found.keys()
+    assert set(found.values()) == {"🔄"}
