@@ -97,7 +97,11 @@ def issue_waiting(repo: str, issue: dict[str, Any], me: str) -> bool:
 
 
 def recent(repo: str, me: str, minutes: int) -> list[str]:
-    """最近 N 分鐘另一邊（不含機器人）的動態，以及合併或關閉的 PR / Issue。"""
+    """最近 N 分鐘另一邊（不含機器人）的動態，以及合併或關閉的 PR / Issue。
+
+    每個查詢都只拿第一頁（`per_page=100`）：定期檢查的窗口內目前不會超過；
+    活動量變大、一次超過 100 筆時會漏，要改成翻頁。
+    """
     since = (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = []
     for item in gh(f"repos/{repo}/issues?state=all&since={since}&per_page=100"):
