@@ -149,10 +149,11 @@ async def _ask(
     card: discord.Message | None = None,
     prefixes: PrefixLookup = default_prefixes,
     quote: Quote | None = None,
+    skill: str | None = None,
 ) -> None:
     """`card` 是按了「💬 接著問」的那張回答卡；先回應 interaction（3 秒內）才讀卡片。
 
-    `quote` 是右鍵「交給 Agent 處理」的那則訊息（#290）。
+    `quote` 是右鍵「交給 Agent 處理」的那則訊息（#290）；`skill` 是 `/技能 執行` 指定的 Skill。
     """
     inbound = InboundMessage(
         platform="discord",
@@ -160,6 +161,7 @@ async def _ask(
         scope=_scope(interaction),
         text=text,
         attachments=attachments,
+        skill=skill,
     )
     if not can_post(interaction):
         # bot 不能自己發訊息：卡片就是 interaction 的回覆，約 13 分鐘後轉私訊（D6）
@@ -181,13 +183,35 @@ class AskModal(ui.Modal, title="問"):
         label="內容", style=discord.TextStyle.paragraph, max_length=ASK_MODAL_MAX
     )
 
-    def __init__(self, handle: InboundHandler, attachments: tuple[AttachmentRef, ...] = ()) -> None:
+    def __init__(
+        self,
+        handle: InboundHandler,
+        attachments: tuple[AttachmentRef, ...] = (),
+        skill: str | None = None,
+    ) -> None:
         super().__init__()
         self._handle = handle
         self._attachments = attachments
+        self._skill = skill
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        await _ask(self._handle, interaction, self.content.value, self._attachments)
+        await _ask(
+            self._handle, interaction, self.content.value, self._attachments, skill=self._skill
+        )
+
+
+async def ask_with_skill(
+    handle: InboundHandler,
+    interaction: discord.Interaction,
+    skill: str,
+    content: str | None,
+    attachments: tuple[AttachmentRef, ...] = (),
+) -> None:
+    """`/技能 執行`：和 `/問` 相同，只是這回合先載入指定的 Skill（#280）。"""
+    if content is None or not content.strip():
+        await interaction.response.send_modal(AskModal(handle, attachments, skill))
+        return
+    await _ask(handle, interaction, content, attachments, skill=skill)
 
 
 def make_ask_command(handle: InboundHandler) -> app_commands.Command[Any, ..., None]:

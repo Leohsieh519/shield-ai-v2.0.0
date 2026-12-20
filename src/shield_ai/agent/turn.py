@@ -100,6 +100,7 @@ def _inbound(d: dict[str, Any]) -> InboundMessage:
         command=d["command"],
         model=d["model"],
         assistant=d["assistant"],
+        skill=d.get("skill"),
     )
 
 

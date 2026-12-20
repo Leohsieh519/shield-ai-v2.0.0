@@ -60,7 +60,7 @@ from shield_ai.adapters.discord.prefix import (
 from shield_ai.adapters.discord.quote import Quote, with_quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.settings import open_prompt as settings_prompt
-from shield_ai.adapters.discord.skills import skills_text
+from shield_ai.adapters.discord.skills import RUN_USAGE, parse_run, skills_text
 from shield_ai.adapters.discord.tasks_panel import open_prompt as tasks_prompt
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
@@ -306,8 +306,16 @@ def make_inbound_handler(
             await notify(inbound, anchor, None, tasks_prompt())
             return
         if inbound.command == SKILLS:
-            await notify(inbound, anchor, skills_text(skills))
-            return
+            run = parse_run(inbound.text)
+            if run is None:
+                await notify(inbound, anchor, skills_text(skills))
+                return
+            name, content = run
+            if not name or not content:
+                await notify(inbound, anchor, RUN_USAGE)
+                return
+            # `&技能 執行`：和 `&問` 相同，只是這回合先載入指定的 Skill（#280）
+            inbound = replace(inbound, command=ASK, text=content, skill=name)
         if inbound.command == HELP:
             await notify(inbound, anchor, None, help_prompt(await prefixes(inbound.scope.guild_id)))
             return
