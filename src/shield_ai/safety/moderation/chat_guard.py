@@ -16,6 +16,7 @@ API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只
 import asyncio
 import base64
 import json
+from abc import ABC, abstractmethod
 from typing import Any, Protocol
 
 import aiohttp
@@ -107,7 +108,11 @@ def chunks(text: str, size: int = CHUNK_CHARS) -> list[str]:
     return [text[i : i + size] for i in range(0, len(text), size)] or [""]
 
 
-class ChatGuard:
+class _UnsupportedFormat(Exception):
+    """供應商明確拒絕 JSON 模式。"""
+
+
+class ChatCompletionsGuard(ABC):
     def __init__(
         self,
         http: aiohttp.ClientSession,
@@ -117,7 +122,7 @@ class ChatGuard:
         base_url: str = NIM_BASE_URL,
         limit: asyncio.Semaphore | None = None,
     ) -> None:
-        """`limit`：同時送審的上限；每次審查都建新的 `ChatGuard` 時，由呼叫端傳入共用的（#102）。"""
+        """`limit`：同時送審的上限；每次審查都建新的審查器時，由呼叫端傳入共用的（#102）。"""
         self.name = model
         self._http = http
         self._keys: KeySource = _FixedKey(api_key) if isinstance(api_key, str) else api_key
@@ -128,46 +133,36 @@ class ChatGuard:
     async def classify(
         self, text: str, *, response: str | None = None
     ) -> tuple[CategoryScore, ...]:
-        if response is None:
-            requests = [
-                self._classify([{"role": "user", "content": part}], USER_SAFETY)
-                for part in chunks(text)
-            ]
-        else:
-            prompt = text[-PROMPT_TAIL_CHARS:]
-            requests = [
-                self._classify(
-                    [
-                        {"role": "user", "content": prompt},
-                        {"role": "assistant", "content": part},
-                    ],
-                    RESPONSE_SAFETY,
-                )
-                for part in chunks(response)
-            ]
+        prompt = None if response is None else text[-PROMPT_TAIL_CHARS:]
+        requests = [
+            self._check(part, prompt) for part in chunks(text if response is None else response)
+        ]
         results = await asyncio.gather(*requests)
         categories = {s.category for result in results for s in result}
         return tuple(CategoryScore(c, 1.0) for c in sorted(categories))
 
-    async def classify_image(self, media_type: str, data: bytes) -> tuple[CategoryScore, ...]:
-        url = f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
-        content = [{"type": "image_url", "image_url": {"url": url}}]
-        return await self._classify([{"role": "user", "content": content}], USER_SAFETY)
+    @abstractmethod
+    async def _check(self, part: str, prompt: str | None) -> tuple[CategoryScore, ...]: ...
 
-    async def _classify(
-        self, messages: list[dict[str, Any]], key: str
-    ) -> tuple[CategoryScore, ...]:
-        async with self._limit:
-            return await self._request(messages, key)
-
-    async def _request(self, messages: list[dict[str, Any]], key: str) -> tuple[CategoryScore, ...]:
-        body = {
+    async def _complete(self, messages: list[dict[str, Any]], *, json_mode: bool = False) -> str:
+        body: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
             "max_tokens": 100,
             "temperature": 0,
             "stream": False,
         }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        async with self._limit:
+            try:
+                return await self._request(body)
+            except _UnsupportedFormat:
+                # 只在供應商明確拒絕此參數時重送一次，仍須驗證輸出。
+                del body["response_format"]
+                return await self._request(body)
+
+    async def _request(self, body: dict[str, Any]) -> str:
         api_key = await self._keys.take()
         if api_key is None:
             log.warning("moderation_no_key", model=self._model)
@@ -182,14 +177,39 @@ class ChatGuard:
             ) as resp:
                 if resp.status != 200:
                     self._keys.report(api_key, resp.status)
+                    if resp.status in (400, 422) and "response_format" in body:
+                        error = await resp.json(content_type=None)
+                        detail = error.get("error") if isinstance(error, dict) else None
+                        if isinstance(detail, dict) and detail.get("param") == "response_format":
+                            raise _UnsupportedFormat
                     log.warning("moderation_http_failed", model=self._model, status=resp.status)
                     raise ModerationUnavailable(f"審查模型回應 HTTP {resp.status}")
                 data: Any = await resp.json()
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+        except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError) as exc:
             log.warning("moderation_request_failed", model=self._model, error=type(exc).__name__)
-            raise ModerationUnavailable("連不上審查模型") from exc
+            raise ModerationUnavailable("連不上審查模型") from None
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ModerationUnavailable("審查模型的回應格式不正確") from exc
-        return parse_verdict(str(content), key)
+        if not isinstance(content, str):
+            raise ModerationUnavailable("審查模型的回應格式不正確")
+        return content
+
+
+class ChatGuard(ChatCompletionsGuard):
+    async def _check(self, part: str, prompt: str | None) -> tuple[CategoryScore, ...]:
+        if prompt is None:
+            return parse_verdict(await self._complete([{"role": "user", "content": part}]))
+        content = await self._complete(
+            [
+                {"role": "user", "content": prompt},
+                {"role": "assistant", "content": part},
+            ]
+        )
+        return parse_verdict(content, RESPONSE_SAFETY)
+
+    async def classify_image(self, media_type: str, data: bytes) -> tuple[CategoryScore, ...]:
+        url = f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+        content = [{"type": "image_url", "image_url": {"url": url}}]
+        return parse_verdict(await self._complete([{"role": "user", "content": content}]))

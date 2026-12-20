@@ -19,6 +19,8 @@ from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import DAILY_BUDGET, DAILY_TURNS
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
+from shield_ai.safety.moderation.chat_guard import ChatGuard
+from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.storage.catalog import (
     CatalogRepo,
     ModelRecord,
@@ -189,13 +191,21 @@ async def test_moderation_from_role(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         await catalog.add_model(nim.id, NewModel("guard-b", "guard-b", "moderation"), actor_id=1)
         first, second = (m.id for m in catalog.models(nim.id))
         await catalog.set_role("moderation", [first, second], actor_id=1)
-        # 每次審查都建新的 ChatGuard，同時送審的上限仍依模型共用（#102）
+        assert [type(g) for g in moderator._providers()] == [ChatGuard, LlmGuard]
+        # 每次審查都建新的審查器，同時送審的上限仍依模型共用（#102）
         a, again = moderator._providers()[0], moderator._providers()[0]
         assert a is not again and a._limit is again._limit  # type: ignore[attr-defined]
         assert a._limit is not moderator._providers()[1]._limit  # type: ignore[attr-defined]
         # /admin 改了角色，不用重啟就換成新的鏈（#90）
         await catalog.set_role("moderation", [second], actor_id=1)
         assert [p.name for p in moderator._providers()] == ["guard-b"]
+        nemo = await catalog.add_model(
+            nim.id, NewModel("NemoGuard-8B", "nemo", "moderation"), actor_id=1
+        )
+        await catalog.set_role("moderation", [nemo], actor_id=1)
+        assert isinstance(moderator._providers()[0], ChatGuard)
+        await catalog.set_role("moderation_image", [second], actor_id=1)
+        assert isinstance(moderator._image_providers()[0], ChatGuard)
 
 
 def test_key_env_reads_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
