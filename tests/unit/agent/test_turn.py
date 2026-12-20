@@ -19,6 +19,7 @@ def test_round_trip_keeps_every_field() -> None:
             attachments=(AttachmentRef(5, "a.txt", 6, "https://cdn/a", "text/plain"),),
             reply_to=MessageRef(2, 7),
             model="m",
+            skill="translate",
         ),
         messages=[
             Message("system", "s"),

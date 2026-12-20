@@ -195,6 +195,7 @@ DESCRIBE_PROMPT = (
 """`vision` 角色把圖片轉成文字描述用的固定 prompt（#127）。"""
 IMAGES_ATTACHED = "（附件 {} 的圖片附在這則訊息裡。）"
 NO_VISION = "（目前沒有可以看圖的模型，附件 {} 的圖片沒有交給模型。）"
+NO_SKILL = "沒有這個技能。用 `/技能 列表` 看有哪些。"
 DESCRIBE_FAILED = "（看圖的模型暫時無法使用，附件 {} 的圖片沒有交給模型。）"
 
 
@@ -440,6 +441,10 @@ class AgentLoop:
                     "請縮短後再試一次。"
                 )
                 return
+            # 指定的 Skill 不存在：不送進模型、不計用量（#280）
+            if inbound.skill is not None and inbound.skill not in self._skills:
+                yield TurnFailed(NO_SKILL)
+                return
             if self._quota is not None:
                 try:
                     scope = inbound.scope
@@ -477,6 +482,9 @@ class AgentLoop:
                 turn.tools_loaded = self._loaded_tools.get(_place(loaded), new=loaded.is_new)
                 kept = self._loaded_skills.get(_place(loaded), new=loaded.is_new)
                 turn.skills_loaded = [n for n in kept if n in self._skills]
+            if inbound.skill is not None:
+                # `/技能 執行`：和模型自己呼叫 `use_skill` 一樣載入（#280）
+                self._load_skill(turn, self._skills[inbound.skill])
             # 之前回合載入的 Skill：全文只在當時的工具結果裡，新回合要再帶一次（#280）
             skills = [self._skills[n] for n in turn.skills_loaded]
             skill_block = "\n\n".join(wrap_skill(s, s.body) for s in skills)
@@ -1465,6 +1473,25 @@ class AgentLoop:
                         ctx.user.id, ctx.scope.guild_id, ctx.session_id, p.spec.name
                     )
 
+    def _load_skill(
+        self, turn: Turn, skill: Skill, deferred: Sequence[str] | None = None
+    ) -> list[str]:
+        """把 Skill 記進這回合，並載入它宣告的延遲載入工具；回傳新載入的工具名稱。
+
+        `deferred` 是這一步看得到的延遲載入工具。回合開始前（`/技能 執行`）還不知道哪些看得到，
+        先記下所有延遲載入的工具：提供給模型時 `offered` 只會帶出看得到的，被關掉的不會出現。
+        """
+        if skill.name not in turn.skills_loaded:
+            turn.skills_loaded.append(skill.name)
+        names = (
+            deferred
+            if deferred is not None
+            else [t.name for t in self._tools.values() if t.loading != "always"]
+        )
+        added = [t for t in skill.tools if t in names and t not in turn.tools_loaded]
+        turn.tools_loaded.extend(added)
+        return added
+
     def _skill_runner(self, turn: Turn, deferred: Sequence[ToolSpec]) -> ToolFunc:
         # 只有看得到的延遲載入工具會跟著 Skill 載入：被關掉的不會因此出現（#280 第 1 點）
         deferred_names = [t.name for t in deferred]
@@ -1480,10 +1507,7 @@ class AgentLoop:
                         "讀不到這個參考檔：只能讀這個 Skill 資料夾裡的文字檔。", is_error=True
                     )
                 return ToolResult(wrap_skill(skill, text, file=args.file))
-            if skill.name not in turn.skills_loaded:
-                turn.skills_loaded.append(skill.name)
-            added = [t for t in skill.tools if t in deferred_names and t not in turn.tools_loaded]
-            turn.tools_loaded.extend(added)
+            added = self._load_skill(turn, skill, deferred_names)
             parts = [wrap_skill(skill, skill.body)]
             if refs := skill.references():
                 parts.append(f"參考檔（用 use_skill 的 file 參數讀）：{'、'.join(refs)}")
