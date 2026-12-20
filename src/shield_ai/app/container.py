@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Literal, overload
 
 import aiohttp
 import structlog
@@ -66,6 +67,7 @@ from shield_ai.providers.router import Choice, Router, catalog_source
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
+from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
 from shield_ai.skills import BUILTIN_DIR, Skill, load_skills
 from shield_ai.storage.access import AccessRepo
@@ -258,20 +260,38 @@ def key_env(env_file: str = ".env") -> dict[str, str]:
     return {k: v for k, v in env.items() if KEY_ENV_NAME.fullmatch(k)}
 
 
+@overload
+def _guards(
+    catalog: Catalog,
+    http: aiohttp.ClientSession,
+    limits: dict[int, asyncio.Semaphore],
+    role: Literal["moderation"] = "moderation",
+) -> Sequence[ChatGuard | LlmGuard]: ...
+
+
+@overload
+def _guards(
+    catalog: Catalog,
+    http: aiohttp.ClientSession,
+    limits: dict[int, asyncio.Semaphore],
+    role: Literal["moderation_image"],
+) -> Sequence[ChatGuard]: ...
+
+
 def _guards(
     catalog: Catalog,
     http: aiohttp.ClientSession,
     limits: dict[int, asyncio.Semaphore],
     role: str = "moderation",
-) -> list[ChatGuard]:
+) -> Sequence[ChatGuard | LlmGuard]:
     """`role`（`moderation` / `moderation_image`）目前的主要模型與備援；每次審查都重讀（#90）。
 
-    金鑰由 `ChatGuard` 每個請求向 `KeyPool` 拿：輪替、每分鐘限速、429 冷卻都算在一起（#116）。
+    審查器每次請求都向 `KeyPool` 取金鑰：輪替、每分鐘限速、429 冷卻都算在一起（#116）。
 
-    同時送審的上限依模型共用（`limits`）：每次審查都建新的 `ChatGuard`，
+    同時送審的上限依模型共用（`limits`）：每次審查都建新的審查器，
     上限也不會變成各算各的（#102）。
     """
-    guards = []
+    guards: list[ChatGuard | LlmGuard] = []
     for model in catalog.role(role):
         provider = catalog.provider(model.provider_id)
         pool = catalog.key_pool(model.provider_id)
@@ -279,8 +299,14 @@ def _guards(
             continue
         if model.id not in limits:
             limits[model.id] = asyncio.Semaphore(MAX_CONCURRENT)
+        name = model.model_id.lower()
+        guard = (
+            ChatGuard
+            if role == "moderation_image" or "safety-guard" in name or "nemoguard" in name
+            else LlmGuard
+        )
         guards.append(
-            ChatGuard(
+            guard(
                 http,
                 api_key=pool,
                 model=model.model_id,
