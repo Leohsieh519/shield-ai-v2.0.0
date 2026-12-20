@@ -2341,6 +2341,54 @@ async def test_unknown_skill_is_an_error(tmp_path: Any) -> None:
     assert tool_messages(provider.requests[1]) == {"c1": "沒有名為 nope 的 Skill"}
 
 
+async def test_skill_named_in_inbound_is_loaded_before_first_step(tmp_path: Any) -> None:
+    """`/技能 執行`：第一次請求就帶著 Skill 全文，宣告的工具也已經載入（#280）。"""
+
+    class OnlyA:
+        async def enabled(self, flag: str, **_: Any) -> bool:
+            return flag != "hidden"
+
+    hidden = dataclasses.replace(deferred("secret", "秘密"), flag="hidden")
+    skill = make_skill(tmp_path, tools=("air", "secret"))
+    provider = FakeProvider(text("好"))
+    loop = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[make_tool("a"), deferred("air", "空氣"), hidden],
+        system_prompt="你是輝盾",
+        skills=[skill],
+        flags=OnlyA(),
+    )
+    inbound = dataclasses.replace(INBOUND, skill="weather")
+    events = [e async for e in loop.run_turn(inbound, session_id="s1")]
+    assert events[-1] == TurnCompleted("好", model="Fake", usage=Usage(10, 5))
+    [first] = provider.requests
+    system = [m.content for m in first.messages if m.role == "system"]
+    assert any('<skill_instructions name="weather">' in c for c in system)
+    assert any("使用者提供的指示" in c for c in system)
+    # 宣告的工具只帶出看得到的：被旗標關掉的 secret 不會出現
+    assert offered(first) == ["a", "use_skill", "tool_search", "air"]
+
+
+async def test_unknown_skill_in_inbound_is_refused_without_calling_model(tmp_path: Any) -> None:
+    from shield_ai.agent.loop import NO_SKILL
+
+    provider = FakeProvider(text("不該回答"))
+    loop = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[],
+        system_prompt="你是輝盾",
+        skills=[make_skill(tmp_path)],
+    )
+    inbound = dataclasses.replace(INBOUND, skill="nope")
+    events = [e async for e in loop.run_turn(inbound, session_id="s1")]
+    assert events == [TurnFailed(NO_SKILL)]
+    assert provider.requests == []
+
+
 async def test_no_use_skill_without_skills() -> None:
     provider = FakeProvider(text("好"))
     await run(provider, [make_tool("a")])

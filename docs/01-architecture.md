@@ -185,6 +185,7 @@ class InboundMessage:            # agent/inbound.py
     command: str             # 標準指令名稱，預設「問」（對應解析器的 ParsedCommand）
     model: str | None        # -m / 模型: 參數
     assistant: str | None    # -a / 助理: 參數
+    skill: str | None = None # /技能 執行、&技能 執行 指定的 Skill：回合一開始就載入（#280，兩邊確認）；其他入口是 None
 
 # Agent 以 async generator 往外吐事件，Renderer 決定怎麼呈現（agent/events.py）
 AgentEvent = (TextDelta | ToolCallStarted | ToolCallFinished | PlanUpdated

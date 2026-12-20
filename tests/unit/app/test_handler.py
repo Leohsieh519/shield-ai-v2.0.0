@@ -1176,3 +1176,26 @@ async def test_prefix_skills_lists_skills_without_calling_agent() -> None:
     await handle(message, anchor=5)
     assert agent.sessions == []
     assert "**translate**：翻譯時使用" in channel.texts[0]
+
+
+async def test_prefix_skills_run_asks_agent_with_skill() -> None:
+    agent = FakeAgent([TurnCompleted(text="好", model="m")])
+    channel = FakeChannel()
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+    )
+    scope = Scope(channel_id=10)
+    run = InboundMessage(
+        "discord", UserRef(1, "Leo"), scope, "執行 translate 翻成英文：你好", command="技能"
+    )
+    await handle(run, anchor=5)
+    [sent] = agent.inbounds
+    assert (sent.command, sent.skill, sent.text) == ("問", "translate", "翻成英文：你好")
+
+    usage = dataclasses.replace(run, text="執行 translate")
+    await handle(usage, anchor=6)
+    assert len(agent.inbounds) == 1  # 沒有內容：回覆用法，不送進 Agent
+    assert "用法" in channel.texts[-1]
