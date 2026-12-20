@@ -113,6 +113,9 @@ class _UnsupportedFormat(Exception):
 
 
 class ChatCompletionsGuard(ABC):
+    max_tokens = 100
+    """回應的 token 上限；推理模型的思考也算在內。"""
+
     def __init__(
         self,
         http: aiohttp.ClientSession,
@@ -148,7 +151,7 @@ class ChatCompletionsGuard(ABC):
         body: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
-            "max_tokens": 100,
+            "max_tokens": self.max_tokens,
             "temperature": 0,
             "stream": False,
         }

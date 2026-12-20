@@ -409,3 +409,12 @@ async def test_llm_without_json_mode_still_validates(nim: Any) -> None:
         with pytest.raises(ModerationUnavailable):
             await guard.classify("原文")
     assert [h["Authorization"] for h, _ in app[SEEN]] == ["Bearer a", "Bearer b"]
+
+
+async def test_llm_allows_room_for_reasoning_tokens(nim: Any) -> None:
+    url, app = await nim(reply(status=500))
+    async with aiohttp.ClientSession() as http:
+        for guard in (LlmGuard, ChatGuard):
+            with pytest.raises(ModerationUnavailable):
+                await guard(http, api_key=KEY, model="m", base_url=url).classify("原文")
+    assert [body["max_tokens"] for _, body in app[SEEN]] == [1000, 100]

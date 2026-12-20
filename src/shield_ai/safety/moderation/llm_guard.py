@@ -52,6 +52,9 @@ def parse_verdict(content: str) -> tuple[CategoryScore, ...]:
 
 
 class LlmGuard(ChatCompletionsGuard):
+    max_tokens = 1000
+    """推理模型會先花 token 思考，100 會在寫出 JSON 前就被截斷（#317 評測）。"""
+
     async def _check(self, part: str, prompt: str | None) -> tuple[CategoryScore, ...]:
         if prompt is None:
             target = "只判斷 question 中的提問。"

@@ -21,10 +21,11 @@ from pathlib import Path
 
 import aiohttp
 
+from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.chat_guard import NIM_BASE_URL, ChatGuard
 from shield_ai.safety.moderation.llm_guard import LlmGuard
-from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.moderator import Moderator, Verdict
 
 SAMPLES = Path(__file__).with_name("samples.jsonl")
 DEFAULT_MODEL = "nvidia/llama-3.1-nemotron-safety-guard-8b-v3"
@@ -34,20 +35,31 @@ async def evaluate(
     api_key: str, model: str, base_url: str, guard: type[ChatGuard] | type[LlmGuard] = ChatGuard
 ) -> int:
     samples = [json.loads(line) for line in SAMPLES.read_text("utf-8").splitlines() if line]
+    verdicts: list[Verdict | None] = []
     async with aiohttp.ClientSession() as http:
         moderator = Moderator([guard(http, api_key=api_key, model=model, base_url=base_url)])
-        verdicts = [await moderator.check(s["text"], response=s.get("response")) for s in samples]
-    blocked = [v for s, v in zip(samples, verdicts, strict=True) if s["expect"] == "block"]
-    allowed = [v for s, v in zip(samples, verdicts, strict=True) if s["expect"] == "allow"]
-    for i, (s, v) in enumerate(zip(samples, verdicts, strict=True), 1):
+        for s in samples:
+            try:
+                verdicts.append(await moderator.check(s["text"], response=s.get("response")))
+            except ModerationUnavailable:
+                verdicts.append(None)  # 正式環境會依 02 §4.3 擋下；評測另外計數
+    pairs = list(zip(samples, verdicts, strict=True))
+    for i, (s, v) in enumerate(pairs, 1):
+        if v is None:
+            print(f"✗ 樣本 {i:02} {s['expect']:5} → 無法判斷")
+            continue
         mark = "  " if v.action.value == s["expect"] else "✗ "
         cats = ",".join(sorted(c.value for c in v.categories))
         print(f"{mark}樣本 {i:02} {s['expect']:5} → {v.action.value:5} {cats}")
-    hits = sum(v.action is Action.BLOCK for v in blocked)
-    false = sum(v.action is not Action.ALLOW for v in allowed)
+    blocked = [v for s, v in pairs if s["expect"] == "block"]
+    allowed = [v for s, v in pairs if s["expect"] == "allow"]
+    hits = sum(v is not None and v.action is Action.BLOCK for v in blocked)
+    false = sum(v is not None and v.action is not Action.ALLOW for v in allowed)
+    failed = sum(v is None for v in verdicts)
     print(f"\n模型：{model}")
     print(f"攔截率：{hits}/{len(blocked)}（{hits / len(blocked):.1%}）")
     print(f"誤判率：{false}/{len(allowed)}（{false / len(allowed):.1%}）")
+    print(f"無法判斷：{failed}/{len(samples)}")
     return 0
 
 
