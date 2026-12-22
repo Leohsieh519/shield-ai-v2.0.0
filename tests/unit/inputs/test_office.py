@@ -320,3 +320,32 @@ def test_docx_moved_text_is_read_at_its_new_place() -> None:
         f"<w:p><w:moveTo>{moved}</w:moveTo></w:p>"
     )
     assert text == "中間\n\n搬移\n\n"
+
+
+@pytest.mark.parametrize(
+    ("style", "formats", "expected"),
+    [
+        (31, "", "2025-12-09"),  # 中文版 Excel 的 yyyy"年"m"月"d"日"：檔案裡沒有格式代碼
+        (57, "", "2025-12-09"),  # 民國年
+        (57, '<numFmt numFmtId="57" formatCode="0.00"/>', "46000"),  # 檔案自己定義的優先
+    ],
+)
+def test_xlsx_builtin_chinese_dates(style: int, formats: str, expected: str) -> None:
+    styles = (
+        f"<styleSheet {_S_NS}><numFmts>{formats}</numFmts>"
+        f'<cellXfs><xf numFmtId="0"/><xf numFmtId="{style}"/></cellXfs></styleSheet>'
+    )
+    data = _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "xl/workbook.xml": f"<workbook {_S_NS} {_R_NS}><sheets>"
+            '<sheet name="a" sheetId="1" r:id="rId1"/></sheets></workbook>'.encode(),
+            "xl/_rels/workbook.xml.rels": f'<Relationships {_RELS_NS}><Relationship Id="rId1" '
+            'Type="http://x/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" '
+            'Type="http://x/styles" Target="styles.xml"/></Relationships>'.encode(),
+            "xl/styles.xml": styles.encode(),
+            "xl/worksheets/sheet1.xml": f'<worksheet {_S_NS}><sheetData><row r="1">'
+            '<c r="A1" s="1"><v>46000</v></c></row></sheetData></worksheet>'.encode(),
+        }
+    )
+    assert to_input_file(1, "a.xlsx", data).text.endswith(f"列 1：{expected}\n\n")
