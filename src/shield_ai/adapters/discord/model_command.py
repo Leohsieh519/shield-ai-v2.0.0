@@ -4,14 +4,14 @@
 Router 自動改用 `default` 角色，這裡也會提示。回覆是 ephemeral，面板不是持久 view。
 
 正式計費時另外顯示等級與今天剩下的點數，等級不夠的模型標 🔒、選了會被拒絕（#318）。
-這裡只是提示，真正的限制在回合開始時（`agent/billing.py`）。
+這裡只是提示，真正的限制在回合開始時（`agent/billing.py`）。有重置卡時可以在這裡使用，按兩次才會扣。
 
 `scope:conversation`、伺服器限制可選模型是 P2。
 """
 
 import functools
-from collections.abc import Awaitable, Callable, Collection
-from typing import Any
+from collections.abc import Awaitable, Callable, Collection, Sequence
+from typing import Any, NamedTuple, Protocol
 
 import discord
 import structlog
@@ -24,14 +24,38 @@ from shield_ai.control.billing import Allowance
 from shield_ai.control.quotas import NO_LIMIT
 from shield_ai.providers.catalog import Catalog
 from shield_ai.storage.catalog import ModelRecord
+from shield_ai.storage.resets import Card
 
 log = structlog.get_logger(__name__)
 
 TurnsToday = Callable[[int], Awaitable[tuple[int, int]]]
 """使用者 id → `(今天用了幾次, 每日上限)`；上限 0 = 不限制。"""
 
-AllowanceOf = Callable[[int, int | None, Collection[int]], Awaitable[Allowance | None]]
-"""`(使用者 id, 伺服器 id, 角色 id)` → 等級與點數；試用期是 None（`Billing.allowance`）。"""
+
+class Account(Protocol):
+    """等級、點數與重置卡（`control.billing.Billing`）。"""
+
+    async def allowance(
+        self, user_id: int, guild_id: int | None, role_ids: Collection[int]
+    ) -> Allowance | None:
+        """試用期是 None。"""
+        ...
+
+    async def cards(self, user_id: int) -> Sequence[Card]: ...
+
+    async def use_card(self, user_id: int, card_id: int) -> None: ...
+
+
+class Usage(NamedTuple):
+    """畫面上的用量；用了重置卡之後重新讀。"""
+
+    turns: tuple[int, int]
+    allowance: Allowance | None = None
+    cards: Sequence[Card] = ()
+
+
+UseCard = Callable[[discord.Interaction, Card], Awaitable[Usage]]
+"""用掉一張並回傳新的用量；不能用時丟 `ValueError`。"""
 
 LOCKED = "你的等級不能使用這個模型。"
 FOLLOW_DEFAULT = "default"
@@ -78,6 +102,12 @@ def points_text(allowance: Allowance, model: ModelRecord | None) -> str:
     if model is not None and not allowance.affords(allowance.cost(model.multiplier)):
         lines.append("-# 點數不夠用這個模型，會改用倍率最低的模型回答。")
     return "\n".join(lines)
+
+
+def cards_text(cards: Sequence[Card]) -> str:
+    first = cards[0].expires_at
+    until = "" if first is None else f"，最近一張 {discord.utils.format_dt(first, 'R')}到期"
+    return f"🎫 重置卡 {len(cards)} 張{until}：把今天的點數與次數重新計算。"
 
 
 def page_text(
@@ -138,11 +168,15 @@ class ModelPicker(ui.LayoutView):
         pref: int | None,
         turns: tuple[int, int],
         allowance: Allowance | None = None,
+        cards: Sequence[Card] = (),
+        use_card: UseCard | None = None,
     ) -> None:
         super().__init__(timeout=TIMEOUT_S)
-        self._allowance = allowance
         self._catalog = catalog
-        self._turns = turns
+        self._turns, self._allowance, self._cards = turns, allowance, cards
+        self._use_card = use_card
+        self._confirming = False
+        """按過一次「使用重置卡」，等第二次。"""
         self._pref = pref
         picked = [m.id for m in catalog.chat_models()]
         # 打開時停在目前選的模型那一頁
@@ -166,10 +200,32 @@ class ModelPicker(ui.LayoutView):
                 ui.TextDisplay(page_text(self._catalog, pref, self._turns, self._allowance)),
                 ui.ActionRow(select),
                 *([self._pager(pages)] if pages > 1 else []),
+                *(self._card_items() if self._cards and self._allowance is not None else []),
                 accent_color=theme.BLUE,
             )
         )
         return self
+
+    def _card_items(self) -> list[ui.Item["ModelPicker"]]:
+        button = ui.Button[ModelPicker](
+            label="確定使用 1 張" if self._confirming else "使用重置卡",
+            style=discord.ButtonStyle.danger if self._confirming else discord.ButtonStyle.secondary,
+            custom_id="model:card",
+        )
+        button.callback = self._card  # type: ignore[method-assign]
+        return [ui.TextDisplay(cards_text(self._cards)), ui.ActionRow(button)]
+
+    async def _card(self, interaction: discord.Interaction) -> None:
+        self._confirming = not self._confirming
+        if not self._confirming:
+            assert self._use_card is not None
+            try:
+                usage = await self._use_card(interaction, self._cards[0])
+            except ValueError as exc:
+                await interaction.response.send_message(str(exc), ephemeral=True)
+                return
+            self._turns, self._allowance, self._cards = usage
+        await interaction.response.edit_message(view=self.render(self._pref))
 
     def _pager(self, pages: int) -> ui.ActionRow["ModelPicker"]:
         prev = ui.Button[ModelPicker](
@@ -204,25 +260,34 @@ class ModelPicker(ui.LayoutView):
 
 
 def make_model_opener(
-    catalog: Catalog, turns_today: TurnsToday, allowance_of: AllowanceOf
+    catalog: Catalog, turns_today: TurnsToday, account: Account
 ) -> Callable[[discord.Interaction], Awaitable[None]]:
     """開啟按的人自己的模型選單（ephemeral）；`/模型` 和 `/設定` 的「🤖 模型與助理」共用。"""
 
-    async def open_picker(interaction: discord.Interaction) -> None:
+    async def usage(interaction: discord.Interaction) -> Usage:
         user_id = interaction.user.id
-        pref = await catalog.user_pref(user_id)
         roles = user_ref(interaction.user).role_ids
-        allowance = await allowance_of(user_id, interaction.guild_id, roles)
-        view = ModelPicker(catalog, pref, await turns_today(user_id), allowance)
+        # 先讀等級：這時候可能會領到送重置卡的活動
+        allowance = await account.allowance(user_id, interaction.guild_id, roles)
+        return Usage(await turns_today(user_id), allowance, await account.cards(user_id))
+
+    async def use_card(interaction: discord.Interaction, card: Card) -> Usage:
+        await account.use_card(interaction.user.id, card.id)
+        log.info("reset_card_used", user_id=interaction.user.id)
+        return await usage(interaction)
+
+    async def open_picker(interaction: discord.Interaction) -> None:
+        pref = await catalog.user_pref(interaction.user.id)
+        view = ModelPicker(catalog, pref, *await usage(interaction), use_card)
         await interaction.response.send_message(view=view, ephemeral=True)
 
     return open_picker
 
 
 def make_model_command(
-    catalog: Catalog, turns_today: TurnsToday, allowance_of: AllowanceOf
+    catalog: Catalog, turns_today: TurnsToday, account: Account
 ) -> app_commands.Command[Any, ..., None]:
-    open_picker = make_model_opener(catalog, turns_today, allowance_of)
+    open_picker = make_model_opener(catalog, turns_today, account)
 
     @app_commands.command(name=locale_str("model", zh_TW="模型"), description="選擇回答你的模型")
     # 和 `/問` 一樣，使用者安裝的 App 也能用

@@ -1,6 +1,8 @@
 import json
 import os
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +27,7 @@ from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.router import Router, catalog_source
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.models import Model
+from shield_ai.storage.resets import Card
 from shield_ai.storage.tiers import TierInfo
 
 SNAPSHOTS = Path(__file__).parent / "ui" / "snapshots"
@@ -84,8 +87,29 @@ class FakeResponse:
         self.edited.append(kwargs.get("view"))
 
 
-async def trial(user_id: int, guild_id: int | None, role_ids: Collection[int]) -> None:
-    return None
+class FakeAccount:
+    """沒給 `allowance` 就是試用期；用掉一張卡之後用量歸零。"""
+
+    def __init__(self, allowance: Allowance | None = None, cards: Sequence[Card] = ()) -> None:
+        self.now, self.left = allowance, list(cards)
+        self.used: list[int] = []
+        self.error = ""
+
+    async def allowance(
+        self, user_id: int, guild_id: int | None, role_ids: Collection[int]
+    ) -> Allowance | None:
+        return self.now
+
+    async def cards(self, user_id: int) -> Sequence[Card]:
+        return list(self.left)
+
+    async def use_card(self, user_id: int, card_id: int) -> None:
+        if self.error:
+            raise ValueError(self.error)
+        assert self.now is not None
+        self.used.append(card_id)
+        self.left = [c for c in self.left if c.id != card_id]
+        self.now = replace(self.now, used=0)
 
 
 def interaction(values: list[str] | None = None) -> Any:
@@ -173,7 +197,7 @@ async def test_command_is_ephemeral(catalog: Catalog) -> None:
         return 1, 20
 
     i = interaction()
-    await make_model_command(catalog, turns, trial).callback(i)  # type: ignore[call-arg]
+    await make_model_command(catalog, turns, FakeAccount()).callback(i)  # type: ignore[call-arg]
     _, kwargs = i.response.sent[0]
     assert kwargs["ephemeral"] is True and isinstance(kwargs["view"], ModelPicker)
 
@@ -185,7 +209,7 @@ async def test_registered_globally(catalog: Catalog, tmp_path: Path) -> None:
     bot = ShieldBot(
         dev_guild_id=None,
         sync_state_path=tmp_path / "s",
-        model=make_model_command(catalog, turns, trial),
+        model=make_model_command(catalog, turns, FakeAccount()),
     )
     bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
     await bot.setup_hook()
@@ -244,6 +268,54 @@ async def test_locked_model_is_marked_and_rejected(
     assert await catalog.user_pref(USER) is None
     await ModelPicker(catalog, None, (0, 20), allowance("plus"))._picked(interaction([str(pro)]))
     assert await catalog.user_pref(USER) == pro
+
+
+def _shown(view: Any) -> str:
+    return "\n".join(c.content for c in view.walk_children() if hasattr(c, "content"))
+
+
+def _card_button(view: Any) -> Any:
+    found = [c for c in view.walk_children() if getattr(c, "custom_id", "") == "model:card"]
+    return found[0] if found else None
+
+
+async def _open(catalog: Catalog, account: FakeAccount) -> Any:
+    async def turns(user_id: int) -> tuple[int, int]:
+        return (0 if account.used else 5), 20
+
+    i = interaction()
+    await make_model_command(catalog, turns, account).callback(i)  # type: ignore[call-arg]
+    return i.response.sent[0][1]["view"]
+
+
+async def test_reset_card_needs_second_click(catalog: Catalog) -> None:
+    soon = Card(1, datetime(2027, 1, 1, tzinfo=UTC))
+    account = FakeAccount(allowance(used=195), [soon, Card(2, None)])
+    view = await _open(catalog, account)
+    assert "重置卡 2 張，最近一張 <t:" in _shown(view) and "剩下 0.5 / 20 點" in _shown(view)
+    await _card_button(view).callback(interaction())
+    assert account.used == [] and _card_button(view).label == "確定使用 1 張"
+    i = interaction()
+    await _card_button(view).callback(i)
+    assert account.used == [1] and i.response.edited == [view]  # 先用快到期的
+    assert "剩下 20 / 20 點" in _shown(view) and "今天已經問了 0 / 20 次" in _shown(view)
+    assert "重置卡 1 張：" in _shown(view) and _card_button(view).label == "使用重置卡"
+
+
+async def test_reset_card_error_is_shown(catalog: Catalog) -> None:
+    account = FakeAccount(allowance(), [Card(1, None)])
+    view = await _open(catalog, account)
+    account.error = "你今天還沒用過額度，先把重置卡留著。"
+    await _card_button(view).callback(interaction())
+    i = interaction()
+    await _card_button(view).callback(i)
+    assert i.response.sent == [(account.error, {"ephemeral": True})] and i.response.edited == []
+
+
+@pytest.mark.parametrize("paid", [True, False])
+async def test_no_card_button_without_cards_or_in_trial(catalog: Catalog, paid: bool) -> None:
+    account = FakeAccount(allowance()) if paid else FakeAccount(None, [Card(1, None)])
+    assert _card_button(await _open(catalog, account)) is None
 
 
 async def test_more_than_24_models_are_paged(catalog: Catalog) -> None:
