@@ -49,7 +49,7 @@ from shield_ai.agent.ask_user import (
     format_answers,
     to_event,
 )
-from shield_ai.agent.billing import CHEAPEST, Charge, TurnBilling
+from shield_ai.agent.billing import Charge, TurnBilling
 from shield_ai.agent.compaction import compact, needs_compaction
 from shield_ai.agent.delegate import DELEGATE, AgentSpec, DelegateArgs, delegate_tool
 from shield_ai.agent.events import (
@@ -829,7 +829,7 @@ class AgentLoop:
                     effort=effort_for(used, params.reasoning_effort) if used else None,
                     usage=turn.usage,
                     new_conversation=turn.loaded is not None and turn.loaded.is_new,
-                    notice=CHEAPEST if turn.charge is not None and turn.charge.cheapest else None,
+                    notice=None if turn.charge is None else turn.charge.downgrade,
                 )
                 return
 

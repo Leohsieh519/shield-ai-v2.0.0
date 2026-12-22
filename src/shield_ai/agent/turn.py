@@ -175,5 +175,5 @@ def load(raw: str) -> Turn | None:
         files=list(data.get("files", [])),
         charge=None
         if charge is None
-        else Charge(tuple(charge["tiers"]), charge["cheapest"], charge["points"]),
+        else Charge(tuple(charge["tiers"]), charge["downgrade"], charge["points"]),
     )

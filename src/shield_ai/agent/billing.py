@@ -14,6 +14,7 @@ from shield_ai.control.billing import Billing, points_for
 from shield_ai.providers.router import Choice
 
 NO_ALLOWED_MODEL = "你的等級目前沒有可以使用的模型。用 `/模型` 看可以選哪些。"
+LOCKED_OUT = "你的等級不能用原本的模型，已改用倍率最低的模型"
 CHEAPEST = "今天的點數不夠，已改用倍率最低的模型（台灣時間午夜重新計算）"
 
 
@@ -23,8 +24,8 @@ class Charge:
 
     tiers: tuple[str, ...]
     """可以使用的 `min_tier`。"""
-    cheapest: bool
-    """點數不夠，只用倍率最低的模型。"""
+    downgrade: str | None
+    """只用倍率最低的模型的原因（顯示在頁尾）；None 是照原本的選擇。"""
     points: int
     """還沒扣的點數（單位 0.1 點）；第一次呼叫模型成功時扣，扣完是 0。"""
 
@@ -48,14 +49,16 @@ class TurnBilling:
         allowance = await self._billing.allowance(user.id, inbound.scope.guild_id, user.role_ids)
         if allowance is None:
             return None
-        charge = Charge(allowance.tiers, False, 0)
+        charge = Charge(allowance.tiers, None, 0)
         if not choices:
             return charge  # 沒有設定模型：讓 Router 照原本的方式回報
         if not (usable := self.choices(charge, choices)):
-            return NO_ALLOWED_MODEL
+            charge.downgrade = LOCKED_OUT
+            if not (usable := self.choices(charge, choices)):
+                return NO_ALLOWED_MODEL
         points = points_for(usable[0].multiplier)
         if not allowance.affords(points):
-            charge.cheapest = True
+            charge.downgrade = CHEAPEST
             points = points_for(self.choices(charge, choices)[0].multiplier)
         # 連最便宜的都不夠時不扣；次數由每日回合數限制
         charge.points = points if allowance.affords(points) else 0
@@ -63,9 +66,9 @@ class TurnBilling:
 
     def choices(self, charge: Charge, choices: Sequence[Choice]) -> tuple[Choice, ...]:
         """依這個回合的決定，`choices` 裡真的可以用的模型。"""
-        source = self._every() if charge.cheapest else choices
+        source = choices if charge.downgrade is None else self._every()
         allowed = [c for c in source if c.min_tier is None or c.min_tier in charge.tiers]
-        if charge.cheapest and allowed:
+        if charge.downgrade is not None and allowed:
             lowest = min(c.multiplier for c in allowed)
             allowed = [c for c in allowed if c.multiplier == lowest]
         return tuple(allowed)

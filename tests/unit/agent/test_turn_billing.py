@@ -8,7 +8,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from shield_ai.agent.billing import CHEAPEST, NO_ALLOWED_MODEL, Charge, TurnBilling
+from shield_ai.agent.billing import (
+    CHEAPEST,
+    LOCKED_OUT,
+    NO_ALLOWED_MODEL,
+    Charge,
+    TurnBilling,
+)
 from shield_ai.agent.events import AgentEvent, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
@@ -157,6 +163,21 @@ async def test_no_allowed_model_is_refused(
     assert done == TurnFailed(NO_ALLOWED_MODEL) and fake.models == []
 
 
+async def test_locked_default_uses_cheapest_allowed(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    """管理員只把預設模型設成高等級時，低等級的人改用目錄裡其他能用的模型。"""
+    vip = choice("vip", Fake(), 0.1, "plus")
+    every = [vip, choice("mid", Fake(), 2), choice("low", Fake(), 1)]
+    loop = agent(db_sessions, billing, [vip], every)
+    done = await ask(loop)
+    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == ("low", LOCKED_OUT)
+    await spend(db_sessions, 15)  # 剩 0.5 點，不夠再扣一次
+    done = await ask(loop, "s2")
+    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == ("low", CHEAPEST)
+    assert await points(db_sessions) == [10, 15, 0]
+
+
 async def test_not_enough_points_uses_cheapest(db_sessions: Sessions, billing: Billing) -> None:
     await spend(db_sessions, 999, datetime(2026, 12, 21, 15, tzinfo=UTC))  # 昨天（台灣時間）的不算
     await spend(db_sessions, 15)
@@ -192,7 +213,7 @@ async def test_unreadable_billing_is_refused(
 
 def test_charge_survives_pause() -> None:
     """暫停、提問、核准之後照原本的決定跑完，不會再扣一次；舊的存檔照試用期。"""
-    turn = Turn(INBOUND, [], None, charge=Charge(("free",), True, 0))
+    turn = Turn(INBOUND, [], None, charge=Charge(("free",), CHEAPEST, 0))
     loaded = load(dump(turn))
     assert loaded is not None and loaded.charge == turn.charge
     old = load(dump(Turn(INBOUND, [], None)).replace(', "charge": null', ""))
