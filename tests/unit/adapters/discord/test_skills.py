@@ -56,8 +56,9 @@ async def test_list_command_is_ephemeral_and_lists_builtin_skills() -> None:
     await command.callback(interaction)  # type: ignore[call-arg,arg-type]
     [(content, kwargs)] = interaction.response.sent
     assert kwargs == {"ephemeral": True}
-    for name in ("deep-research", "translate", "code-helper", "taiwan-weather-brief"):
-        assert f"**{name}**" in content
+    assert len(skills) == 8
+    for skill in skills:
+        assert f"**{skill.name}**" in content
 
 
 async def test_run_command_only_with_handler() -> None:

@@ -139,7 +139,7 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 - 手動：`/技能 執行 weekly-report`（前綴：`&技能 執行 weekly-report`）。不支援在一般訊息裡打 `#weekly-report` 觸發（D8：所有輸入都要透過指令或元件）。
 - 管理：`/技能 列表`、`/技能 建立`（Modal 或上傳 zip）、`/技能 編輯`、`/技能 分享`。
 
-> **目前進度（#280、#288）**：已內建 `translate`、`taiwan-weather-brief`、`code-helper`、`deep-research`，並完成 `/技能 列表`（ephemeral）與 `&技能`（直接回覆在頻道）。
+> **目前進度（#280、#288）**：已內建 `translate`、`taiwan-weather-brief`、`code-helper`、`deep-research` 與四個文件 Skill `pdf`、`docx`、`xlsx`、`pptx`（#282，12 文件 §4），並完成 `/技能 列表`（ephemeral）與 `&技能`（直接回覆在頻道）。
 >
 > `deep-research` 把題目拆成 2～3 個子問題，在同一步用 `delegate` 並行派給 `researcher`（每步上限為 `max_delegates`）。主 Agent 將研究員回覆和網頁都視為不可信資料，核對後用 `create_file` 交付逐點附來源的 Markdown 報告。無法委派時由主 Agent 自行搜尋、讀網頁。缺少 Exa 金鑰時也無法搜尋，可讀取使用者提供的連結。
 >
@@ -173,7 +173,7 @@ Skill **不能擴權**：載入 Skill 時，它宣告的 `tools` 裡**目前看�
 | `pdf` / `docx` / `xlsx` / `pptx` | 閱讀文件：分頁、表格、大綱、找特定段落（12 文件 §4） |
 | `video-maker` | 用程式產生影片：寫分鏡 → 準備素材 → `render_video`（12 文件 §5） |
 
-> `pdf`、`docx`、`xlsx`、`pptx`、`video-maker` 附帶腳本，所以和其他內建 Skill 一樣只能透過 PR 加入。
+> 內建 Skill 只能透過 PR 加入。`pdf`、`docx`、`xlsx`、`pptx` 沒有附帶腳本，只教 Agent 怎麼用 `read_attachment` 讀；`video-maker` 會附帶腳本。
 
 ## 4. Extensions（擴充功能）
 
