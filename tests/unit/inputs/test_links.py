@@ -1,5 +1,6 @@
 """訊息裡的連結：用本機測試伺服器代替外部網站，不打外部網路。"""
 
+import threading
 from collections.abc import AsyncIterator
 
 import aiohttp
@@ -13,6 +14,8 @@ from shield_ai.inputs.files import CSV, MAX_FILES, TOO_MANY
 from shield_ai.inputs.links import FETCH_FAILED, find_links
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED
+from shield_ai.tools.base import ToolContext
+from shield_ai.tools.builtin import fetch_url
 
 PAGES = {
     "/news": ("text/html", "<title>新聞</title><script>x()</script><p>內文</p>".encode()),
@@ -139,3 +142,25 @@ async def test_nothing_to_prepare(session: aiohttp.ClientSession) -> None:
     inbound = _inbound("台中天氣？")
     assert await inputs.prepare("s1", inbound) is inbound
     assert inputs.get("s1", 1) is None and inputs.unprocessed("s1") == ()
+
+
+async def test_large_pages_do_not_block_the_event_loop(
+    base: str, session: aiohttp.ClientSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """8 MB 的網頁要好幾秒才轉得完：在別的執行緒做，這段時間 bot 還能回應其他人（#447）。"""
+    threads: list[threading.Thread] = []
+    original = fetch_url.html_to_text
+
+    def record(html: str) -> tuple[str, str]:
+        threads.append(threading.current_thread())
+        return original(html)
+
+    monkeypatch.setattr(fetch_url, "html_to_text", record)
+    await Inputs(session).prepare("s1", _inbound(f"{base}/news"))
+    args = fetch_url.FetchUrlArgs(url=f"{base}/news")
+    ctx = ToolContext(
+        session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2)
+    )
+    await fetch_url.make_fetch_url(session).func(args, ctx)
+    assert len(threads) == 2
+    assert threading.main_thread() not in threads

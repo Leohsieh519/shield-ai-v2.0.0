@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import discord
 
 from shield_ai.adapters.discord.task import (
@@ -44,15 +45,15 @@ class FakeMessage:
         self.views: list[Any] = []
 
     async def edit(self, *, view: Any) -> None:
-        if self.channel.missing:
-            raise discord.NotFound(MagicMock(status=404, reason="x"), "Unknown Message")
+        if self.channel.error is not None:
+            raise self.channel.error
         self.views.append(view)
 
 
 class FakeChannel:
-    def __init__(self, channel_id: int = 10, *, missing: bool = False) -> None:
+    def __init__(self, channel_id: int = 10, *, error: Exception | None = None) -> None:
         self.id = channel_id
-        self.missing = missing
+        self.error = error
         self.messages: dict[int, FakeMessage] = {}
 
     async def send(self, content: str | None = None, **kwargs: Any) -> FakeMessage:
@@ -160,11 +161,19 @@ def tasks(repo: SessionRepo, agent: FakeAgent, channels: dict[int, FakeChannel])
 
 
 async def test_restart_turns_cards_into_paused(session_repo: SessionRepo) -> None:
-    channels = {10: FakeChannel(10), 20: FakeChannel(20, missing=True)}
+    missing = discord.NotFound(MagicMock(status=404, reason="x"), "Unknown Message")
+    channels = {
+        10: FakeChannel(10),
+        20: FakeChannel(20, error=missing),
+        30: FakeChannel(30, error=aiohttp.ServerDisconnectedError()),
+    }
+    # 卡片被刪掉了、或剛好斷線：記日誌，不影響後面的卡片
+    await save_running(session_repo, "gone")
+    await session_repo.set_card("gone", 20, 5)
+    await save_running(session_repo, "offline")
+    await session_repo.set_card("offline", 30, 6)
     await save_running(session_repo, "s1")
     await session_repo.set_card("s1", 10, 99)
-    await save_running(session_repo, "gone")
-    await session_repo.set_card("gone", 20, 5)  # 卡片被刪掉了：記日誌，不影響其他
     await save_running(session_repo, "nocard")  # 寫在 interaction 回覆上的：沒有位置可改
 
     await tasks(session_repo, FakeAgent(session_repo, []), channels).restore()
@@ -337,7 +346,8 @@ async def test_tasks_stop_card_gone_still_stops(session_repo: SessionRepo) -> No
     await save_status(session_repo, "s1", PAUSED)
     await session_repo.set_card("s1", 20, 5)
     agent = FakeAgent(session_repo, [])
-    paused = tasks(session_repo, agent, {20: FakeChannel(20, missing=True)})
+    missing = discord.NotFound(MagicMock(status=404, reason="x"), "Unknown Message")
+    paused = tasks(session_repo, agent, {20: FakeChannel(20, error=missing)})
     assert await paused.stop_listed(1, "s1")
     assert agent.cancelled == ["s1"]
 

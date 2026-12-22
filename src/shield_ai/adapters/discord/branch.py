@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 import discord
 
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS
 from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES, parse
 from shield_ai.adapters.discord.interactions import STOP
 from shield_ai.adapters.discord.ui import ids
@@ -85,7 +86,7 @@ async def _question(card: discord.Message, prefixes: Sequence[str]) -> str:
     if not isinstance(asked, discord.Message):
         try:
             asked = await card.channel.fetch_message(ref.message_id)
-        except (discord.NotFound, discord.Forbidden):
+        except DISCORD_ERRORS:
             return UNKNOWN_QUESTION
     # `/問` 的卡片回覆的是 bot 自己的確認訊息，上面沒有問題（#111）
     if asked.author.bot:
@@ -132,7 +133,7 @@ async def replied_card(
     if not isinstance(card, discord.Message):
         try:
             card = await message.channel.fetch_message(ref.message_id)
-        except (discord.NotFound, discord.Forbidden):
+        except DISCORD_ERRORS:
             return None
     return await read_card(card, bot_id, prefixes)
 
