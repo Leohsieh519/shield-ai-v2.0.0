@@ -4,6 +4,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import discord
+import pytest
 from discord.components import _component_factory
 
 from shield_ai.adapters.discord.branch import follow_custom_id
@@ -210,8 +211,10 @@ async def test_task_button_registered_and_start_hook_runs_once(tmp_path: Path) -
     await bot.close()
 
 
-async def test_reply_to_ordinary_message_passes_quote(tmp_path: Path) -> None:
-    # 11 §2.3：回覆別人的一般訊息，重新抓取那則訊息當成引用
+@pytest.mark.parametrize("sent_from_hint", [False, True])
+async def test_reply_to_ordinary_message_passes_quote(tmp_path: Path, sent_from_hint: bool) -> None:
+    # 11 §2.3：回覆別人的一般訊息，重新抓取那則訊息當成引用；
+    # D17 提示的「直接用 &問 送出」也一樣（11 §1.4）
     other = SimpleNamespace(
         author=SimpleNamespace(id=5, bot=False, display_name="sangege"),
         components=[],
@@ -234,7 +237,10 @@ async def test_reply_to_ordinary_message_passes_quote(tmp_path: Path) -> None:
 
     bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", on_inbound=handler)
     bot._connection.user = SimpleNamespace(id=999)  # type: ignore[assignment]
-    await bot.on_message(message)  # type: ignore[arg-type]
+    if sent_from_hint:
+        await bot._ask_message(message, "這是什麼")  # type: ignore[arg-type]
+    else:
+        await bot.on_message(message)  # type: ignore[arg-type]
     bot._connection.user = None
     await bot.close()
     [(branch, quote)] = calls
