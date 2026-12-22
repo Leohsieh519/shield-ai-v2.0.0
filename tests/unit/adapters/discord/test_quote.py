@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import discord
 from discord import ui
 from discord.components import _component_factory
@@ -134,6 +135,9 @@ async def test_fetch_missing_forbidden_or_discord_error() -> None:
         discord.Forbidden(MagicMock(status=403), "x"),
         discord.DiscordServerError(MagicMock(status=503), "x"),
         discord.HTTPException(MagicMock(status=429), "x"),
+        # 連線中斷或逾時：discord.py 不會包成 HTTPException（#454）
+        aiohttp.ServerDisconnectedError(),
+        TimeoutError(),
     )
     for error in errors:
         failing = AsyncMock(side_effect=error)
