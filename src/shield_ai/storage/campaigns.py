@@ -5,19 +5,16 @@
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, exists, func, literal, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from shield_ai.storage.models import Campaign, CampaignClaim, Tier
+from shield_ai.storage.models import Campaign, CampaignClaim, ResetCard, Tier
 from shield_ai.storage.tiers import TierInfo, tier_info
 from shield_ai.storage.types import UTCDateTime
-
-BENEFITS = ("tier", "points_bonus", "multiplier_discount")
-"""領取後在活動期間有效的優惠；重置卡是 PR E。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +60,10 @@ class CampaignRepo:
             ]
 
     async def claim(self, campaign_id: int, user_id: int, now: datetime) -> None:
-        """名額在同一句 INSERT 裡檢查，同時領取也不會超過；滿了或已經領過時不做事。"""
+        """名額在同一句 INSERT 裡檢查，同時領取也不會超過；滿了或已經領過時不做事。
+
+        送重置卡的活動在同一個交易裡發卡，不會只領到一半。
+        """
         source = select(
             Campaign.id, literal(user_id), literal(now, UTCDateTime()), Campaign.ends_at
         ).where(Campaign.id == campaign_id, _open(now))
@@ -71,9 +71,21 @@ class CampaignRepo:
             insert(CampaignClaim)
             .from_select(["campaign_id", "user_id", "claimed_at", "expires_at"], source)
             .on_conflict_do_nothing()
+            .returning(CampaignClaim.campaign_id)
         )
         async with self._sessions.begin() as session:
-            await session.execute(stmt)
+            if await session.scalar(stmt) is None:
+                return
+            row = await session.get_one(Campaign, campaign_id)
+            if row.benefit != "reset_card":
+                return
+            until = None if row.card_days is None else now + timedelta(days=row.card_days)
+            session.add_all(
+                ResetCard(
+                    user_id=user_id, campaign_id=campaign_id, created_at=now, expires_at=until
+                )
+                for _ in range(row.amount or 0)
+            )
 
     async def active(self, user_id: int, now: datetime) -> list[Claim]:
         """這位使用者領了、還沒到期的優惠。"""
@@ -101,7 +113,7 @@ class CampaignRepo:
 
 
 def _open(now: datetime) -> Any:
-    """進行中、還有名額，而且優惠是這一版會處理的。"""
+    """進行中、還有名額。"""
     taken = (
         select(func.count())
         .select_from(CampaignClaim)
@@ -111,7 +123,6 @@ def _open(now: datetime) -> Any:
     )
     return and_(
         Campaign.enabled,
-        Campaign.benefit.in_(BENEFITS),
         Campaign.starts_at <= now,
         Campaign.ends_at > now,
         or_(Campaign.max_users == 0, taken < Campaign.max_users),

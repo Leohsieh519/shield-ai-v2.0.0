@@ -134,6 +134,7 @@ from shield_ai.storage.debug import DebugRepo
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
+from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
@@ -231,6 +232,7 @@ def home(
             TierRepo(db_sessions),
             usage_repo,
             CampaignRepo(db_sessions),
+            ResetRepo(db_sessions),
             clock=lambda: NOW,
         ),
     )

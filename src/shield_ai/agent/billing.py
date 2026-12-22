@@ -20,6 +20,7 @@ log = structlog.get_logger(__name__)
 NO_ALLOWED_MODEL = "你的等級目前沒有可以使用的模型。用 `/模型` 看可以選哪些。"
 LOCKED_OUT = "你的等級不能用原本的模型，已改用倍率最低的模型"
 CHEAPEST = "今天的點數不夠，已改用倍率最低的模型（台灣時間午夜重新計算）"
+HAS_CARDS = "。你有 {} 張重置卡，可以在 `/模型` 使用"
 
 
 @dataclass(slots=True)
@@ -71,6 +72,8 @@ class TurnBilling:
         points = allowance.cost(usable[0].multiplier)
         if not allowance.affords(points):
             charge.downgrade = CHEAPEST
+            if cards := await self._billing.cards(user.id):
+                charge.downgrade += HAS_CARDS.format(len(cards))
             points = allowance.cost(self.choices(charge, choices)[0].multiplier)
         # 連最便宜的都不夠時不扣；次數由每日回合數限制
         charge.points = points if allowance.affords(points) else 0

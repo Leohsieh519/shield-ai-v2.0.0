@@ -12,6 +12,8 @@
 - 每日工具使用次數（使用者、伺服器）：工具每次實際執行寫一筆 `usage_events`
   （`purpose='tool'`、`model` 是工具名稱、token 與費用都是 0，不影響預算），
   查詢時依各工具目前的 `cost_weight` 加權。工具呼叫前檢查，超過就不執行那個工具。
+- 每日回合數可以重置（`usage_resets`，`control/billing.py`、#318）；
+  預算、速率限制與工具次數不受影響。
 - 次數類的上限（每日回合數、速率限制、每日工具使用次數）設成 0 = 不限制（`NO_LIMIT`）；
   預算不適用（預算 0 = 停止服務）。
 """
@@ -147,7 +149,8 @@ class TrialQuota:
         """
         values = await self._limits([("user", user_id)])
         limit = int(self._limit(values, DAILY_TURNS, "user", user_id))
-        return await self._repo.turns_since(user_id, self._today()), limit
+        since = await self._repo.counted_from(user_id, self._today())
+        return await self._repo.turns_since(user_id, since), limit
 
     async def global_spend(self) -> dict[Period, tuple[float, float]]:
         """全域今天、這個月的 `(花費, 預算)`，USD、台灣時間（`/admin` 首頁顯示用）。"""
@@ -174,7 +177,10 @@ class TrialQuota:
         values = await self._limits(list(rate_targets))
 
         daily_turns = int(self._limit(values, DAILY_TURNS, "user", user_id))
-        turns = await self._repo.turns_since(user_id, day) if daily_turns != NO_LIMIT else 0
+        turns = 0
+        if daily_turns != NO_LIMIT:
+            since = await self._repo.counted_from(user_id, day)
+            turns = await self._repo.turns_since(user_id, since)
         if daily_turns != NO_LIMIT and turns >= daily_turns:
             return (
                 f"你今天已經問了 {turns} 次，達到每日上限 {daily_turns} 次。"
