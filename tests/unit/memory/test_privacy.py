@@ -25,6 +25,7 @@ from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.models import Base, ModerationEvent, UserGuildProfile
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent
 from shield_ai.storage.sessions import WAITING, SessionRepo
+from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
@@ -86,6 +87,8 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     await SkillRepo(sessions).save(
         user_id, None, name=f"技能{user_id}", description="說明", body="步驟", limit=10, now=NOW
     )
+    [skill] = await SkillRepo(sessions).owned(user_id)
+    assert await SkillShareRepo(sessions).request(user_id, skill.id, 7, now=NOW)
     await ModerationRepo(sessions, master_key=KEY).add(
         NewModerationEvent(
             user_id=user_id,
@@ -159,7 +162,9 @@ async def test_export_has_my_data_only(
         "名字2" not in text and "摘要2" not in text and "問題2" not in text and "記憶2" not in text
     )
     assert "回顧2" not in text and "技能2" not in text
-    assert [s["name"] for s in exported["skills"]] == ["技能1"]  # 自建的 Skill（#322）
+    [skill] = exported["skills"]  # 自建的 Skill 與分享的副本（#322）
+    assert skill["name"] == "技能1"
+    assert [(s["guild_id"], s["status"]) for s in skill["shares"]] == [(7, "pending")]
     [episode] = exported["episodes"]  # 回顧記憶也是我的資料（#281）
     assert episode["title"] == "回顧1" and episode["artifacts_json"] == ["報告1.md"]
     assert exported["settings"]["display_name"] == "名字1"

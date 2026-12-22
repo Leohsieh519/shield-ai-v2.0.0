@@ -279,3 +279,165 @@ def test_deeply_nested_xml_is_fast(depth: int) -> None:
     file = to_input_file(1, "a.docx", data)
     assert time.perf_counter() - started < 1
     assert (file.text, file.note) == (("尾\n\n", "") if depth < 1000 else ("", OFFICE_BROKEN))
+
+
+_MC_NS = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+
+
+def _docx_body(body: str) -> str:
+    xml = f"<w:document {_W_NS} {_MC_NS}><w:body>{body}</w:body></w:document>"
+    data = _zip({"[Content_Types].xml": b"x", "word/document.xml": xml.encode()})
+    return to_input_file(1, "a.docx", data).text
+
+
+def _p(text: str) -> str:
+    return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+def test_docx_text_box_is_read_once() -> None:
+    """Word 把文字方塊存兩份：`Choice` 給新版、`Fallback` 給舊版。"""
+    box = f"<w:txbxContent>{_p('方塊一')}{_p('方塊二')}</w:txbxContent>"
+    copies = f"<mc:Choice>{box}</mc:Choice><mc:Fallback>{box}</mc:Fallback>"
+    text = _docx_body(
+        f"<w:p><w:r><w:t>前</w:t><mc:AlternateContent>{copies}</mc:AlternateContent></w:r>"
+        "<w:r><w:t>後</w:t></w:r></w:p>"
+    )
+    assert text == "前後\n方塊一\n方塊二\n\n"
+
+
+def test_docx_nested_table_is_read_once() -> None:
+    inner = f"<w:tbl><w:tr><w:tc>{_p('內一')}</w:tc><w:tc>{_p('內二')}</w:tc></w:tr></w:tbl>"
+    text = _docx_body(
+        f"<w:tbl><w:tr><w:tc>{_p('外')}{inner}</w:tc><w:tc>{_p('右')}</w:tc></w:tr></w:tbl>"
+    )
+    assert text == "外 內一 內二 | 右\n\n"
+
+
+def test_docx_moved_text_is_read_at_its_new_place() -> None:
+    moved = "<w:r><w:t>搬移</w:t></w:r>"
+    text = _docx_body(
+        f"<w:p><w:moveFrom>{moved}</w:moveFrom></w:p>{_p('中間')}"
+        f"<w:p><w:moveTo>{moved}</w:moveTo></w:p>"
+    )
+    assert text == "中間\n\n搬移\n\n"
+
+
+@pytest.mark.parametrize(
+    ("style", "formats", "expected"),
+    [
+        (31, "", "2025-12-09"),  # 中文版 Excel 的 yyyy"年"m"月"d"日"：檔案裡沒有格式代碼
+        (57, "", "2025-12-09"),  # 民國年
+        (57, '<numFmt numFmtId="57" formatCode="0.00"/>', "46000"),  # 檔案自己定義的優先
+    ],
+)
+def test_xlsx_builtin_chinese_dates(style: int, formats: str, expected: str) -> None:
+    styles = (
+        f"<styleSheet {_S_NS}><numFmts>{formats}</numFmts>"
+        f'<cellXfs><xf numFmtId="0"/><xf numFmtId="{style}"/></cellXfs></styleSheet>'
+    )
+    data = _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "xl/workbook.xml": f"<workbook {_S_NS} {_R_NS}><sheets>"
+            '<sheet name="a" sheetId="1" r:id="rId1"/></sheets></workbook>'.encode(),
+            "xl/_rels/workbook.xml.rels": f'<Relationships {_RELS_NS}><Relationship Id="rId1" '
+            'Type="http://x/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" '
+            'Type="http://x/styles" Target="styles.xml"/></Relationships>'.encode(),
+            "xl/styles.xml": styles.encode(),
+            "xl/worksheets/sheet1.xml": f'<worksheet {_S_NS}><sheetData><row r="1">'
+            '<c r="A1" s="1"><v>46000</v></c></row></sheetData></worksheet>'.encode(),
+        }
+    )
+    assert to_input_file(1, "a.xlsx", data).text.endswith(f"列 1：{expected}\n\n")
+
+
+def test_docx_superscript_numbers_do_not_join_the_base() -> None:
+    def run(text: str, align: str = "") -> str:
+        style = f'<w:rPr><w:vertAlign w:val="{align}"/></w:rPr>' if align else ""
+        return f"<w:r>{style}<w:t>{text}</w:t></w:r>"
+
+    body = run("10") + run("3", "superscript") + run(" H") + run("2", "subscript") + run("O")
+    assert _docx_body(f"<w:p>{body}</w:p>").strip() == "10³ H2O"
+
+
+_M_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+
+
+def _m(text: str) -> str:
+    return f"<m:r><m:t>{text}</m:t></m:r>"
+
+
+_SQUARE = f"<m:sSup><m:e>{_m('b')}</m:e><m:sup>{_m('2')}</m:sup></m:sSup>"
+
+
+@pytest.mark.parametrize(
+    ("math", "expected"),
+    [
+        (
+            f"{_m('x=')}<m:f><m:num>{_m('-b±')}<m:rad><m:radPr><m:degHide/></m:radPr><m:deg/>"
+            f"<m:e>{_SQUARE}{_m('-4ac')}</m:e></m:rad></m:num><m:den>{_m('2a')}</m:den></m:f>",
+            "x=(-b±√(b^2-4ac))/(2a)",
+        ),
+        (
+            f"<m:sSup><m:e><m:d><m:e>{_m('a+b')}</m:e></m:d></m:e><m:sup>{_m('10')}</m:sup></m:sSup>",
+            "(a+b)^10",
+        ),
+        (
+            '<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr>'
+            f"<m:sub>{_m('i=1')}</m:sub><m:sup>{_m('n')}</m:sup><m:e>{_m('i')}</m:e></m:nary>",
+            "∑_(i=1)^n i",
+        ),
+        (
+            '<m:d><m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr><m:e><m:eqArr>'
+            f"<m:e>{_m('x+y=3')}</m:e><m:e>{_m('x-y=1')}</m:e></m:eqArr></m:e></m:d>",
+            "{x+y=3; x-y=1",
+        ),
+        (
+            f"<m:m><m:mr><m:e>{_m('1')}</m:e><m:e>{_m('2')}</m:e></m:mr>"
+            f"<m:mr><m:e>{_m('3')}</m:e><m:e>{_m('4')}</m:e></m:mr></m:m>",
+            "1, 2; 3, 4",
+        ),
+        (f"<m:acc><m:e>{_m('v')}</m:e></m:acc>", "v"),  # 不認得的結構至少留下內容
+    ],
+)
+def test_docx_equations(math: str, expected: str) -> None:
+    text = _docx_body(
+        f"<w:p><w:r><w:t>求 </w:t></w:r><m:oMath {_M_NS}>{math}</m:oMath>"
+        "<w:r><w:t> 的值</w:t></w:r></w:p>"
+    )
+    assert text.strip() == f"求 {expected} 的值"
+
+
+def test_docx_non_breaking_hyphen() -> None:
+    text = _docx_body("<w:p><w:r><w:t>02</w:t><w:noBreakHyphen/><w:t>2345</w:t></w:r></w:p>")
+    assert text.strip() == "02-2345"
+
+
+def test_pptx_text_box_with_an_equation() -> None:
+    """有公式的文字方塊，PowerPoint 整個包在 `mc:AlternateContent` 裡。"""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    a14 = "http://schemas.microsoft.com/office/drawing/2010/main"
+
+    def shape(body: str) -> str:
+        return f"<p:sp><p:txBody><a:p>{body}</a:p></p:txBody></p:sp>"
+
+    math = f"<a14:m><m:oMath {_M_NS}>{_m('a=')}{_SQUARE}</m:oMath></a14:m>"
+    slide = (
+        f'<p:sld xmlns:a="{a}" xmlns:p="{p}" xmlns:a14="{a14}" {_MC_NS}><p:cSld><p:spTree>'
+        '<mc:AlternateContent><mc:Choice Requires="a14">'
+        f"{shape(f'<a:r><a:t>面積 </a:t></a:r>{math}')}</mc:Choice>"
+        f"<mc:Fallback>{shape('<a:r><a:t>備用</a:t></a:r>')}</mc:Fallback></mc:AlternateContent>"
+        "</p:spTree></p:cSld></p:sld>"
+    )
+    data = _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "ppt/presentation.xml": f'<p:presentation xmlns:p="{p}" {_R_NS}><p:sldIdLst>'
+            '<p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'.encode(),
+            "ppt/_rels/presentation.xml.rels": f'<Relationships {_RELS_NS}><Relationship Id="rId1" '
+            'Type="http://x/slide" Target="slides/slide1.xml"/></Relationships>'.encode(),
+            "ppt/slides/slide1.xml": slide.encode(),
+        }
+    )
+    assert to_input_file(1, "a.pptx", data).text == "〔投影片 1〕\n面積 a=b^2\n\n"

@@ -644,6 +644,27 @@ async def test_unlisted_fallback_survives_edit(catalog: Catalog, home: Home) -> 
     assert ids(catalog, "default") == ["deepseek-chat", "m1", "m29"]
 
 
+async def test_role_pages_reach_every_model(catalog: Catalog, home: Home) -> None:
+    added = await add_many(catalog, 30)
+    first = catalog.role_ids("default")[0]
+    await catalog.set_role("default", [first, added[0]], actor_id=OWNER)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    last = f'"value": "{added[-1]}"'
+
+    def shown() -> str:
+        return json.dumps(view.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
+
+    assert "default：主要模型（1 / 2）" in shown() and last not in shown()
+    assert within_limits(view)
+    await view._turn(1, FakeInteraction())  # type: ignore[arg-type]
+    assert "default：主要模型（2 / 2）" in shown() and last in shown()
+    # 在第二頁選備援：第一頁選過的留著，順序照模型目錄
+    await view._fallbacks("default", FakeInteraction(values=[str(added[-1])]))  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["deepseek-chat", "m0", "m29"]
+    await view._primary("default", FakeInteraction(values=[str(added[-1])]))  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["m29", "m0"]
+
+
 async def test_moderation_role_shows_missing_models(catalog: Catalog, home: Home) -> None:
     view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     assert "`moderation`：沒有可用的 moderation 模型" in json.dumps(
@@ -2616,16 +2637,20 @@ async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home
     panel.render()
     assert len(page_text(catalog)) <= 3500 and within_limits(panel)
 
-    # 編輯視窗：模型多於選單上限時只列前 25 個，並說明
+    # 編輯視窗：模型多於選單上限時分頁
     view = CapabilityView(panel, provider, model_id)
     assert within_limits(view)
     select = next(c for c in view.walk_children() if isinstance(c, discord.ui.Select))
     assert len(select.options) == 25 and all(
         len(o.description or "") <= 100 for o in select.options
     )
-    assert "只列前 25 個" in _text(view)
+    assert f'"value": "{model_id}"' not in json.dumps(view.to_components())  # type: ignore[no-untyped-call]
     # 選中的模型不在前 25 個裡時，下面兩個選單照樣顯示它的能力
     assert "💭 一律思考 · 👁 看圖" in _text(view)
+    for _ in range(2):
+        await view._turn(1, FakeInteraction())  # type: ignore[arg-type]
+    assert f'"value": "{model_id}"' in json.dumps(view.to_components())  # type: ignore[no-untyped-call]
+    assert within_limits(view)
 
 
 def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
