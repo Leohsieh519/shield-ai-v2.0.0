@@ -40,6 +40,8 @@ class Skill:
     tools: tuple[str, ...] = ()
     model_role: str | None = None
     version: str | None = None
+    shared: bool = False
+    """別人分享到這個伺服器的（#322）：套用時這回合不能寫入記憶。"""
 
     def references(self) -> list[str]:
         """資料夾裡 `SKILL.md` 以外的檔案（相對路徑），給模型知道有哪些參考檔。"""

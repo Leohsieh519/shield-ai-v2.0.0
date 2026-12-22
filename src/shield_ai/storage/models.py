@@ -426,6 +426,8 @@ class UserProfile(Base):
     incognito_default: Mapped[bool | None] = mapped_column(Boolean)
     allow_quote: Mapped[bool | None] = mapped_column(Boolean)
     """別人回覆我的訊息時可以帶入（預設開，D16）。"""
+    billing_notice: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """上次說明計費狀態的時間（#318），不是使用者的設定；NULL = 這次正式計費還沒說明過。"""
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
@@ -535,6 +537,29 @@ class UserSkill(Base):
     body: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class SkillShare(Base):
+    """分享到伺服器的 Skill：送審時的內容副本與審核狀態（#322）。"""
+
+    __tablename__ = "skill_shares"
+    __table_args__ = (
+        Index("ix_skill_shares_guild_status", "guild_id", "status"),
+        # 編號不重複使用：管理員畫面上舊的「核准」按鈕，不會對到重新送審的新內容
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id", ondelete="CASCADE"))
+    guild_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(Text)
+    """`pending`、`approved` 或 `rejected`（沒有核准，或核准後被下架）。"""
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    requested_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    decided_by: Mapped[int | None] = mapped_column(BigInteger)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 # ── Phase 2：審查（02 §4.4、#138） ──

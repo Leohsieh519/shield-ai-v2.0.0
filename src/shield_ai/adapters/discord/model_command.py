@@ -9,6 +9,7 @@ Router 自動改用 `default` 角色，這裡也會提示。回覆是 ephemeral�
 `scope:conversation`、伺服器限制可選模型是 P2。
 """
 
+import functools
 from collections.abc import Awaitable, Callable, Collection
 from typing import Any
 
@@ -35,6 +36,8 @@ AllowanceOf = Callable[[int, int | None, Collection[int]], Awaitable[Allowance |
 LOCKED = "你的等級不能使用這個模型。"
 FOLLOW_DEFAULT = "default"
 MAX_OPTIONS = 25
+MODELS_PER_PAGE = MAX_OPTIONS - 1
+"""每頁第一項固定是「跟隨預設」。"""
 TIMEOUT_S = 10 * 60
 
 
@@ -97,7 +100,7 @@ def page_text(
 
 
 def model_options(
-    catalog: Catalog, pref: int | None, allowance: Allowance | None = None
+    catalog: Catalog, pref: int | None, allowance: Allowance | None = None, page: int = 0
 ) -> list[discord.SelectOption]:
     default = [m for m in catalog.role("default") if _allowed(m, allowance)]
     default_name = default[0].display_name if default else "無"
@@ -108,7 +111,8 @@ def model_options(
             default=pref is None,
         )
     ]
-    for m in catalog.chat_models()[: MAX_OPTIONS - 1]:
+    start = page * MODELS_PER_PAGE
+    for m in catalog.chat_models()[start : start + MODELS_PER_PAGE]:
         lock = "" if _allowed(m, allowance) else "🔒 需要更高的等級 ・ "
         options.append(
             discord.SelectOption(
@@ -133,13 +137,21 @@ class ModelPicker(ui.LayoutView):
         self._allowance = allowance
         self._catalog = catalog
         self._turns = turns
+        self._pref = pref
+        picked = [m.id for m in catalog.chat_models()]
+        # 打開時停在目前選的模型那一頁
+        self._page = picked.index(pref) // MODELS_PER_PAGE if pref in picked else 0
         self.render(pref)
 
     def render(self, pref: int | None) -> "ModelPicker":
         self.clear_items()
+        self._pref = pref
+        pages = max(1, -(-len(self._catalog.chat_models()) // MODELS_PER_PAGE))
+        self._page = min(self._page, pages - 1)  # 面板開著時模型變少
+        where = f"（{self._page + 1} / {pages}）" if pages > 1 else ""
         select = ui.Select[ModelPicker](
-            placeholder="選擇要使用的模型",
-            options=model_options(self._catalog, pref, self._allowance),
+            placeholder=f"選擇要使用的模型{where}",
+            options=model_options(self._catalog, pref, self._allowance, self._page),
             custom_id="model:pick",
         )
         select.callback = self._picked  # type: ignore[method-assign]
@@ -147,10 +159,26 @@ class ModelPicker(ui.LayoutView):
             ui.Container(
                 ui.TextDisplay(page_text(self._catalog, pref, self._turns, self._allowance)),
                 ui.ActionRow(select),
+                *([self._pager(pages)] if pages > 1 else []),
                 accent_color=theme.BLUE,
             )
         )
         return self
+
+    def _pager(self, pages: int) -> ui.ActionRow["ModelPicker"]:
+        prev = ui.Button[ModelPicker](
+            label="◀ 上一頁", custom_id="model:prev", disabled=self._page == 0
+        )
+        nxt = ui.Button[ModelPicker](
+            label="▶ 下一頁", custom_id="model:next", disabled=self._page == pages - 1
+        )
+        prev.callback = functools.partial(self._turn, -1)  # type: ignore[method-assign]
+        nxt.callback = functools.partial(self._turn, 1)  # type: ignore[method-assign]
+        return ui.ActionRow(prev, nxt)
+
+    async def _turn(self, step: int, interaction: discord.Interaction) -> None:
+        self._page = max(0, self._page + step)
+        await interaction.response.edit_message(view=self.render(self._pref))
 
     async def _picked(self, interaction: discord.Interaction) -> None:
         data: dict[str, Any] = dict(interaction.data or {})
