@@ -9,9 +9,13 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+import structlog
+
 from shield_ai.agent.inbound import InboundMessage
-from shield_ai.control.billing import Billing, points_for
+from shield_ai.control.billing import Billing, Explanation, points_for
 from shield_ai.providers.router import Choice
+
+log = structlog.get_logger(__name__)
 
 NO_ALLOWED_MODEL = "你的等級目前沒有可以使用的模型。用 `/模型` 看可以選哪些。"
 LOCKED_OUT = "你的等級不能用原本的模型，已改用倍率最低的模型"
@@ -28,6 +32,8 @@ class Charge:
     """只用倍率最低的模型的原因（顯示在頁尾）；None 是照原本的選擇。"""
     points: int
     """還沒扣的點數（單位 0.1 點）；第一次呼叫模型成功時扣，扣完是 0。"""
+    explanation: Explanation | None = None
+    """切換模式或等級到期後要告知一次的說明；回答完成時顯示。"""
 
     def take(self, used: Choice) -> int:
         """這次要扣的點數。改用倍率比較低的備援時扣備援的，不會扣得比原本的選擇多。"""
@@ -48,8 +54,12 @@ class TurnBilling:
         user = inbound.user
         allowance = await self._billing.allowance(user.id, inbound.scope.guild_id, user.role_ids)
         if allowance is None:
+            await self._billing.forget_explained(user.id)
             return None
-        charge = Charge(allowance.tiers, None, 0)
+        explanation = await self._billing.explanation(
+            user.id, inbound.scope.guild_id, user.role_ids, allowance.tier
+        )
+        charge = Charge(allowance.tiers, None, 0, explanation)
         if not choices:
             return charge  # 沒有設定模型：讓 Router 照原本的方式回報
         if not (usable := self.choices(charge, choices)):
@@ -63,6 +73,21 @@ class TurnBilling:
         # 連最便宜的都不夠時不扣；次數由每日回合數限制
         charge.points = points if allowance.affords(points) else 0
         return charge
+
+    async def notice(self, charge: Charge, user_id: int) -> str | None:
+        """回答完成時顯示的計費說明；告知一次的說明在這裡記成已經看過。
+
+        回合失敗時不會走到這裡，下次再說明。
+        """
+        lines = [] if charge.downgrade is None else [charge.downgrade]
+        if charge.explanation is not None:
+            lines.append(charge.explanation.text)
+            try:
+                await self._billing.explained(user_id, charge.explanation.at)
+            except Exception as exc:
+                # 記不進去只會多說明一次，不能讓做好的回答失敗
+                log.warning("billing_notice_not_saved", error=type(exc).__name__)
+        return "\n".join(lines) or None
 
     def choices(self, charge: Charge, choices: Sequence[Choice]) -> tuple[Choice, ...]:
         """依這個回合的決定，`choices` 裡真的可以用的模型。"""

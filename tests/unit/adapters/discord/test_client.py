@@ -218,6 +218,8 @@ async def test_reply_to_ordinary_message_passes_quote(tmp_path: Path, sent_from_
     other = SimpleNamespace(
         author=SimpleNamespace(id=5, bot=False, display_name="sangege"),
         components=[],
+        stickers=[],
+        poll=None,
         reference=None,
         content="羨慕了都用 Modded Mobile Discord",
         embeds=[],

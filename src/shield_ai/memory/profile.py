@@ -200,7 +200,7 @@ class ProfileStore:
         return await self.get(user_id, guild_id)
 
     async def exists(self, user_id: int) -> bool:
-        """有沒有存過任何設定（第一次使用的判斷要一起看，11 §3.1）。"""
+        """有沒有存過任何設定，或看過計費說明（第一次使用的判斷要一起看，11 §3.1）。"""
         async with self._sessions() as session:
             return await session.get(UserProfile, user_id) is not None
 

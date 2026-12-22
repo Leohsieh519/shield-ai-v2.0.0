@@ -99,6 +99,13 @@ def test_tilde_fence_and_longer_backticks() -> None:
     assert all(chunk.startswith("~~~~") for chunk in chunks)
 
 
+def test_single_line_code_does_not_open_a_fence() -> None:
+    text = "```pip install x```\n\n" + "\n\n".join(["段落" * 100] * 6)
+    chunks = split_text(text, 500)
+    assert len(chunks) > 2
+    assert "".join(chunks) == text
+
+
 def test_hard_cuts_single_long_line() -> None:
     text = "長" * 1000
     chunks = split_text(text, limit=300)
