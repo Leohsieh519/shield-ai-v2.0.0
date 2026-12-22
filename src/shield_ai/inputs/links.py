@@ -22,7 +22,7 @@ from shield_ai.inputs.files import (
     to_input_file,
 )
 from shield_ai.safety import netguard
-from shield_ai.tools.builtin.fetch_url import decode_text, html_to_text
+from shield_ai.tools.builtin.fetch_url import read_page
 
 log = structlog.get_logger(__name__)
 
@@ -49,7 +49,7 @@ def find_links(text: str) -> list[str]:
 
 
 def _page(index: int, url: str, body: bytes) -> InputFile:
-    title, text = html_to_text(decode_text(body))
+    title, text = read_page(body)
     if title:
         text = f"# {title}\n\n{text}"
     note = ""
@@ -71,7 +71,7 @@ async def load_link(session: aiohttp.ClientSession, index: int, url: str) -> Inp
         note = f"{FETCH_FAILED}（網站回應 HTTP {result.status}）"
         return InputFile(index, url, "unsupported", 0, note=note)
     if result.content_type in _HTML_TYPES:
-        return _page(index, url, result.body)
+        return await asyncio.to_thread(_page, index, url, result.body)
     file = await asyncio.to_thread(to_input_file, index, url, result.body)
     if file.kind == "image":
         # image_edit 要用時才重新下載（#125）

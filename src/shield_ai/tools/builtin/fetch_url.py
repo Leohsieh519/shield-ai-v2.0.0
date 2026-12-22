@@ -6,6 +6,7 @@
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
+import asyncio
 import re
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING
@@ -108,6 +109,11 @@ def decode_text(body: bytes) -> str:
     return body.decode("utf-8", errors="replace")
 
 
+def read_page(body: bytes) -> tuple[str, str]:
+    """網頁 → `(標題, 正文)`。大網頁要花幾秒 CPU，呼叫端要用 `asyncio.to_thread` 執行。"""
+    return html_to_text(decode_text(body))
+
+
 def _is_text(content_type: str) -> bool:
     if content_type.startswith("text/") or content_type in _TEXT_TYPES:
         return True
@@ -135,7 +141,7 @@ async def _fetch_url(
     content_type = result.content_type
     notes: list[str] = []
     if content_type in ("text/html", "application/xhtml+xml"):
-        title, text = html_to_text(decode_text(result.body))
+        title, text = await asyncio.to_thread(read_page, result.body)
         if len(text) < THIN_TEXT_CHARS:
             notes.append(
                 "頁面文字很少，可能是靠 JavaScript 顯示內容的網頁，fetch_url 讀不到完整內容。"
