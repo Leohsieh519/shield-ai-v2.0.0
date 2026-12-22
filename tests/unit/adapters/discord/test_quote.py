@@ -77,6 +77,24 @@ async def test_fetch_missing_forbidden_or_discord_error() -> None:
         assert await fetch_quote(mine) is NOT_FOUND  # type: ignore[arg-type]
 
 
+async def test_message_forwarded_to_the_bot_uses_its_own_snapshot() -> None:
+    """直接轉發給 bot：原訊息在別的頻道，在這裡抓會 404，內容就不見了。"""
+    snapshot = SimpleNamespace(content="原文", embeds=[], attachments=[attachment("b.pdf")])
+    ref = discord.MessageReference(
+        message_id=3, channel_id=9, type=discord.MessageReferenceType.forward
+    )
+    missing = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "x"))
+    mine = message(
+        "",
+        reference=ref,
+        message_snapshots=[snapshot],
+        channel=SimpleNamespace(fetch_message=missing),
+    )
+    quote = await fetch_quote(mine)
+    assert quote is not None and quote.forwarded and quote.text == "原文"
+    assert [a.filename for a in quote.attachments] == ["b.pdf"]
+
+
 async def test_not_a_reply() -> None:
     assert await fetch_quote(SimpleNamespace(reference=None)) is None  # type: ignore[arg-type]
 
