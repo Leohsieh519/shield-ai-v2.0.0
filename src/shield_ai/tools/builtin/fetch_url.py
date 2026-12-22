@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 from pydantic import BaseModel, Field
 
+from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 
@@ -62,6 +63,7 @@ class _TextExtractor(HTMLParser):
         self._skip = 0
         self._in_title = False
         self._pre = 0
+        self._sup = 0
         self._tables: list[list[list[str]]] = []
         """外層到內層的表格，各自目前這一列的儲存格（每格是文字片段）。"""
         self._deeper = 0
@@ -87,6 +89,8 @@ class _TextExtractor(HTMLParser):
             self._in_title = not self._skip  # 內嵌 SVG 圖示也有 `<title>`，不是網頁的標題
         elif tag in _SKIP_TAGS:
             self._skip += 1
+        elif tag == "sup":
+            self._sup += 1
         elif tag in ("td", "th"):
             if self._tables:
                 self._tables[-1].append([])
@@ -107,6 +111,8 @@ class _TextExtractor(HTMLParser):
             self._in_title = False
         elif tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)
+        elif tag == "sup":
+            self._sup = max(0, self._sup - 1)
         elif tag in _BLOCK_TAGS:
             if tag in ("tr", "table"):
                 self._end_row()
@@ -123,6 +129,8 @@ class _TextExtractor(HTMLParser):
             self.title += data
         elif self._skip:
             return
+        elif self._sup:
+            self._emit(superscript(data))
         elif self._pre:
             self._emit(data.expandtabs(4).replace(" ", _KEEP_SPACE))
         elif any(self._tables):

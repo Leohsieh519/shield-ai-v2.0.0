@@ -255,3 +255,11 @@ def test_deeply_nested_tables_keep_text() -> None:
     depth = 5_000
     html = "<table><tr><td>" * depth + "內文" + "</td></tr></table>" * depth + "後面"
     assert html_to_text(html)[1].split() == ["內文", "後面"]
+
+
+def test_superscript_numbers_do_not_join_the_base() -> None:
+    html = (
+        "<p>3×10<sup>8</sup> m/s、10<sup>−3</sup>、50 m<sup><b>2</b></sup>、"
+        "1<sup>st</sup>、H<sub>2</sub>O<sup>[1]</sup></p>"
+    )
+    assert html_to_text(html)[1] == "3×10⁸ m/s、10⁻³、50 m²、1st、H2O[1]"
