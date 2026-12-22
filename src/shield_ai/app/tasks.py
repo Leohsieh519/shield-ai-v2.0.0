@@ -35,13 +35,17 @@ from shield_ai.agent.loop import PAUSED_TTL
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
 from shield_ai.app.handler import (
+    ButtonAccess,
     ChannelLookup,
     ChannelSink,
     RunningAnswers,
+    finish_turn,
     note_memories,
     run_card,
     track_card,
 )
+from shield_ai.app.notify import Notifier
+from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.storage.sessions import RUNNING, SessionRepo, StoredSession, TaskRecord
 
@@ -59,12 +63,18 @@ class PausedTasks:
         running: RunningAnswers,
         channel: ChannelLookup,
         writes: TurnWrites | None = None,
+        notifier: Notifier | None = None,
+        inputs: Inputs | None = None,
+        access: ButtonAccess | None = None,
     ) -> None:
         self._agent = agent
         self._sessions = sessions
         self._running = running
         self._channel = channel
         self._writes = writes
+        self._notifier = notifier
+        self._inputs = inputs
+        self._access = access
         self._pressed: set[str] = set()
 
     async def restore(self) -> None:
@@ -146,6 +156,10 @@ class PausedTasks:
         if interaction.user.id != session.user_id:
             await interaction.response.send_message(task_not_owner(session.user_id), ephemeral=True)
             return
+        # 暫停、停止不擋：緊急停止時更要能停下來
+        if action in (PROCEED, INSTRUCT) and (refusal := await self._refusal(interaction, session)):
+            await interaction.response.send_message(refusal, ephemeral=True)
+            return
         if action == PAUSE:
             # 已經暫停（或剛好做完）時不用再做什麼；卡片會自己更新
             if running:
@@ -160,6 +174,13 @@ class PausedTasks:
             return
         await self._once(interaction, session_id, session, action == PROCEED)
 
+    async def _refusal(
+        self, interaction: discord.Interaction, session: StoredSession
+    ) -> str | None:
+        if self._access is None:
+            return None
+        return await self._access.refusal(interaction, session.user_id)
+
     def _instruct(self, session_id: str) -> Callable[[discord.Interaction, str], Awaitable[None]]:
         async def submit(interaction: discord.Interaction, instruction: str) -> None:
             await interaction.response.defer()
@@ -168,15 +189,20 @@ class PausedTasks:
             if message is None or session is None or interaction.user.id != session.user_id:
                 await interaction.followup.send(TASK_ENDED, ephemeral=True)
                 return
+            # 打字的這段時間裡可能開了緊急停止或被封鎖
+            if refusal := await self._refusal(interaction, session):
+                await interaction.followup.send(refusal, ephemeral=True)
+                return
             if running:
                 # 做完目前這一步才停：等卡片停下來，再帶著指示接著做
                 await self._agent.pause(session_id)
                 await self._running.finished(session_id)
-                if await self._sessions.peek_paused(session_id) is None:
+                session = await self._sessions.peek_paused(session_id)
+                if session is None:
                     # 暫停前就做完了（或失敗、被停止）
                     await interaction.followup.send(TASK_ENDED, ephemeral=True)
                     return
-            await self._proceed(session_id, session.user_id, message, instruction)
+            await self._proceed(session_id, session, message, instruction)
 
         return submit
 
@@ -203,17 +229,19 @@ class PausedTasks:
                 await interaction.response.edit_message(view=render_answer(state, ""))
                 return
             await interaction.response.defer()
-            await self._proceed(session_id, session.user_id, interaction.message)
+            await self._proceed(session_id, session, interaction.message)
         finally:
             self._pressed.discard(session_id)
 
     async def _proceed(
         self,
         session_id: str,
-        owner_id: int,
+        session: StoredSession,
         message: discord.Message,
         instruction: str | None = None,
     ) -> None:
+        owner_id = session.user_id
+        turn = load(session.state)
         renderer = AnswerRenderer(
             ChannelSink(message.channel),
             stop_id=stop_custom_id(session_id, owner_id),
@@ -222,6 +250,8 @@ class PausedTasks:
             handles=[message],
         )
         renderer.state.task_id = session_id
+        renderer.state.plan = turn.plan if turn is not None else ()
+        renderer.state.files = self._running.take_files(session_id)
         events = track_card(
             self._agent.proceed(session_id, instruction=instruction),
             renderer,
@@ -233,8 +263,16 @@ class PausedTasks:
             state = await run_card(self._agent, session_id, renderer, events)
         if state.deleted:
             await self._agent.cancel(session_id)
-        if self._writes is not None and not state.waiting and not state.paused:
-            self._writes.end(session_id)
+        await finish_turn(
+            session_id,
+            owner_id,
+            renderer,
+            self._running,
+            place=message.channel.id,
+            inputs=self._inputs,
+            writes=self._writes,
+            notifier=self._notifier,
+        )
 
 
 def _row(record: TaskRecord, bot_dm: bool) -> TaskRow:
