@@ -11,7 +11,7 @@ from typing import Literal
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from shield_ai.storage.models import UserSkill
+from shield_ai.storage.models import SkillShare, UserSkill
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +73,12 @@ class SkillRepo:
             return "saved"
 
     async def delete(self, owner_id: int, skill_id: int) -> bool:
+        """分享到伺服器的副本也一起刪。"""
         async with self._sessions.begin() as session:
+            mine = select(UserSkill.id).where(
+                UserSkill.owner_id == owner_id, UserSkill.id == skill_id
+            )
+            await session.execute(delete(SkillShare).where(SkillShare.skill_id.in_(mine)))
             deleted = await session.scalar(
                 delete(UserSkill)
                 .where(UserSkill.owner_id == owner_id, UserSkill.id == skill_id)
