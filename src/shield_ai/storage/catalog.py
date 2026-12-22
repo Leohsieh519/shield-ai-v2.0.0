@@ -71,6 +71,8 @@ class ModelRecord:
     enabled: bool
     capabilities: Mapping[str, Any] = field(default_factory=dict)
     """`models.capabilities_json`（05 §1.1）；程式有在讀的是 `CAPABILITY_DEFAULTS` 那兩項。"""
+    min_tier: str | None = None
+    """正式計費時可以使用的最低等級（`tiers.id`）；None 是不限。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,6 +315,7 @@ class CatalogRepo:
                     r.multiplier,
                     r.enabled,
                     dict(r.capabilities_json),
+                    r.min_tier,
                 )
                 for r in rows
             ]

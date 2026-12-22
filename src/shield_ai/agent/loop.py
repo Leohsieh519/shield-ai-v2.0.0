@@ -49,6 +49,7 @@ from shield_ai.agent.ask_user import (
     format_answers,
     to_event,
 )
+from shield_ai.agent.billing import Charge, TurnBilling
 from shield_ai.agent.compaction import compact, needs_compaction
 from shield_ai.agent.delegate import DELEGATE, AgentSpec, DelegateArgs, delegate_tool
 from shield_ai.agent.events import (
@@ -341,6 +342,7 @@ class AgentLoop:
         profiles: ProfileStore | None = None,
         incognito: Incognito | None = None,
         quota: TrialQuota | None = None,
+        billing: TurnBilling | None = None,
         recorder: UsageRecorder | None = None,
         planner: Planner | None = None,
         sessions: SessionRepo | None = None,
@@ -367,6 +369,7 @@ class AgentLoop:
         不讀也不寫對話歷史（和無痕一樣）。
 
         `quota` / `recorder` 是 None 時不檢查上限、不記錄用量（測試用）。
+        `billing` 有值時，正式計費下依等級限制模型並扣點（#318）；None 時不管（測試用）。
         `planner` 有值時提供 `plan` 工具，`sessions` 有值時提供 `ask_user`（等待狀態存在那裡），
         都排在 `tools` 之後（既有工具的順序不變，05 §7）。
         `flags` 是 None 時不過濾工具（測試用）；`ToolSpec.flag` 是 None 的工具一律提供。
@@ -411,6 +414,7 @@ class AgentLoop:
         self._profiles = profiles
         self._incognito = incognito
         self._quota = quota
+        self._billing = billing
         self._recorder = recorder
         self._planner = planner
         self._sessions = sessions
@@ -460,6 +464,21 @@ class AgentLoop:
                 if refusal is not None:
                     yield TurnFailed(refusal)
                     return
+            charge: Charge | None = None
+            if self._billing is not None:
+                try:
+                    started = await self._billing.start(
+                        inbound, await self._router.choices(inbound.user.id)
+                    )
+                except Exception as exc:
+                    # 讀不到等級或點數時拒絕（fail-closed，#318）
+                    log.error("billing_check_failed", error=type(exc).__name__)
+                    yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+                    return
+                if isinstance(started, str):
+                    yield TurnFailed(started)
+                    return
+                charge = started
             # 配額之後才審查：額度用完的人不用再打一次審查 API
             if (blocked := await self._moderate(inbound, session_id, inbound.text)) is not None:
                 yield blocked
@@ -477,7 +496,7 @@ class AgentLoop:
             keeps = not incognito and keeps_history(profile)
             loaded = await self._load(self._memory, inbound) if self._memory and keeps else None
             history = loaded.history if loaded else ()
-            turn = Turn(inbound, [], loaded)
+            turn = Turn(inbound, [], loaded, charge=charge)
             if loaded is not None:  # 同一段對話之前用 tool_search 載入的工具（#233）
                 turn.tools_loaded = self._loaded_tools.get(_place(loaded), new=loaded.is_new)
                 kept = self._loaded_skills.get(_place(loaded), new=loaded.is_new)
@@ -551,12 +570,19 @@ class AgentLoop:
                 # 刪不掉的紀錄會在過期後清掉（`save` 時一起刪）
                 log.warning("session_cleanup_failed", error=type(exc).__name__)
 
+    async def _choices(self, turn: Turn) -> tuple[Choice, ...]:
+        """這一步依序要用的模型；正式計費時只留等級與點數允許的（#318）。"""
+        choices = await self._router.choices(turn.inbound.user.id)
+        if self._billing is None or turn.charge is None:
+            return choices
+        return self._billing.choices(turn.charge, choices)
+
     async def _user_message(self, turn: Turn, session_id: str) -> Message:
         """這回合的 user 訊息：第一個模型有 vision 就直接帶圖片，否則接上圖片的文字描述。"""
         inbound = turn.inbound
         if not turn.images:
             return Message("user", inbound.text)
-        choices = await self._router.choices(inbound.user.id)
+        choices = await self._choices(turn)
         if choices and choices[0].vision:
             note = IMAGES_ATTACHED.format(_numbers(turn.images))
             images = tuple(image for _, image in turn.images)
@@ -659,7 +685,7 @@ class AgentLoop:
                 yield StateChanged("limit")
             # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
             recitation = self._planner.recitation(session_id) if self._planner is not None else None
-            choices = await self._router.choices(inbound.user.id)
+            choices = await self._choices(turn)
             tools = offered(
                 self._tools.values(),
                 visible,
@@ -727,6 +753,7 @@ class AgentLoop:
                         usage=step_usage,
                         price=used.price,
                         is_peak=used.is_peak,
+                        points=turn.charge.take(used) if turn.charge is not None else None,
                     )
 
             # 最後一步就算模型仍要求工具也不執行，直接用目前的文字結束。
@@ -802,6 +829,7 @@ class AgentLoop:
                     effort=effort_for(used, params.reasoning_effort) if used else None,
                     usage=turn.usage,
                     new_conversation=turn.loaded is not None and turn.loaded.is_new,
+                    notice=None if turn.charge is None else turn.charge.downgrade,
                 )
                 return
 

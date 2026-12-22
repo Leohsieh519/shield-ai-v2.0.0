@@ -118,7 +118,7 @@ class ConversationAttachment(Base):
 
 
 class UsageEvent(Base):
-    """每次呼叫模型一筆（05 §4）。試用期用來算總量；正式計費時再填 `points`。"""
+    """每次呼叫模型一筆（05 §4）。試用期用來算總量；正式計費時另外填 `points`。"""
 
     __tablename__ = "usage_events"
     __table_args__ = (
@@ -139,6 +139,7 @@ class UsageEvent(Base):
     reasoning_tokens: Mapped[int] = mapped_column(Integer)
     cost_usd: Mapped[float] = mapped_column(Float)
     points: Mapped[int | None] = mapped_column(Integer)
+    """正式計費扣的點數，單位 0.1 點；試用期是 NULL。"""
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
@@ -209,9 +210,9 @@ class Model(Base):
     price_out: Mapped[float] = mapped_column(Float, default=0.0)
     price_cache_hit: Mapped[float] = mapped_column(Float, default=0.0)
     multiplier: Mapped[float] = mapped_column(Float, default=1.0)
-    """正式計費的點數倍率（05 §4 模式 B）；P1 不使用。"""
+    """正式計費的點數倍率（05 §4 模式 B）。"""
     min_tier: Mapped[str | None] = mapped_column(Text)
-    """可以使用的最低等級（05 §4 模式 B）；P1 不使用。"""
+    """可以使用的最低等級 `tiers.id`（05 §4 模式 B）；NULL 是不限。"""
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
 

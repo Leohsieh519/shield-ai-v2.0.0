@@ -1,0 +1,74 @@
+"""正式計費怎麼套用到一個回合（05 §4 模式 B、P3-7、#318）。
+
+回合開始時決定一次，之後的步驟（包括暫停、提問、核准之後）都照同一個決定，
+中途切換計費模式或等級到期不影響進行中的任務。試用期的回合沒有 `Charge`，流程和以前一樣。
+
+子 Agent、圖片描述、審查與記憶用系統設定的角色，不另外扣點，也不受使用者的等級限制。
+"""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from shield_ai.agent.inbound import InboundMessage
+from shield_ai.control.billing import Billing, points_for
+from shield_ai.providers.router import Choice
+
+NO_ALLOWED_MODEL = "你的等級目前沒有可以使用的模型。用 `/模型` 看可以選哪些。"
+LOCKED_OUT = "你的等級不能用原本的模型，已改用倍率最低的模型"
+CHEAPEST = "今天的點數不夠，已改用倍率最低的模型（台灣時間午夜重新計算）"
+
+
+@dataclass(slots=True)
+class Charge:
+    """這個回合的計費決定；和 `Turn` 一起存檔。"""
+
+    tiers: tuple[str, ...]
+    """可以使用的 `min_tier`。"""
+    downgrade: str | None
+    """只用倍率最低的模型的原因（顯示在頁尾）；None 是照原本的選擇。"""
+    points: int
+    """還沒扣的點數（單位 0.1 點）；第一次呼叫模型成功時扣，扣完是 0。"""
+
+    def take(self, used: Choice) -> int:
+        """這次要扣的點數。改用倍率比較低的備援時扣備援的，不會扣得比原本的選擇多。"""
+        points, self.points = min(self.points, points_for(used.multiplier)), 0
+        return points
+
+
+class TurnBilling:
+    def __init__(self, billing: Billing, every: Callable[[], Sequence[Choice]]) -> None:
+        """`every` 回傳所有可以用的聊天模型（`router.chat_choices`）。"""
+        self._billing = billing
+        self._every = every
+
+    async def start(
+        self, inbound: InboundMessage, choices: Sequence[Choice]
+    ) -> Charge | str | None:
+        """`choices` 是原本要用的模型。None 是試用期，字串是拒絕的原因；讀不到時丟例外。"""
+        user = inbound.user
+        allowance = await self._billing.allowance(user.id, inbound.scope.guild_id, user.role_ids)
+        if allowance is None:
+            return None
+        charge = Charge(allowance.tiers, None, 0)
+        if not choices:
+            return charge  # 沒有設定模型：讓 Router 照原本的方式回報
+        if not (usable := self.choices(charge, choices)):
+            charge.downgrade = LOCKED_OUT
+            if not (usable := self.choices(charge, choices)):
+                return NO_ALLOWED_MODEL
+        points = points_for(usable[0].multiplier)
+        if not allowance.affords(points):
+            charge.downgrade = CHEAPEST
+            points = points_for(self.choices(charge, choices)[0].multiplier)
+        # 連最便宜的都不夠時不扣；次數由每日回合數限制
+        charge.points = points if allowance.affords(points) else 0
+        return charge
+
+    def choices(self, charge: Charge, choices: Sequence[Choice]) -> tuple[Choice, ...]:
+        """依這個回合的決定，`choices` 裡真的可以用的模型。"""
+        source = choices if charge.downgrade is None else self._every()
+        allowed = [c for c in source if c.min_tier is None or c.min_tier in charge.tiers]
+        if charge.downgrade is not None and allowed:
+            lowest = min(c.multiplier for c in allowed)
+            allowed = [c for c in allowed if c.multiplier == lowest]
+        return tuple(allowed)

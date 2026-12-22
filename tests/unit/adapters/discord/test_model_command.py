@@ -1,25 +1,31 @@
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.model_command import (
     FOLLOW_DEFAULT,
+    LOCKED,
     ModelPicker,
     make_model_command,
     model_options,
     page_text,
 )
+from shield_ai.control.billing import Allowance
 from shield_ai.providers.base import ChatChunk, ChatRequest
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.router import Router, catalog_source
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
+from shield_ai.storage.models import Model
+from shield_ai.storage.tiers import TierInfo
 
 SNAPSHOTS = Path(__file__).parent / "ui" / "snapshots"
 USER = 42
@@ -78,9 +84,16 @@ class FakeResponse:
         self.edited.append(kwargs.get("view"))
 
 
+async def trial(user_id: int, guild_id: int | None, role_ids: Collection[int]) -> None:
+    return None
+
+
 def interaction(values: list[str] | None = None) -> Any:
     return SimpleNamespace(
-        user=SimpleNamespace(id=USER), data={"values": values or []}, response=FakeResponse()
+        user=SimpleNamespace(id=USER, display_name="Leo"),
+        guild_id=None,
+        data={"values": values or []},
+        response=FakeResponse(),
     )
 
 
@@ -160,7 +173,7 @@ async def test_command_is_ephemeral(catalog: Catalog) -> None:
         return 1, 20
 
     i = interaction()
-    await make_model_command(catalog, turns).callback(i)  # type: ignore[call-arg]
+    await make_model_command(catalog, turns, trial).callback(i)  # type: ignore[call-arg]
     _, kwargs = i.response.sent[0]
     assert kwargs["ephemeral"] is True and isinstance(kwargs["view"], ModelPicker)
 
@@ -170,9 +183,55 @@ async def test_registered_globally(catalog: Catalog, tmp_path: Path) -> None:
         return 0, 20
 
     bot = ShieldBot(
-        dev_guild_id=None, sync_state_path=tmp_path / "s", model=make_model_command(catalog, turns)
+        dev_guild_id=None,
+        sync_state_path=tmp_path / "s",
+        model=make_model_command(catalog, turns, trial),
     )
     bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
     await bot.setup_hook()
     assert "model" in {c.name for c in bot.tree.get_commands()}
     await bot.close()
+
+
+# ── 正式計費（#318） ──
+
+
+async def _lock_pro(catalog: Catalog, sessions: async_sessionmaker[AsyncSession]) -> int:
+    pro = ids(catalog)["pro"]
+    async with sessions.begin() as session:
+        await session.execute(
+            update(Model).where(Model.id == pro).values(min_tier="plus", multiplier=2.0)
+        )
+    await catalog.reload()
+    return pro
+
+
+def allowance(tier_id: str = "free", *, points: int = 20, used: int = 0) -> Allowance:
+    tiers = ("free",) if tier_id == "free" else ("free", "plus")
+    return Allowance(TierInfo(tier_id, "免費", 0, points, True), tiers, used)
+
+
+async def test_paid_shows_tier_and_points(
+    catalog: Catalog, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    pro = await _lock_pro(catalog, db_sessions)
+    text = page_text(catalog, pro, (1, 20), allowance(used=15))
+    assert "**DeepSeek Flash**（預設）" in text and "DeepSeek Pro 需要更高的等級" in text
+    assert "等級：**免費**，今天剩下 18.5 / 20 點" in text and "點數不夠" not in text
+    assert "點數不夠用這個模型" in page_text(catalog, None, (1, 20), allowance(used=195))
+    assert "點數不限" in page_text(catalog, None, (1, 20), allowance(points=0, used=999))
+    assert "**DeepSeek Pro**（你選的）" in page_text(catalog, pro, (1, 20), allowance("plus"))
+
+
+async def test_locked_model_is_marked_and_rejected(
+    catalog: Catalog, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    pro = await _lock_pro(catalog, db_sessions)
+    options = {o.value: o.description for o in model_options(catalog, None, allowance())}
+    assert options[str(pro)] == "🔒 需要更高的等級 ・ 倍率 ×2"
+    i = interaction([str(pro)])
+    await ModelPicker(catalog, None, (0, 20), allowance())._picked(i)
+    assert i.response.sent == [(LOCKED, {"ephemeral": True})]
+    assert await catalog.user_pref(USER) is None
+    await ModelPicker(catalog, None, (0, 20), allowance("plus"))._picked(interaction([str(pro)]))
+    assert await catalog.user_pref(USER) == pro

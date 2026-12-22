@@ -1,0 +1,220 @@
+"""正式計費套用到回合：等級限制、扣點、點數不夠時降級（05 §4、P3-7 PR B、#318）。"""
+
+from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.agent.billing import (
+    CHEAPEST,
+    LOCKED_OUT,
+    NO_ALLOWED_MODEL,
+    Charge,
+    TurnBilling,
+)
+from shield_ai.agent.events import AgentEvent, TurnCompleted, TurnFailed
+from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.agent.loop import AgentLoop
+from shield_ai.agent.turn import Turn, dump, load
+from shield_ai.control.billing import Billing, BillingMode, points_for
+from shield_ai.observability.cost import Price, UsageRecorder
+from shield_ai.providers.base import (
+    ChatChunk,
+    ChatProvider,
+    ChatRequest,
+    ProviderError,
+    ToolCallDelta,
+    Usage,
+)
+from shield_ai.providers.router import Choice, Router
+from shield_ai.storage.access import AccessRepo
+from shield_ai.storage.models import UsageEvent
+from shield_ai.storage.tiers import TierInfo, TierRepo
+from shield_ai.storage.usage import UsageRecord, UsageRepo
+
+NOW = datetime(2026, 12, 22, 4, tzinfo=UTC)
+USER, GUILD, ROLE = 1, 20, 30
+INBOUND = InboundMessage("discord", UserRef(USER, "Leo", (ROLE,)), Scope(2, GUILD), "嗨")
+Sessions = async_sessionmaker[AsyncSession]
+
+
+class Fake:
+    """回答自己被呼叫時的模型 ID；`steps` 有東西時先照它回應。"""
+
+    def __init__(self, *steps: Exception | ChatChunk) -> None:
+        self.steps = list(steps)
+        self.models: list[str] = []
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        self.models.append(request.model)
+        if self.steps:
+            step = self.steps.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            yield step
+        else:
+            yield ChatChunk(text_delta="好")
+        yield ChatChunk(usage=Usage(10, 5), finish_reason="stop")
+
+
+def choice(
+    name: str, provider: ChatProvider, multiplier: float = 1.0, min_tier: str | None = None
+) -> Choice:
+    return Choice(name, name, name, provider, multiplier=multiplier, min_tier=min_tier)
+
+
+@pytest.fixture
+async def billing(db_sessions: Sessions) -> Billing:
+    b = Billing(
+        AccessRepo(db_sessions), TierRepo(db_sessions), UsageRepo(db_sessions), clock=lambda: NOW
+    )
+    await b.save_tier(TierInfo("free", "免費", 0, 3, True), actor_id=1)
+    await b.save_tier(TierInfo("plus", "進階", 10, 100, False), actor_id=1)
+    await b.switch(BillingMode.PAID, actor_id=1, reason=None)
+    return b
+
+
+def agent(
+    db: Sessions, billing: Billing, chain: Sequence[Choice], every: Sequence[Choice] = ()
+) -> AgentLoop:
+    async def source(user_id: int) -> Sequence[Choice]:
+        return chain
+
+    return AgentLoop(
+        Router(source),
+        tools=[],
+        system_prompt="s",
+        billing=TurnBilling(billing, lambda: every or chain),
+        recorder=UsageRecorder(UsageRepo(db), price=Price(0, 0, 0), clock=lambda: NOW),
+    )
+
+
+async def ask(loop: AgentLoop, session_id: str = "s") -> AgentEvent:
+    return [e async for e in loop.run_turn(INBOUND, session_id=session_id)][-1]
+
+
+async def points(db: Sessions) -> list[int | None]:
+    async with db() as session:
+        return list(await session.scalars(select(UsageEvent.points).order_by(UsageEvent.id)))
+
+
+async def spend(db: Sessions, amount: int, at: datetime = NOW) -> None:
+    await UsageRepo(db).add(
+        UsageRecord(USER, None, "old", "m", "chat", 0, 0, 0, 0, 0.0, at, points=amount)
+    )
+
+
+@pytest.mark.parametrize(
+    ("multiplier", "expected"), [(1, 10), (2, 20), (0.5, 5), (0.7, 7), (0.33, 4), (0, 0)]
+)
+def test_points_round_up_to_a_tenth(multiplier: float, expected: int) -> None:
+    assert points_for(multiplier) == expected
+
+
+async def test_trial_charges_nothing(db_sessions: Sessions, billing: Billing) -> None:
+    await billing.switch(BillingMode.TRIAL, actor_id=1, reason=None)
+    done = await ask(agent(db_sessions, billing, [choice("vip", Fake(), 5, "plus")]))
+    assert isinstance(done, TurnCompleted) and done.model == "vip" and done.notice is None
+    assert await points(db_sessions) == [None]
+
+
+async def test_charged_once_per_turn(db_sessions: Sessions, billing: Billing) -> None:
+    call = ChatChunk(tool_call_delta=ToolCallDelta(0, id="c", name="nope", arguments_delta="{}"))
+    fake = Fake(call)  # 第一步呼叫工具，第二步才回答
+    done = await ask(agent(db_sessions, billing, [choice("m", fake, 2)]))
+    assert isinstance(done, TurnCompleted) and done.notice is None
+    assert fake.models == ["m", "m"] and await points(db_sessions) == [20, 0]
+
+
+async def test_failed_call_is_not_charged(db_sessions: Sessions, billing: Billing) -> None:
+    fake = Fake(ProviderError("x", retryable=False))
+    assert isinstance(await ask(agent(db_sessions, billing, [choice("m", fake)])), TurnFailed)
+    assert await points(db_sessions) == []
+
+
+async def test_cheaper_fallback_charges_less(db_sessions: Sessions, billing: Billing) -> None:
+    down = Fake(ProviderError("x", retryable=True))
+    chain = [choice("main", down, 2), choice("backup", Fake(), 1)]
+    await ask(agent(db_sessions, billing, chain))
+    dear = [choice("main", Fake(ProviderError("x", retryable=True)), 1), choice("b", Fake(), 9)]
+    await ask(agent(db_sessions, billing, dear), "s2")
+    assert await points(db_sessions) == [10, 10]
+
+
+async def test_tier_limits_models(db_sessions: Sessions, billing: Billing) -> None:
+    vip = Fake()
+    chain = [choice("vip", vip, 1, "plus"), choice("basic", Fake(), 1, "free")]
+    done = await ask(agent(db_sessions, billing, chain))
+    assert isinstance(done, TurnCompleted) and done.model == "basic" and vip.models == []
+    await billing.grant("role", ROLE, "plus", actor_id=1, guild_id=GUILD)
+    done = await ask(agent(db_sessions, billing, chain), "s2")
+    assert isinstance(done, TurnCompleted) and done.model == "vip"
+
+
+@pytest.mark.parametrize("min_tier", ["plus", "deleted"])
+async def test_no_allowed_model_is_refused(
+    db_sessions: Sessions, billing: Billing, min_tier: str
+) -> None:
+    fake = Fake()
+    done = await ask(agent(db_sessions, billing, [choice("vip", fake, 1, min_tier)]))
+    assert done == TurnFailed(NO_ALLOWED_MODEL) and fake.models == []
+
+
+async def test_locked_default_uses_cheapest_allowed(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    """管理員只把預設模型設成高等級時，低等級的人改用目錄裡其他能用的模型。"""
+    vip = choice("vip", Fake(), 0.1, "plus")
+    every = [vip, choice("mid", Fake(), 2), choice("low", Fake(), 1)]
+    loop = agent(db_sessions, billing, [vip], every)
+    done = await ask(loop)
+    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == ("low", LOCKED_OUT)
+    await spend(db_sessions, 15)  # 剩 0.5 點，不夠再扣一次
+    done = await ask(loop, "s2")
+    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == ("low", CHEAPEST)
+    assert await points(db_sessions) == [10, 15, 0]
+
+
+async def test_not_enough_points_uses_cheapest(db_sessions: Sessions, billing: Billing) -> None:
+    await spend(db_sessions, 999, datetime(2026, 12, 21, 15, tzinfo=UTC))  # 昨天（台灣時間）的不算
+    await spend(db_sessions, 15)
+    big = choice("big", Fake(), 2)
+    every = [big, choice("mid", Fake(), 1), choice("vip", Fake(), 0.1, "plus")]
+    done = await ask(agent(db_sessions, billing, [big], every))
+    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == ("mid", CHEAPEST)
+    assert (await points(db_sessions))[-1] == 10
+    # 連最便宜的也不夠：照樣回答，但不再扣
+    done = await ask(agent(db_sessions, billing, [big], every), "s2")
+    assert isinstance(done, TurnCompleted) and done.model == "mid"
+    assert (await points(db_sessions))[-1] == 0
+
+
+async def test_unlimited_tier_never_downgrades(db_sessions: Sessions, billing: Billing) -> None:
+    await billing.save_tier(TierInfo("free", "免費", 0, 0, True), actor_id=1)
+    await spend(db_sessions, 10_000)
+    done = await ask(agent(db_sessions, billing, [choice("big", Fake(), 9)]))
+    assert isinstance(done, TurnCompleted) and done.notice is None
+
+
+async def test_unreadable_billing_is_refused(
+    db_sessions: Sessions, billing: Billing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*args: Any) -> None:
+        raise OSError("locked")
+
+    monkeypatch.setattr(billing, "allowance", broken)
+    fake = Fake()
+    done = await ask(agent(db_sessions, billing, [choice("m", fake)]))
+    assert isinstance(done, TurnFailed) and done.retryable and fake.models == []
+
+
+def test_charge_survives_pause() -> None:
+    """暫停、提問、核准之後照原本的決定跑完，不會再扣一次；舊的存檔照試用期。"""
+    turn = Turn(INBOUND, [], None, charge=Charge(("free",), CHEAPEST, 0))
+    loaded = load(dump(turn))
+    assert loaded is not None and loaded.charge == turn.charge
+    old = load(dump(Turn(INBOUND, [], None)).replace(', "charge": null', ""))
+    assert old is not None and old.charge is None

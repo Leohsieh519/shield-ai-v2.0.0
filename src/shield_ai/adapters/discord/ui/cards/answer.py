@@ -80,6 +80,8 @@ class AnswerState:
     """回答完提問後的一行紀錄，例如「✔ 期間：今年」。"""
     new_conversation: bool = False
     """這次回答開始了新的對話；頁尾加上「🆕 新對話」（11 §2.1）。"""
+    notice: str | None = None
+    """計費說明（`TurnCompleted.notice`），頁尾多一行（#318）。"""
     incognito: bool = False
     """提問者開著無痕模式；頁尾加上「🕶 無痕模式」（11 §3.9）。"""
     files: tuple[FileProduced, ...] = ()
@@ -160,6 +162,8 @@ def _footer(state: AnswerState) -> str:
     if state.incognito:
         parts.append("🕶 無痕模式")
     lines = ["-# " + " ・ ".join(parts)] if parts else []
+    if state.notice:
+        lines.append(f"-# 🪙 {_clip(state.notice, 90)}")
     lines += [f"-# ⚠ {_clip(item, 90)}" for item in state.unprocessed]
     return "\n".join(lines)
 

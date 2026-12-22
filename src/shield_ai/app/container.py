@@ -16,12 +16,14 @@ from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from shield_ai.adapters.discord.directory import Directory
+from shield_ai.agent.billing import TurnBilling
 from shield_ai.agent.delegate import load_agents
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.settings import CONFIG_DIR, Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.approval import LayeredApproval
+from shield_ai.control.billing import Billing
 from shield_ai.control.debug_mode import DebugMode
 from shield_ai.control.fail_open import ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
@@ -63,7 +65,7 @@ from shield_ai.providers.catalog import (
 )
 from shield_ai.providers.discovery import Discovered, list_gemini_models, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
-from shield_ai.providers.router import Choice, Router, catalog_source
+from shield_ai.providers.router import Choice, Router, catalog_source, chat_choices
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
@@ -81,6 +83,7 @@ from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
+from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
 
@@ -176,6 +179,8 @@ class AgentServices:
     """`/admin` 系統頁的除錯模式：Developer 在時效內查看單一使用者的對話（#132）。"""
     episodes: EpisodeStore
     """回顧記憶（#281）：`/記憶` 的回顧分類。"""
+    billing: Billing
+    """計費模式與等級（#318）：`/模型` 顯示等級與點數。"""
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -438,6 +443,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
             access_repo = AccessRepo(sessions)
+            billing = Billing(access_repo, TierRepo(sessions), usage)
             fail_open = ModerationFailOpen(access_repo)
             moderator = _moderator(
                 catalog, http, fail_open.active, required=settings.app_env == "production"
@@ -512,6 +518,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 profiles=profiles,
                 incognito=incognito,
                 quota=quota,
+                billing=TurnBilling(billing, functools.partial(chat_choices, catalog)),
                 planner=Planner(),
                 sessions=session_repo,
                 moderator=moderator,
@@ -563,6 +570,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 fail_open,
                 DebugMode(DebugRepo(sessions, retention_days=RETENTION_DAYS)),
                 episodes,
+                billing,
                 skills=skills,
             )
     finally:
