@@ -18,6 +18,8 @@ from shield_ai.inputs.files import (
     PDF_BROKEN,
     PDF_ENCRYPTED,
     PDF_NO_TEXT,
+    PDF_PAGE_BROKEN,
+    PHOTO,
     TOO_MANY,
     TRUNCATED,
     UNKNOWN,
@@ -81,6 +83,8 @@ def test_image_over_limit() -> None:
         (b"\x7fELF\x02\x01\x01\x00", "unsupported", ARCHIVE),
         (b"ID3\x04\x00\x00", "unsupported", MEDIA),
         (b"\x00\x00\x00\x18ftypmp42", "unsupported", MEDIA),
+        (b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00", "unsupported", PHOTO),  # iPhone 照片
+        (b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00", "unsupported", PHOTO),
         (b"\x00\x01\x02\x03", "unsupported", UNKNOWN),
     ],
 )
@@ -173,6 +177,26 @@ def test_pdf_unreadable(
     file = to_input_file(1, "a.pdf", make_pdf(*pages, password=password))
     assert (file.kind, file.note, file.text) == ("unsupported", note, "")
     assert unprocessed((file,)) == (f"附件 1 未處理：{note}",)
+
+
+@pytest.mark.parametrize("junk", [b"\n", b"\xef\xbb\xbf\r\n"])
+def test_pdf_with_leading_bytes(make_pdf: Callable[..., bytes], junk: bytes) -> None:
+    file = to_input_file(1, "a.pdf", junk + make_pdf("Hello one"))
+    assert file.kind == "pdf" and "Hello one" in file.text
+
+
+def test_text_about_pdf_is_not_a_pdf() -> None:
+    assert to_input_file(1, "a.txt", "PDF 的開頭是 %PDF-1.7".encode()).kind == "text"
+
+
+def test_one_broken_pdf_page_keeps_the_others(make_pdf: Callable[..., bytes]) -> None:
+    broken = make_pdf("Page one", "BROKEN", "Page three").replace(b"(BROKEN) Tj", b"(BROKEN  Tj")
+    file = to_input_file(1, "a.pdf", broken)
+    assert file.kind == "pdf" and len(file.pages) == 3
+    assert "Page one" in file.text and "Page three" in file.text
+    assert PDF_PAGE_BROKEN in file.text and "第 2 頁" in file.note
+    only = make_pdf("BROKEN").replace(b"(BROKEN) Tj", b"(BROKEN  Tj")
+    assert to_input_file(1, "a.pdf", only).note == PDF_BROKEN
 
 
 def test_pdf_stops_at_text_limit(

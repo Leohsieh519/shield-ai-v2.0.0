@@ -80,6 +80,8 @@ def message(content: str = "他說的話", attachments: tuple[Any, ...] = ()) ->
         attachments=list(attachments),
         message_snapshots=[],
         components=[],
+        stickers=[],
+        poll=None,
     )
 
 
