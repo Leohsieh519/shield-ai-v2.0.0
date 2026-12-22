@@ -1281,8 +1281,8 @@ async def test_answer_includes_text_before_tool_calls() -> None:
     )
     events = await run(provider, [make_tool("echo")], moderator=Moderator([guard]))
     assert not any(isinstance(e, TextDelta) for e in events)
-    assert events[-1] == TurnCompleted("我查一下。晴天", model="Fake", usage=Usage(20, 10))
-    assert guard.answers == [("台中天氣？", "我查一下。晴天")]
+    assert events[-1] == TurnCompleted("我查一下。\n\n晴天", model="Fake", usage=Usage(20, 10))
+    assert guard.answers == [("台中天氣？", "我查一下。\n\n晴天")]
 
 
 async def test_blocked_answer_is_removed_and_not_saved(conversation_repo: ConversationRepo) -> None:
@@ -2524,3 +2524,15 @@ async def test_approved_delegate_rechecks_visibility_and_forwards_activity(
     assert [t.name for t in child.requests[0].tools] == ["search"]
     assert ToolCallFinished("0:s", "researcher › search", ok=False) in events
     assert not any(isinstance(e, ToolCallStarted) and "hidden" in e.name for e in events)
+
+
+async def test_text_of_different_steps_is_separated() -> None:
+    # 用工具前說的話和後面的答案要分開，標題才會在行首（#371）
+    say = ChatChunk(text_delta="我先查一下。")
+    provider = FakeProvider([say, *calls(("c1", "echo", {"value": "x"}))], text("## 結論"))
+    events = await run(provider, [make_tool("echo")])
+    done = events[-1]
+    assert isinstance(done, TurnCompleted) and done.text == "我先查一下。\n\n## 結論"
+    # 邊寫邊顯示的文字和最後的答案一樣；送回模型的訊息不變
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == done.text
+    assert provider.requests[1].messages[-2].content == "我先查一下。"
