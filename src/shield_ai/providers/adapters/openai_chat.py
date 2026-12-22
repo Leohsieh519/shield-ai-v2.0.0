@@ -110,9 +110,6 @@ def _usage(data: dict[str, Any]) -> Usage:
 
 def parse_chunk(data: dict[str, Any]) -> list[ChatChunk]:
     """把一個 SSE 事件的 JSON 轉成零到多個 `ChatChunk`。"""
-    if data.get("error") and not data.get("choices"):
-        # HTTP 200 之後才出錯：供應商用一個只有 `error` 的事件回報
-        raise ProviderError("供應商中止回應（error）", retryable=True)
     chunks: list[ChatChunk] = []
     for choice in data.get("choices") or []:
         delta = choice.get("delta") or {}
@@ -146,12 +143,9 @@ def parse_chunk(data: dict[str, Any]) -> list[ChatChunk]:
 
 async def _error_code(resp: aiohttp.ClientResponse) -> str:
     try:
-        body = await resp.json(content_type=None)
+        error = (await resp.json(content_type=None)).get("error") or {}
     except (ValueError, aiohttp.ClientError):
         return ""
-    error = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(error, dict):
-        return ""  # 有些供應商（例如 xAI）的 `error` 是一段文字，可能夾帶請求內容，不放
     code = error.get("code") or error.get("type") or ""
     return str(code)[:64]
 
