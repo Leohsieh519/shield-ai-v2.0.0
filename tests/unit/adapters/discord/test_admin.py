@@ -107,6 +107,7 @@ from shield_ai.adapters.discord.system_admin import (
 )
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.control.access import BETA_MODE, KILL_SWITCH, MAINTENANCE, AccessControl, Role
+from shield_ai.control.billing import Billing
 from shield_ai.control.debug_mode import DebugMode
 from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
@@ -132,6 +133,7 @@ from shield_ai.storage.debug import DebugRepo
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
+from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
 SNAPSHOTS = Path(__file__).parent / "ui" / "snapshots"
@@ -223,6 +225,7 @@ def home(
         QUOTA_DEFAULTS,
         ModerationFailOpen(AccessRepo(db_sessions), clock=lambda: NOW),
         DebugMode(DebugRepo(db_sessions, retention_days=30), clock=lambda: NOW),
+        Billing(AccessRepo(db_sessions), TierRepo(db_sessions), usage_repo, clock=lambda: NOW),
     )
 
 
@@ -4091,3 +4094,17 @@ async def test_balance_pages_do_not_repeat_requests(
     (second,) = interaction.response.edited
     assert "…0099" in str(second.to_components())
     lookup.assert_awaited_once()
+
+
+# ── 💳 計費（#318 PR C）；畫面本身在 test_billing_admin.py ──
+
+
+async def test_open_billing_from_controls(catalog: Catalog, home: Home) -> None:
+    panel = await _flags_panel(catalog, home)
+    assert within_limits(panel)
+    [button] = [c for c in panel.walk_children() if "計費" in (getattr(c, "label", None) or "")]
+    click = FakeInteraction()
+    await button.callback(click)  # type: ignore[attr-defined]
+    view = click.response.sent[0][1]
+    assert "### 💳 計費" in _text(view)
+    assert not await view.interaction_check(FakeInteraction(user_id=99))
