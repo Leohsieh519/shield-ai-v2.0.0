@@ -10,7 +10,8 @@ API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只
   審查回答時對回答切段，每段都附上提問的最後 `PROMPT_TAIL_CHARS` 字。
 - 金鑰只放在 header，不寫進日誌或錯誤訊息；日誌不記原文，也不記圖片內容。
 - 每個 HTTP 請求都向 `KeySource` 拿一把金鑰：長內容切成好幾段時每段都算一次，
-  供應商的每分鐘上限（NIM 每把 40 RPM）才算得準；429 / 401 回報給它（#116）。
+  供應商的每分鐘上限（NIM 每把 40 RPM）才算得準；429 / 402 / 401 回報給它（#116），
+  再換下一把金鑰重送；每把都不行才算審查無法使用。
 """
 
 import asyncio
@@ -112,6 +113,16 @@ class _UnsupportedFormat(Exception):
     """供應商明確拒絕 JSON 模式。"""
 
 
+class _KeyRejected(Exception):
+    """這把金鑰不能用（限流、餘額不足、無效），換一把可能可以。"""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+
+_KEY_STATUSES = (401, 402, 429)
+
+
 class ChatCompletionsGuard(ABC):
     max_tokens = 100
     """回應的 token 上限；推理模型的思考也算在內。"""
@@ -166,10 +177,20 @@ class ChatCompletionsGuard(ABC):
                 return await self._request(body)
 
     async def _request(self, body: dict[str, Any]) -> str:
-        api_key = await self._keys.take()
-        if api_key is None:
-            log.warning("moderation_no_key", model=self._model)
-            raise ModerationUnavailable("審查模型沒有可用的金鑰")
+        tried: set[str] = set()
+        status: int | None = None
+        while (api_key := await self._keys.take()) is not None and api_key not in tried:
+            tried.add(api_key)
+            try:
+                return await self._send(body, api_key)
+            except _KeyRejected as exc:
+                status = exc.status
+        if status is not None:
+            raise ModerationUnavailable(f"審查模型回應 HTTP {status}")
+        log.warning("moderation_no_key", model=self._model)
+        raise ModerationUnavailable("審查模型沒有可用的金鑰")
+
+    async def _send(self, body: dict[str, Any], api_key: str) -> str:
         headers = {"Authorization": f"Bearer {api_key}"}
         try:
             async with self._http.post(
@@ -186,6 +207,8 @@ class ChatCompletionsGuard(ABC):
                         if isinstance(detail, dict) and detail.get("param") == "response_format":
                             raise _UnsupportedFormat
                     log.warning("moderation_http_failed", model=self._model, status=resp.status)
+                    if resp.status in _KEY_STATUSES:
+                        raise _KeyRejected(resp.status)
                     raise ModerationUnavailable(f"審查模型回應 HTTP {resp.status}")
                 data: Any = await resp.json()
         except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError) as exc:
