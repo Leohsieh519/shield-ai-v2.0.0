@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import discord
 
 from shield_ai.adapters.discord.branch import walk
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS
 from shield_ai.adapters.discord.inbound import attachment_ref
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage
 from shield_ai.tools.base import wrap_untrusted
@@ -104,8 +105,9 @@ async def fetch_quote(message: discord.Message) -> Quote | None:
         return quote_of(message)
     try:
         replied = await message.channel.fetch_message(ref.message_id)
-    except discord.HTTPException:
-        # 刪除（404）、沒有權限（403），或 Discord 暫時出錯（5xx、429）：照樣回答（11 §2.3 第 5 點）
+    except DISCORD_ERRORS:
+        # 刪除（404）、沒有權限（403）、Discord 暫時出錯（5xx、429）或連線中斷：
+        # 照樣回答（11 §2.3 第 5 點）
         return NOT_FOUND
     return quote_of(replied)
 

@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Sequence
 import discord
 import structlog
 
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.adapters.discord.prefix import (
     ASK,
     HELP,
@@ -131,9 +132,9 @@ async def to_inbound(
             continue
         try:
             body = (await attachment.read()).decode("utf-8", errors="replace")
-        except discord.HTTPException as exc:
+        except DISCORD_ERRORS as exc:
             # 例如附件已被刪除：當成一般附件留著，不記內容。
-            log.warning("讀取 message.txt 失敗", status=exc.status, attachment_id=attachment.id)
+            log.warning("讀取 message.txt 失敗", status=reason(exc), attachment_id=attachment.id)
             continue
         pasted.append(attachment)
         text = f"{text}\n{body}" if text else body

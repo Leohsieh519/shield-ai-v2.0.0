@@ -21,6 +21,7 @@ import discord
 import structlog
 from discord import ui
 
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.adapters.discord.ui import theme
 
 log = structlog.get_logger(__name__)
@@ -181,5 +182,5 @@ class InteractionSink:
         for handle, _ in self._views.values() or [(self._original, None)]:
             try:
                 await self._edit_here(handle, notice(text))
-            except discord.HTTPException as exc:
-                log.warning("更新原卡片失敗", status=exc.status)
+            except DISCORD_ERRORS as exc:
+                log.warning("更新原卡片失敗", status=reason(exc))
