@@ -23,8 +23,17 @@ from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.server import ServerSettings
 from shield_ai.agent.protocol import Agent, Decision
 from shield_ai.agent.turn import load
-from shield_ai.app.handler import ChannelSink, RunningAnswers, note_memories, run_card, track_card
+from shield_ai.app.handler import (
+    ChannelSink,
+    RunningAnswers,
+    finish_turn,
+    note_memories,
+    run_card,
+    track_card,
+)
+from shield_ai.app.notify import Notifier
 from shield_ai.control.access import Role
+from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.storage.sessions import SessionRepo
 
@@ -68,12 +77,16 @@ class PendingApprovals:
         running: RunningAnswers,
         writes: TurnWrites | None = None,
         approvers: Approvers | None = None,
+        notifier: Notifier | None = None,
+        inputs: Inputs | None = None,
     ) -> None:
         self._agent = agent
         self._approvers = approvers
         self._sessions = sessions
         self._running = running
         self._writes = writes
+        self._notifier = notifier
+        self._inputs = inputs
         self._pressed: set[str] = set()
 
     async def press(
@@ -118,6 +131,10 @@ class PendingApprovals:
             )
             if isinstance(sink, ChannelSink):
                 renderer.state.task_id = session_id
+            elif self._notifier is not None:
+                sink.allow_dm = await self._notifier.allows_dm(owner_id)
+            renderer.state.plan = turn.plan
+            renderer.state.files = self._running.take_files(session_id)
             events = track_card(
                 self._agent.approve(session_id, turn.approval_call_id, decision),
                 renderer,
@@ -129,7 +146,15 @@ class PendingApprovals:
                 state = await run_card(self._agent, session_id, renderer, events)
             if state.deleted:
                 await self._agent.cancel(session_id)
-            if self._writes is not None and not state.waiting and not state.paused:
-                self._writes.end(session_id)
+            await finish_turn(
+                session_id,
+                owner_id,
+                renderer,
+                self._running,
+                place=message.channel.id,
+                inputs=self._inputs,
+                writes=self._writes,
+                notifier=self._notifier,
+            )
         finally:
             self._pressed.discard(session_id)
