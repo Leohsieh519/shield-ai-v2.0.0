@@ -25,7 +25,7 @@ from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
-from shield_ai.storage.campaigns import CampaignInfo, CampaignRepo
+from shield_ai.storage.campaigns import CampaignInfo, CampaignRepo, CampaignStats
 from shield_ai.storage.models import Campaign, CampaignClaim, Model, Provider, RuntimeSetting
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.resets import ResetRepo
@@ -726,3 +726,21 @@ async def test_ending_is_reminded_once(billing: Billing, clock: Clock) -> None:
     assert await _explain(billing) is None
     clock.now = ENDS
     assert "「歲末」活動已結束" in (await _explain(billing) or "")
+
+
+@pytest.mark.usefixtures("paid")
+async def test_stats(billing: Billing, db_sessions: Sessions, clock: Clock) -> None:
+    await spend(db_sessions, NOW - timedelta(days=1))  # 領取之前的不算
+    await billing.save_campaign(INFO, actor_id=DEV)
+    await billing.save_campaign(
+        replace(INFO, name="沒人領", scope="role", scope_id=9), actor_id=DEV
+    )
+    for user in (1, 2, USER):
+        await allowed(billing, user=user)
+        await spend(db_sessions, NOW + timedelta(hours=1), user)
+    for session in ("a", "b"):
+        await spend(db_sessions, ENDS, USER, session)
+    await UsageRepo(db_sessions).add(
+        UsageRecord(1, None, "x", "m", "memory", 0, 0, 0, 0, 0.5, ENDS)
+    )
+    assert await CampaignRepo(db_sessions).stats(5) == [CampaignStats("歲末", ENDS, 3, 1, 1.5)]

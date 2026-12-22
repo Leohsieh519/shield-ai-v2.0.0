@@ -50,7 +50,8 @@ from discord import app_commands, ui
 from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
-from shield_ai.adapters.discord.billing_admin import BillingView, PriceModal, price_text
+from shield_ai.adapters.discord.billing_admin import BillingView, PriceModal, price_text, when
+from shield_ai.adapters.discord.campaign_admin import CampaignView
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
     FLAG_FEATURES,
@@ -444,6 +445,13 @@ def status_text(report: StatusReport) -> str:
         lines.append(f"- `{model_id}`：${cost:.4f}")
     if not report.cost_today_by_model:
         lines.append("- 今天還沒有費用紀錄。")
+    if report.campaigns:
+        lines.append("### 試用活動")
+        lines += [
+            f"- **{c.name}**（到 {when(c.ends_at)}）：{c.claimed} 人參加"
+            f" · 到期後還在用 {c.stayed} 人 · 費用 ${c.cost_usd:.4f}"
+            for c in report.campaigns
+        ]
     lines.append("### 主機")
     lines.append(f"- 記憶體：{_space(report.memory)}")
     lines.append(f"- 磁碟：{_space(report.disk)}")
@@ -1550,7 +1558,13 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("billing"),
         )
         billing.callback = self._billing  # type: ignore[method-assign]
-        items.append(ui.ActionRow(approvals, billing))
+        campaigns = ui.Button[AdminPanel](
+            label="🎉 試用活動…",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("campaigns"),
+        )
+        campaigns.callback = self._campaigns  # type: ignore[method-assign]
+        items.append(ui.ActionRow(approvals, billing, campaigns))
         items += self.quota_items()
         return items
 
@@ -1561,6 +1575,10 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _billing(self, interaction: discord.Interaction) -> None:
         view = await BillingView(self.home.billing, self.interaction_check).load()
+        await interaction.response.send_message(view=view, ephemeral=True)
+
+    async def _campaigns(self, interaction: discord.Interaction) -> None:
+        view = await CampaignView(self.home.billing, self.interaction_check).load()
         await interaction.response.send_message(view=view, ephemeral=True)
 
     def quota_items(self) -> list[ui.Item["AdminPanel"]]:

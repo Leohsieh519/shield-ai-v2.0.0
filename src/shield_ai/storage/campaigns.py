@@ -8,12 +8,12 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, exists, func, literal, or_, select
+from sqlalchemy import and_, case, distinct, exists, func, literal, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
-from shield_ai.storage.models import Campaign, CampaignClaim, ResetCard, Tier
+from shield_ai.storage.models import Campaign, CampaignClaim, ResetCard, Tier, UsageEvent
 from shield_ai.storage.tiers import TierInfo, tier_info, write_lock
 from shield_ai.storage.types import UTCDateTime
 
@@ -85,6 +85,19 @@ SETTINGS = (
 """`save` 會寫入的欄位；`enabled` 另外用 `set_enabled`，修改活動時不會不小心重新啟用。"""
 
 
+@dataclass(frozen=True, slots=True)
+class CampaignStats:
+    """活動成效（`/admin` 狀態頁）。"""
+
+    name: str
+    ends_at: datetime
+    claimed: int
+    stayed: int
+    """優惠到期之後還有使用的人數。"""
+    cost_usd: float
+    """領取的人從領取到到期的費用；同時參加兩個活動時兩邊都算。"""
+
+
 class CampaignRepo:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = sessions
@@ -96,6 +109,32 @@ class CampaignRepo:
                 select(Campaign, _taken()).order_by(Campaign.id.desc()).limit(limit)
             )
             return [_info(row, claimed) for row, claimed in rows]
+
+    async def stats(self, limit: int) -> list[CampaignStats]:
+        """最近幾個有人領取的活動，新建立的在前。"""
+        used = and_(
+            UsageEvent.user_id == CampaignClaim.user_id,
+            UsageEvent.created_at >= CampaignClaim.claimed_at,
+        )
+        after = UsageEvent.created_at >= CampaignClaim.expires_at
+        # 背景的記憶工作不算使用者又用了一次
+        stayed = case((and_(after, UsageEvent.purpose != "memory"), CampaignClaim.user_id))
+        async with self._sessions() as session:
+            rows = await session.execute(
+                select(
+                    Campaign.name,
+                    Campaign.ends_at,
+                    func.count(distinct(CampaignClaim.user_id)),
+                    func.count(distinct(stayed)),
+                    func.coalesce(func.sum(case((~after, UsageEvent.cost_usd), else_=0.0)), 0.0),
+                )
+                .join(CampaignClaim, CampaignClaim.campaign_id == Campaign.id)
+                .outerjoin(UsageEvent, used)
+                .group_by(Campaign.id)
+                .order_by(Campaign.id.desc())
+                .limit(limit)
+            )
+            return [CampaignStats(*row) for row in rows]
 
     async def save(self, info: CampaignInfo, *, actor_id: int, now: datetime) -> int:
         """新增（`id` 是 None）或修改，回傳 id；有人領了之後不能改優惠，丟 `ValueError`。"""

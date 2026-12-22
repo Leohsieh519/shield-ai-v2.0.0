@@ -11,12 +11,13 @@ import asyncio
 import os
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from shield_ai.control.quotas import TAIPEI
+from shield_ai.storage.campaigns import CampaignRepo, CampaignStats
 from shield_ai.storage.usage import UsageRepo
 
 STATS_WINDOW_S = 3600.0
@@ -133,6 +134,10 @@ def disk_usage(path: Path) -> Space | None:
     return Space(used, DISK_LIMIT_BYTES)
 
 
+CAMPAIGNS = 5
+"""列出最近幾個試用活動。"""
+
+
 @dataclass(frozen=True, slots=True)
 class StatusReport:
     models: dict[str, ModelHealth]
@@ -142,6 +147,8 @@ class StatusReport:
     """送給供應商的模型 ID → 今日費用（USD），不含工具的使用紀錄。"""
     memory: Space | None
     disk: Space | None
+    campaigns: Sequence[CampaignStats] = ()
+    """最近幾個試用活動的成效（#318）。"""
 
 
 class StatusBoard:
@@ -151,6 +158,7 @@ class StatusBoard:
         self,
         stats: ModelStats,
         usage: UsageRepo,
+        campaigns: CampaignRepo,
         *,
         disk_path: Path = Path("."),
         root: Path = Path("/"),
@@ -158,6 +166,7 @@ class StatusBoard:
     ) -> None:
         self._stats = stats
         self._usage = usage
+        self._campaigns = campaigns
         self._disk_path = disk_path
         self._root = root
         self._clock = clock
@@ -172,4 +181,5 @@ class StatusBoard:
             cost_today_by_model=by_model,
             memory=memory_usage(self._root),
             disk=await asyncio.to_thread(disk_usage, self._disk_path),
+            campaigns=await self._campaigns.stats(CAMPAIGNS),
         )
