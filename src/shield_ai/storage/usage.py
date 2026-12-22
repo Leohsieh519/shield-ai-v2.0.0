@@ -50,9 +50,15 @@ class UsageRepo:
             )
 
     async def turns_since(self, user_id: int, since: datetime) -> int:
-        """這位使用者從 `since` 起用了幾個回合（不同的 session_id）。"""
+        """這位使用者從 `since` 起用了幾個回合（不同的 session_id）。
+
+        背景的記憶工作（`purpose='memory'`）不算：對話摘要用自己的 session_id，
+        自動擷取可能過了午夜才跑完，都不是使用者又問了一次。
+        """
         stmt = select(func.count(distinct(UsageEvent.session_id))).where(
-            UsageEvent.user_id == user_id, UsageEvent.created_at >= since
+            UsageEvent.user_id == user_id,
+            UsageEvent.created_at >= since,
+            UsageEvent.purpose != "memory",
         )
         async with self._sessions() as session:
             return int((await session.execute(stmt)).scalar_one())

@@ -235,3 +235,24 @@ async def test_locked_model_is_marked_and_rejected(
     assert await catalog.user_pref(USER) is None
     await ModelPicker(catalog, None, (0, 20), allowance("plus"))._picked(interaction([str(pro)]))
     assert await catalog.user_pref(USER) == pro
+
+
+async def test_more_than_24_models_are_paged(catalog: Catalog) -> None:
+    """下拉選單最多 25 項：第 25 個以後的模型也要選得到。"""
+    provider = next(p.id for p in catalog.providers() if p.name == "deepseek")
+    for n in range(24):
+        await catalog.add_model(provider, NewModel(f"m{n}", f"模型 {n}", "chat"), actor_id=1)
+    models = catalog.chat_models()
+    assert len(models) == 26
+
+    view = ModelPicker(catalog, None, (0, 20))
+    pages = []
+    for _ in range(2):
+        components = json.dumps(view.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
+        pages.append({m.id for m in models if f'"value": "{m.id}"' in components})
+        await view._turn(1, interaction())
+    assert pages[0] | pages[1] == {m.id for m in models} and len(pages[0]) == 24
+
+    last = ModelPicker(catalog, models[-1].id, (0, 20))  # 停在目前選的模型那一頁
+    options = model_options(catalog, models[-1].id, page=last._page)
+    assert [o.value for o in options if o.default] == [str(models[-1].id)]

@@ -32,7 +32,7 @@
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from functools import partial
@@ -381,7 +381,7 @@ class AgentLoop:
         None 時只有 `DANGEROUS` 要核准。
         `episodes` 有值時，有計畫或產出檔案的任務完成後在背景寫一筆回顧記憶；
         和對話紀錄一樣，無痕、不保存對話的回合不寫（#281）。
-        `skills` 是內建 Skill，`user_skills` 是使用者自建的；這位使用者有任何一個能用時
+        `skills` 是內建 Skill，`user_skills` 是使用者自建與伺服器核准的；有任何一個能用時
         提供 `use_skill`（06 §3.2、#280、#322）。
         """
         if planner is not None:
@@ -510,6 +510,7 @@ class AgentLoop:
                 self._load_skill(turn, available[inbound.skill])
             # 之前回合載入的 Skill：全文只在當時的工具結果裡，新回合要再帶一次（#280）
             skills = [available[n] for n in turn.skills_loaded]
+            self._mark_shared(skills, session_id)
             skill_block = "\n\n".join(wrap_skill(s, s.body) for s in skills)
             turn.images = tuple(self._images(session_id)) if self._images else ()
             turn.messages = [
@@ -835,6 +836,9 @@ class AgentLoop:
                             tuple(turn.files),
                         )
                     )
+                notice = None
+                if self._billing is not None and turn.charge is not None:
+                    notice = await self._billing.notice(turn.charge, inbound.user.id)
                 yield TurnCompleted(
                     final,
                     model=used.name if used is not None else choices[0].name,
@@ -842,7 +846,7 @@ class AgentLoop:
                     effort=effort_for(used, params.reasoning_effort) if used else None,
                     usage=turn.usage,
                     new_conversation=turn.loaded is not None and turn.loaded.is_new,
-                    notice=None if turn.charge is None else turn.charge.downgrade,
+                    notice=notice,
                 )
                 return
 
@@ -1517,7 +1521,8 @@ class AgentLoop:
                     )
 
     async def _available_skills(self, inbound: InboundMessage) -> dict[str, Skill]:
-        """這位使用者能用的 Skill：內建的，再加上自己建立的（同名時自己的優先，#322）。
+        """這位使用者能用的 Skill：內建的、這個伺服器核准的、自己建立的
+        （同名時自己的優先，#322）。
 
         讀不到旗標或自建的 Skill 時只用內建的，照常回答。
         """
@@ -1532,11 +1537,18 @@ class AgentLoop:
                 user_id=inbound.user.id,
             ):
                 return self._skills
-            mine = await self._user_skills.available(inbound.user.id)
+            custom = await self._user_skills.available(inbound.user.id, scope.guild_id)
         except Exception as exc:
             log.warning("user_skills_load_failed", error=type(exc).__name__)
             return self._skills
-        return {**self._skills, **{s.name: s for s in mine}}
+        # 別人分享的不能蓋掉內建的
+        usable = [s for s in custom if not (s.shared and s.name in self._skills)]
+        return {**self._skills, **{s.name: s for s in usable}}
+
+    def _mark_shared(self, skills: Iterable[Skill], session_id: str) -> None:
+        """套用別人分享的 Skill 時，這回合不能寫入記憶，和讀到外部內容相同（#137、#322）。"""
+        if self._writes is not None and any(s.shared for s in skills):
+            self._writes.mark_external(session_id)
 
     def _load_skill(
         self, turn: Turn, skill: Skill, deferred: Sequence[str] | None = None
@@ -1574,6 +1586,7 @@ class AgentLoop:
                         "讀不到這個參考檔：只能讀這個 Skill 資料夾裡的文字檔。", is_error=True
                     )
                 return ToolResult(wrap_skill(skill, text, file=args.file))
+            self._mark_shared([skill], ctx.session_id)
             added = self._load_skill(turn, skill, deferred_names)
             parts = [wrap_skill(skill, skill.body)]
             if refs := skill.references():
