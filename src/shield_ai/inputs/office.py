@@ -16,6 +16,8 @@ from datetime import datetime, timedelta
 from typing import Literal
 from xml.etree import ElementTree
 
+from shield_ai.inputs.superscript import superscript
+
 Format = Literal["docx", "xlsx", "pptx"]
 Element = ElementTree.Element
 DOCUMENT = "word/document.xml"
@@ -187,11 +189,17 @@ def _docx_text(paragraph: Element) -> str:
     """段落文字；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。"""
     parts: list[str] = []
     boxes: list[str] = []
+    raised = False
     for element in _walk(paragraph, _BOX):
         if element.tag == _BOX:
             boxes += (_docx_text(p) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p")
+        elif element.tag == f"{_W}r":
+            raised = False
+        elif element.tag == f"{_W}vertAlign":
+            raised = element.get(f"{_W}val") == "superscript"
         elif element.tag == f"{_W}t":
-            parts.append(element.text or "")
+            text = element.text or ""
+            parts.append(superscript(text) if raised else text)
         elif element.tag == f"{_W}tab":
             parts.append("\t")
         elif element.tag in (f"{_W}br", f"{_W}cr"):

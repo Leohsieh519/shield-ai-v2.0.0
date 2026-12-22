@@ -349,3 +349,12 @@ def test_xlsx_builtin_chinese_dates(style: int, formats: str, expected: str) -> 
         }
     )
     assert to_input_file(1, "a.xlsx", data).text.endswith(f"列 1：{expected}\n\n")
+
+
+def test_docx_superscript_numbers_do_not_join_the_base() -> None:
+    def run(text: str, align: str = "") -> str:
+        style = f'<w:rPr><w:vertAlign w:val="{align}"/></w:rPr>' if align else ""
+        return f"<w:r>{style}<w:t>{text}</w:t></w:r>"
+
+    body = run("10") + run("3", "superscript") + run(" H") + run("2", "subscript") + run("O")
+    assert _docx_body(f"<w:p>{body}</w:p>").strip() == "10³ H2O"
