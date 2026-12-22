@@ -426,6 +426,8 @@ class UserProfile(Base):
     incognito_default: Mapped[bool | None] = mapped_column(Boolean)
     allow_quote: Mapped[bool | None] = mapped_column(Boolean)
     """別人回覆我的訊息時可以帶入（預設開，D16）。"""
+    billing_notice: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """上次說明計費狀態的時間（#318），不是使用者的設定；NULL = 這次正式計費還沒說明過。"""
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 

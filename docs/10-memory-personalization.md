@@ -244,6 +244,7 @@ user_profiles(user_id PK, display_name, language, timezone, city,
               reasoning_effort[off|low|medium|high],          -- NULL = high（#115）
               notify_mode[card|mention|dm], allow_dm,
               retention_days[7|30|0], incognito_default, allow_quote,   -- migration 0009
+              billing_notice,   -- 上次說明計費狀態的時間（05 §4、#318），不是使用者的設定
               updated_at)   -- NULL = 沒設定，用預設值
 user_guild_profiles(user_id, guild_id, display_name, tone, length, emoji,
                     cite_sources, custom_style, updated_at)   -- 只套用在某個伺服器（D21）；

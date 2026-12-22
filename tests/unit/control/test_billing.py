@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.control.billing import BILLING_MODE, Billing, BillingMode, BillingStatus, Scheduled
+from shield_ai.memory.profile import ProfileStore
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.models import Model, Provider, RuntimeSetting
@@ -219,3 +220,83 @@ async def test_grant_rejects_unknown_tier_and_past_expiry(billing: Billing) -> N
     with pytest.raises(ValueError, match="現在之後"):
         await billing.grant("user", USER, "plus", actor_id=DEV, expires_at=NOW)
     assert await billing.grants() == []
+
+
+# ── 告知一次 ──
+
+
+async def _explain(billing: Billing, guild_id: int | None = GUILD) -> str | None:
+    """和回合一樣：取得說明、顯示、記成看過。"""
+    roles = (ROLE,) if guild_id == GUILD else ()
+    tier = await billing.tier_of(USER, guild_id, roles)
+    note = await billing.explanation(USER, guild_id, roles, tier)
+    if note is None:
+        return None
+    await billing.explained(USER, note.at)
+    return note.text.splitlines()[0]
+
+
+@pytest.mark.usefixtures("tiers")
+async def test_paid_mode_is_explained_once(billing: Billing) -> None:
+    assert await _explain(billing) == "現在是正式計費：你的等級是「免費」，每天 20 點"
+    assert await _explain(billing) is None
+    await billing.forget_explained(USER)
+    assert await _explain(billing) is not None
+
+
+@pytest.mark.usefixtures("tiers")
+async def test_expiry_is_explained_once(billing: Billing, clock: Clock) -> None:
+    until = NOW + timedelta(days=1)
+    await billing.grant("user", USER, "pro", actor_id=DEV, expires_at=until)
+    assert await _explain(billing) == "現在是正式計費：你的等級是「專業」，點數不限"
+    clock.now = until - timedelta(seconds=1)
+    assert await _explain(billing) is None
+    clock.now = until
+    assert await _explain(billing) == "你的「專業」等級已到期，現在是「免費」，每天 20 點"
+    assert await _explain(billing) is None
+
+
+@pytest.mark.usefixtures("tiers")
+async def test_changing_place_is_not_expiry(billing: Billing, clock: Clock) -> None:
+    """角色的授予在私訊不算：來回使用不會誤報到期；真的到期後，回到那個伺服器才說明。"""
+    until = NOW + timedelta(days=1)
+    await billing.grant("role", ROLE, "plus", actor_id=DEV, guild_id=GUILD, expires_at=until)
+    assert await _explain(billing) == "現在是正式計費：你的等級是「進階」，每天 100 點"
+    clock.now = NOW + timedelta(hours=1)
+    assert await _explain(billing, None) is None
+    assert await _explain(billing) is None
+    clock.now = until
+    assert await _explain(billing, None) is None
+    assert await _explain(billing) == "你的「進階」等級已到期，現在是「免費」，每天 20 點"
+
+
+@pytest.mark.usefixtures("tiers")
+async def test_expiry_without_effect_is_silent(billing: Billing, clock: Clock) -> None:
+    until = NOW + timedelta(days=1)
+    await billing.grant("user", USER, "plus", actor_id=DEV, expires_at=until)
+    await billing.grant("guild", GUILD, "pro", actor_id=DEV)
+    await _explain(billing)
+    clock.now = until
+    assert await _explain(billing) is None
+
+
+@pytest.mark.usefixtures("tiers")
+async def test_late_finish_does_not_repeat_expiry(billing: Billing, clock: Clock) -> None:
+    """先開始、後完成的任務不會把時間改回到期之前。"""
+    until = NOW + timedelta(days=1)
+    await billing.grant("user", USER, "plus", actor_id=DEV, expires_at=until)
+    await _explain(billing)
+    clock.now = until
+    assert await _explain(billing) is not None
+    await billing.explained(USER, NOW)
+    assert await _explain(billing) is None
+
+
+@pytest.mark.usefixtures("tiers")
+async def test_explaining_keeps_user_settings(billing: Billing, db_sessions: Sessions) -> None:
+    profiles = ProfileStore(db_sessions)
+    await profiles.update(USER, city="台北")
+    await _explain(billing)
+    assert (await profiles.get(USER)).city == "台北"
+    await profiles.update(USER, city=None)
+    assert await _explain(billing) is None
