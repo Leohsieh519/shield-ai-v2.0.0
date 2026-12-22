@@ -54,7 +54,7 @@ class _TextExtractor(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "title":
-            self._in_title = True
+            self._in_title = not self._skip  # 內嵌 SVG 圖示也有 `<title>`，不是網頁的標題
         elif tag in _SKIP_TAGS:
             self._skip += 1
         elif tag in _BLOCK_TAGS:
