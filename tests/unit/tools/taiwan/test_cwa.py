@@ -339,11 +339,13 @@ async def test_observation_default_major_cities(
     assert result.content.startswith('<untrusted_content source="中央氣象署 O-A0001-001">')
     assert "六都 即時觀測" in result.content
     assert (
-        "淡水（新北市淡水區） 12/10 14:00：陰，18.4°C，降雨 0 mm，濕度 85%，東北風 2.3 m/s"
+        "淡水（新北市淡水區） 12/10 14:00：陰，18.4°C，今日累積雨量 0 mm，濕度 85%，東北風 2.3 m/s"
         in result.content
     )
     # -99 = 沒有資料
-    assert "鞍部（臺北市北投區） 12/10 14:00：--，--，降雨 0 mm，濕度 --，--" in result.content
+    assert (
+        "鞍部（臺北市北投區） 12/10 14:00：--，--，今日累積雨量 0 mm，濕度 --，--" in result.content
+    )
     assert "花蓮" not in result.content
     assert KEY not in result.content
 
@@ -363,6 +365,7 @@ async def test_observation_default_major_cities(
         ({"region": "台北"}, ["鞍部"]),  # 縣市少了「市」
         ({"region": "淡水"}, ["淡水"]),  # 鄉鎮市區少了「區」
         ({"region": "秀林"}, ["秀林"]),
+        ({"region": "台北市北投區"}, ["鞍部"]),  # 縣市加行政區
     ],
 )
 async def test_observation_matching_follows_v1(
@@ -381,8 +384,8 @@ async def test_observation_details_and_not_found(
     base_url, app = await cwa()
     spec = make_cwa_observation(web_session, KEY, base_url=base_url)
     result = await call(spec, CwaObservationArgs(region="花蓮縣"))
-    assert "降雨 2.5 mm" in result.content
-    assert "秀林（花蓮縣秀林鄉） 12/10 14:00：陰，18.4°C，降雨 0 mm，濕度 85%，2.3 m/s" in (
+    assert "今日累積雨量 2.5 mm" in result.content
+    assert "秀林（花蓮縣秀林鄉） 12/10 14:00：陰，18.4°C，今日累積雨量 0 mm，濕度 85%，2.3 m/s" in (
         result.content
     )
 

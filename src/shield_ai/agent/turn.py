@@ -9,6 +9,7 @@
 import json
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
 from typing import Any
 
 from shield_ai.agent.billing import Charge
@@ -20,6 +21,7 @@ from shield_ai.agent.inbound import (
     Scope,
     UserRef,
 )
+from shield_ai.control.billing import Explanation
 from shield_ai.memory.session import LoadedConversation
 from shield_ai.providers.base import ImagePart, Message, ProviderMeta, ToolCall, Usage
 from shield_ai.skills import Skill
@@ -91,9 +93,27 @@ def dump(turn: Turn) -> str:
         "approved": turn.approved,
         "approval_call_id": turn.approval_call_id,
         "files": turn.files,
-        "charge": None if turn.charge is None else asdict(turn.charge),
+        "charge": None if turn.charge is None else _dump_charge(turn.charge),
     }
     return json.dumps(data, ensure_ascii=False)
+
+
+def _dump_charge(charge: Charge) -> dict[str, Any]:
+    data = asdict(charge)
+    if charge.explanation is not None:
+        data["explanation"]["at"] = charge.explanation.at.isoformat()
+    return data
+
+
+def _charge(d: dict[str, Any]) -> Charge:
+    # `.get`：加上告知之前存的狀態沒有這一項
+    note = d.get("explanation")
+    return Charge(
+        tuple(d["tiers"]),
+        d["downgrade"],
+        d["points"],
+        None if note is None else Explanation(note["text"], datetime.fromisoformat(note["at"])),
+    )
 
 
 def _inbound(d: dict[str, Any]) -> InboundMessage:
@@ -177,7 +197,5 @@ def load(raw: str) -> Turn | None:
         approval_call_id=data.get("approval_call_id"),
         # `.get`：#281 之前存的狀態沒有這一項
         files=list(data.get("files", [])),
-        charge=None
-        if charge is None
-        else Charge(tuple(charge["tiers"]), charge["downgrade"], charge["points"]),
+        charge=None if charge is None else _charge(charge),
     )

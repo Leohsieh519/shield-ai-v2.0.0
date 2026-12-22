@@ -1,7 +1,7 @@
-"""`tiers`、`tier_grants` 的 repository（05 §4 模式 B、#318）。
+"""`tiers`、`tier_grants` 與 `user_profiles.billing_notice` 的 repository（05 §4 模式 B、#318）。
 
 只負責讀寫與「有等級時剛好一個預設」；判斷規則在 `control/billing.py`。
-每一個寫入都和稽核在同一個交易裡（`add_audit`），沒有實際變更時不寫。
+等級與授予的寫入都和稽核在同一個交易裡（`add_audit`），沒有實際變更時不寫。
 """
 
 from collections.abc import Collection
@@ -10,10 +10,11 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, or_, select, tuple_, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
-from shield_ai.storage.models import Model, Tier, TierGrant
+from shield_ai.storage.models import Model, Tier, TierGrant, UserProfile
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +129,23 @@ class TierRepo:
             )
             return [_tier(r) for r in rows]
 
+    async def expired(
+        self, targets: Collection[tuple[str, int]], since: datetime, now: datetime
+    ) -> list[TierInfo]:
+        """這些對象在 `since` 之後到期的授予各是什麼等級，由高到低。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(Tier)
+                .join(TierGrant, TierGrant.tier_id == Tier.id)
+                .where(
+                    tuple_(TierGrant.target_type, TierGrant.target_id).in_(list(targets)),
+                    TierGrant.expires_at > since,
+                    TierGrant.expires_at <= now,
+                )
+                .order_by(Tier.rank.desc(), Tier.id)
+            )
+            return [_tier(r) for r in rows]
+
     async def grants(self, now: datetime) -> list[Grant]:
         """沒過期的授予，新的在前（`/admin` 列出用）。"""
         async with self._sessions() as session:
@@ -181,6 +199,34 @@ class TierRepo:
             await session.delete(row)
             change = Change(actor_id, "tier.revoke", target, None)
             add_audit(session, change, _grant(row).as_json(), None, now)
+
+    # ── user_profiles.billing_notice ──
+
+    async def explained_at(self, user_id: int) -> datetime | None:
+        """上次說明計費狀態的時間。"""
+        async with self._sessions() as session:
+            return await session.scalar(
+                select(UserProfile.billing_notice).where(UserProfile.user_id == user_id)
+            )
+
+    async def set_explained(self, user_id: int, at: datetime) -> None:
+        """只往後改：先開始、後完成的任務不會把時間改回去。"""
+        stmt = insert(UserProfile).values(user_id=user_id, billing_notice=at, updated_at=at)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[UserProfile.user_id],
+            set_={"billing_notice": at},
+            where=or_(UserProfile.billing_notice.is_(None), UserProfile.billing_notice < at),
+        )
+        async with self._sessions.begin() as session:
+            await session.execute(stmt)
+
+    async def clear_explained(self, user_id: int) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(UserProfile)
+                .where(UserProfile.user_id == user_id)
+                .values(billing_notice=None)
+            )
 
 
 def _not_expired(now: datetime) -> Any:
