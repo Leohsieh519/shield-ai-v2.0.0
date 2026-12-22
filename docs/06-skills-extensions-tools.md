@@ -130,7 +130,8 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 3. 參考檔（`template.md`）要等 Skill 指示時，才用 `use_skill(name, file="template.md")` 讀取：只能讀那個 Skill 自己資料夾裡的文字檔（擋 `..`、絕對路徑、連結）。`workspace_read` 做好之前先用這個（#280）。
    - 載入過的 Skill 在同一回合（`ask_user`、核准暫停時跟著回合狀態存）與同一段對話之後的回合保留，和 `tool_search` 載入的工具同一套；之後的回合會再帶一次全文。新對話從頭開始。
    - 內建 Skill 放 `src/shield_ai/skills/builtin/<name>/`，啟動時從檔案讀一次，不進 DB；格式不對的（frontmatter、`name` 和資料夾不同名、宣告了沒註冊的工具、超過長度上限）記 warning 並略過。
-   - `model_role` 目前只讀不用（換模型要動到路由，等有需要的 Skill 再做）；`visibility`、`author` 給使用者自建 Skill（P3-11）用。
+   - `model_role` 目前只讀不用（換模型要動到路由，等有需要的 Skill 再做）；`visibility`、`author` 不讀。
+   - 使用者自建的 Skill 存在 `skills` 資料表，沒有參考檔、不宣告工具（§3.4，#322）。
 4. Skill 數量超過約 50 個時，先用 Jev / 小模型預篩相關的 Skill，再放進清單（見 `05-model-management.md` §6）。
 
 ### 3.3 使用方式
@@ -151,11 +152,19 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 
 ```
 使用者 /技能 建立
-  → 自動檢查：格式、長度上限、宣告的工具是否都在允許範圍、內容審查（是否含 injection、違規內容）
-  → 通過後狀態為 private：只有建立者能用
-  → 申請 guild 分享 → 該伺服器管理員核准
-  → 申請 public（市集）→ 開發者在 `/admin` 的「審查」頁審核
+  → 自動檢查：格式、長度與數量上限、內容審查（違規內容）
+  → 通過後只有建立者能用
+  → 申請分享給伺服器 → 該伺服器管理員看過全文後核准（之後的 PR，#322）
+  → 申請公開到市集 → 市集開始做時（P5）再一起做
 ```
+
+> **目前進度（#322，兩邊確認）**：資料表、檢查與 Agent 的載入已完成（`skills/custom.py`）；`/技能 建立`、`編輯`、`分享` 還沒有。
+>
+> - 名稱 1～32 個字，可以用中文、英文、數字、`-`、`_`，不能有空白（前綴指令用空白分隔），也不能和內建 Skill 相同；說明一行、最多 100 字；內容最多 4,000 字；每人最多 10 個。
+> - 建立與編輯時，名稱、說明與內容都經過內容審查，審查無法使用時不儲存（fail-open 期間也一樣）；違規照一般輸入寫入審查事件、計入違規次數。審查擋的是違規內容，不保證擋得住 prompt injection。
+> - Agent 每回合開始時讀這位使用者的 Skill，和內建的一起列出；同名時自己的優先。刪除之後，下一回合就不再帶入。讀不到時只用內建的，照常回答。
+> - 功能旗標 `skills.user` 關掉時，所有自建的 Skill 都不載入，內建的不受影響。
+> - 「匯出 / 刪除我的所有資料」包含自己的 Skill。
 
 Skill **不能擴權**：載入 Skill 時，它宣告的 `tools` 裡**目前看得到的**工具一起載入（延遲載入的工具不用再 `tool_search`）；被功能旗標關掉、權限不足的工具不會因此出現。載入 Skill 不會拿掉其他工具（#280 第 1 點，取代 #253 第 4 點「只能縮小可用工具」的寫法）。Skill 文字在 context 中標記為「使用者提供的指示」（`<skill_instructions>`），優先順序低於 system prompt 與安全規則。
 
@@ -243,8 +252,7 @@ config_schema:
 ## 7. 相關資料表
 
 ```
-skills(id, name, version, owner_id, visibility, status, content, tools[], created_at)
-skill_enables(skill_id, scope_type, scope_id)
+skills(id, owner_id, name, description, body, created_at, updated_at)      # 唯一：(owner_id, name)
 extensions(name, version, source_ref, enabled)
 extension_enables(extension_name, guild_id)
 connectors(id, name, transport, url, auth_type, tool_allowlist[], enabled)
