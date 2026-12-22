@@ -86,6 +86,16 @@ async def test_non_retryable_errors_do_not_fall_back() -> None:
     assert exc.value.status == 400 and backup.models == []
 
 
+@pytest.mark.parametrize("status", [402, 404])
+async def test_unpaid_or_removed_model_falls_back(status: int) -> None:
+    """供應商餘額不足、模型下架：重試沒用，但備援模型可以回答。"""
+    primary, backup = Scripted(*[status] * 3), Scripted(*["備援"] * 4)
+    r = router(Choice("1", "p", "主要", primary), Choice("2", "b", "備援", backup))
+    for _ in range(4):
+        assert await run(r) == [("備援", "備援")]
+    assert len(primary.models) == 3  # 連續失敗後熔斷，不再每次先試一次
+
+
 async def test_all_failed_raises_last_error() -> None:
     r = router(Choice("1", "p", "主要", Scripted(503)), Choice("2", "b", "備援", Scripted(429)))
     with pytest.raises(ProviderError) as exc:

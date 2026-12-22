@@ -101,3 +101,12 @@ def test_file_must_be_asked_alone() -> None:
                 ]
             }
         )
+
+
+def test_full_option_list_drops_other_instead_of_the_last_option() -> None:
+    """下拉選單最多 25 項：排滿時不放「其他…」，每個選項都選得到。"""
+    options = [{"label": f"縣市 {i}"} for i in range(25)]
+    (full,) = to_event(_args(kind="single", options=options)).questions
+    assert len(full.options) == 25 and not full.allow_other
+    (room,) = to_event(_args(kind="single", options=options[:24])).questions
+    assert room.allow_other
