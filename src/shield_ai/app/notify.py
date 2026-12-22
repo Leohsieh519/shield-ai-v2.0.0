@@ -13,6 +13,7 @@ from typing import Any
 import discord
 import structlog
 
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.memory.profile import ProfileStore
 
 log = structlog.get_logger(__name__)
@@ -54,5 +55,5 @@ class Notifier:
                 )
             elif mode == DM and profile.allow_dm is not False:
                 await (await self._dm(user_id)).send(_done_text(card))
-        except discord.HTTPException as exc:
-            log.warning("任務完成通知失敗", mode=mode, status=exc.status)
+        except DISCORD_ERRORS as exc:
+            log.warning("任務完成通知失敗", mode=mode, status=reason(exc))

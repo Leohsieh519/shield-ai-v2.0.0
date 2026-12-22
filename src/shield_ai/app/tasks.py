@@ -18,6 +18,7 @@ import discord
 import structlog
 
 from shield_ai.adapters.discord.branch import follow_custom_id
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.task import (
@@ -95,9 +96,9 @@ class PausedTasks:
             channel = self._channel(session.card_channel_id)
             try:
                 await channel.get_partial_message(session.card_message_id).edit(view=view)  # type: ignore[attr-defined]
-            except discord.HTTPException as exc:
+            except DISCORD_ERRORS as exc:
                 # 卡片被刪掉、或沒有權限了：使用者沒辦法按繼續，等過期
-                log.warning("paused_card_edit_failed", status=exc.status)
+                log.warning("paused_card_edit_failed", status=reason(exc))
 
     async def listed(self, user_id: int, bot_dm: bool) -> list[TaskRow]:
         """`/任務` 的清單。和 bot 私訊裡的任務，在私訊以外不顯示問題（10 §6.1）。"""
@@ -133,9 +134,9 @@ class PausedTasks:
             await channel.get_partial_message(record.card_message_id).edit(  # type: ignore[attr-defined]
                 view=render_answer(state, "")
             )
-        except discord.HTTPException as exc:
+        except DISCORD_ERRORS as exc:
             # 卡片被刪掉、或沒有權限了：任務已經停了，只是卡片沒更新
-            log.warning("stopped_card_edit_failed", status=exc.status)
+            log.warning("stopped_card_edit_failed", status=reason(exc))
 
     async def _find(self, session_id: str) -> tuple[StoredSession | None, bool]:
         """(Session, 是不是執行中)；已經結束或過期時 Session 是 None。"""
@@ -269,8 +270,8 @@ class PausedTasks:
             state.paused, state.status, state.error = True, f"❌ {state.error}\n{USER_PAUSED}", None
             try:
                 await message.edit(view=render_answer(state, ""))
-            except discord.HTTPException as exc:
-                log.warning("paused_card_edit_failed", status=exc.status)
+            except DISCORD_ERRORS as exc:
+                log.warning("paused_card_edit_failed", status=reason(exc))
         await finish_turn(
             session_id,
             owner_id,
