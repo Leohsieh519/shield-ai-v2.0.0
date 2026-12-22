@@ -1,0 +1,163 @@
+"""計費模式與等級（05 §4、M5、M7，P3-7、#318）。
+
+**計費模式**存在 `runtime_settings` 的 `billing_mode`，值是
+`{"mode": "trial" | "paid", "next": {"mode": ..., "at": ISO 時間} | None}`；沒設定就是試用期。
+**排程在讀取時比對**，不用排程器：`next.at` 到了就算已經切換。
+
+**等級**：本人、角色、伺服器的授予中，沒過期且 `rank` 最高的；都沒有就用預設等級。
+角色只看訊息所在伺服器的（`InboundMessage.role_ids`），所以角色授予在私訊不算。
+
+讀不到、值看不懂或沒有等級時丟例外，不當成試用期或不限（fail-closed）。誰能操作由呼叫端檢查。
+目前還沒有接到 `/問` 的流程：扣點與限制是 PR B，`/admin` 是 PR C。
+"""
+
+from collections.abc import Callable, Collection
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+from typing import Any, Literal
+
+from shield_ai.storage.access import AccessRepo
+from shield_ai.storage.audit import Change
+from shield_ai.storage.tiers import Grant, TierInfo, TierRepo
+
+BILLING_MODE = "billing_mode"
+
+TargetType = Literal["user", "role", "guild"]
+
+
+class BillingMode(StrEnum):
+    TRIAL = "trial"
+    PAID = "paid"
+
+
+@dataclass(frozen=True, slots=True)
+class Scheduled:
+    mode: BillingMode
+    at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class BillingStatus:
+    mode: BillingMode
+    next: Scheduled | None = None
+
+
+class Billing:
+    def __init__(
+        self,
+        settings: AccessRepo,
+        tiers: TierRepo,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._settings = settings
+        self._tiers = tiers
+        self._clock = clock
+
+    # ── 計費模式 ──
+
+    async def status(self) -> BillingStatus:
+        value = (await self._settings.runtime([BILLING_MODE])).get(BILLING_MODE)
+        if value is None:
+            return BillingStatus(BillingMode.TRIAL)
+        mode, planned = BillingMode(value["mode"]), value["next"]
+        if planned is None:
+            return BillingStatus(mode)
+        following = Scheduled(BillingMode(planned["mode"]), datetime.fromisoformat(planned["at"]))
+        if following.at <= self._clock():
+            return BillingStatus(following.mode)
+        return BillingStatus(mode, following)
+
+    async def switch(self, mode: BillingMode, *, actor_id: int, reason: str | None) -> None:
+        """立即切換，並取消還沒到的排程。"""
+        await self._write(BillingStatus(mode), actor_id, reason)
+
+    async def schedule(
+        self, mode: BillingMode, at: datetime, *, actor_id: int, reason: str | None
+    ) -> None:
+        """`at`（要有時區）到了才切換；已經有排程時覆蓋。"""
+        if at <= self._clock():
+            raise ValueError("排程時間要在現在之後")
+        current = (await self.status()).mode
+        await self._write(BillingStatus(current, Scheduled(mode, at)), actor_id, reason)
+
+    async def _write(self, status: BillingStatus, actor_id: int, reason: str | None) -> None:
+        planned = status.next
+        # 沒有等級就切到正式計費，所有人都會不能用
+        if BillingMode.PAID in (status.mode, planned and planned.mode) and not (
+            await self._tiers.tiers()
+        ):
+            raise ValueError("要先建立等級，才能切換到正式計費")
+        value: dict[str, Any] = {
+            "mode": status.mode.value,
+            "next": planned and {"mode": planned.mode.value, "at": planned.at.isoformat()},
+        }
+        change = Change(actor_id, "billing.set", f"runtime:{BILLING_MODE}", reason)
+        await self._settings.set_runtime(
+            BILLING_MODE, value, change=change, now=self._clock(), only_if=lambda old: old != value
+        )
+
+    # ── 等級 ──
+
+    async def tier_of(
+        self, user_id: int, guild_id: int | None, role_ids: Collection[int]
+    ) -> TierInfo:
+        targets = [("user", user_id), *(("role", role_id) for role_id in role_ids)]
+        if guild_id is not None:
+            targets.append(("guild", guild_id))
+        granted = await self._tiers.granted(targets, self._clock())
+        if granted:
+            return granted[0]
+        for tier in await self._tiers.tiers():
+            if tier.is_default:
+                return tier
+        raise LookupError("還沒有建立等級")
+
+    async def tiers(self) -> list[TierInfo]:
+        """由低到高。"""
+        return await self._tiers.tiers()
+
+    async def save_tier(self, tier: TierInfo, *, actor_id: int) -> TierInfo:
+        """新增或修改；第一個等級一定是預設。規則不符時丟 `ValueError`（訊息可以給使用者看）。"""
+        if tier.daily_points < 0:
+            raise ValueError("每天的點數不能小於 0（0 = 不限）")
+        change = Change(actor_id, "tier.set", f"tier:{tier.id}", None)
+        return await self._tiers.save_tier(tier, change=change, now=self._clock())
+
+    async def delete_tier(self, tier_id: str, *, actor_id: int) -> None:
+        """預設、還有授予或有模型要求的等級不能刪，丟 `ValueError`。"""
+        change = Change(actor_id, "tier.delete", f"tier:{tier_id}", None)
+        await self._tiers.delete_tier(tier_id, change=change, now=self._clock())
+
+    # ── 授予 ──
+
+    async def grants(self) -> list[Grant]:
+        return await self._tiers.grants(self._clock())
+
+    async def grant(
+        self,
+        target_type: TargetType,
+        target_id: int,
+        tier_id: str,
+        *,
+        actor_id: int,
+        guild_id: int | None = None,
+        expires_at: datetime | None = None,
+    ) -> None:
+        """`guild_id` 只有角色要填；`expires_at` 是 None 時永久。已經有同一個等級時改到期時間。"""
+        now = self._clock()
+        if expires_at is not None and expires_at <= now:
+            raise ValueError("到期時間要在現在之後")
+        await self._tiers.add_grant(
+            target_type,
+            target_id,
+            tier_id,
+            guild_id=guild_id,
+            expires_at=expires_at,
+            change=Change(actor_id, "tier.grant", f"{target_type}:{target_id}", None),
+            now=now,
+        )
+
+    async def revoke(self, grant_id: int, *, actor_id: int) -> None:
+        await self._tiers.remove_grant(grant_id, actor_id=actor_id, now=self._clock())

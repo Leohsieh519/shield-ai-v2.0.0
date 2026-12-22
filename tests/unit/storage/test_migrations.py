@@ -215,3 +215,19 @@ def test_approver_upgrade_and_downgrade(tmp_path: Path) -> None:
     with sqlite3.connect(db_path) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(guild_settings)")}
     assert not {"approver", "approver_role_id"} & columns
+
+
+def test_tiers_upgrade_and_downgrade(tmp_path: Path) -> None:
+    """0015 接在 0013 後面，只加 `tiers`、`tier_grants`（#318）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+
+    def tables() -> set[str]:
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'tier%'")
+            return {row[0] for row in rows}
+
+    command.upgrade(config, "0015")
+    assert tables() == {"tiers", "tier_grants"}
+    command.downgrade(config, "0013")
+    assert tables() == set()

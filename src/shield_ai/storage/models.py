@@ -296,6 +296,40 @@ class Quota(Base):
     value: Mapped[float] = mapped_column(Float)
 
 
+class Tier(Base):
+    """正式計費的等級（05 §4 模式 B、#318）。有等級時一定剛好有一個預設（`TierRepo` 保證）。"""
+
+    __tablename__ = "tiers"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    """`models.min_tier` 存的就是這個。"""
+    name: Mapped[str] = mapped_column(Text)
+    rank: Mapped[int] = mapped_column(Integer)
+    """高低順序，越大越高；`min_tier` 用它比較。"""
+    daily_points: Mapped[int] = mapped_column(Integer)
+    """每天的點數；0 = 不限。"""
+    is_default: Mapped[bool] = mapped_column(Boolean)
+
+
+class TierGrant(Base):
+    """把等級授予使用者、Discord 角色或伺服器；同一個對象、同一個等級只有一筆。"""
+
+    __tablename__ = "tier_grants"
+    __table_args__ = (UniqueConstraint("target_type", "target_id", "tier_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    target_type: Mapped[str] = mapped_column(Text)
+    """`user`、`role` 或 `guild`。"""
+    target_id: Mapped[int] = mapped_column(BigInteger)
+    guild_id: Mapped[int | None] = mapped_column(BigInteger)
+    """`role` 所屬的伺服器；其他是 NULL。"""
+    tier_id: Mapped[str] = mapped_column(ForeignKey("tiers.id"))
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """NULL 是永久。"""
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
 class BetaAccess(Base):
     """內測名單（F10）。`kind` 是 `user` 或 `guild`。"""
 
