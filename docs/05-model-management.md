@@ -182,7 +182,7 @@ campaigns: id, name, scope, starts_at, ends_at, benefit, banner_text, max_users,
 
 ### 模式 B：正式計費（等級 + 點數倍率）
 
-> **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示。**還沒有 `/admin` 頁面**，所以現在一律照試用期計費。切換或到期時的告知、`/admin`、試用活動、重置在後面的 PR。
+> **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示、`/admin` 的「💳 計費」（模式、等級）。沒有切換過就是試用期。`/admin` 的授予與模型倍率、切換或到期時的告知、試用活動、重置在後面的 PR。
 
 ```
 tiers:        id, name, rank, daily_points, is_default

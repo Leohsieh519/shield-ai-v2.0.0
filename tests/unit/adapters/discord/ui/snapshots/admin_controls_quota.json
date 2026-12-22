@@ -185,6 +185,13 @@
             "disabled": false,
             "label": "🛡️ 要核准的工具…",
             "custom_id": "sa:1:panel:admin:controls.approvals"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "💳 計費…",
+            "custom_id": "sa:1:panel:admin:controls.billing"
           }
         ]
       },

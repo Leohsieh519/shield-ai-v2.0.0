@@ -50,6 +50,7 @@ from discord import app_commands, ui
 from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
+from shield_ai.adapters.discord.billing_admin import BillingView
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
     FLAG_FEATURES,
@@ -93,6 +94,7 @@ from shield_ai.control.access import (
     BlockKind,
 )
 from shield_ai.control.access import Role as AccessRole
+from shield_ai.control.billing import Billing
 from shield_ai.control.debug_mode import DEFAULT_HOURS, DebugMode
 from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
@@ -323,6 +325,8 @@ class Home:
     """⚙️ 審查 fail-open 的狀態與寫入；首頁也顯示狀態。"""
     debug: DebugMode
     """⚙️ 除錯模式的開關與查看。"""
+    billing: Billing
+    """🎛️ 計費模式與等級（#318）。"""
 
     async def status(self) -> Status:
         return Status(
@@ -1534,7 +1538,13 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("approvals"),
         )
         approvals.callback = self._approvals  # type: ignore[method-assign]
-        items.append(ui.ActionRow(approvals))
+        billing = ui.Button[AdminPanel](
+            label="💳 計費…",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("billing"),
+        )
+        billing.callback = self._billing  # type: ignore[method-assign]
+        items.append(ui.ActionRow(approvals, billing))
         items += self.quota_items()
         return items
 
@@ -1542,6 +1552,10 @@ class AdminPanel(_StaffOnly, PanelView):
         view = ApprovalOverrideView(self)
         await view.load()
         await interaction.response.send_message(view=view.render(), ephemeral=True)
+
+    async def _billing(self, interaction: discord.Interaction) -> None:
+        view = await BillingView(self.home.billing, self.interaction_check).load()
+        await interaction.response.send_message(view=view, ephemeral=True)
 
     def quota_items(self) -> list[ui.Item["AdminPanel"]]:
         edit = ui.Button[AdminPanel](
