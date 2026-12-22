@@ -358,3 +358,86 @@ def test_docx_superscript_numbers_do_not_join_the_base() -> None:
 
     body = run("10") + run("3", "superscript") + run(" H") + run("2", "subscript") + run("O")
     assert _docx_body(f"<w:p>{body}</w:p>").strip() == "10³ H2O"
+
+
+_M_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+
+
+def _m(text: str) -> str:
+    return f"<m:r><m:t>{text}</m:t></m:r>"
+
+
+_SQUARE = f"<m:sSup><m:e>{_m('b')}</m:e><m:sup>{_m('2')}</m:sup></m:sSup>"
+
+
+@pytest.mark.parametrize(
+    ("math", "expected"),
+    [
+        (
+            f"{_m('x=')}<m:f><m:num>{_m('-b±')}<m:rad><m:radPr><m:degHide/></m:radPr><m:deg/>"
+            f"<m:e>{_SQUARE}{_m('-4ac')}</m:e></m:rad></m:num><m:den>{_m('2a')}</m:den></m:f>",
+            "x=(-b±√(b^2-4ac))/(2a)",
+        ),
+        (
+            f"<m:sSup><m:e><m:d><m:e>{_m('a+b')}</m:e></m:d></m:e><m:sup>{_m('10')}</m:sup></m:sSup>",
+            "(a+b)^10",
+        ),
+        (
+            '<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr>'
+            f"<m:sub>{_m('i=1')}</m:sub><m:sup>{_m('n')}</m:sup><m:e>{_m('i')}</m:e></m:nary>",
+            "∑_(i=1)^n i",
+        ),
+        (
+            '<m:d><m:dPr><m:begChr m:val="{"/><m:endChr m:val=""/></m:dPr><m:e><m:eqArr>'
+            f"<m:e>{_m('x+y=3')}</m:e><m:e>{_m('x-y=1')}</m:e></m:eqArr></m:e></m:d>",
+            "{x+y=3; x-y=1",
+        ),
+        (
+            f"<m:m><m:mr><m:e>{_m('1')}</m:e><m:e>{_m('2')}</m:e></m:mr>"
+            f"<m:mr><m:e>{_m('3')}</m:e><m:e>{_m('4')}</m:e></m:mr></m:m>",
+            "1, 2; 3, 4",
+        ),
+        (f"<m:acc><m:e>{_m('v')}</m:e></m:acc>", "v"),  # 不認得的結構至少留下內容
+    ],
+)
+def test_docx_equations(math: str, expected: str) -> None:
+    text = _docx_body(
+        f"<w:p><w:r><w:t>求 </w:t></w:r><m:oMath {_M_NS}>{math}</m:oMath>"
+        "<w:r><w:t> 的值</w:t></w:r></w:p>"
+    )
+    assert text.strip() == f"求 {expected} 的值"
+
+
+def test_docx_non_breaking_hyphen() -> None:
+    text = _docx_body("<w:p><w:r><w:t>02</w:t><w:noBreakHyphen/><w:t>2345</w:t></w:r></w:p>")
+    assert text.strip() == "02-2345"
+
+
+def test_pptx_text_box_with_an_equation() -> None:
+    """有公式的文字方塊，PowerPoint 整個包在 `mc:AlternateContent` 裡。"""
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+    a14 = "http://schemas.microsoft.com/office/drawing/2010/main"
+
+    def shape(body: str) -> str:
+        return f"<p:sp><p:txBody><a:p>{body}</a:p></p:txBody></p:sp>"
+
+    math = f"<a14:m><m:oMath {_M_NS}>{_m('a=')}{_SQUARE}</m:oMath></a14:m>"
+    slide = (
+        f'<p:sld xmlns:a="{a}" xmlns:p="{p}" xmlns:a14="{a14}" {_MC_NS}><p:cSld><p:spTree>'
+        '<mc:AlternateContent><mc:Choice Requires="a14">'
+        f"{shape(f'<a:r><a:t>面積 </a:t></a:r>{math}')}</mc:Choice>"
+        f"<mc:Fallback>{shape('<a:r><a:t>備用</a:t></a:r>')}</mc:Fallback></mc:AlternateContent>"
+        "</p:spTree></p:cSld></p:sld>"
+    )
+    data = _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "ppt/presentation.xml": f'<p:presentation xmlns:p="{p}" {_R_NS}><p:sldIdLst>'
+            '<p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'.encode(),
+            "ppt/_rels/presentation.xml.rels": f'<Relationships {_RELS_NS}><Relationship Id="rId1" '
+            'Type="http://x/slide" Target="slides/slide1.xml"/></Relationships>'.encode(),
+            "ppt/slides/slide1.xml": slide.encode(),
+        }
+    )
+    assert to_input_file(1, "a.pptx", data).text == "〔投影片 1〕\n面積 a=b^2\n\n"
