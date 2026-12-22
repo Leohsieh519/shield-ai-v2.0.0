@@ -252,3 +252,22 @@ def test_skills_upgrade_and_downgrade(tmp_path: Path) -> None:
     with sqlite3.connect(db_path) as conn:
         left = conn.execute("SELECT name FROM sqlite_master WHERE name = 'skills'").fetchall()
         assert left == []
+
+
+def test_skill_shares_upgrade_and_downgrade(tmp_path: Path) -> None:
+    """0018 只加 `skill_shares`（#322）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+
+    def tables() -> set[str]:
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'skill%'")
+            return {row[0] for row in rows}
+
+    command.upgrade(config, "0018")
+    assert tables() == {"skills", "skill_shares"}
+    with sqlite3.connect(db_path) as conn:
+        [(sql,)] = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'skill_shares'")
+    assert "AUTOINCREMENT" in sql  # 編號不重複使用：舊的核准按鈕不會對到新內容
+    command.downgrade(config, "0016")
+    assert tables() == {"skills"}

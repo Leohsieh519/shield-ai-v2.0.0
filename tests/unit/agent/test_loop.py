@@ -2422,17 +2422,26 @@ async def test_loaded_skill_carries_to_next_turn(
 class FakeUserSkills:
     """使用者自建的 Skill（#322）；`broken` 時讀不到。"""
 
-    def __init__(self, *names: str, owner: int = INBOUND.user.id, broken: bool = False) -> None:
+    def __init__(
+        self,
+        *names: str,
+        owner: int = INBOUND.user.id,
+        broken: bool = False,
+        shared: Sequence[str] = (),
+    ) -> None:
         self.names = list(names)
+        self.shared = list(shared)
         self.owner = owner
         self.broken = broken
 
-    async def available(self, user_id: int) -> list[Any]:
+    async def available(self, user_id: int, guild_id: int | None) -> list[Any]:
         from shield_ai.skills import Skill
 
         if self.broken:
             raise OSError("database is locked")
-        return [Skill(n, "我的說明", f"{n} 的步驟") for n in self.names if user_id == self.owner]
+        mine = [Skill(n, "我的說明", f"{n} 的步驟") for n in self.names if user_id == self.owner]
+        others = [Skill(n, "別人的說明", f"{n} 的步驟", shared=True) for n in self.shared]
+        return [*others, *mine]
 
 
 def skill_names(request: ChatRequest) -> list[str]:
@@ -2475,6 +2484,46 @@ async def test_only_builtin_skills_when_own_are_unavailable(tmp_path: Any, kwarg
     # `/技能 執行` 指定時當成不存在
     named = dataclasses.replace(INBOUND, skill="週報")
     assert await collect(loop_.run_turn(named, session_id="s2")) == [TurnFailed(NO_SKILL)]
+
+
+async def test_using_a_shared_skill_blocks_memory_writes(
+    conversation_repo: ConversationRepo,
+) -> None:
+    """別人分享的 Skill 不能改動你的長期記憶（#322）；只是列在清單裡不影響。"""
+    writes = TurnWrites()
+    provider = FakeProvider(
+        text("好"),
+        calls(("c1", "use_skill", {"name": "我的"})),
+        text("好"),
+        calls(("c2", "use_skill", {"name": "共用"})),
+        text("好"),
+        text("好"),
+    )
+    user_skills: Any = FakeUserSkills("我的", shared=["共用"])
+    loop_ = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[],
+        system_prompt="你是輝盾",
+        memory=ConversationMemory(conversation_repo),
+        user_skills=user_skills,
+        writes=writes,
+    )
+    external = []
+    for session_id in ("listed", "own", "shared", "carried"):
+        writes.begin(session_id)
+        await collect(loop_.run_turn(INBOUND, session_id=session_id))
+        external.append(writes.external(session_id))
+    # 最後一回合沒有再載入，但全文還帶著
+    assert external == [False, False, True, True]
+
+
+async def test_shared_skill_cannot_replace_builtin(tmp_path: Any) -> None:
+    provider = FakeProvider(calls(("c1", "use_skill", {"name": "weather"})), text("好"))
+    user_skills: Any = FakeUserSkills(shared=["weather"])
+    await run(provider, skills=[make_skill(tmp_path)], user_skills=user_skills)
+    assert "先查預報" in tool_messages(provider.requests[1])["c1"]
 
 
 async def test_deleted_own_skill_is_not_carried_to_next_turn(
