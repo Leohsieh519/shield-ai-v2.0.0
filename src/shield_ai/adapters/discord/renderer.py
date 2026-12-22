@@ -132,7 +132,10 @@ class AnswerRenderer:
                     ) or (isinstance(event, StateChanged) and event.state == "paused"):
                         break
         finally:
-            ticker.cancel()
+            # 等進行中的更新送完才取消：補發新訊息到一半被取消會拿不到 handle，
+            # 最後一次更新又發一則一樣的
+            async with self._lock:
+                ticker.cancel()
         self.state.elapsed_s = self._clock() - start
         await self._flush()
         return self.state
