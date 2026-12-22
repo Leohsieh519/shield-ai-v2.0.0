@@ -537,6 +537,29 @@ class UserSkill(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class SkillShare(Base):
+    """分享到伺服器的 Skill：送審時的內容副本與審核狀態（#322）。"""
+
+    __tablename__ = "skill_shares"
+    __table_args__ = (
+        Index("ix_skill_shares_guild_status", "guild_id", "status"),
+        # 編號不重複使用：管理員畫面上舊的「核准」按鈕，不會對到重新送審的新內容
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    skill_id: Mapped[int] = mapped_column(ForeignKey("skills.id", ondelete="CASCADE"))
+    guild_id: Mapped[int] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(Text)
+    """`pending`、`approved` 或 `rejected`（沒有核准，或核准後被下架）。"""
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    requested_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    decided_by: Mapped[int | None] = mapped_column(BigInteger)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
 # ── Phase 2：審查（02 §4.4、#138） ──
 
 

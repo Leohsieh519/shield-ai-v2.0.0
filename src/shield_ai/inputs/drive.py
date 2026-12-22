@@ -26,10 +26,12 @@ NOT_SHARED = "這個 Google 雲端檔案沒有公開分享。請把分享設定�
 FOLDER = "暫不支援 Google 雲端資料夾，請貼個別檔案的連結"
 UNSUPPORTED = "不支援這種 Google 雲端檔案"
 FAILED = "Google 雲端暫時讀不到這個檔案，請稍後再試"
+DENIED = "Google 雲端不提供這個檔案的內容，可能是擁有者關閉了下載，或檔案太大。請下載後直接上傳檔案"
 FIRST_SHEET = "只讀得到第一個工作表"
 
 _HOSTS = {"drive.google.com", "docs.google.com"}
-_FILE = re.compile(r"/(?:file|document|spreadsheets|presentation)/d/([\w-]{20,})")
+_FILE = re.compile(r"/(?:file|document|spreadsheets|presentation)(?:/u/\d+)?/d/([\w-]{20,})")
+"""登入多個 Google 帳號時，網址中間會多 `/u/<第幾個帳號>`。"""
 _FOLDER = re.compile(r"/folders/[\w-]{20,}")
 _APPS = "application/vnd.google-apps."
 _EXPORTS = {
@@ -61,6 +63,17 @@ def file_id(url: str) -> str | None:
     return value if re.fullmatch(r"[\w-]{20,}", value) else None
 
 
+_RATE_LIMITS = {"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded"}
+
+
+def _reason(body: bytes) -> str:
+    """Drive API 錯誤回應的原因代碼；看不懂就是空字串。"""
+    try:
+        return str(json.loads(body)["error"]["errors"][0]["reason"])
+    except (ValueError, KeyError, IndexError, TypeError):
+        return ""
+
+
 class _Failed(Exception):
     def __init__(self, note: str) -> None:
         self.note = note
@@ -73,7 +86,10 @@ class Drive:
         self._api_key = api_key
         self._base_url = base_url
 
-    async def _get(self, path: str, params: dict[str, str], *, not_found: str) -> bytes:
+    async def _get(
+        self, path: str, params: dict[str, str], *, not_found: str, denied: str
+    ) -> bytes:
+        """`not_found`、`denied` 是 404 與 403 的說明；403 也可能只是查太多次。"""
         url = URL(self._base_url + path).with_query({**params, "key": self._api_key})
         try:
             result = await netguard.fetch(self._web, str(url), max_bytes=MAX_BYTES)
@@ -84,8 +100,10 @@ class Drive:
             # 只記錯誤類型：aiohttp 的錯誤訊息可能帶著含金鑰的網址
             log.warning("drive_failed", error=type(exc).__name__)
             raise _Failed(FAILED) from None
-        if result.status in (403, 404):
+        if result.status == 404:
             raise _Failed(not_found)
+        if result.status == 403 and _reason(result.body) not in _RATE_LIMITS:
+            raise _Failed(denied)
         if result.status >= 400:
             log.warning("drive_failed", status=result.status)
             raise _Failed(FAILED)
@@ -107,7 +125,10 @@ class Drive:
         common = {"supportsAllDrives": "true"}
         meta = json.loads(
             await self._get(
-                f"/{drive_id}", {**common, "fields": "name,mimeType,size"}, not_found=NOT_SHARED
+                f"/{drive_id}",
+                {**common, "fields": "name,mimeType,size"},
+                not_found=NOT_SHARED,
+                denied=NOT_SHARED,
             )
         )
         name, mime = str(meta.get("name") or url), str(meta.get("mimeType", ""))
@@ -115,7 +136,9 @@ class Drive:
             return InputFile(index, name, "unsupported", 0, note=FOLDER)
         if mime in _EXPORTS:
             export, label = _EXPORTS[mime]
-            body = await self._get(f"/{drive_id}/export", {"mimeType": export}, not_found=FAILED)
+            body = await self._get(
+                f"/{drive_id}/export", {"mimeType": export}, not_found=FAILED, denied=DENIED
+            )
             file = await asyncio.to_thread(to_input_file, index, name, body)
             if file.kind != "text":
                 return file
@@ -126,7 +149,9 @@ class Drive:
             return InputFile(index, name, "unsupported", 0, note=UNSUPPORTED)
         if int(meta.get("size", 0)) > MAX_BYTES:
             return InputFile(index, name, "unsupported", int(meta["size"]), note=TOO_BIG)
-        body = await self._get(f"/{drive_id}", {**common, "alt": "media"}, not_found=NOT_SHARED)
+        body = await self._get(
+            f"/{drive_id}", {**common, "alt": "media"}, not_found=NOT_SHARED, denied=DENIED
+        )
         file = await asyncio.to_thread(to_input_file, index, name, body)
         if file.kind == "text" and mime == CSV:
             return dataclasses.replace(file, media_type=CSV)

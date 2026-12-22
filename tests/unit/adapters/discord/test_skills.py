@@ -17,6 +17,7 @@ from shield_ai.adapters.discord.skills import (
 )
 from shield_ai.skills import BUILTIN_DIR, Skill, SkillDraft, UserSkills, load_skills
 from shield_ai.skills.custom import BAD_NAME, MISSING
+from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
 from shield_ai.tools.registry import SKILL_TOOL_NAMES
 
@@ -137,7 +138,9 @@ class Closed:
 
 
 def user_skills(sessions: Sessions) -> UserSkills:
-    return UserSkills(SkillRepo(sessions), None, None, builtin=["translate"])
+    return UserSkills(
+        SkillRepo(sessions), SkillShareRepo(sessions), None, None, builtin=["translate"]
+    )
 
 
 async def add(skills: UserSkills, name: str = "週報", user_id: int = 1) -> None:
