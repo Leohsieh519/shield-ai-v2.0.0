@@ -182,16 +182,20 @@ campaigns: id, name, scope, starts_at, ends_at, benefit, banner_text, max_users,
 
 ### 模式 B：正式計費（等級 + 點數倍率）
 
-資料表現在就建好，試用期模式只是不使用而已：
+> **目前進度（#318，P3-7）**：已有等級、授予與計費模式的資料與判斷（`control/billing.py`），**還沒有接到 `/問`**，所以現在一律照試用期計費。扣點與限制、`/admin` 頁面、試用活動、重置在後面的 PR。
 
 ```
-tiers:        id, name, daily_points, allowed_models[]
-tier_grants:  user_id | role_id | guild_id → tier_id（可設到期日）
+tiers:        id, name, rank, daily_points, is_default
+tier_grants:  id, target_type[user|role|guild], target_id, guild_id, tier_id, expires_at, created_by, created_at
 models:       … multiplier（點數倍率）, min_tier
 usage_events: user_id, model, input_tokens, output_tokens, cost_usd, points
 ```
 
 - **等級**決定**能選哪些模型**，可以用 Discord 角色、個別使用者或整個伺服器來授予。
+  - 能選哪些模型看 `models.min_tier`，用 `tiers.rank` 比高低（越大越高）；不另外存允許清單，避免兩邊互相矛盾。`daily_points` 是 0 表示不限。
+  - 使用者的等級：本人、角色、伺服器的授予中，沒過期且 `rank` 最高的；都沒有就用預設等級。角色授予只在那個伺服器裡有效，私訊不算。
+  - 第一個建立的等級是預設，之後一定剛好有一個預設。預設等級、還有授予或有模型要求的等級不能刪除。
+- **計費模式**存在 `runtime_settings` 的 `billing_mode`：`{"mode": "trial" | "paid", "next": {"mode", "at"} | null}`，沒設定就是試用期。排程在讀取時比對，時間到了就算已經切換；要先有等級才能切到正式計費。設定讀不到或看不懂時不放行，不會當成試用期。
 - **倍率**決定**用掉多少點數**：`點數 = ceil(實際花費 ÷ 基準單價) × 倍率`。也可以簡化成「每回合固定扣倍率點數」，這個用開發者設定切換。
 - 點數用完 → 自動切回該等級中倍率最低的模型，並告知使用者。
 
@@ -314,4 +318,6 @@ models(id, provider_id, model_id, alias, display_name, kind[chat|moderation|judg
 model_roles(role, scope_type, scope_id, model_id, fallback_ids[])   -- role：default / fast / vision / moderation / moderation_image / image
 user_model_prefs(user_id, scope_type, scope_id, model_id)
 model_allowlists(scope_type, scope_id, model_ids[])
+tiers(id, name, rank, daily_points, is_default)                      -- §4 模式 B
+tier_grants(id, target_type, target_id, guild_id, tier_id, expires_at, created_by, created_at)
 ```
