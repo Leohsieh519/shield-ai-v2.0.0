@@ -5,6 +5,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+from discord import ui
+from discord.components import _component_factory
 
 from shield_ai.adapters.discord.quote import (
     NOT_FOUND,
@@ -29,6 +31,7 @@ def message(content: str = "", **kwargs: Any) -> Any:
         "embeds": [],
         "attachments": [],
         "message_snapshots": [],
+        "components": [],
     }
     values.update(kwargs)
     return SimpleNamespace(**values)
@@ -43,10 +46,26 @@ def test_quote_has_text_embeds_and_attachments() -> None:
 
 
 def test_forwarded_message_uses_snapshot() -> None:
-    snapshot = SimpleNamespace(content="原文", embeds=[], attachments=[attachment("b.pdf")])
+    snapshot = SimpleNamespace(
+        content="原文", embeds=[], attachments=[attachment("b.pdf")], components=[]
+    )
     quote = quote_of(message("", message_snapshots=[snapshot]))
     assert quote.forwarded and quote.text == "原文"
     assert [a.filename for a in quote.attachments] == ["b.pdf"]
+
+
+def test_bot_messages_without_plain_text() -> None:
+    embed = discord.Embed(title="伺服器狀態")
+    embed.add_field(name="在線", value="42")
+    assert quote_of(message(embeds=[embed])).text == "伺服器狀態\n在線：42"
+
+    view = ui.LayoutView()
+    section = ui.Section(ui.TextDisplay("第二段"), accessory=ui.Button(label="按鈕"))
+    view.add_item(ui.Container(ui.TextDisplay("## 公告"), section))
+    components = [_component_factory(c) for c in view.to_components()]
+    assert quote_of(message(components=components)).text == "## 公告\n\n第二段"
+    snapshot = SimpleNamespace(content="", embeds=[], attachments=[], components=components)
+    assert quote_of(message(message_snapshots=[snapshot])).text == "## 公告\n\n第二段"
 
 
 async def test_fetch_refetches_replied_message() -> None:
