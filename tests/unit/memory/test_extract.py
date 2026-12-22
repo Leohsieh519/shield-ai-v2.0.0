@@ -79,6 +79,15 @@ async def test_rules(memory_store: MemoryStore, tmp_path: Path) -> None:
     assert existing not in saved
 
 
+async def test_replacing_dm_only_memory_stays_dm_only(memory_store: MemoryStore) -> None:
+    old = await memory_store.add(1, "對花生過敏，愛吃甜點", category="fact", visibility=DM_ONLY)
+    auto = learner(memory_store, item("對花生過敏，最愛吃蛋糕", replaces=old))
+    [saved] = await auto.learn("s", 1, DM, "我最愛吃蛋糕", "好")
+    assert await memory_store.recent(1, visibilities=(ANYWHERE,), limit=9) == []
+    [kept] = await memory_store.recent(1, visibilities=BOTH, limit=9)
+    assert kept.id == saved and kept.visibility == DM_ONLY
+
+
 async def test_pending_is_not_repeated_and_capped(
     memory_store: MemoryStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
