@@ -17,6 +17,7 @@ from typing import Literal
 from xml.etree import ElementTree
 
 from shield_ai.inputs.equation import EQUATION, equation
+from shield_ai.inputs.numbering import Numbering, read_numbering
 from shield_ai.inputs.superscript import superscript
 
 Format = Literal["docx", "xlsx", "pptx"]
@@ -131,29 +132,39 @@ def _row(cells: Iterable[str]) -> str:
 
 
 def _docx(archive: zipfile.ZipFile, limit: int) -> Extracted:
-    headings = _heading_styles(archive)
+    names = archive.namelist()
+    styles, numbers = (
+        _xml(archive, part) if part in names else None
+        for part in ("word/styles.xml", "word/numbering.xml")
+    )
+    headings = _heading_styles(styles)
+    numbering = read_numbering(styles, numbers)
     chunks: list[str] = []
     length = 0
     for block in _docx_blocks(archive):
         if length >= limit:
             break
         is_table = block.tag == f"{_W}tbl"
-        text = _docx_table(block) if is_table else _docx_paragraph(block, headings)
+        text = (
+            _docx_table(block, numbering)
+            if is_table
+            else _docx_paragraph(block, headings, numbering)
+        )
         if text:
             chunks.append(text + "\n\n")
             length += len(chunks[-1])
     return Extracted(chunks, 0)
 
 
-def _heading_styles(archive: zipfile.ZipFile) -> dict[str, int]:
+def _heading_styles(styles: Element | None) -> dict[str, int]:
     """樣式 id → Markdown 的 `#` 數：「Title」是 1，「heading N」是 N+1。
 
     中文版 Word 的樣式 id 可能是「1」，但 `w:name` 一律是英文的內建名稱。
     """
-    if "word/styles.xml" not in archive.namelist():
+    if styles is None:
         return {}
     levels = {}
-    for style in _xml(archive, "word/styles.xml").iter(f"{_W}style"):
+    for style in styles.iter(f"{_W}style"):
         style_name = style.find(f"{_W}name")
         name = (style_name.get(f"{_W}val", "") if style_name is not None else "").lower()
         level = name.removeprefix("heading ")
@@ -186,14 +197,17 @@ def _walk(root: Element, *leaves: str) -> Iterator[Element]:
             stack.extend(reversed(element))
 
 
-def _docx_text(paragraph: Element) -> str:
-    """段落文字；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。"""
+def _docx_text(paragraph: Element, numbering: Numbering) -> str:
+    """段落文字，前面加上自動編號；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。"""
+    label = numbering.label(paragraph)  # 空的段落也算一號
     parts: list[str] = []
     boxes: list[str] = []
     raised = False
     for element in _walk(paragraph, _BOX, EQUATION):
         if element.tag == _BOX:
-            boxes += (_docx_text(p) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p")
+            boxes += (
+                _docx_text(p, numbering) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p"
+            )
         elif element.tag == f"{_W}r":
             raised = False
         elif element.tag == f"{_W}vertAlign":
@@ -209,18 +223,21 @@ def _docx_text(paragraph: Element) -> str:
             parts.append("\t")
         elif element.tag in (f"{_W}br", f"{_W}cr"):
             parts.append("\n")
-    return "\n".join(text for text in ("".join(parts).strip(), *boxes) if text)
+    text = "".join(parts).strip()
+    if text and label:
+        text = f"{label} {text}"
+    return "\n".join(line for line in (text, *boxes) if line)
 
 
-def _docx_paragraph(paragraph: Element, headings: dict[str, int]) -> str:
+def _docx_paragraph(paragraph: Element, headings: dict[str, int], numbering: Numbering) -> str:
     """標題樣式轉成 Markdown 的 `#`，讓 Agent 看得出文件結構（12 §4「依標題結構讀取」）。"""
-    text = _docx_text(paragraph)
+    text = _docx_text(paragraph, numbering)
     style = paragraph.find(f"{_W}pPr/{_W}pStyle")
     level = headings.get(style.get(f"{_W}val", "")) if style is not None else None
     return f"{'#' * level} {text}" if text and level else text
 
 
-def _docx_table(table: Element) -> str:
+def _docx_table(table: Element, numbering: Numbering) -> str:
     """每列一行；儲存格裡的表格併進那一格，不另外成列。"""
     tr, tc, p = f"{_W}tr", f"{_W}tc", f"{_W}p"
     rows = []
@@ -229,7 +246,10 @@ def _docx_table(table: Element) -> str:
             continue
         cells = (cell for cell in _walk(row, tc) if cell.tag == tc)
         rows.append(
-            _row(" ".join(_docx_text(e) for e in _walk(cell, p) if e.tag == p) for cell in cells)
+            _row(
+                " ".join(_docx_text(e, numbering) for e in _walk(cell, p) if e.tag == p)
+                for cell in cells
+            )
         )
     return "\n".join(rows)
 
