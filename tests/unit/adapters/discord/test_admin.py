@@ -608,6 +608,39 @@ async def test_disabled_fallback_survives_edit(catalog: Catalog, home: Home) -> 
     assert ids(catalog, "default") == ["deepseek-chat", "deepseek-v3", "deepseek-reasoner"]
 
 
+async def add_many(catalog: Catalog, count: int) -> list[int]:
+    provider = catalog.providers()[0].id
+    return [
+        await catalog.add_model(provider, NewModel(f"m{i}", f"M{i}", "chat"), actor_id=OWNER)
+        for i in range(count)
+    ]
+
+
+async def test_toggle_pages_reach_every_model(catalog: Catalog, home: Home) -> None:
+    added = await add_many(catalog, 30)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    last = f'"value": "m:{added[-1]}"'
+
+    def page() -> str:
+        panel.page = panel.panel.page("models", "developer") or panel.page
+        return json.dumps(panel.render().to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
+
+    assert "（1 / 2）" in page() and last not in page()
+    await panel._toggle_turn(1, FakeInteraction())  # type: ignore[arg-type]
+    assert "（2 / 2）" in page() and last in page()
+    assert within_limits(panel)
+
+
+async def test_unlisted_fallback_survives_edit(catalog: Catalog, home: Home) -> None:
+    # 選單只放得下 25 個模型，排在後面的備援使用者看不到，不能被洗掉
+    added = await add_many(catalog, 30)
+    first = catalog.role_ids("default")[0]
+    await catalog.set_role("default", [first, added[0], added[-1]], actor_id=OWNER)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    await view._fallbacks("default", FakeInteraction(values=[str(added[1])]))  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["deepseek-chat", "m1", "m29"]
+
+
 async def test_moderation_role_shows_missing_models(catalog: Catalog, home: Home) -> None:
     view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     assert "`moderation`：沒有可用的 moderation 模型" in json.dumps(
