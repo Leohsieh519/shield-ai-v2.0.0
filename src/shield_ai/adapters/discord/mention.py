@@ -18,6 +18,8 @@ import discord
 import structlog
 from discord import ui
 
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
+from shield_ai.adapters.discord.interaction_sink import may_send
 from shield_ai.adapters.discord.ui import ids, theme
 
 log = structlog.get_logger(__name__)
@@ -87,7 +89,7 @@ async def send_hint(message: discord.Message, prefix: str, limiter: HintLimiter)
     channel = message.channel
     if not isinstance(channel, discord.abc.GuildChannel | discord.Thread):
         return
-    if not channel.permissions_for(guild.me).send_messages:
+    if not may_send(channel, channel.permissions_for(guild.me)):
         return
     if not limiter.allow(message.author.id, channel.id):
         return
@@ -99,8 +101,8 @@ async def send_hint(message: discord.Message, prefix: str, limiter: HintLimiter)
     )
     try:
         await message.reply(view=view, delete_after=HINT_SECONDS, mention_author=False)
-    except discord.HTTPException as exc:
-        log.warning("D17 提示送出失敗", status=exc.status, channel_id=channel.id)
+    except DISCORD_ERRORS as exc:
+        log.warning("D17 提示送出失敗", status=reason(exc), channel_id=channel.id)
 
 
 _SEND_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(SEND))

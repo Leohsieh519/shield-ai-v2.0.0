@@ -114,8 +114,24 @@ def _size(size: int) -> str:
     return f"{max(1, round(size / 1024))} KB"
 
 
+_COMMON = frozenset("的一是不了在有我他你和就也人大中上下到地出，。、：！？")
+"""繁簡寫法一樣的常用字與標點：分辨 Big5 與 GBK 用。"""
+
+
+def _legacy_chinese(data: bytes) -> str | None:
+    """Big5（cp950）或簡體的 GBK。GBK 的檔案多半也能用 Big5 解開，只是變成亂碼，
+    所以兩種都解得開時選常用字比較多的；一樣多時當成台灣常見的 Big5。"""
+    found = []
+    for encoding in ("cp950", "gbk"):
+        try:
+            found.append(data.decode(encoding))
+        except UnicodeDecodeError:
+            continue
+    return max(found, key=lambda text: sum(c in _COMMON for c in text), default=None)
+
+
 def _decode(data: bytes) -> str | None:
-    """UTF-8（可以有 BOM）、有 BOM 的 UTF-16，或台灣常見的 Big5（cp950）；都不是就回傳 None。"""
+    """UTF-8（可以有 BOM）、有 BOM 的 UTF-16，或 Big5、GBK；都不是就回傳 None。"""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
             return data.decode("utf-16")
@@ -123,12 +139,10 @@ def _decode(data: bytes) -> str | None:
             return None
     if b"\x00" in data[:8192]:
         return None
-    for encoding in ("utf-8-sig", "cp950"):
-        try:
-            return data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return None
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return _legacy_chinese(data)
 
 
 def _unsupported(data: bytes) -> str:

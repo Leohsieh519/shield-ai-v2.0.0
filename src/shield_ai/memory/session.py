@@ -10,6 +10,7 @@
 """
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,9 @@ from shield_ai.storage.conversations import (
 )
 
 log = structlog.get_logger(__name__)
+
+_LISTED = re.compile(r"^\[附件 (\d{1,6})\] ", re.MULTILINE)
+"""附件清單的一行（`inputs.files.InputFile.describe`）。"""
 
 MAX_TURNS = 10
 MAX_CHARS = 30_000
@@ -214,9 +218,16 @@ class ConversationMemory:
         return active
 
     async def next_attachment_seq(self, user_id: int, scope: Scope) -> int:
-        """這回合第一個附件的編號：接續目前對話的附件，新對話從 1 開始。"""
+        """這回合第一個附件的編號：接續目前對話的附件，新對話從 1 開始。
+
+        圖片與未處理的附件不存，只出現在對話歷史的附件清單裡，也要避開它們的編號。
+        """
         active = await self._current(user_id, scope)
-        return 1 if active is None else await self._repo.next_seq(active.id)
+        if active is None:
+            return 1
+        stored = await self._repo.recent_messages(active.id, self._max_turns * 2)
+        listed = [int(n) for m in stored if m.role == "user" for n in _LISTED.findall(m.content)]
+        return max(await self._repo.next_seq(active.id), *(n + 1 for n in listed), 1)
 
     async def attachment(self, user_id: int, scope: Scope, seq: int) -> StoredAttachment | None:
         """目前對話之前回合保存的附件。"""

@@ -83,6 +83,7 @@ from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
+from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRepo
@@ -502,7 +503,11 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             # 內建 Skill 從檔案載入、啟動時讀一次；宣告的工具對照所有內建工具（#280）
             skills = tuple(load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES))
             user_skills = UserSkills(
-                SkillRepo(sessions), moderator, violations, builtin=[s.name for s in skills]
+                SkillRepo(sessions),
+                SkillShareRepo(sessions),
+                moderator,
+                violations,
+                builtin=[s.name for s in skills],
             )
             agents = load_agents(CONFIG_DIR / "agents", {t.name for t in tools})
             agent = AgentLoop(

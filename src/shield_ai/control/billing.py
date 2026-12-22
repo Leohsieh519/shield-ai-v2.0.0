@@ -10,7 +10,11 @@
 讀不到、值看不懂或沒有等級時丟例外，不當成試用期或不限（fail-closed）。誰能操作由呼叫端檢查。
 
 **點數**：每回合固定扣模型的倍率，無條件進位到 0.1 點；內部與 `usage_events.points` 都用 0.1 點
-為單位的整數。台灣時間午夜重新計算。回合怎麼套用見 `agent/billing.py`；`/admin` 是 PR C。
+為單位的整數。台灣時間午夜重新計算。回合怎麼套用見 `agent/billing.py`。
+
+**告知一次**：切到正式計費後第一次使用，或等級到期後第一次使用時，說明現在的等級與點數。
+`user_profiles.billing_notice` 記上次說明的時間，不記等級：角色與伺服器的授予只在那個伺服器有效，
+同一個人在不同地方的等級本來就可能不同，比較等級會把換地方誤認成到期。
 """
 
 import math
@@ -27,6 +31,8 @@ from shield_ai.storage.tiers import Grant, TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRepo
 
 BILLING_MODE = "billing_mode"
+
+HOW_TO_GET_MORE = "用 `/模型` 看各模型扣幾點與今天剩下的點數，需要更多請聯絡開發者"
 
 TargetType = Literal["user", "role", "guild"]
 
@@ -68,6 +74,23 @@ class Allowance:
 
     def affords(self, points: int) -> bool:
         return self.tier.daily_points == 0 or self.used + points <= self.tier.daily_points * 10
+
+
+@dataclass(frozen=True, slots=True)
+class Explanation:
+    text: str
+    at: datetime
+    """依哪個時間點的狀態寫的。"""
+
+
+def _targets(
+    user_id: int, guild_id: int | None, role_ids: Collection[int]
+) -> list[tuple[str, int]]:
+    """授予給這些對象時，這位使用者在這個地方用得到。"""
+    targets = [("user", user_id), *(("role", role_id) for role_id in role_ids)]
+    if guild_id is not None:
+        targets.append(("guild", guild_id))
+    return targets
 
 
 class Billing:
@@ -143,9 +166,7 @@ class Billing:
     async def tier_of(
         self, user_id: int, guild_id: int | None, role_ids: Collection[int]
     ) -> TierInfo:
-        targets = [("user", user_id), *(("role", role_id) for role_id in role_ids)]
-        if guild_id is not None:
-            targets.append(("guild", guild_id))
+        targets = _targets(user_id, guild_id, role_ids)
         granted = await self._tiers.granted(targets, self._clock())
         if granted:
             return granted[0]
@@ -153,6 +174,35 @@ class Billing:
             if tier.is_default:
                 return tier
         raise LookupError("還沒有建立等級")
+
+    # ── 告知一次 ──
+
+    async def explanation(
+        self, user_id: int, guild_id: int | None, role_ids: Collection[int], tier: TierInfo
+    ) -> Explanation | None:
+        """正式計費時還沒告訴使用者的變化；`tier` 是現在的等級。顯示之後要呼叫 `explained`。"""
+        now = self._clock()
+        since = await self._tiers.explained_at(user_id)
+        if since is None:
+            head = f"現在是正式計費：你的等級是「{tier.name}」"
+        else:
+            targets = _targets(user_id, guild_id, role_ids)
+            expired = await self._tiers.expired(targets, since, now)
+            # 還有一樣高或更高的等級時，到期沒有影響
+            if not expired or expired[0].rank <= tier.rank:
+                return None
+            head = f"你的「{expired[0].name}」等級已到期，現在是「{tier.name}」"
+        points = f"每天 {tier.daily_points} 點" if tier.daily_points else "點數不限"
+        return Explanation(f"{head}，{points}\n{HOW_TO_GET_MORE}", now)
+
+    async def explained(self, user_id: int, at: datetime) -> None:
+        """使用者看到說明了；`at` 是 `Explanation.at`，之後到期的才會再告知。"""
+        await self._tiers.set_explained(user_id, at)
+
+    async def forget_explained(self, user_id: int) -> None:
+        """試用期使用時呼叫：之後再切到正式計費要重新說明。"""
+        if await self._tiers.explained_at(user_id) is not None:
+            await self._tiers.clear_explained(user_id)
 
     async def tiers(self) -> list[TierInfo]:
         """由低到高。"""

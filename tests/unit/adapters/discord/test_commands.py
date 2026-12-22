@@ -68,7 +68,9 @@ class FakeInteraction:
         self.context = app_commands.AppCommandContext(
             guild=guild_id is not None, dm_channel=guild_id is None and bot_dm
         )
-        self.app_permissions = discord.Permissions(send_messages=can_send)
+        self.app_permissions = discord.Permissions(
+            send_messages=can_send, send_messages_in_threads=can_send
+        )
         self._bot_in_guild = bot_in_guild
 
     def is_guild_integration(self) -> bool:
@@ -251,6 +253,19 @@ def test_confirmation_does_not_repeat_the_question() -> None:
 )
 def test_can_post(guild_id: int | None, kwargs: dict[str, bool], expected: bool) -> None:
     interaction = FakeInteraction(type("C", (), {"id": 10})(), guild_id, **kwargs)
+    assert can_post(interaction) is expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("permissions", "expected"),
+    [
+        (discord.Permissions(send_messages_in_threads=True), True),  # 論壇：只能在貼文裡回覆
+        (discord.Permissions(send_messages=True), False),  # 不能在討論串發言
+    ],
+)
+def test_can_post_in_a_thread(permissions: discord.Permissions, expected: bool) -> None:
+    interaction = FakeInteraction(MagicMock(spec=discord.Thread, id=30, parent_id=10), 1)
+    interaction.app_permissions = permissions
     assert can_post(interaction) is expected  # type: ignore[arg-type]
 
 
