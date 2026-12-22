@@ -27,7 +27,7 @@
 import asyncio
 import json
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Literal
 
 import structlog
@@ -46,6 +46,7 @@ from shield_ai.memory.store import (
     PENDING,
     MemoryFull,
     MemoryStore,
+    StoredMemory,
 )
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.providers.base import Message
@@ -263,16 +264,18 @@ class AutoLearner:
             history = history[:-2]
         return history
 
-    async def _save(self, user_id: int, c: Candidate, existing: Collection[int]) -> int:
+    async def _save(self, user_id: int, c: Candidate, existing: Mapping[int, StoredMemory]) -> int:
         """`direct` 直接存；`inferred` 存成待確認，不取代舊記憶（使用者還沒確認）。"""
         inferred = c.kind == "inferred"
         # 只能取代剛才給模型看的舊記憶（store 另外會檢查是本人、使用中的記憶）
         replaces = c.replaces if c.replaces in existing and not inferred else None
+        # 取代只在私訊使用的記憶時，新的內容可能帶著舊的，維持只在私訊使用（10 §6.1）
+        visibility = existing[replaces].visibility if replaces is not None else ANYWHERE
         return await self._store.add(
             user_id,
             c.content,
             category=c.category,
-            visibility=ANYWHERE,
+            visibility=visibility,
             supersedes=replaces,
             source="extracted",
             status=PENDING if inferred else ACTIVE,

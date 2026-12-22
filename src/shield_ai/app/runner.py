@@ -33,6 +33,7 @@ from shield_ai.app.tasks import PausedTasks
 from shield_ai.control.moderation import ViolationRecorder
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
 from shield_ai.storage.conversations import ConversationRepo
+from shield_ai.storage.db import reclaim_space
 
 log = structlog.get_logger(__name__)
 
@@ -51,9 +52,12 @@ async def run(settings: Settings) -> None:
 
 
 async def daily_cleanup(
-    violations: ViolationRecorder, conversations: ConversationRepo, profiles: ProfileStore
+    violations: ViolationRecorder,
+    conversations: ConversationRepo,
+    profiles: ProfileStore,
+    database_url: str,
 ) -> None:
-    """背景任務：每天清空超過保留期限的審查原文片段與對話（09 §4）。
+    """背景任務：每天清空超過保留期限的審查原文片段與對話，再回收 DB 空間（09 §4）。
 
     不依賴 `backup_enabled`；失敗只記錄，各自獨立。
     """
@@ -72,6 +76,10 @@ async def daily_cleanup(
             log.info("conversations_purged", count=purged)
         except Exception:
             log.exception("對話清理失敗")
+        try:
+            await reclaim_space(database_url)
+        except Exception:
+            log.exception("回收 DB 空間失敗")
 
 
 async def _run_bot(settings: Settings, services: AgentServices) -> None:
@@ -199,7 +207,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
 
     backup = asyncio.create_task(daily_backup(settings)) if settings.backup_enabled else None
     cleanup = asyncio.create_task(
-        daily_cleanup(services.violations, services.conversations, services.profiles)
+        daily_cleanup(
+            services.violations, services.conversations, services.profiles, settings.database_url
+        )
     )
     try:
         async with bot:

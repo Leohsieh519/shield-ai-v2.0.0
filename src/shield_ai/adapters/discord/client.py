@@ -259,6 +259,17 @@ class ShieldBot(commands.Bot):
             inbound = await self._mention(message, prefixes)
         if inbound is None:
             return
+        await self._answer(message, inbound, prefixes, branch)
+
+    async def _answer(
+        self,
+        message: discord.Message,
+        inbound: InboundMessage,
+        prefixes: Sequence[str],
+        branch: CardBranch | None = None,
+    ) -> None:
+        """帶入 `message` 回覆的回答卡或一般訊息，再交給 `on_inbound`。"""
+        assert self._on_inbound is not None  # 呼叫端已經確認
         # 回覆 bot 的回答卡：從那張卡片分支（11 §2.2）
         if branch is None and inbound.reply_to is not None and self.user is not None:
             branch = await replied_card(message, self.user.id, prefixes)
@@ -324,4 +335,5 @@ class ShieldBot(commands.Bot):
         """D17 提示的「📨 直接送出」：把原訊息當成 `&問` 處理。"""
         inbound = await to_inbound(message, ask_text=text)
         if inbound is not None and self._on_inbound is not None:
-            await self._on_inbound(inbound, anchor=message.id)
+            prefixes = await self._prefixes(message.guild.id if message.guild else None)
+            await self._answer(message, inbound, prefixes)
