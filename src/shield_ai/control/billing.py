@@ -8,18 +8,23 @@
 角色只看訊息所在伺服器的（`InboundMessage.role_ids`），所以角色授予在私訊不算。
 
 讀不到、值看不懂或沒有等級時丟例外，不當成試用期或不限（fail-closed）。誰能操作由呼叫端檢查。
-目前還沒有接到 `/問` 的流程：扣點與限制是 PR B，`/admin` 是 PR C。
+
+**點數**：每回合固定扣模型的倍率，無條件進位到 0.1 點；內部與 `usage_events.points` 都用 0.1 點
+為單位的整數。台灣時間午夜重新計算。回合怎麼套用見 `agent/billing.py`；`/admin` 是 PR C。
 """
 
+import math
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Literal
 
+from shield_ai.control.quotas import TAIPEI
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import Change
 from shield_ai.storage.tiers import Grant, TierInfo, TierRepo
+from shield_ai.storage.usage import UsageRepo
 
 BILLING_MODE = "billing_mode"
 
@@ -43,16 +48,40 @@ class BillingStatus:
     next: Scheduled | None = None
 
 
+def points_for(multiplier: float) -> int:
+    """一個回合扣幾點（單位 0.1 點）。先 round 掉浮點誤差，0.7 × 10 才不會進位成 8。"""
+    return math.ceil(round(multiplier * 10, 6))
+
+
+@dataclass(frozen=True, slots=True)
+class Allowance:
+    """正式計費時，一位使用者現在的等級與點數。"""
+
+    tier: TierInfo
+    tiers: tuple[str, ...]
+    """這個等級用得到的 `min_tier`：自己和更低的等級。"""
+    used: int
+    """今天扣的點數，單位 0.1 點。"""
+
+    def allows(self, min_tier: str | None) -> bool:
+        return min_tier is None or min_tier in self.tiers
+
+    def affords(self, points: int) -> bool:
+        return self.tier.daily_points == 0 or self.used + points <= self.tier.daily_points * 10
+
+
 class Billing:
     def __init__(
         self,
         settings: AccessRepo,
         tiers: TierRepo,
+        usage: UsageRepo,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._settings = settings
         self._tiers = tiers
+        self._usage = usage
         self._clock = clock
 
     # ── 計費模式 ──
@@ -99,6 +128,17 @@ class Billing:
         )
 
     # ── 等級 ──
+
+    async def allowance(
+        self, user_id: int, guild_id: int | None, role_ids: Collection[int]
+    ) -> Allowance | None:
+        """這位使用者在這個地方的等級與點數；試用期是 None。"""
+        if (await self.status()).mode is BillingMode.TRIAL:
+            return None
+        tier = await self.tier_of(user_id, guild_id, role_ids)
+        lower = tuple(t.id for t in await self._tiers.tiers() if t.rank <= tier.rank)
+        day = self._clock().astimezone(TAIPEI).replace(hour=0, minute=0, second=0, microsecond=0)
+        return Allowance(tier, lower, await self._usage.points_since(user_id, day))
 
     async def tier_of(
         self, user_id: int, guild_id: int | None, role_ids: Collection[int]

@@ -97,7 +97,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     open_settings = make_settings_opener(
         services.profiles,
         screen=make_screen(services.moderator, services.violations),
-        models=make_model_opener(services.catalog, services.quota.turns_today),
+        models=make_model_opener(
+            services.catalog, services.quota.turns_today, services.billing.allowance
+        ),
         memory=memory_panel,
         flags=services.flags,
         overrides=overrides,
@@ -158,7 +160,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
                 services.debug_mode,
             ),
         ),
-        model=make_model_command(services.catalog, services.quota.turns_today),
+        model=make_model_command(
+            services.catalog, services.quota.turns_today, services.billing.allowance
+        ),
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
         memory_panel=memory_panel,

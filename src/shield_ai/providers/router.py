@@ -54,6 +54,10 @@ class Choice:
     """模型能不能直接看圖（目錄的能力 `vision`，#127）。"""
     reasoning: str = "none"
     """思考模式（能力 `reasoning`，05 §1）：`none` 不能設定、`always` 不能關、`toggle` 都可以。"""
+    multiplier: float = 1.0
+    """正式計費的點數倍率（05 §4）。"""
+    min_tier: str | None = None
+    """正式計費時可以使用的最低等級；None 是不限。"""
 
 
 def effort_for(choice: Choice, requested: Effort | None) -> Effort | None:
@@ -177,6 +181,36 @@ class Router:
         raise error
 
 
+def _choice(catalog: Catalog, model_id: int) -> Choice | None:
+    model = catalog.model(model_id)
+    if model is None or not catalog.usable(model):
+        return None
+    provider = catalog.provider(model.provider_id)
+    assert provider is not None
+    try:
+        chat = catalog.chat_provider(model)
+    except UnknownAdapter:
+        return None
+    schedule = provider.extra.get("price_schedule")
+    return Choice(
+        key=str(model.id),
+        model_id=model.model_id,
+        name=model.display_name,
+        provider=chat,
+        price=Price(input=model.price_in, cache_hit=model.price_cache_hit, output=model.price_out),
+        is_peak=is_deepseek_peak if schedule == "deepseek" else always_peak,
+        vision=bool(model.capabilities.get("vision", False)),
+        reasoning=str(model.capabilities.get("reasoning", "none")),
+        multiplier=model.multiplier,
+        min_tier=model.min_tier,
+    )
+
+
+def chat_choices(catalog: Catalog) -> list[Choice]:
+    """所有可以用的聊天模型（點數用完時從這裡挑倍率最低的，05 §4）。"""
+    return [c for m in catalog.chat_models() if (c := _choice(catalog, m.id)) is not None]
+
+
 def catalog_source(
     catalog: Catalog,
     *,
@@ -184,30 +218,6 @@ def catalog_source(
     role: str = "default",
 ) -> Source:
     """從目錄取模型：使用者偏好（`models.id`）排第一，接著是 `role` 角色（預設 `default`）。"""
-
-    def choice(model_id: int) -> Choice | None:
-        model = catalog.model(model_id)
-        if model is None or not catalog.usable(model):
-            return None
-        provider = catalog.provider(model.provider_id)
-        assert provider is not None
-        try:
-            chat = catalog.chat_provider(model)
-        except UnknownAdapter:
-            return None
-        schedule = provider.extra.get("price_schedule")
-        return Choice(
-            key=str(model.id),
-            model_id=model.model_id,
-            name=model.display_name,
-            provider=chat,
-            price=Price(
-                input=model.price_in, cache_hit=model.price_cache_hit, output=model.price_out
-            ),
-            is_peak=is_deepseek_peak if schedule == "deepseek" else always_peak,
-            vision=bool(model.capabilities.get("vision", False)),
-            reasoning=str(model.capabilities.get("reasoning", "none")),
-        )
 
     async def preferred(user_id: int) -> int | None:
         if preference is None:
@@ -223,6 +233,6 @@ def catalog_source(
         ids = [m.id for m in catalog.role(role)]
         if (pick := await preferred(user_id)) is not None:
             ids = [pick, *(i for i in ids if i != pick)]
-        return tuple(c for i in ids if (c := choice(i)) is not None)
+        return tuple(c for i in ids if (c := _choice(catalog, i)) is not None)
 
     return source

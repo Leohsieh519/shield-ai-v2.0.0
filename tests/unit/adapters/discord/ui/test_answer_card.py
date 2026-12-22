@@ -15,6 +15,7 @@ from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT, within_limits
 from shield_ai.adapters.discord.ui.cards.answer import (
     MAX_PLAN_ITEMS,
     AnswerState,
+    _footer,
     render_answer,
     tool_status,
 )
@@ -305,3 +306,8 @@ def test_footer_shows_thinking_effort() -> None:
 
     state = AnswerState(done=True, model="DeepSeek Flash", thinking="高", elapsed_s=5.0)
     assert _footer(state) == "-# DeepSeek Flash ・ 💭 高 ・ 5.0 秒"
+
+
+def test_footer_shows_billing_notice() -> None:
+    text = _footer(AnswerState(text="好", done=True, model="M", notice="點數不夠"))
+    assert text == "-# M\n-# 🪙 點數不夠"

@@ -10,6 +10,7 @@ import json
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
+from shield_ai.agent.billing import Charge
 from shield_ai.agent.events import FormField, Option, PlanItem, Question
 from shield_ai.agent.inbound import (
     AttachmentRef,
@@ -46,6 +47,8 @@ class Turn:
     """使用者選了「本任務都允許」的工具名稱（#269）：這個 Session 之後不再問。"""
     files: list[str] = field(default_factory=list)
     """這個任務產出的檔名，依產出的順序；任務完成時寫進回顧記憶（#281）。"""
+    charge: Charge | None = None
+    """正式計費的決定；None 是試用期（#318）。"""
     # 以下只在等待回答時有值
     ask_call_id: str | None = None
     questions: tuple[Question, ...] = ()
@@ -84,6 +87,7 @@ def dump(turn: Turn) -> str:
         "approved": turn.approved,
         "approval_call_id": turn.approval_call_id,
         "files": turn.files,
+        "charge": None if turn.charge is None else asdict(turn.charge),
     }
     return json.dumps(data, ensure_ascii=False)
 
@@ -147,6 +151,8 @@ def load(raw: str) -> Turn | None:
     if data.get("v") != VERSION:
         return None
     loaded = data["loaded"]
+    # `.get`：#318 之前存的狀態沒有這一項，照試用期跑完
+    charge = data.get("charge")
     return Turn(
         inbound=_inbound(data["inbound"]),
         messages=[_message(m) for m in data["messages"]],
@@ -167,4 +173,7 @@ def load(raw: str) -> Turn | None:
         approval_call_id=data.get("approval_call_id"),
         # `.get`：#281 之前存的狀態沒有這一項
         files=list(data.get("files", [])),
+        charge=None
+        if charge is None
+        else Charge(tuple(charge["tiers"]), charge["cheapest"], charge["points"]),
     )

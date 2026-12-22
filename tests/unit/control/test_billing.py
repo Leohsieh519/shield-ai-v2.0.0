@@ -11,6 +11,7 @@ from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.models import Model, Provider, RuntimeSetting
 from shield_ai.storage.tiers import TierInfo, TierRepo
+from shield_ai.storage.usage import UsageRepo
 
 NOW = datetime(2026, 12, 22, 4, tzinfo=UTC)
 DEV = 1
@@ -37,7 +38,9 @@ def clock() -> Clock:
 
 @pytest.fixture
 def billing(db_sessions: Sessions, clock: Clock) -> Billing:
-    return Billing(AccessRepo(db_sessions), TierRepo(db_sessions), clock=clock)
+    return Billing(
+        AccessRepo(db_sessions), TierRepo(db_sessions), UsageRepo(db_sessions), clock=clock
+    )
 
 
 @pytest.fixture

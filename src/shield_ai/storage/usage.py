@@ -22,6 +22,8 @@ class UsageRecord:
     reasoning_tokens: int
     cost_usd: float
     created_at: datetime
+    points: int | None = None
+    """正式計費扣的點數，單位 0.1 點（05 §4、#318）；一個回合只有一筆有值。"""
 
 
 class UsageRepo:
@@ -43,12 +45,21 @@ class UsageRepo:
                     reasoning_tokens=record.reasoning_tokens,
                     cost_usd=record.cost_usd,
                     created_at=record.created_at,
+                    points=record.points,
                 )
             )
 
     async def turns_since(self, user_id: int, since: datetime) -> int:
         """這位使用者從 `since` 起用了幾個回合（不同的 session_id）。"""
         stmt = select(func.count(distinct(UsageEvent.session_id))).where(
+            UsageEvent.user_id == user_id, UsageEvent.created_at >= since
+        )
+        async with self._sessions() as session:
+            return int((await session.execute(stmt)).scalar_one())
+
+    async def points_since(self, user_id: int, since: datetime) -> int:
+        """這位使用者從 `since` 起扣了多少點（單位 0.1 點）。"""
+        stmt = select(func.coalesce(func.sum(UsageEvent.points), 0)).where(
             UsageEvent.user_id == user_id, UsageEvent.created_at >= since
         )
         async with self._sessions() as session:

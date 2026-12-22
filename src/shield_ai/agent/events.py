@@ -163,6 +163,8 @@ class TurnCompleted:
     usage: Usage | None = None
     new_conversation: bool = False
     """這次回答開始了新的對話（沒有可接續的歷史）；卡片頁尾顯示「-# 🆕 新對話」（11 §2.1）。"""
+    notice: str | None = None
+    """要告訴使用者的計費說明，例如點數不夠、改用較便宜的模型（05 §4、#318）；顯示在頁尾。"""
 
 
 @dataclass(frozen=True, slots=True)
