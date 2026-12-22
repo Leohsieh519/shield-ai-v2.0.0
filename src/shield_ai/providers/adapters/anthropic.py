@@ -286,10 +286,11 @@ class StreamParser:
 
 async def _error_code(resp: aiohttp.ClientResponse) -> str:
     try:
-        error = (await resp.json(content_type=None)).get("error") or {}
+        body = await resp.json(content_type=None)
     except (ValueError, aiohttp.ClientError):
         return ""
-    return str(error.get("type") or "")[:64]
+    error = body.get("error") if isinstance(body, dict) else None
+    return str(error.get("type") or "")[:64] if isinstance(error, dict) else ""
 
 
 class AnthropicProvider:
