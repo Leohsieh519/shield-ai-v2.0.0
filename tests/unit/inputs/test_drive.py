@@ -90,6 +90,8 @@ def _inbound(text: str) -> InboundMessage:
         (f"https://docs.google.com/document/d/{DOC}/edit#heading=h.1", DOC),
         (f"https://docs.google.com/spreadsheets/d/{SHEET}/edit#gid=0", SHEET),
         (f"https://docs.google.com/presentation/d/{SLIDES}/edit", SLIDES),
+        (f"https://docs.google.com/document/u/0/d/{DOC}/edit", DOC),  # 登入多個 Google 帳號
+        (f"https://drive.google.com/file/u/1/d/{PDF}/view", PDF),
         (f"https://drive.google.com/open?id={PDF}", PDF),
         (f"https://drive.google.com/drive/u/0/folders/{PDF}", FOLDER_ID),
         ("https://docs.google.com/document/d/e/2PACX-1vT/pub", None),  # 發布到網路的網頁

@@ -450,3 +450,32 @@ async def test_researcher_activity_on_task_card() -> None:
     assert "研究員 › 網路搜尋" in sink.messages[0]
     assert "研究員 › 讀取連結" in sink.messages[0]
     assert "私密" not in sink.messages[0]
+
+
+async def test_finishing_while_a_part_is_being_sent_does_not_send_it_twice() -> None:
+    """長答案的第二則正在送出時回合剛好完成：Discord 已經收到，不能再發一次。"""
+
+    class SlowSink(FakeSink):
+        def __init__(self) -> None:
+            super().__init__()
+            self.sending = asyncio.Event()
+
+        async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> int:
+            handle = await super().send(view, files=files)
+            if handle == 1:
+                self.sending.set()
+                await asyncio.sleep(0.02)  # 訊息已經建立，回應還沒回來
+            return handle
+
+    sink = SlowSink()
+    text = "\n\n".join(f"第 {i} 段" + "字" * 500 for i in range(10))
+
+    async def events() -> AsyncIterator[AgentEvent]:
+        yield TextDelta(text)
+        await sink.sending.wait()
+        yield TurnCompleted(text=text, model="deepseek-chat")
+
+    state = await AnswerRenderer(sink, interval_s=0.001).run(events())
+    assert state.done
+    assert sink.sends == len(sink.messages) == 2
+    assert "deepseek-chat" in sink.messages[-1]
