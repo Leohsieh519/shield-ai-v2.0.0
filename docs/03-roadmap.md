@@ -96,6 +96,12 @@
 
 1. v2 在新分支開發，程式碼放在新的 `src/` 目錄。Phase 2 完成前，v1 程式碼保留不動。
 2. 另外建立一個 Discord 應用程式當測試 bot，v2 跑在**另一台規格相同的託管主機**（H10），只在測試伺服器上線；v1 留在原主機繼續服務。
-3. Phase 2 完成後，寫一支一次性 migration script，把 v1 的 `whitelist`（匯入成內測名單）/ `blacklist` / `features` / `limits` JSON 匯入 v2 的 DB。
-4. 切換：在原主機上把 v1 的檔案備份下來 → 依 09 文件 §6 設定 git、`.env`（換成正式 token）→ 重啟成 v2；遷移資料用 migration script 匯入。原主機的 v1 檔案保留到 v2 穩定一週後再刪。測試主機之後繼續當 staging 用。
-5. 移除 v1 程式碼（git 歷史仍會保留）。
+3. 用一次性的腳本 `shield_ai/app/import_v1.py` 把 v1 的 JSON 匯入 v2 的 DB（#323）：
+   `uv run python -m shield_ai.app.import_v1 <v1 的 data 資料夾> --database <DB 檔>`
+   - `whitelist` 的使用者與伺服器 → 內測名單；v1 開著存取控制而且名單不是空的，才開啟內測模式（v1 名單是空的 = 全部放行，v2 是全部擋下）。
+   - `blacklist` → 永久封鎖。v1 沒有真的檢查頻道黑名單，匯入後會生效。
+   - `features` 裡關閉的工具 → 全域旗標關閉。
+   - `limits` **不匯入**：v1 只算搜尋次數，v2 沒有單一工具的每日上限。腳本會列出數值與其他沒有對應的項目，由 Developer 在 `/admin` 決定。
+   - 可以重複執行，不會覆蓋 v2 已經有的設定（只有冷卻中的對象會換成 v1 的永久封鎖）。
+4. 切換：在原主機上把 v1 停掉、把檔案備份下來 → 在自己的電腦用備份的 `data/` 跑第 3 步的腳本，產生新的 DB 檔 → 依 09 文件 §6 設定 git、`.env`（換成正式 token），把 DB 檔上傳成 `data/shield.db`（主機沒有 shell，不能在主機上跑腳本）→ 重啟成 v2。原主機的 v1 檔案保留到 v2 穩定一週後再刪。測試主機之後繼續當 staging 用。
+5. 移除 v1 程式碼與匯入腳本（git 歷史仍會保留）。
