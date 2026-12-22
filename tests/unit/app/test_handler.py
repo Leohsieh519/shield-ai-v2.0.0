@@ -4,6 +4,7 @@ import io
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -950,10 +951,12 @@ class SlashInteraction:
         self.original_edits = 0
         self.dm = FakeDM(closed=closed_dm)
 
-        async def create_dm() -> FakeDM:
+        async def create_dm(user: discord.abc.Snowflake) -> FakeDM:
+            self.dm_to = user.id
             return self.dm
 
-        self.user = type("U", (), {"create_dm": staticmethod(create_dm)})()
+        self.user = discord.Object(7)
+        self.client = SimpleNamespace(create_dm=create_dm)
 
     async def edit_original_response(self, *, view: Any) -> None:
         self.original_edits += 1
