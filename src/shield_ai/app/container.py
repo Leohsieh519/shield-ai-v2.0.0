@@ -180,6 +180,8 @@ class AgentServices:
     """`/admin` 系統頁的除錯模式：Developer 在時效內查看單一使用者的對話（#132）。"""
     episodes: EpisodeStore
     """回顧記憶（#281）：`/記憶` 的回顧分類。"""
+    user_skills: UserSkills
+    """使用者自建的 Skill（#322）：Agent 與 `/技能` 共用。"""
     billing: Billing
     """計費模式與等級（#318）：`/模型` 顯示等級與點數。"""
     skills: tuple[Skill, ...] = ()
@@ -499,6 +501,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             tools = build_tools(tool_deps)
             # 內建 Skill 從檔案載入、啟動時讀一次；宣告的工具對照所有內建工具（#280）
             skills = tuple(load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES))
+            user_skills = UserSkills(
+                SkillRepo(sessions), moderator, violations, builtin=[s.name for s in skills]
+            )
             agents = load_agents(CONFIG_DIR / "agents", {t.name for t in tools})
             agent = AgentLoop(
                 Router(catalog_source(catalog, preference=catalog.user_pref), stats=stats),
@@ -533,9 +538,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 # 回顧記憶的摘要和自動擷取共用 `fast` 角色（#281）
                 episodes=episode_writer,
                 skills=skills,
-                user_skills=UserSkills(
-                    SkillRepo(sessions), moderator, violations, builtin=[s.name for s in skills]
-                ),
+                user_skills=user_skills,
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:
@@ -574,6 +577,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 fail_open,
                 DebugMode(DebugRepo(sessions, retention_days=RETENTION_DAYS)),
                 episodes,
+                user_skills,
                 billing,
                 skills=skills,
             )
