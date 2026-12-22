@@ -138,6 +138,8 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         running,
         lambda channel_id: bot.get_partial_messageable(channel_id),
         services.writes,
+        notifier,
+        services.inputs,
     )
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
@@ -166,6 +168,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
                 quota_defaults(settings),
                 services.fail_open,
                 services.debug_mode,
+                services.billing,
             ),
         ),
         model=make_model_command(
@@ -189,6 +192,8 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
             running,
             services.writes,
             Approvers(servers, services.access.role),
+            notifier,
+            services.inputs,
         ).press,
         on_start=tasks.restore,
     )
