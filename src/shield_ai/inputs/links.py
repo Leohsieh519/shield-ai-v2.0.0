@@ -30,7 +30,10 @@ FETCH_FAILED = "連結讀取失敗"
 
 _CJK_PUNCTUATION = "。，、；：！？「」『』（）【】《》〈〉"
 # 中文句子裡網址後面常直接接全形標點（「看 https://a.tw/x，謝謝」），全形標點不算網址的一部分
-_URL = re.compile(rf"https?://[^\s<>()\[\]{{}}\"'`{_CJK_PUNCTUATION}]+")
+_CHAR = rf"[^\s<>()\[\]{{}}\"'`{_CJK_PUNCTUATION}]"
+# 成對的括號是網址的一部分（維基百科的 `Mercury_(planet)`）；括號裡有中文時要接在 `_` 後面才算，
+# 不然是句子裡的說明（「https://a.tw/x(很重要)」）
+_URL = re.compile(rf"https?://(?:{_CHAR}|(?<=_)\({_CHAR}*\)|\((?:(?=[!-~]){_CHAR})*\))+")
 _TRAILING = ".,;:!?"
 _HTML_TYPES = ("text/html", "application/xhtml+xml")
 
