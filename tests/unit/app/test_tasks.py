@@ -5,7 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
@@ -370,3 +370,36 @@ async def test_continue_keeps_plan_and_files_then_notifies(session_repo: Session
     assert "### ✅ 完成" in final and "https://cdn.example.com/cat.png" in final
     notifier.task_done.assert_called_once_with(1, 10, message)
     inputs.drop.assert_called_once_with("s1")
+
+
+async def test_blocked_user_can_only_stop(session_repo: SessionRepo) -> None:
+    # 緊急停止、被封鎖時不能繼續或補充指示，但可以停止（#360）
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, answer())
+    access = MagicMock()
+    access.refusal = AsyncMock(return_value=None)
+    paused = PausedTasks(
+        agent,  # type: ignore[arg-type]
+        session_repo,
+        RunningAnswers(agent),  # type: ignore[arg-type]
+        {10: channel}.__getitem__,  # type: ignore[arg-type]
+        access=access,
+    )
+    await save_status(session_repo, "s1", PAUSED)
+    message = channel.get_partial_message(99)
+    opened = press_interaction(1, message)
+    await paused.press(opened, "s1", INSTRUCT)
+    modal = opened.response.send_modal.call_args.args[0]
+
+    access.refusal.return_value = "維護中"
+    submitted = press_interaction(1, message)
+    submitted.followup.send = AsyncMock()
+    await modal._submit(submitted, "改成英文")
+    submitted.followup.send.assert_awaited_once_with("維護中", ephemeral=True)
+    for action in (PROCEED, INSTRUCT):
+        interaction = press_interaction(1, message)
+        await paused.press(interaction, "s1", action)
+        interaction.response.send_message.assert_called_once_with("維護中", ephemeral=True)
+    assert agent.proceeded == []
+    await paused.press(press_interaction(1, message), "s1", STOP)
+    assert agent.cancelled == ["s1"]
