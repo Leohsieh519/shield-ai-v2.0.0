@@ -53,6 +53,7 @@ from sqlalchemy.exc import IntegrityError
 from shield_ai.adapters.discord.billing_admin import BillingView, PriceModal, price_text
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
+    FLAG_FEATURES,
     ApprovalOverrides,
     Feature,
     FlagLayer,
@@ -1497,7 +1498,7 @@ class AdminPanel(_StaffOnly, PanelView):
                     emoji=f.emoji,
                     default=f.key == self.flag_feature.key,
                 )
-                for f in ADMIN_FEATURES
+                for f in FLAG_FEATURES
             ],
             custom_id=self.custom_id("flag_feature"),
         )
@@ -1624,7 +1625,7 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _flag_feature(self, interaction: discord.Interaction) -> None:
         self.flag_feature = next(
-            (f for f in ADMIN_FEATURES if f.key == _selected(interaction)), self.flag_feature
+            (f for f in FLAG_FEATURES if f.key == _selected(interaction)), self.flag_feature
         )
         await interaction.response.edit_message(view=self.render())
 

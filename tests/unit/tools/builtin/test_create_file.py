@@ -51,3 +51,11 @@ def test_content_has_a_limit() -> None:
     CreateFileArgs(filename="a.txt", content="x" * MAX_CONTENT_CHARS)
     with pytest.raises(ValidationError):
         CreateFileArgs(filename="a.txt", content="x" * (MAX_CONTENT_CHARS + 1))
+
+
+@pytest.mark.parametrize("filename", ["data.csv", "data.tsv"])
+@pytest.mark.parametrize("content", ["城市,氣溫\n臺北,25", "\ufeff城市,氣溫\n臺北,25"])
+async def test_spreadsheet_files_start_with_one_bom_for_excel(filename: str, content: str) -> None:
+    """沒有 BOM 時中文版 Excel 會當成 Big5，中文變亂碼。"""
+    result = await make_create_file().func(CreateFileArgs(filename=filename, content=content), CTX)
+    assert result.files[0].data == b"\xef\xbb\xbf" + "城市,氣溫\n臺北,25".encode()

@@ -29,7 +29,8 @@ FAILED = "Google 雲端暫時讀不到這個檔案，請稍後再試"
 FIRST_SHEET = "只讀得到第一個工作表"
 
 _HOSTS = {"drive.google.com", "docs.google.com"}
-_FILE = re.compile(r"/(?:file|document|spreadsheets|presentation)/d/([\w-]{20,})")
+_FILE = re.compile(r"/(?:file|document|spreadsheets|presentation)(?:/u/\d+)?/d/([\w-]{20,})")
+"""登入多個 Google 帳號時，網址中間會多 `/u/<第幾個帳號>`。"""
 _FOLDER = re.compile(r"/folders/[\w-]{20,}")
 _APPS = "application/vnd.google-apps."
 _EXPORTS = {

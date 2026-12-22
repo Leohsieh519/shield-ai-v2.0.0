@@ -1,7 +1,8 @@
 """選模型、備援、熔斷（05 §5、#65）。
 
 順序：使用者偏好（模型啟用且沒有熔斷）→ `default` 角色的主要模型 → 備援。
-429 / 5xx / 逾時（可重試）→ 換下一個模型；400 / 401 / 內容被拒 → 不重試。
+429 / 5xx / 逾時（可重試）、402（餘額不足）、404（模型下架）→ 換下一個模型；
+400 / 401 / 內容被拒 → 不重試。
 換金鑰在更下層（`PooledProvider`）。**已經收到內容就不換模型**：串流到一半才失敗，
 換模型重來會讓使用者看到兩份不同的開頭。
 
@@ -32,6 +33,8 @@ log = structlog.get_logger(__name__)
 
 WINDOW_S = 60.0
 OPEN_S = 120.0
+_MODEL_UNAVAILABLE = (402, 404)
+"""供應商餘額不足、模型不存在（下架、改名）：重試同一個模型沒用，但備援模型可以回答。"""
 MIN_CALLS = 3
 """視窗內至少要有這麼多次呼叫才判斷錯誤率，避免一次偶發錯誤就熔斷。"""
 
@@ -166,10 +169,11 @@ class Router:
                     yield choice, chunk
             except ProviderError as exc:
                 self._stats.record(choice.key, choice.name, ok=False)
-                if exc.retryable:
+                fallback = exc.retryable or exc.status in _MODEL_UNAVAILABLE
+                if fallback:
                     # 400 / 401 是請求或設定的問題，不算模型不健康
                     self._breaker.record(choice.key, ok=False)
-                if started or not exc.retryable:
+                if started or not fallback:
                     raise
                 log.warning("模型失敗，改用備援", model=choice.key, status=exc.status)
                 error = exc
