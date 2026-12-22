@@ -306,6 +306,21 @@ class Catalog:
             await self.reload()
         return changed
 
+    async def set_price(
+        self, model_id: int, multiplier: float, min_tier: str | None, *, actor_id: int
+    ) -> bool:
+        """設定倍率與最低等級（正式計費用，05 §4），寫稽核；回傳有沒有實際變更。
+
+        `min_tier` 是 `tiers.id`，沒有這個等級時丟 `ValueError`。
+        """
+        change = self._change(actor_id, "model.price", self._model_target(model_id))
+        changed = await self._repo.set_price(
+            model_id, multiplier, min_tier, change=change, now=self._clock()
+        )
+        if changed:
+            await self.reload()
+        return changed
+
     async def set_role(self, role: str, chain: Sequence[int], *, actor_id: int) -> bool:
         """`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援；不能是空的。
 
