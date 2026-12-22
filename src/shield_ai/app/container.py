@@ -71,7 +71,7 @@ from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
-from shield_ai.skills import BUILTIN_DIR, Skill, load_skills
+from shield_ai.skills import BUILTIN_DIR, Skill, UserSkills, load_skills
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
@@ -83,6 +83,7 @@ from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import SessionRepo
+from shield_ai.storage.skills import SkillRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
@@ -532,6 +533,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 # 回顧記憶的摘要和自動擷取共用 `fast` 角色（#281）
                 episodes=episode_writer,
                 skills=skills,
+                user_skills=UserSkills(
+                    SkillRepo(sessions), moderator, violations, builtin=[s.name for s in skills]
+                ),
             )
 
             async def discover(provider: ProviderRecord) -> list[Discovered]:

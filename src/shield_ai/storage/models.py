@@ -519,6 +519,24 @@ class MemoryEvent(Base):
     at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+# ── Phase 3：使用者自建的 Skill（06 §3.4、#322） ──
+
+
+class UserSkill(Base):
+    """使用者自己建立的 Skill，只有本人看得到。內建 Skill 從檔案載入，不在這裡。"""
+
+    __tablename__ = "skills"
+    __table_args__ = (UniqueConstraint("owner_id", "name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(BigInteger)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
 # ── Phase 2：審查（02 §4.4、#138） ──
 
 
