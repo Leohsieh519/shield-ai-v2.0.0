@@ -127,6 +127,7 @@ from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import AuditRepo, Change
+from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.debug import DebugRepo
@@ -225,7 +226,13 @@ def home(
         QUOTA_DEFAULTS,
         ModerationFailOpen(AccessRepo(db_sessions), clock=lambda: NOW),
         DebugMode(DebugRepo(db_sessions, retention_days=30), clock=lambda: NOW),
-        Billing(AccessRepo(db_sessions), TierRepo(db_sessions), usage_repo, clock=lambda: NOW),
+        Billing(
+            AccessRepo(db_sessions),
+            TierRepo(db_sessions),
+            usage_repo,
+            CampaignRepo(db_sessions),
+            clock=lambda: NOW,
+        ),
     )
 
 

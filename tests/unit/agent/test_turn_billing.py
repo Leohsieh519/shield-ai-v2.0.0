@@ -31,7 +31,8 @@ from shield_ai.providers.base import (
 )
 from shield_ai.providers.router import Choice, Router
 from shield_ai.storage.access import AccessRepo
-from shield_ai.storage.models import UsageEvent
+from shield_ai.storage.campaigns import CampaignRepo
+from shield_ai.storage.models import Campaign, UsageEvent
 from shield_ai.storage.tiers import TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
@@ -69,7 +70,11 @@ def choice(
 @pytest.fixture
 async def billing(db_sessions: Sessions) -> Billing:
     b = Billing(
-        AccessRepo(db_sessions), TierRepo(db_sessions), UsageRepo(db_sessions), clock=lambda: NOW
+        AccessRepo(db_sessions),
+        TierRepo(db_sessions),
+        UsageRepo(db_sessions),
+        CampaignRepo(db_sessions),
+        clock=lambda: NOW,
     )
     await b.save_tier(TierInfo("free", "免費", 0, 3, True), actor_id=1)
     await b.save_tier(TierInfo("plus", "進階", 10, 100, False), actor_id=1)
@@ -236,6 +241,27 @@ async def test_explanation_follows_downgrade(db_sessions: Sessions, billing: Bil
     assert done.notice.startswith(f"{CHEAPEST}\n現在是正式計費")
 
 
+async def test_discount_applies_to_the_model_used(db_sessions: Sessions, billing: Billing) -> None:
+    async with db_sessions.begin() as session:
+        session.add(
+            Campaign(
+                name="八折",
+                scope="all",
+                benefit="multiplier_discount",
+                amount=20,
+                starts_at=NOW,
+                ends_at=datetime(2027, 1, 1, tzinfo=UTC),
+                max_users=0,
+                enabled=True,
+            )
+        )
+    await ask(agent(db_sessions, billing, [choice("m", Fake(), 2)]))
+    down = Fake(ProviderError("x", retryable=True))
+    chain = [choice("main", down, 1), choice("backup", Fake(), 0.5)]
+    await ask(agent(db_sessions, billing, chain), "s2")
+    assert await points(db_sessions) == [16, 4]
+
+
 async def test_unsaved_explanation_still_answers(
     db_sessions: Sessions, billing: Billing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -250,11 +276,15 @@ async def test_unsaved_explanation_still_answers(
 
 def test_charge_survives_pause() -> None:
     """暫停、提問、核准之後照原本的決定跑完，不會再扣一次；舊的存檔照試用期。"""
-    turn = Turn(INBOUND, [], None, charge=Charge(("free",), CHEAPEST, 0, Explanation("說明", NOW)))
+    turn = Turn(
+        INBOUND, [], None, charge=Charge(("free",), CHEAPEST, 0, Explanation("說明", NOW), 20)
+    )
     loaded = load(dump(turn))
     assert loaded is not None and loaded.charge == turn.charge
     before = dump(Turn(INBOUND, [], None, charge=Charge(("free",), None, 5)))
-    loaded = load(before.replace(', "explanation": null', ""))  # 加上告知之前的存檔
+    loaded = load(
+        before.replace(', "explanation": null, "discount": 0', "")
+    )  # 加上告知與活動之前的存檔
     assert loaded is not None and loaded.charge == Charge(("free",), None, 5)
     old = load(dump(Turn(INBOUND, [], None)).replace(', "charge": null', ""))
     assert old is not None and old.charge is None

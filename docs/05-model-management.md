@@ -165,16 +165,19 @@ capabilities:
 **試用活動**：
 
 ```
-campaigns: id, name, scope, starts_at, ends_at, benefit, banner_text, max_users, enabled
-  scope:   all | new_users(註冊後 N 天) | guild:<id> | role:<guild_id/role_id>
-  benefit: trial_billing（照模式 A 只控總量）| tier:<tier_id>（暫時升級）| points_bonus:<n> | multiplier_discount:<%>
+campaigns:       id, name, scope[all|new_users|guild|role], scope_id, new_user_days,
+                 benefit[tier|points_bonus|multiplier_discount|reset_card], tier_id, amount, card_days,
+                 starts_at, ends_at, banner_text, max_users, enabled
+campaign_claims: campaign_id, user_id, claimed_at, expires_at      -- 每個活動每人一筆
 ```
 
-- 活動實際上是發一筆**有到期日的 `tier_grants`** 或點數，沿用模式 B 的資料表，不另外寫一套計費邏輯。
-- `max_users` 限制名額，避免被洗帳號；`new_users` 以第一次使用 bot 的時間判斷，同一個 Discord 帳號只能領一次。
+- **領取**：正式計費時，符合資格的人提問或打開 `/模型` 就自動領取，不用另外操作。領了之後優惠跟著使用者，在其他伺服器和私訊也算，到領取當時的活動結束時間為止；停用活動只停止新的領取。試用期不領取。
+- **優惠**（#318）：`tier` 視為有那個等級，和授予的等級取最高的；`points_bonus` 每天多 `amount` 點；`multiplier_discount` 扣點減少 `amount`%（20 = 打 8 折）。同一種只取最好的一個，不累加；不同種可以同時生效。點數不限的等級不受影響。想做「照模式 A 只控總量」的活動，用一個點數不限的等級就好。
+- `max_users` 限制名額（0 = 不限），和領取在同一句 SQL 裡檢查，同時領取也不會超過；`new_users` 以 `usage_events` 最早一筆判斷是不是在 `new_user_days` 天內。同一個 Discord 帳號只能領一次，「刪除我的所有資料」也保留領取紀錄。
+- 還沒結束的活動使用的等級不能刪除。
 - 公告：活動期間，回答卡頁尾和 `/說明` 顯示 `banner_text`（例如「🎉 限時試用中，至 1/31」）；結束前 3 天提醒一次。
 - **切換時的告知**：計費模式從試用期改成正式、或某人的活動到期時，使用者下次使用會收到一次說明（現在的等級、點數、怎麼取得更多），不會在任務進行到一半突然中斷：已開始的任務照舊的規則跑完。
-  - 說明放在回答卡頁尾，回答完成才算看過；回合失敗時下次再說明。Developer 手動移除授予不另外告知；到期後仍有一樣高或更高的等級時也不告知。
+  - 說明放在回答卡頁尾，回答完成才算看過；回合失敗時下次再說明。Developer 手動移除授予不另外告知；到期後仍有一樣高或更高的等級（或一樣好的優惠）時也不告知。
   - `user_profiles.billing_notice` 記上次說明的**時間**，不記等級：角色與伺服器的授予只在那個伺服器有效，比較等級會把換地方誤認成到期。試用期使用時清掉，再切到正式計費會重新說明。
 - 每次切換、每個活動的建立與修改都寫入稽核日誌；活動成效（參與人數、到期後留下來的人數、費用）顯示在「狀態」頁。
 
@@ -186,7 +189,7 @@ campaigns: id, name, scope, starts_at, ends_at, benefit, banner_text, max_users,
 
 ### 模式 B：正式計費（等級 + 點數倍率）
 
-> **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示、`/admin` 的「💳 計費」（模式、等級、授予）與模型的倍率、最低等級。沒有切換過就是試用期。切換或到期時會告知一次。試用活動、重置在後面的 PR。
+> **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示、`/admin` 的「💳 計費」（模式、等級、授予）與模型的倍率、最低等級。沒有切換過就是試用期。切換或到期時會告知一次。試用活動的領取與三種優惠也做好了（`storage/campaigns.py`），但還沒有建立活動的介面。活動管理、公告、統計與重置在後面的 PR。
 
 ```
 tiers:        id, name, rank, daily_points, is_default

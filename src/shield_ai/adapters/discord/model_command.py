@@ -20,7 +20,7 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.inbound import user_ref
 from shield_ai.adapters.discord.ui import theme
-from shield_ai.control.billing import Allowance, points_for
+from shield_ai.control.billing import Allowance
 from shield_ai.control.quotas import NO_LIMIT
 from shield_ai.providers.catalog import Catalog
 from shield_ai.storage.catalog import ModelRecord
@@ -62,14 +62,20 @@ def current_model(
 
 def points_text(allowance: Allowance, model: ModelRecord | None) -> str:
     tier, used = allowance.tier, allowance.used / 10
-    if tier.daily_points == 0:
+    daily = allowance.daily_points
+    if daily == 0:
         return f"等級：**{tier.name}**，點數不限。"
-    left = max(tier.daily_points - used, 0)
+    left = max(daily - used, 0)
     lines = [
-        f"等級：**{tier.name}**，今天剩下 {left:g} / {tier.daily_points} 點"
+        f"等級：**{tier.name}**，今天剩下 {left:g} / {daily} 點"
         "（每次回答扣模型的倍率，台灣時間午夜重新計算）。"
     ]
-    if model is not None and not allowance.affords(points_for(model.multiplier)):
+    offers = [f"每天多 {allowance.bonus} 點"] if allowance.bonus else []
+    if allowance.discount:
+        offers.append(f"每次少扣 {allowance.discount}%")
+    if offers:
+        lines.append(f"-# 🎉 試用活動：{'、'.join(offers)}。")
+    if model is not None and not allowance.affords(allowance.cost(model.multiplier)):
         lines.append("-# 點數不夠用這個模型，會改用倍率最低的模型回答。")
     return "\n".join(lines)
 

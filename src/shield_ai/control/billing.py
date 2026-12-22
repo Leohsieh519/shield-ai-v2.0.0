@@ -15,18 +15,22 @@
 **告知一次**：切到正式計費後第一次使用，或等級到期後第一次使用時，說明現在的等級與點數。
 `user_profiles.billing_notice` 記上次說明的時間，不記等級：角色與伺服器的授予只在那個伺服器有效，
 同一個人在不同地方的等級本來就可能不同，比較等級會把換地方誤認成到期。
+
+**試用活動**：正式計費時，符合資格的人提問或打開 `/模型` 就自動領取，優惠到活動結束為止。
+暫時升級和授予的等級取最高的；每天多給的點數、扣點折扣同一種只取最好的一個，不累加。
 """
 
 import math
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
 
 from shield_ai.control.quotas import TAIPEI
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import Change
+from shield_ai.storage.campaigns import CampaignRepo, Claim
 from shield_ai.storage.tiers import Grant, TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRepo
 
@@ -54,9 +58,12 @@ class BillingStatus:
     next: Scheduled | None = None
 
 
-def points_for(multiplier: float) -> int:
-    """一個回合扣幾點（單位 0.1 點）。先 round 掉浮點誤差，0.7 × 10 才不會進位成 8。"""
-    return math.ceil(round(multiplier * 10, 6))
+def points_for(multiplier: float, discount: int = 0) -> int:
+    """一個回合扣幾點（單位 0.1 點），`discount` 是減少的百分比。
+
+    先 round 掉浮點誤差，0.7 × 10 才不會進位成 8。
+    """
+    return math.ceil(round(multiplier * 10 * (100 - discount) / 100, 6))
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,12 +75,25 @@ class Allowance:
     """這個等級用得到的 `min_tier`：自己和更低的等級。"""
     used: int
     """今天扣的點數，單位 0.1 點。"""
+    bonus: int = 0
+    """試用活動每天多給的點數。"""
+    discount: int = 0
+    """試用活動少扣的百分比。"""
+
+    @property
+    def daily_points(self) -> int:
+        """今天總共的點數；0 = 不限。"""
+        return self.tier.daily_points and self.tier.daily_points + self.bonus
+
+    def cost(self, multiplier: float) -> int:
+        """用這個倍率的模型回答一次扣幾點（單位 0.1 點）。"""
+        return points_for(multiplier, self.discount)
 
     def allows(self, min_tier: str | None) -> bool:
         return min_tier is None or min_tier in self.tiers
 
     def affords(self, points: int) -> bool:
-        return self.tier.daily_points == 0 or self.used + points <= self.tier.daily_points * 10
+        return self.daily_points == 0 or self.used + points <= self.daily_points * 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,18 +113,33 @@ def _targets(
     return targets
 
 
+def _best(claims: Collection[Claim], benefit: str) -> int:
+    return max((c.amount for c in claims if c.benefit == benefit), default=0)
+
+
+def _was_better(claim: Claim, now: Allowance) -> bool:
+    """這個優惠結束之後，使用者真的變少了。"""
+    if claim.benefit == "tier":
+        return claim.tier is not None and claim.tier.rank > now.tier.rank
+    if claim.benefit == "points_bonus":
+        return now.daily_points != 0 and claim.amount > now.bonus
+    return now.daily_points != 0 and claim.amount > now.discount
+
+
 class Billing:
     def __init__(
         self,
         settings: AccessRepo,
         tiers: TierRepo,
         usage: UsageRepo,
+        campaigns: CampaignRepo,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._settings = settings
         self._tiers = tiers
         self._usage = usage
+        self._campaigns = campaigns
         self._clock = clock
 
     # ── 計費模式 ──
@@ -155,17 +190,39 @@ class Billing:
     async def allowance(
         self, user_id: int, guild_id: int | None, role_ids: Collection[int]
     ) -> Allowance | None:
-        """這位使用者在這個地方的等級與點數；試用期是 None。"""
+        """這位使用者在這個地方的等級與點數；試用期是 None。有可以領的試用活動時先領。"""
         if (await self.status()).mode is BillingMode.TRIAL:
             return None
+        await self._claim(user_id, guild_id, role_ids)
+        claims = await self._campaigns.active(user_id, self._clock())
         tier = await self.tier_of(user_id, guild_id, role_ids)
+        # 一樣高時用原本的等級
+        for c in claims:
+            if c.tier is not None and c.tier.rank > tier.rank:
+                tier = c.tier
         lower = tuple(t.id for t in await self._tiers.tiers() if t.rank <= tier.rank)
         day = self._clock().astimezone(TAIPEI).replace(hour=0, minute=0, second=0, microsecond=0)
-        return Allowance(tier, lower, await self._usage.points_since(user_id, day))
+        return Allowance(
+            tier,
+            lower,
+            await self._usage.points_since(user_id, day),
+            bonus=_best(claims, "points_bonus"),
+            discount=_best(claims, "multiplier_discount"),
+        )
+
+    async def _claim(self, user_id: int, guild_id: int | None, role_ids: Collection[int]) -> None:
+        now = self._clock()
+        for campaign in await self._campaigns.claimable(user_id, guild_id, role_ids, now):
+            if campaign.new_user_days is not None:
+                first = await self._usage.first_use(user_id)
+                if first is not None and now - first >= timedelta(days=campaign.new_user_days):
+                    continue
+            await self._campaigns.claim(campaign.id, user_id, now)
 
     async def tier_of(
         self, user_id: int, guild_id: int | None, role_ids: Collection[int]
     ) -> TierInfo:
+        """授予的等級（不含試用活動的暫時升級）。"""
         targets = _targets(user_id, guild_id, role_ids)
         granted = await self._tiers.granted(targets, self._clock())
         if granted:
@@ -178,9 +235,14 @@ class Billing:
     # ── 告知一次 ──
 
     async def explanation(
-        self, user_id: int, guild_id: int | None, role_ids: Collection[int], tier: TierInfo
+        self,
+        user_id: int,
+        guild_id: int | None,
+        role_ids: Collection[int],
+        allowance: Allowance,
     ) -> Explanation | None:
-        """正式計費時還沒告訴使用者的變化；`tier` 是現在的等級。顯示之後要呼叫 `explained`。"""
+        """正式計費時還沒告訴使用者的變化；`allowance` 是現在的。顯示之後要呼叫 `explained`。"""
+        tier = allowance.tier
         now = self._clock()
         since = await self._tiers.explained_at(user_id)
         if since is None:
@@ -188,11 +250,17 @@ class Billing:
         else:
             targets = _targets(user_id, guild_id, role_ids)
             expired = await self._tiers.expired(targets, since, now)
-            # 還有一樣高或更高的等級時，到期沒有影響
-            if not expired or expired[0].rank <= tier.rank:
+            ended = await self._campaigns.ended(user_id, since, now)
+            # 還有一樣好或更好的等級、優惠時，到期沒有影響
+            lost = [c for c in ended if _was_better(c, allowance)]
+            if expired and expired[0].rank > tier.rank:
+                head = f"你的「{expired[0].name}」等級已到期，現在是「{tier.name}」"
+            elif lost:
+                head = f"「{lost[0].name}」活動已結束，現在是「{tier.name}」"
+            else:
                 return None
-            head = f"你的「{expired[0].name}」等級已到期，現在是「{tier.name}」"
-        points = f"每天 {tier.daily_points} 點" if tier.daily_points else "點數不限"
+        daily = allowance.daily_points
+        points = f"每天 {daily} 點" if daily else "點數不限"
         return Explanation(f"{head}，{points}\n{HOW_TO_GET_MORE}", now)
 
     async def explained(self, user_id: int, at: datetime) -> None:

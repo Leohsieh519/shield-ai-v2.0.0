@@ -34,10 +34,12 @@ class Charge:
     """還沒扣的點數（單位 0.1 點）；第一次呼叫模型成功時扣，扣完是 0。"""
     explanation: Explanation | None = None
     """切換模式或等級到期後要告知一次的說明；回答完成時顯示。"""
+    discount: int = 0
+    """試用活動少扣的百分比。"""
 
     def take(self, used: Choice) -> int:
         """這次要扣的點數。改用倍率比較低的備援時扣備援的，不會扣得比原本的選擇多。"""
-        points, self.points = min(self.points, points_for(used.multiplier)), 0
+        points, self.points = min(self.points, points_for(used.multiplier, self.discount)), 0
         return points
 
 
@@ -57,19 +59,19 @@ class TurnBilling:
             await self._billing.forget_explained(user.id)
             return None
         explanation = await self._billing.explanation(
-            user.id, inbound.scope.guild_id, user.role_ids, allowance.tier
+            user.id, inbound.scope.guild_id, user.role_ids, allowance
         )
-        charge = Charge(allowance.tiers, None, 0, explanation)
+        charge = Charge(allowance.tiers, None, 0, explanation, allowance.discount)
         if not choices:
             return charge  # 沒有設定模型：讓 Router 照原本的方式回報
         if not (usable := self.choices(charge, choices)):
             charge.downgrade = LOCKED_OUT
             if not (usable := self.choices(charge, choices)):
                 return NO_ALLOWED_MODEL
-        points = points_for(usable[0].multiplier)
+        points = allowance.cost(usable[0].multiplier)
         if not allowance.affords(points):
             charge.downgrade = CHEAPEST
-            points = points_for(self.choices(charge, choices)[0].multiplier)
+            points = allowance.cost(self.choices(charge, choices)[0].multiplier)
         # 連最便宜的都不夠時不扣；次數由每日回合數限制
         charge.points = points if allowance.affords(points) else 0
         return charge
