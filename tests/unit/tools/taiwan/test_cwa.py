@@ -365,6 +365,7 @@ async def test_observation_default_major_cities(
         ({"region": "台北"}, ["鞍部"]),  # 縣市少了「市」
         ({"region": "淡水"}, ["淡水"]),  # 鄉鎮市區少了「區」
         ({"region": "秀林"}, ["秀林"]),
+        ({"region": "台北市北投區"}, ["鞍部"]),  # 縣市加行政區
     ],
 )
 async def test_observation_matching_follows_v1(

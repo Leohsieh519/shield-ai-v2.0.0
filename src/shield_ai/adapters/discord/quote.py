@@ -6,6 +6,8 @@
 - 轉發訊息帶入轉發內容（message snapshot）的文字與附件；直接轉發給 bot 的也一樣。
 - 其他 bot 的訊息常常沒有一般文字，內容在 embed 的欄位或 Components V2 的文字區塊，一起帶入；
   回覆自己長答案的前幾段（沒有按鈕，不是 §2.2 的卡片）時也靠它才有內容。
+  bot 顯示在 embed 或元件裡的圖片當成附件帶入。
+- 投票帶入題目、選項與票數；貼圖帶入名稱與圖片。
 - 帶入的內容一律包成 `<untrusted_content>`（01 §6.3），附件接在自己的附件後面
   （合計算在每回合 5 個的上限內，自己的優先，12 §2.1）。訊息裡的連結和自己貼的一樣會被抓取。
 - 對方在 `/設定` →「隱私」拒絕被引用（11 §2.3 第 6 點）時文字和附件都不帶入，頁尾提示 `REFUSED`。
@@ -16,6 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import discord
+from yarl import URL
 
 from shield_ai.adapters.discord.branch import walk
 from shield_ai.adapters.discord.inbound import attachment_ref
@@ -27,6 +30,7 @@ MISSING = "找不到被回覆的訊息，只根據你的問題回答"
 REFUSED = "對方設定為不提供引用，只根據你的問題回答"
 """11 §2.3 第 6 點。"""
 SOURCE = "quote"
+LOTTIE = discord.StickerFormatType.lottie
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,22 +78,78 @@ def _component_text(components: Sequence[discord.Component]) -> list[str]:
     return [c.content for c in walk(components) if isinstance(c, discord.TextDisplay)]
 
 
+def _poll_text(poll: discord.Poll | None) -> str:
+    if poll is None:
+        return ""
+    answers = (f"- {a.text}（{a.vote_count} 票）" for a in poll.answers)
+    return "\n".join((f"投票：{poll.question}", *answers))
+
+
+def _image(url: str, content_type: str | None = None) -> AttachmentRef:
+    name = URL(url).name or "image"
+    return AttachmentRef(0, name, 0, url, content_type or "image/*")
+
+
+def _shown_images(
+    embeds: list[discord.Embed], components: Sequence[discord.Component]
+) -> list[AttachmentRef]:
+    """bot 用 embed 或元件（MediaGallery）顯示的圖片，不在訊息的附件裡。
+
+    貼連結時 Discord 自動產生的預覽（type 不是 `rich`）不算：連結本身已經會去抓。
+    """
+    images = [
+        _image(e.image.proxy_url or e.image.url)
+        for e in embeds
+        if e.type == "rich" and e.image.url is not None
+    ]
+    media = [
+        item.media
+        for gallery in walk(components)
+        if isinstance(gallery, discord.MediaGalleryComponent)
+        for item in gallery.items
+    ]
+    images += [
+        _image(m.proxy_url or m.url, m.content_type)
+        for m in media
+        if (m.content_type or "image/").startswith("image/")
+    ]
+    return images
+
+
 def quote_of(message: discord.Message) -> Quote:
     snapshots = message.message_snapshots
     if snapshots:
         source = snapshots[0]
         content, embeds, attachments = source.content, source.embeds, source.attachments
         components: Sequence[discord.Component] = source.components
+        stickers, poll = source.stickers, None  # 轉發的內容沒有投票
     else:
         content, embeds, attachments = message.content, message.embeds, message.attachments
         components = message.components
-    parts = (content, *_embed_text(embeds), *_component_text(components))
+        stickers, poll = message.stickers, message.poll
+    parts = (
+        content,
+        *_embed_text(embeds),
+        *_component_text(components),
+        _poll_text(poll),
+        *(f"貼圖：{s.name}" for s in stickers),
+    )
     text = "\n\n".join(part for part in parts if part)
     return Quote(
         author=message.author.display_name,
         text=text,
         author_id=message.author.id,
-        attachments=tuple(attachment_ref(a) for a in attachments),
+        attachments=tuple(
+            {
+                a.url: a
+                for a in (
+                    *map(attachment_ref, attachments),
+                    *_shown_images(embeds, components),
+                    # Lottie 是動畫的 JSON，不是圖片
+                    *(_image(s.url) for s in stickers if s.format is not LOTTIE),
+                )
+            }.values()
+        ),
         forwarded=bool(snapshots),
     )
 
