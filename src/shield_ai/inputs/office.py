@@ -16,6 +16,8 @@ from datetime import datetime, timedelta
 from typing import Literal
 from xml.etree import ElementTree
 
+from shield_ai.inputs.superscript import superscript
+
 Format = Literal["docx", "xlsx", "pptx"]
 Element = ElementTree.Element
 DOCUMENT = "word/document.xml"
@@ -38,6 +40,7 @@ _P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 
 
 def format_of(names: Iterable[str]) -> Format | None:
@@ -165,17 +168,43 @@ def _docx_blocks(archive: zipfile.ZipFile) -> Iterator[Element]:
     return _stream(archive, DOCUMENT, (f"{_W}p", f"{_W}tbl"))
 
 
+_COPIES = (f"{_MC}Fallback", f"{_W}moveFrom")
+"""重複的內容：文字方塊給舊版 Word 的備用版本，以及追蹤修訂中搬走的原文（新位置還有一份）。"""
+_BOX = f"{_W}txbxContent"
+
+
+def _walk(root: Element, *leaves: str) -> Iterator[Element]:
+    """依文件順序走訪 `root` 底下的元素，略過 `_COPIES`；`leaves` 的元素不再往下走。"""
+    stack = list(reversed(root))
+    while stack:
+        element = stack.pop()
+        if element.tag in _COPIES:
+            continue
+        yield element
+        if element.tag not in leaves:
+            stack.extend(reversed(element))
+
+
 def _docx_text(paragraph: Element) -> str:
-    """段落文字；刪除的修訂（`w:delText`）不算。"""
-    parts = []
-    for element in paragraph.iter():
-        if element.tag == f"{_W}t":
-            parts.append(element.text or "")
+    """段落文字；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。"""
+    parts: list[str] = []
+    boxes: list[str] = []
+    raised = False
+    for element in _walk(paragraph, _BOX):
+        if element.tag == _BOX:
+            boxes += (_docx_text(p) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p")
+        elif element.tag == f"{_W}r":
+            raised = False
+        elif element.tag == f"{_W}vertAlign":
+            raised = element.get(f"{_W}val") == "superscript"
+        elif element.tag == f"{_W}t":
+            text = element.text or ""
+            parts.append(superscript(text) if raised else text)
         elif element.tag == f"{_W}tab":
             parts.append("\t")
         elif element.tag in (f"{_W}br", f"{_W}cr"):
             parts.append("\n")
-    return "".join(parts).strip()
+    return "\n".join(text for text in ("".join(parts).strip(), *boxes) if text)
 
 
 def _docx_paragraph(paragraph: Element, headings: dict[str, int]) -> str:
@@ -187,18 +216,25 @@ def _docx_paragraph(paragraph: Element, headings: dict[str, int]) -> str:
 
 
 def _docx_table(table: Element) -> str:
+    """每列一行；儲存格裡的表格併進那一格，不另外成列。"""
+    tr, tc, p = f"{_W}tr", f"{_W}tc", f"{_W}p"
     rows = []
-    for row in table.iter(f"{_W}tr"):
-        cells = (" ".join(_docx_text(p) for p in c.iter(f"{_W}p")) for c in row.iter(f"{_W}tc"))
-        rows.append(_row(cells))
+    for row in _walk(table, tr):
+        if row.tag != tr:
+            continue
+        cells = (cell for cell in _walk(row, tc) if cell.tag == tc)
+        rows.append(
+            _row(" ".join(_docx_text(e) for e in _walk(cell, p) if e.tag == p) for cell in cells)
+        )
     return "\n".join(rows)
 
 
 # ── Excel ───────────────────────────────────────────────────────────────────
 
-_BUILTIN_DATES = {*range(14, 23), 45, 47}
+_BUILTIN_DATES = {*range(14, 23), 45, 47, *range(27, 37), *range(50, 59)}
 _BUILTIN_DURATION = 46
-"""內建的日期時間格式編號（ECMA-376 §18.8.30）；46 是 `[h]:mm:ss`。"""
+"""內建的日期時間格式編號（ECMA-376 §18.8.30）；46 是 `[h]:mm:ss`。27–36、50–58 是中文版
+Excel 的日期（`yyyy"年"m"月"d"日"`、民國年），檔案裡通常只有編號、沒有格式代碼。"""
 _DURATION = re.compile(r"\[(h+|m+|s+)\]", re.IGNORECASE)
 """時數格式（`[h]:mm`）：累計的時間，可以超過 24 小時，不是日期。"""
 _QUOTED = re.compile(r'"[^"]*"|\\.')
@@ -268,6 +304,9 @@ def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) ->
     dates, durations = set(_BUILTIN_DATES), {_BUILTIN_DURATION}
     for fmt in root.iter(f"{_S}numFmt"):
         code, number = fmt.get("formatCode", ""), int(fmt.get("numFmtId", "0"))
+        # 檔案自己定義的格式優先於同編號的內建格式
+        dates.discard(number)
+        durations.discard(number)
         if _DURATION.search(_QUOTED.sub("", code)):
             durations.add(number)
         elif re.search(r"[dmyhs]", _LITERALS.sub("", code).lower()):

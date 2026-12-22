@@ -279,3 +279,82 @@ def test_deeply_nested_xml_is_fast(depth: int) -> None:
     file = to_input_file(1, "a.docx", data)
     assert time.perf_counter() - started < 1
     assert (file.text, file.note) == (("尾\n\n", "") if depth < 1000 else ("", OFFICE_BROKEN))
+
+
+_MC_NS = 'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"'
+
+
+def _docx_body(body: str) -> str:
+    xml = f"<w:document {_W_NS} {_MC_NS}><w:body>{body}</w:body></w:document>"
+    data = _zip({"[Content_Types].xml": b"x", "word/document.xml": xml.encode()})
+    return to_input_file(1, "a.docx", data).text
+
+
+def _p(text: str) -> str:
+    return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+def test_docx_text_box_is_read_once() -> None:
+    """Word 把文字方塊存兩份：`Choice` 給新版、`Fallback` 給舊版。"""
+    box = f"<w:txbxContent>{_p('方塊一')}{_p('方塊二')}</w:txbxContent>"
+    copies = f"<mc:Choice>{box}</mc:Choice><mc:Fallback>{box}</mc:Fallback>"
+    text = _docx_body(
+        f"<w:p><w:r><w:t>前</w:t><mc:AlternateContent>{copies}</mc:AlternateContent></w:r>"
+        "<w:r><w:t>後</w:t></w:r></w:p>"
+    )
+    assert text == "前後\n方塊一\n方塊二\n\n"
+
+
+def test_docx_nested_table_is_read_once() -> None:
+    inner = f"<w:tbl><w:tr><w:tc>{_p('內一')}</w:tc><w:tc>{_p('內二')}</w:tc></w:tr></w:tbl>"
+    text = _docx_body(
+        f"<w:tbl><w:tr><w:tc>{_p('外')}{inner}</w:tc><w:tc>{_p('右')}</w:tc></w:tr></w:tbl>"
+    )
+    assert text == "外 內一 內二 | 右\n\n"
+
+
+def test_docx_moved_text_is_read_at_its_new_place() -> None:
+    moved = "<w:r><w:t>搬移</w:t></w:r>"
+    text = _docx_body(
+        f"<w:p><w:moveFrom>{moved}</w:moveFrom></w:p>{_p('中間')}"
+        f"<w:p><w:moveTo>{moved}</w:moveTo></w:p>"
+    )
+    assert text == "中間\n\n搬移\n\n"
+
+
+@pytest.mark.parametrize(
+    ("style", "formats", "expected"),
+    [
+        (31, "", "2025-12-09"),  # 中文版 Excel 的 yyyy"年"m"月"d"日"：檔案裡沒有格式代碼
+        (57, "", "2025-12-09"),  # 民國年
+        (57, '<numFmt numFmtId="57" formatCode="0.00"/>', "46000"),  # 檔案自己定義的優先
+    ],
+)
+def test_xlsx_builtin_chinese_dates(style: int, formats: str, expected: str) -> None:
+    styles = (
+        f"<styleSheet {_S_NS}><numFmts>{formats}</numFmts>"
+        f'<cellXfs><xf numFmtId="0"/><xf numFmtId="{style}"/></cellXfs></styleSheet>'
+    )
+    data = _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "xl/workbook.xml": f"<workbook {_S_NS} {_R_NS}><sheets>"
+            '<sheet name="a" sheetId="1" r:id="rId1"/></sheets></workbook>'.encode(),
+            "xl/_rels/workbook.xml.rels": f'<Relationships {_RELS_NS}><Relationship Id="rId1" '
+            'Type="http://x/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" '
+            'Type="http://x/styles" Target="styles.xml"/></Relationships>'.encode(),
+            "xl/styles.xml": styles.encode(),
+            "xl/worksheets/sheet1.xml": f'<worksheet {_S_NS}><sheetData><row r="1">'
+            '<c r="A1" s="1"><v>46000</v></c></row></sheetData></worksheet>'.encode(),
+        }
+    )
+    assert to_input_file(1, "a.xlsx", data).text.endswith(f"列 1：{expected}\n\n")
+
+
+def test_docx_superscript_numbers_do_not_join_the_base() -> None:
+    def run(text: str, align: str = "") -> str:
+        style = f'<w:rPr><w:vertAlign w:val="{align}"/></w:rPr>' if align else ""
+        return f"<w:r>{style}<w:t>{text}</w:t></w:r>"
+
+    body = run("10") + run("3", "superscript") + run(" H") + run("2", "subscript") + run("O")
+    assert _docx_body(f"<w:p>{body}</w:p>").strip() == "10³ H2O"

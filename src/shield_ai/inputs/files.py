@@ -42,6 +42,7 @@ OFFICE_BROKEN = "檔案損毀，讀不到內容"
 OFFICE_TOO_BIG = "檔案內容太大（解壓後），主機上讀不了"
 ARCHIVE = "壓縮檔與執行檔不支援，不會解壓或執行"
 MEDIA = "音訊與影片檔暫不支援"
+PHOTO = "HEIC、AVIF 圖片不支援，請轉成 JPG 或 PNG 再上傳"
 UNKNOWN = "無法辨識的檔案格式"
 
 Kind = Literal["text", "pdf", "image", "unsupported"]
@@ -56,6 +57,10 @@ _IMAGES = (
 _ARCHIVES = (b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")
 _EXECUTABLES = (b"\x7fELF", b"MZ", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 _MEDIA = (b"ID3", b"OggS", b"fLaC", b"\x1a\x45\xdf\xa3")
+_PHOTO_BRANDS = (
+    b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1", b"avif", b"avis",
+)  # fmt: skip
+"""HEIC（iPhone 照片）、AVIF 和 MP4 用同一種容器，靠 `ftyp` 後面的代號分辨。"""
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 """舊版 Office 與加密的 Office Open XML 都是 OLE 複合文件。"""
 
@@ -130,6 +135,8 @@ def _unsupported(data: bytes) -> str:
         return OFFICE_LEGACY
     if data.startswith(_ARCHIVES + _EXECUTABLES):
         return ARCHIVE
+    if data[4:8] == b"ftyp" and data[8:12] in _PHOTO_BRANDS:
+        return PHOTO
     is_riff_media = data.startswith(b"RIFF") and data[8:12] in (b"WAVE", b"AVI ")
     if data.startswith(_MEDIA) or data[4:8] == b"ftyp" or is_riff_media:
         return MEDIA

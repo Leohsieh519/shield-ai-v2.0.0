@@ -52,6 +52,7 @@
 | 類型 | 處理方式 | 階段 |
 |---|---|---|
 | 圖片（png / jpg / webp / gif 第一格） | 交給 vision 模型；沒有 vision 就先轉成文字描述（§1） | P2 |
+| HEIC、AVIF 圖片 | 不支援，請使用者轉成 JPG 或 PNG | — |
 | 純文字、Markdown、程式碼、JSON、CSV | 直接解碼；CSV 先給欄位名稱與前 20 列 | P2 |
 | PDF（有文字層的） | 抽字（`pypdf`，純 Python、記憶體小），可以依頁讀取 | P2 |
 | 網頁連結 | 和 `fetch_url` 相同：抽出正文 | P2 |
