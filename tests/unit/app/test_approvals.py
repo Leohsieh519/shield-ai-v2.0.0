@@ -271,7 +271,6 @@ async def test_waiting_again_keeps_files_and_inputs(session_repo: SessionRepo) -
     await handler.press(press(1, FakeMessage()), "s1", "once")
     inputs.drop.assert_not_called()
     assert running.take_files("s1") == (image,)
-<<<<<<< HEAD
 
 
 async def test_blocked_user_cannot_approve(session_repo: SessionRepo) -> None:
@@ -286,5 +285,3 @@ async def test_blocked_user_cannot_approve(session_repo: SessionRepo) -> None:
     interaction.response.send_message.assert_called_once_with("維護中", ephemeral=True)
     assert agent.approved == []
     assert await session_repo.peek_approval("s1") is not None
-=======
->>>>>>> origin/main
