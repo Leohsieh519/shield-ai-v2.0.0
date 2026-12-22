@@ -69,11 +69,12 @@ def with_card(inbound: InboundMessage, branch: CardBranch) -> InboundMessage:
     return dataclasses.replace(inbound, text=text)
 
 
-def _walk(components: Sequence[discord.Component]) -> Iterator[discord.Component]:
+def walk(components: Sequence[discord.Component]) -> Iterator[discord.Component]:
+    """訊息上的所有元件，包含巢狀的，由上到下。"""
     for component in components:
         yield component
         children: Sequence[discord.Component] = getattr(component, "children", ())
-        yield from _walk(children)
+        yield from walk(children)
 
 
 async def _question(card: discord.Message, prefixes: Sequence[str]) -> str:
@@ -102,7 +103,7 @@ async def read_card(
     owner_id: int | None = None
     has_buttons = False
     answer = ""
-    for component in _walk(card.components):
+    for component in walk(card.components):
         if isinstance(component, discord.TextDisplay) and component.id == ANSWER_TEXT_ID:
             answer = component.content
         if isinstance(component, discord.Button) and component.custom_id:
@@ -162,7 +163,7 @@ def resolved_card(message: discord.Message, bot_id: int) -> discord.Message | No
 
 
 def _is_answer_card(card: discord.Message) -> bool:
-    for component in _walk(card.components):
+    for component in walk(card.components):
         if isinstance(component, discord.Button) and component.custom_id:
             parsed = ids.decode(component.custom_id)
             if parsed is not None and parsed.action in CARD_ACTIONS:
