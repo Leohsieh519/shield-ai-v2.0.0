@@ -49,7 +49,10 @@ class CreateFileArgs(BaseModel):
 
 def make_create_file() -> ToolSpec:
     async def run(args: CreateFileArgs, ctx: ToolContext) -> ToolResult:
-        data = args.content.encode()
+        content = args.content.removeprefix("\ufeff")
+        # 沒有 BOM 時，中文版 Excel 會用 Big5 開 CSV，中文變亂碼
+        excel = args.filename.endswith((".csv", ".tsv"))
+        data = content.encode("utf-8-sig" if excel else "utf-8")
         file = FileProduced(args.filename, data=data)
         return ToolResult(
             f"已產生 {args.filename}（{len(data):,} 位元組），會附在回答上。"
