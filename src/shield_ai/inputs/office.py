@@ -16,6 +16,10 @@ from datetime import datetime, timedelta
 from typing import Literal
 from xml.etree import ElementTree
 
+from shield_ai.inputs.equation import EQUATION, equation
+from shield_ai.inputs.numbering import Numbering, read_numbering
+from shield_ai.inputs.superscript import superscript
+
 Format = Literal["docx", "xlsx", "pptx"]
 Element = ElementTree.Element
 DOCUMENT = "word/document.xml"
@@ -38,6 +42,7 @@ _P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _REL = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 
 
 def format_of(names: Iterable[str]) -> Format | None:
@@ -127,29 +132,39 @@ def _row(cells: Iterable[str]) -> str:
 
 
 def _docx(archive: zipfile.ZipFile, limit: int) -> Extracted:
-    headings = _heading_styles(archive)
+    names = archive.namelist()
+    styles, numbers = (
+        _xml(archive, part) if part in names else None
+        for part in ("word/styles.xml", "word/numbering.xml")
+    )
+    headings = _heading_styles(styles)
+    numbering = read_numbering(styles, numbers)
     chunks: list[str] = []
     length = 0
     for block in _docx_blocks(archive):
         if length >= limit:
             break
         is_table = block.tag == f"{_W}tbl"
-        text = _docx_table(block) if is_table else _docx_paragraph(block, headings)
+        text = (
+            _docx_table(block, numbering)
+            if is_table
+            else _docx_paragraph(block, headings, numbering)
+        )
         if text:
             chunks.append(text + "\n\n")
             length += len(chunks[-1])
     return Extracted(chunks, 0)
 
 
-def _heading_styles(archive: zipfile.ZipFile) -> dict[str, int]:
+def _heading_styles(styles: Element | None) -> dict[str, int]:
     """樣式 id → Markdown 的 `#` 數：「Title」是 1，「heading N」是 N+1。
 
     中文版 Word 的樣式 id 可能是「1」，但 `w:name` 一律是英文的內建名稱。
     """
-    if "word/styles.xml" not in archive.namelist():
+    if styles is None:
         return {}
     levels = {}
-    for style in _xml(archive, "word/styles.xml").iter(f"{_W}style"):
+    for style in styles.iter(f"{_W}style"):
         style_name = style.find(f"{_W}name")
         name = (style_name.get(f"{_W}val", "") if style_name is not None else "").lower()
         level = name.removeprefix("heading ")
@@ -165,32 +180,77 @@ def _docx_blocks(archive: zipfile.ZipFile) -> Iterator[Element]:
     return _stream(archive, DOCUMENT, (f"{_W}p", f"{_W}tbl"))
 
 
-def _docx_text(paragraph: Element) -> str:
-    """段落文字；刪除的修訂（`w:delText`）不算。"""
-    parts = []
-    for element in paragraph.iter():
-        if element.tag == f"{_W}t":
-            parts.append(element.text or "")
+_COPIES = (f"{_MC}Fallback", f"{_W}moveFrom")
+"""重複的內容：文字方塊給舊版 Word 的備用版本，以及追蹤修訂中搬走的原文（新位置還有一份）。"""
+_BOX = f"{_W}txbxContent"
+
+
+def _walk(root: Element, *leaves: str) -> Iterator[Element]:
+    """依文件順序走訪 `root` 底下的元素，略過 `_COPIES`；`leaves` 的元素不再往下走。"""
+    stack = list(reversed(root))
+    while stack:
+        element = stack.pop()
+        if element.tag in _COPIES:
+            continue
+        yield element
+        if element.tag not in leaves:
+            stack.extend(reversed(element))
+
+
+def _docx_text(paragraph: Element, numbering: Numbering) -> str:
+    """段落文字，前面加上自動編號；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。"""
+    label = numbering.label(paragraph)  # 空的段落也算一號
+    parts: list[str] = []
+    boxes: list[str] = []
+    raised = False
+    for element in _walk(paragraph, _BOX, EQUATION):
+        if element.tag == _BOX:
+            boxes += (
+                _docx_text(p, numbering) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p"
+            )
+        elif element.tag == f"{_W}r":
+            raised = False
+        elif element.tag == f"{_W}vertAlign":
+            raised = element.get(f"{_W}val") == "superscript"
+        elif element.tag == f"{_W}t":
+            text = element.text or ""
+            parts.append(superscript(text) if raised else text)
+        elif element.tag == EQUATION:
+            parts.append(equation(element))
+        elif element.tag == f"{_W}noBreakHyphen":
+            parts.append("-")  # Ctrl+Shift+- 打的連字號，電話號碼常用；不是文字而是一個元素
         elif element.tag == f"{_W}tab":
             parts.append("\t")
         elif element.tag in (f"{_W}br", f"{_W}cr"):
             parts.append("\n")
-    return "".join(parts).strip()
+    text = "".join(parts).strip()
+    if text and label:
+        text = f"{label} {text}"
+    return "\n".join(line for line in (text, *boxes) if line)
 
 
-def _docx_paragraph(paragraph: Element, headings: dict[str, int]) -> str:
+def _docx_paragraph(paragraph: Element, headings: dict[str, int], numbering: Numbering) -> str:
     """標題樣式轉成 Markdown 的 `#`，讓 Agent 看得出文件結構（12 §4「依標題結構讀取」）。"""
-    text = _docx_text(paragraph)
+    text = _docx_text(paragraph, numbering)
     style = paragraph.find(f"{_W}pPr/{_W}pStyle")
     level = headings.get(style.get(f"{_W}val", "")) if style is not None else None
     return f"{'#' * level} {text}" if text and level else text
 
 
-def _docx_table(table: Element) -> str:
+def _docx_table(table: Element, numbering: Numbering) -> str:
+    """每列一行；儲存格裡的表格併進那一格，不另外成列。"""
+    tr, tc, p = f"{_W}tr", f"{_W}tc", f"{_W}p"
     rows = []
-    for row in table.iter(f"{_W}tr"):
-        cells = (" ".join(_docx_text(p) for p in c.iter(f"{_W}p")) for c in row.iter(f"{_W}tc"))
-        rows.append(_row(cells))
+    for row in _walk(table, tr):
+        if row.tag != tr:
+            continue
+        cells = (cell for cell in _walk(row, tc) if cell.tag == tc)
+        rows.append(
+            _row(
+                " ".join(_docx_text(e, numbering) for e in _walk(cell, p) if e.tag == p)
+                for cell in cells
+            )
+        )
     return "\n".join(rows)
 
 
@@ -399,6 +459,10 @@ def _shapes(tree: Element) -> Iterator[Element]:
     for child in tree:
         if child.tag == f"{_P}grpSp":
             yield from _shapes(child)
+        elif child.tag == f"{_MC}AlternateContent":
+            # 有公式的文字方塊放在這裡面；`Fallback` 是給舊版的圖片，不讀
+            for choice in child.findall(f"{_MC}Choice")[:1]:
+                yield from _shapes(choice)
         elif child.tag in (f"{_P}sp", f"{_P}graphicFrame"):
             yield child
 
@@ -412,11 +476,14 @@ def _placeholder(shape: Element) -> str | None:
 def _paragraphs(body: Element) -> list[str]:
     lines = []
     for paragraph in body.iter(f"{_A}p"):
-        parts = [
-            (e.text or "") if e.tag == f"{_A}t" else "\n"
-            for e in paragraph.iter()
-            if e.tag in (f"{_A}t", f"{_A}br")
-        ]
+        parts = []
+        for element in paragraph.iter():
+            if element.tag == f"{_A}t":
+                parts.append(element.text or "")
+            elif element.tag == f"{_A}br":
+                parts.append("\n")
+            elif element.tag == EQUATION:
+                parts.append(equation(element))
         lines += [line.strip() for line in "".join(parts).splitlines() if line.strip()]
     return lines
 

@@ -37,12 +37,21 @@ FOLLOWUP_LIMIT = 5
 """使用者安裝的 App 不在伺服器裡時，每個 interaction 的 followup 上限。"""
 
 
+def may_send(channel: Any, permissions: discord.Permissions) -> bool:
+    """這些權限能不能在 `channel` 發訊息。討論串（含論壇貼文）看的是另一個權限。"""
+    if isinstance(channel, discord.Thread):
+        return permissions.send_messages_in_threads
+    return permissions.send_messages
+
+
 def can_post(interaction: discord.Interaction) -> bool:
     """bot 能不能在這裡自己發訊息（D13）；不能時要用 `InteractionSink`（D6）。"""
     if interaction.guild_id is None:
         # 和 bot 的私訊可以；使用者之間的私訊、群組私訊（使用者安裝的 App）不行
         return interaction.context.dm_channel
-    return interaction.is_guild_integration() and interaction.app_permissions.send_messages
+    return interaction.is_guild_integration() and may_send(
+        interaction.channel, interaction.app_permissions
+    )
 
 
 def with_files(files: Sequence[discord.File], *, editing: bool = False) -> dict[str, Any]:

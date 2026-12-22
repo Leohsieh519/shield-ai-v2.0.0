@@ -12,6 +12,7 @@ from structlog.testing import capture_logs
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import (
+    DENIED,
     FAILED,
     FIRST_SHEET,
     FOLDER,
@@ -169,3 +170,38 @@ async def test_invalid_port_does_not_break_the_turn(
     await inputs.prepare("s1", _inbound(f"看 {url}"))
     file = inputs.get("s1", 1)
     assert file is not None and file.kind == "unsupported" and file.note == FETCH_FAILED
+
+
+@pytest.mark.parametrize(
+    ("step", "reason", "note"),
+    [
+        ("meta", "rateLimitExceeded", FAILED),
+        ("meta", "domainPolicy", NOT_SHARED),
+        ("media", "userRateLimitExceeded", FAILED),
+        ("media", "cannotDownloadFile", DENIED),
+        ("export", "exportSizeLimitExceeded", DENIED),
+        ("export", None, DENIED),  # 錯誤內容看不懂
+    ],
+)
+async def test_403_is_not_always_unshared(
+    session: aiohttp.ClientSession, step: str, reason: str | None, note: str
+) -> None:
+    """公開分享的檔案也會回 403：查太多次、關閉下載、太大不能匯出（#449）。"""
+    mime = "application/vnd.google-apps.document" if step == "export" else "application/pdf"
+
+    async def handle(request: web.Request) -> web.Response:
+        kind = "export" if request.path.endswith("/export") else request.query.get("alt", "meta")
+        if kind != step:
+            return web.json_response({"name": "a", "mimeType": mime, "size": "5"})
+        body = {"error": {"code": 403, "errors": [{"reason": reason}]}} if reason else {}
+        return web.json_response(body, status=403)
+
+    app = web.Application()
+    app.router.add_get("/{tail:.*}", handle)
+    server = TestServer(app, host="127.0.0.1")
+    await server.start_server()
+    try:
+        file = await _load(f"http://127.0.0.1:{server.port}", session, PDF)
+    finally:
+        await server.close()
+    assert (file.kind, file.note) == ("unsupported", note)

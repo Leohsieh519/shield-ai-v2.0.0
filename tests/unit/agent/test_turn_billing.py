@@ -19,7 +19,7 @@ from shield_ai.agent.events import AgentEvent, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.turn import Turn, dump, load
-from shield_ai.control.billing import Billing, BillingMode, points_for
+from shield_ai.control.billing import Billing, BillingMode, Explanation, points_for
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
     ChatChunk,
@@ -74,6 +74,7 @@ async def billing(db_sessions: Sessions) -> Billing:
     await b.save_tier(TierInfo("free", "免費", 0, 3, True), actor_id=1)
     await b.save_tier(TierInfo("plus", "進階", 10, 100, False), actor_id=1)
     await b.switch(BillingMode.PAID, actor_id=1, reason=None)
+    await b.explained(USER, NOW)  # 告知一次另外測
     return b
 
 
@@ -211,10 +212,49 @@ async def test_unreadable_billing_is_refused(
     assert isinstance(done, TurnFailed) and done.retryable and fake.models == []
 
 
+async def test_switch_is_explained_once(db_sessions: Sessions, billing: Billing) -> None:
+    loop = agent(db_sessions, billing, [choice("m", Fake())])
+    await billing.switch(BillingMode.TRIAL, actor_id=1, reason=None)
+    done = await ask(loop)  # 試用期用過，之後切換要重新說明
+    assert isinstance(done, TurnCompleted) and done.notice is None
+    await billing.switch(BillingMode.PAID, actor_id=1, reason=None)
+
+    failing = [choice("m", Fake(ProviderError("x", retryable=False)))]
+    assert isinstance(await ask(agent(db_sessions, billing, failing)), TurnFailed)
+    done = await ask(loop, "s2")  # 上一次失敗，使用者沒看到，所以這次才說明
+    assert isinstance(done, TurnCompleted) and done.notice is not None
+    assert done.notice.startswith("現在是正式計費：你的等級是「免費」，每天 3 點\n")
+    done = await ask(loop, "s3")
+    assert isinstance(done, TurnCompleted) and done.notice is None
+
+
+async def test_explanation_follows_downgrade(db_sessions: Sessions, billing: Billing) -> None:
+    await billing.forget_explained(USER)
+    await spend(db_sessions, 30)
+    done = await ask(agent(db_sessions, billing, [choice("m", Fake())]))
+    assert isinstance(done, TurnCompleted) and done.notice is not None
+    assert done.notice.startswith(f"{CHEAPEST}\n現在是正式計費")
+
+
+async def test_unsaved_explanation_still_answers(
+    db_sessions: Sessions, billing: Billing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*args: Any) -> None:
+        raise OSError("locked")
+
+    await billing.forget_explained(USER)
+    monkeypatch.setattr(billing, "explained", broken)
+    done = await ask(agent(db_sessions, billing, [choice("m", Fake())]))
+    assert isinstance(done, TurnCompleted) and done.notice is not None
+
+
 def test_charge_survives_pause() -> None:
     """暫停、提問、核准之後照原本的決定跑完，不會再扣一次；舊的存檔照試用期。"""
-    turn = Turn(INBOUND, [], None, charge=Charge(("free",), CHEAPEST, 0))
+    turn = Turn(INBOUND, [], None, charge=Charge(("free",), CHEAPEST, 0, Explanation("說明", NOW)))
     loaded = load(dump(turn))
     assert loaded is not None and loaded.charge == turn.charge
+    before = dump(Turn(INBOUND, [], None, charge=Charge(("free",), None, 5)))
+    loaded = load(before.replace(', "explanation": null', ""))  # 加上告知之前的存檔
+    assert loaded is not None and loaded.charge == Charge(("free",), None, 5)
     old = load(dump(Turn(INBOUND, [], None)).replace(', "charge": null', ""))
     assert old is not None and old.charge is None

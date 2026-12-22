@@ -309,5 +309,5 @@ def test_footer_shows_thinking_effort() -> None:
 
 
 def test_footer_shows_billing_notice() -> None:
-    text = _footer(AnswerState(text="好", done=True, model="M", notice="點數不夠"))
-    assert text == "-# M\n-# 🪙 點數不夠"
+    text = _footer(AnswerState(text="好", done=True, model="M", notice="點數不夠\n等級到期"))
+    assert text == "-# M\n-# 🪙 點數不夠\n-# 🪙 等級到期"

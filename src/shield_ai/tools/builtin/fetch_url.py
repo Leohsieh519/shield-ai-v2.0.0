@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 from pydantic import BaseModel, Field
 
+from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 
@@ -32,8 +33,12 @@ _SKIP_TAGS = {"script", "style", "noscript", "template", "svg"}
 _BLOCK_TAGS = {
     "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
     "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav",
-    "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul",
+    "ol", "p", "pre", "section", "table", "tr", "ul",
 }  # fmt: skip
+MAX_TABLE_DEPTH = 10
+"""每一層表格都要重組一次內容；惡意網頁疊很多層時不能拖慢 bot。"""
+_KEEP_SPACE = "\0"
+"""`<pre>` 裡的空白先換成這個字元，收合連續空白時才不會被拿掉。"""
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
 _CHARSET_ALIASES = {"big5": "cp950", "gb2312": "gb18030", "gbk": "gb18030"}
 """網頁宣告的編碼和瀏覽器一樣用擴充的版本解讀：Python 的 `big5` 沒有「碁」，`gb2312` 沒有「镕」。"""
@@ -50,44 +55,105 @@ class FetchUrlArgs(BaseModel):
 
 
 class _TextExtractor(HTMLParser):
+    """`<pre>` 保留縮排；表格一列的儲存格用 ` | ` 隔開，空的儲存格也留著位置。"""
+
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.title = ""
         self._skip = 0
         self._in_title = False
+        self._pre = 0
+        self._sup = 0
+        self._tables: list[list[list[str]]] = []
+        """外層到內層的表格，各自目前這一列的儲存格（每格是文字片段）。"""
+        self._deeper = 0
+        """超過 `MAX_TABLE_DEPTH` 的表格層數，內容併進最後一層。"""
+
+    def _emit(self, text: str) -> None:
+        cells = next((row for row in reversed(self._tables) if row), None)
+        (self.parts if cells is None else cells[-1]).append(text)
+
+    def _end_row(self) -> None:
+        """一列結束：單行的儲存格排成一行；格子裡有段落的（排版用的表格）照樣分行。"""
+        if not self._tables or not self._tables[-1]:
+            return
+        cells = ["".join(cell).strip() for cell in self._tables[-1]]
+        self._tables[-1] = []
+        if any("\n" in cell for cell in cells):
+            self._emit("\n\n".join(cells))
+        elif any(cells):
+            self._emit(" | ".join(cells))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "title":
             self._in_title = not self._skip  # 內嵌 SVG 圖示也有 `<title>`，不是網頁的標題
         elif tag in _SKIP_TAGS:
             self._skip += 1
+        elif tag == "sup":
+            self._sup += 1
+        elif tag in ("td", "th"):
+            if self._tables:
+                self._tables[-1].append([])
         elif tag in _BLOCK_TAGS:
-            self.parts.append("\n")
+            if tag == "tr":
+                self._end_row()  # `</tr>` 可以省略
+            self._emit("\n")
+            if tag == "table":
+                if len(self._tables) < MAX_TABLE_DEPTH:
+                    self._tables.append([])
+                else:
+                    self._deeper += 1
+            elif tag == "pre":
+                self._pre += 1
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
             self._in_title = False
         elif tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)
+        elif tag == "sup":
+            self._sup = max(0, self._sup - 1)
         elif tag in _BLOCK_TAGS:
-            self.parts.append("\n")
+            if tag in ("tr", "table"):
+                self._end_row()
+            if tag == "table" and self._deeper:
+                self._deeper -= 1
+            elif tag == "table" and self._tables:
+                self._tables.pop()
+            elif tag == "pre":
+                self._pre = max(0, self._pre - 1)
+            self._emit("\n")
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
-        elif not self._skip:
-            self.parts.append(data)
+        elif self._skip:
+            return
+        elif self._sup:
+            self._emit(superscript(data))
+        elif self._pre:
+            self._emit(data.expandtabs(4).replace(" ", _KEEP_SPACE))
+        elif any(self._tables):
+            self._emit(" ".join(re.split(r"\s+", data)))  # 儲存格裡原始碼的換行只是空白
+        else:
+            self._emit(data)
+
+    def close(self) -> None:
+        super().close()
+        while self._tables:  # 沒有寫 `</table>`
+            self._end_row()
+            self._tables.pop()
 
 
 def html_to_text(html: str) -> tuple[str, str]:
-    """回傳 `(標題, 正文)`。連續空白收成一個，最多保留一個空行。"""
+    """回傳 `(標題, 正文)`。連續空白收成一個（`<pre>` 除外），最多保留一個空行。"""
     parser = _TextExtractor()
     parser.feed(html)
     parser.close()
     lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-    return " ".join(parser.title.split()), text
+    return " ".join(parser.title.split()), text.replace(_KEEP_SPACE, " ")
 
 
 def decode_text(body: bytes) -> str:

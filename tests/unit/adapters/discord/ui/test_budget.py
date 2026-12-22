@@ -73,6 +73,13 @@ def test_splits_at_paragraph_boundary() -> None:
         assert chunk.lstrip("\n").startswith("第"), chunk
 
 
+def test_leading_blank_lines_do_not_make_an_empty_part() -> None:
+    text = "\n\n```py\n" + "x = 1\n" * 700 + "```"
+    chunks = split_text(text)
+    _assert_valid(text, chunks, 3500)
+    assert "x = 1" in chunks[0]
+
+
 def test_reopens_code_fence_with_language() -> None:
     code = "\n".join(f"print({i})  # {'x' * 20}" for i in range(20))
     text = f"說明\n\n```python\n{code}\n```\n\n結尾"
@@ -90,6 +97,13 @@ def test_tilde_fence_and_longer_backticks() -> None:
     chunks = split_text(text, limit=120)
     _assert_valid(text, chunks, 120)
     assert all(chunk.startswith("~~~~") for chunk in chunks)
+
+
+def test_single_line_code_does_not_open_a_fence() -> None:
+    text = "```pip install x```\n\n" + "\n\n".join(["段落" * 100] * 6)
+    chunks = split_text(text, 500)
+    assert len(chunks) > 2
+    assert "".join(chunks) == text
 
 
 def test_hard_cuts_single_long_line() -> None:

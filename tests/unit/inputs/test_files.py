@@ -18,6 +18,7 @@ from shield_ai.inputs.files import (
     PDF_BROKEN,
     PDF_ENCRYPTED,
     PDF_NO_TEXT,
+    PDF_PAGE_BROKEN,
     PHOTO,
     TOO_MANY,
     TRUNCATED,
@@ -50,6 +51,20 @@ def test_text_is_decoded(data: bytes) -> None:
     file = to_input_file(1, "x.bin", data)  # 副檔名不影響判斷
     assert file.kind == "text" and file.text and file.note == ""
     assert "﻿" not in file.text
+
+
+@pytest.mark.parametrize(
+    ("text", "encoding"),
+    [
+        ("简体中文说明文件，请阅读", "gbk"),
+        ("姓名,分数\n张三,90\n李四,85", "gbk"),
+        ("繁體中文說明文件，請閱讀", "cp950"),
+        ("姓名,分數\n王小明,90", "cp950"),
+        ("小華瀏覽碁石", "cp950"),
+    ],
+)
+def test_big5_and_gbk_are_told_apart(text: str, encoding: str) -> None:
+    assert to_input_file(1, "x.txt", text.encode(encoding)).text == text
 
 
 @pytest.mark.parametrize(
@@ -176,6 +191,26 @@ def test_pdf_unreadable(
     file = to_input_file(1, "a.pdf", make_pdf(*pages, password=password))
     assert (file.kind, file.note, file.text) == ("unsupported", note, "")
     assert unprocessed((file,)) == (f"附件 1 未處理：{note}",)
+
+
+@pytest.mark.parametrize("junk", [b"\n", b"\xef\xbb\xbf\r\n"])
+def test_pdf_with_leading_bytes(make_pdf: Callable[..., bytes], junk: bytes) -> None:
+    file = to_input_file(1, "a.pdf", junk + make_pdf("Hello one"))
+    assert file.kind == "pdf" and "Hello one" in file.text
+
+
+def test_text_about_pdf_is_not_a_pdf() -> None:
+    assert to_input_file(1, "a.txt", "PDF 的開頭是 %PDF-1.7".encode()).kind == "text"
+
+
+def test_one_broken_pdf_page_keeps_the_others(make_pdf: Callable[..., bytes]) -> None:
+    broken = make_pdf("Page one", "BROKEN", "Page three").replace(b"(BROKEN) Tj", b"(BROKEN  Tj")
+    file = to_input_file(1, "a.pdf", broken)
+    assert file.kind == "pdf" and len(file.pages) == 3
+    assert "Page one" in file.text and "Page three" in file.text
+    assert PDF_PAGE_BROKEN in file.text and "第 2 頁" in file.note
+    only = make_pdf("BROKEN").replace(b"(BROKEN) Tj", b"(BROKEN  Tj")
+    assert to_input_file(1, "a.pdf", only).note == PDF_BROKEN
 
 
 def test_pdf_stops_at_text_limit(

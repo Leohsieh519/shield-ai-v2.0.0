@@ -219,3 +219,47 @@ def test_svg_titles_are_not_the_page_title() -> None:
         "<svg><title>選單</title></svg><p>內文</p>"
     )
     assert html_to_text(html) == ("公告", "內文")
+
+
+def test_pre_keeps_indentation() -> None:
+    html = (
+        "<p>範例   程式</p>"
+        "<pre><code>def f(x):\n    if x:\n\t<b>return</b>  1</code></pre><p>完</p>"
+    )
+    assert html_to_text(html)[1] == ("範例 程式\n\ndef f(x):\n    if x:\n    return  1\n\n完")
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<table>\n<tr>\n<th>公司</th>\n<th>去年</th>\n<th>今年</th>\n</tr>\n"
+        "<tr>\n<td>甲</td>\n<td></td>\n<td><p>300\n元</p></td>\n</tr>\n</table>",
+        "<table><tr><th>公司<th>去年<th>今年<tr><td>甲<td><td>300 元",  # 省略結尾標籤
+    ],
+)
+def test_table_rows_keep_empty_cells(html: str) -> None:
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["公司 | 去年 | 今年", "甲 | | 300 元"]
+
+
+def test_layout_tables_keep_paragraphs() -> None:
+    html = (
+        "<table><tr><td>選單</td><td><h1>標題</h1><p>內文</p>"
+        "<table><tr><td>一</td><td>二</td></tr></table></td></tr></table>後面"
+    )
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["選單", "標題", "內文", "一 | 二", "後面"]
+
+
+def test_deeply_nested_tables_keep_text() -> None:
+    depth = 5_000
+    html = "<table><tr><td>" * depth + "內文" + "</td></tr></table>" * depth + "後面"
+    assert html_to_text(html)[1].split() == ["內文", "後面"]
+
+
+def test_superscript_numbers_do_not_join_the_base() -> None:
+    html = (
+        "<p>3×10<sup>8</sup> m/s、10<sup>−3</sup>、50 m<sup><b>2</b></sup>、"
+        "1<sup>st</sup>、H<sub>2</sub>O<sup>[1]</sup></p>"
+    )
+    assert html_to_text(html)[1] == "3×10⁸ m/s、10⁻³、50 m²、1st、H2O[1]"

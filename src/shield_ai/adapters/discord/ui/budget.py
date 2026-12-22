@@ -21,7 +21,8 @@ def within_limits(view: ui.LayoutView) -> bool:
 
 
 # CommonMark 的程式碼圍欄：最多 3 個空白縮排，3 個以上的 ` 或 ~。
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+# ` 圍欄的後面不能再有 `：「```pip install x```」是寫在同一行的程式碼，不是圍欄的開頭。
+_FENCE = re.compile(r" {0,3}(`{3,}(?!.*`)|~{3,})(.*)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,8 @@ def split_text(text: str, limit: int = CHUNK_LIMIT) -> list[str]:
         size = len(opener.opener) + 1 if opener is not None else 0
         end = start
         cut: int | None = None
+        blank = True
+        """到目前為止只有空白行：在這裡切會送出一則空的訊息（#437）。"""
         while end < len(lines):
             line, after = lines[end], fences[end + 1]
             tail = len(after.marker) + (0 if line.endswith("\n") else 1) if after else 0
@@ -92,7 +95,9 @@ def split_text(text: str, limit: int = CHUNK_LIMIT) -> list[str]:
                 break
             size += len(line)
             end += 1
-            if line.strip() == "" and after is None:
+            if line.strip():
+                blank = False
+            elif after is None and not blank:
                 cut = end
         if end == len(lines) or cut is None:
             cut = end

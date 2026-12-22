@@ -28,13 +28,14 @@ log = structlog.get_logger(__name__)
 
 FETCH_FAILED = "連結讀取失敗"
 
-_CJK_PUNCTUATION = "。，、；：！？「」『』（）【】《》〈〉"
+_CJK_PUNCTUATION = "。，、；：！？「」『』（）【】《》〈〉…—～"
 # 中文句子裡網址後面常直接接全形標點（「看 https://a.tw/x，謝謝」），全形標點不算網址的一部分
-_CHAR = rf"[^\s<>()\[\]{{}}\"'`{_CJK_PUNCTUATION}]"
+# Discord 的粗體、防雷、刪除線（`**網址**`、`||網址||`、`~~網址~~`）也不算（#431）
+_CHAR = rf"(?:(?!\*\*|\|\||~~)[^\s<>()\[\]{{}}\"'`{_CJK_PUNCTUATION}])"
 # 成對的括號是網址的一部分（維基百科的 `Mercury_(planet)`）；括號裡有中文時要接在 `_` 後面才算，
 # 不然是句子裡的說明（「https://a.tw/x(很重要)」）
 _URL = re.compile(rf"https?://(?:{_CHAR}|(?<=_)\({_CHAR}*\)|\((?:(?=[!-~]){_CHAR})*\))+")
-_TRAILING = ".,;:!?"
+_TRAILING = ".,;:!?*"
 _HTML_TYPES = ("text/html", "application/xhtml+xml")
 
 
@@ -42,7 +43,9 @@ def find_links(text: str) -> list[str]:
     """訊息裡的 http / https 網址，依出現順序、去掉重複與句尾標點。"""
     links: list[str] = []
     for match in _URL.finditer(text):
-        url = match[0].rstrip(_TRAILING)
+        # `__網址__`、`_網址_`：前面也有底線時，後面的底線是格式，不是網址
+        underlined = text[: match.start()].endswith("_")
+        url = match[0].rstrip(_TRAILING + "_" if underlined else _TRAILING)
         if url not in links:
             links.append(url)
     return links
