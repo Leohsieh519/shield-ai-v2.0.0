@@ -221,6 +221,17 @@ async def test_midstream_error_event(serve: Any, kind: str, retryable: bool) -> 
     assert KEY not in str(info.value)
 
 
+@pytest.mark.parametrize("body", [{"error": f"overloaded {KEY}"}, ["壞掉"]])
+async def test_http_error_body_is_not_an_object(serve: Any, body: Any) -> None:
+    async def handler(_: web.Request) -> web.Response:
+        return web.json_response(body, status=529)
+
+    provider, _ = await serve(handler)
+    with pytest.raises(ProviderError) as info:
+        await collect(provider)
+    assert info.value.retryable and str(info.value) == "供應商回應 HTTP 529"
+
+
 @pytest.mark.parametrize(
     ("status", "retryable"),
     [(400, False), (401, False), (403, False), (404, False), (429, True), (500, True), (529, True)],

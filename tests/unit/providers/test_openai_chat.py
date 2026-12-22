@@ -228,6 +228,24 @@ async def test_http_errors(serve: Any, status: int, retryable: bool) -> None:
     assert "invalid_request_error" in str(info.value)
 
 
+@pytest.mark.parametrize("body", [{"code": "x", "error": f"too many requests {KEY}"}, ["壞掉"]])
+async def test_http_error_body_is_not_an_object(serve: Any, body: Any) -> None:
+    async def handler(_: web.Request) -> web.Response:
+        return web.json_response(body, status=429)
+
+    provider, _ = await serve(handler)
+    with pytest.raises(ProviderError) as info:
+        await collect(provider)
+    assert info.value.status == 429 and info.value.retryable
+    assert str(info.value) == "供應商回應 HTTP 429"
+
+
+def test_midstream_error_without_choices_is_retryable() -> None:
+    with pytest.raises(ProviderError) as info:
+        parse_chunk({"error": {"message": f"overloaded {KEY}", "code": 503}})
+    assert info.value.retryable and KEY not in str(info.value)
+
+
 async def test_read_timeout_is_retryable(serve: Any) -> None:
     async def slow(request: web.Request) -> web.StreamResponse:
         resp = web.StreamResponse()

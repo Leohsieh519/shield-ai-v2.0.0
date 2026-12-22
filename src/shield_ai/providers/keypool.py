@@ -126,15 +126,17 @@ class KeyPool:
         """`acquire` 拿不到時，最快幾秒後有金鑰的名額空出來。
 
         只有「滿額」才需要等；金鑰都在 429 冷卻或已停用時回傳 None，不等。
+        `acquire` 之後名額（或冷卻）剛好到期、已經有空位時是 0。
         """
         if self._rpm is None:
             return None
         now = self._clock()
-        waits = [
-            self._recent(key, now)[0] + WINDOW_S - now
-            for key in self._keys
-            if key not in self._disabled and self._cooling_until.get(key, 0.0) <= now
-        ]
+        waits = []
+        for key in self._keys:
+            if key in self._disabled or self._cooling_until.get(key, 0.0) > now:
+                continue
+            sent = self._recent(key, now)
+            waits.append(sent[0] + WINDOW_S - now if len(sent) >= self._rpm else 0.0)
         return max(0.0, min(waits)) if waits else None
 
     async def take(
