@@ -31,10 +31,12 @@ from shield_ai.adapters.discord.task import (
 )
 from shield_ai.adapters.discord.tasks_panel import TaskRow
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
+from shield_ai.adapters.discord.ui.cards.task_controls import USER_PAUSED
 from shield_ai.agent.loop import PAUSED_TTL
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
 from shield_ai.app.handler import (
+    ButtonAccess,
     ChannelLookup,
     ChannelSink,
     RunningAnswers,
@@ -64,6 +66,7 @@ class PausedTasks:
         writes: TurnWrites | None = None,
         notifier: Notifier | None = None,
         inputs: Inputs | None = None,
+        access: ButtonAccess | None = None,
     ) -> None:
         self._agent = agent
         self._sessions = sessions
@@ -72,6 +75,7 @@ class PausedTasks:
         self._writes = writes
         self._notifier = notifier
         self._inputs = inputs
+        self._access = access
         self._pressed: set[str] = set()
 
     async def restore(self) -> None:
@@ -153,6 +157,10 @@ class PausedTasks:
         if interaction.user.id != session.user_id:
             await interaction.response.send_message(task_not_owner(session.user_id), ephemeral=True)
             return
+        # 暫停、停止不擋：緊急停止時更要能停下來
+        if action in (PROCEED, INSTRUCT) and (refusal := await self._refusal(interaction, session)):
+            await interaction.response.send_message(refusal, ephemeral=True)
+            return
         if action == PAUSE:
             # 已經暫停（或剛好做完）時不用再做什麼；卡片會自己更新
             if running:
@@ -167,6 +175,13 @@ class PausedTasks:
             return
         await self._once(interaction, session_id, session, action == PROCEED)
 
+    async def _refusal(
+        self, interaction: discord.Interaction, session: StoredSession
+    ) -> str | None:
+        if self._access is None:
+            return None
+        return await self._access.refusal(interaction, session.user_id)
+
     def _instruct(self, session_id: str) -> Callable[[discord.Interaction, str], Awaitable[None]]:
         async def submit(interaction: discord.Interaction, instruction: str) -> None:
             await interaction.response.defer()
@@ -174,6 +189,10 @@ class PausedTasks:
             session, running = await self._find(session_id)
             if message is None or session is None or interaction.user.id != session.user_id:
                 await interaction.followup.send(TASK_ENDED, ephemeral=True)
+                return
+            # 打字的這段時間裡可能開了緊急停止或被封鎖
+            if refusal := await self._refusal(interaction, session):
+                await interaction.followup.send(refusal, ephemeral=True)
                 return
             if running:
                 # 做完目前這一步才停：等卡片停下來，再帶著指示接著做
@@ -245,6 +264,13 @@ class PausedTasks:
             state = await run_card(self._agent, session_id, renderer, events)
         if state.deleted:
             await self._agent.cancel(session_id)
+        if state.error is not None and (await self._find(session_id))[0] is not None:
+            # 補充指示沒通過審查：任務還是暫停（可以再試），卡片要留著「繼續」「停止」（#366）
+            state.paused, state.status, state.error = True, f"❌ {state.error}\n{USER_PAUSED}", None
+            try:
+                await message.edit(view=render_answer(state, ""))
+            except discord.HTTPException as exc:
+                log.warning("paused_card_edit_failed", status=exc.status)
         await finish_turn(
             session_id,
             owner_id,

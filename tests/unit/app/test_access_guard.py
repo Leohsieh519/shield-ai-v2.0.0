@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import discord
@@ -6,7 +7,7 @@ import discord
 from shield_ai.adapters.discord.branch import CardBranch
 from shield_ai.adapters.discord.quote import Quote
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.app.handler import guard_inbound
+from shield_ai.app.handler import ButtonAccess, guard_inbound
 from shield_ai.control.access import MAINTENANCE_REPLY, Decision
 
 
@@ -104,3 +105,20 @@ async def test_blocked_reply_goes_to_interaction_sink() -> None:
     await guard_inbound(gate, handle, no_channel)(MESSAGE, sink=sink)  # type: ignore[arg-type]
     (view,) = sink.views
     assert MAINTENANCE_REPLY in text_of(view)
+
+
+def button(user_id: int) -> Any:
+    channel = discord.Object(10)
+    return SimpleNamespace(user=discord.Object(user_id), channel=channel, guild_id=1)
+
+
+async def test_buttons_check_presser_and_owner() -> None:
+    gate = FakeGate(Decision(True))
+    assert await ButtonAccess(gate).refusal(button(7), 7) is None
+    assert gate.checked == [(7, 1, 10)]
+    # 核准的人不一定是提問的人：兩個人都要能使用
+    gate.checked.clear()
+    assert await ButtonAccess(gate).refusal(button(8), 7) is None
+    assert gate.checked == [(8, 1, 10), (7, 1, 10)]
+    gate = FakeGate(Decision(False, MAINTENANCE_REPLY))
+    assert await ButtonAccess(gate).refusal(button(7), 7) == MAINTENANCE_REPLY

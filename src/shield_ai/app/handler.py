@@ -44,7 +44,7 @@ from shield_ai.adapters.discord.commands import (
     incognito_reply,
 )
 from shield_ai.adapters.discord.help import help_prompt
-from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes
+from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes, scope_of
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
@@ -484,6 +484,24 @@ def guard_inbound(
     return guarded
 
 
+class ButtonAccess:
+    """卡片上會讓 Agent 接著做的按鈕（回答、核准、繼續）也要過存取控制，和新的訊息一樣（#360）。"""
+
+    def __init__(self, access: AccessGate) -> None:
+        self._access = access
+
+    async def refusal(self, interaction: discord.Interaction, owner_id: int) -> str | None:
+        """不能接著做的原因。按的人與提問的人都要能使用（核准的人不一定是提問的人）。"""
+        channel = interaction.channel
+        assert channel is not None  # 按鈕一定在某個頻道或私訊的訊息上
+        scope = scope_of(channel, interaction.guild_id)
+        for user_id in dict.fromkeys((interaction.user.id, owner_id)):
+            decision = await self._access.check(user_id, scope.guild_id, scope.channel_id)
+            if not decision.allowed:
+                return decision.reason
+        return None
+
+
 class PendingQuestions:
     """提問區塊的 `AskHandler`：題目從 DB 的等待狀態讀，回答後在同一張卡片上繼續（07 §6）。"""
 
@@ -495,7 +513,9 @@ class PendingQuestions:
         writes: TurnWrites | None = None,
         notifier: Notifier | None = None,
         inputs: Inputs | None = None,
+        access: ButtonAccess | None = None,
     ) -> None:
+        self._access = access
         self._agent = agent
         self._sessions = sessions
         self._running = running
@@ -510,6 +530,9 @@ class PendingQuestions:
         if waiting is None or turn is None:
             return None
         return Waiting(waiting.user_id, turn.questions)
+
+    async def refusal(self, interaction: discord.Interaction, owner_id: int) -> str | None:
+        return None if self._access is None else await self._access.refusal(interaction, owner_id)
 
     async def answer(
         self,
