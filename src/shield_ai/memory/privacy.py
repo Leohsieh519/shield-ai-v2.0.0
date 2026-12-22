@@ -1,8 +1,9 @@
 """`/設定` →「🔒 隱私」：匯出 / 刪除我的所有資料（10 §3，#135）。
 
 「我的資料」= 使用者本人的記憶（含回顧，#281）、對話（含附件文字）、等待回答的 Session、設定、
-選的模型、自己關掉的功能。下列是營運紀錄，不算使用者資料，**不刪也不匯出**：
-用量（`usage_events`，計費與配額）、等級授予（`tier_grants`，#318）、稽核日誌、黑名單與內測名單、角色、配額覆寫。
+選的模型、自己關掉的功能、自己建立的 Skill（#322）。
+下列是營運紀錄，不算使用者資料，**不刪也不匯出**：用量（`usage_events`，計費與配額）、
+等級授予（`tier_grants`，#318）、稽核日誌、黑名單與內測名單、角色、配額覆寫。
 審查事件（`moderation_events`，濫用處理）的事件保留，但**原文片段刪除**；匯出只有中繼資料
 （時間、對象、分類、狀態，#138、02 §4.1）。瀏覽器 profile、鑰匙圈、連接器授權還沒有實作（P3 之後），
 有了再加進 `delete`。
@@ -29,6 +30,7 @@ from shield_ai.storage.models import (
     UserGuildProfile,
     UserModelPref,
     UserProfile,
+    UserSkill,
 )
 from shield_ai.storage.moderation import ModerationRepo
 
@@ -47,6 +49,7 @@ DELETED_TABLES = frozenset(
         "user_guild_profiles",
         "user_model_prefs",
         "flags",
+        "skills",
     }
 )
 """`delete` 會刪的資料表（只刪這位使用者的列）。"""
@@ -129,6 +132,9 @@ class UserData:
                 .where(ConversationAttachment.conversation_id.in_(ids))
                 .order_by(ConversationAttachment.id)
             )
+            skills = await rows(
+                select(UserSkill).where(UserSkill.owner_id == user_id).order_by(UserSkill.id)
+            )
         moderation = await self._moderation.export_user(user_id)
         profile_fields = [c.name for c in UserProfile.__table__.columns if c.name != "user_id"]
         guild_fields = [
@@ -141,6 +147,9 @@ class UserData:
             "server_settings": [_row(g, *guild_fields) for g in guilds],
             "model_preferences": [_row(p, "scope_type", "scope_id", "model_id") for p in prefs],
             "disabled_features": [f.key for f in flags if not f.enabled],
+            "skills": [
+                _row(s, "name", "description", "body", "created_at", "updated_at") for s in skills
+            ],
             "memories": [
                 _row(m, "id", "category", "content", "visibility", "source", "status", "created_at")
                 for m in memories
@@ -217,6 +226,7 @@ class UserData:
                 "user_model_prefs", delete(UserModelPref).where(UserModelPref.user_id == user_id)
             )
             await run("flags", delete(Flag).where(Flag.scope == USER, Flag.scope_id == user_id))
+            await run("skills", delete(UserSkill).where(UserSkill.owner_id == user_id))
         # 審查事件保留，只清原文片段（#138）
         counts["moderation_excerpts"] = await self._moderation.forget_user(user_id)
         return counts
