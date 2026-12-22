@@ -196,24 +196,43 @@ def _docx_table(table: Element) -> str:
 
 # ── Excel ───────────────────────────────────────────────────────────────────
 
-_BUILTIN_DATES = {*range(14, 23), 45, 46, 47}
-"""內建的日期時間格式編號（ECMA-376 §18.8.30）。"""
+_BUILTIN_DATES = {*range(14, 23), 45, 47}
+_BUILTIN_DURATION = 46
+"""內建的日期時間格式編號（ECMA-376 §18.8.30）；46 是 `[h]:mm:ss`。"""
+_DURATION = re.compile(r"\[(h+|m+|s+)\]", re.IGNORECASE)
+"""時數格式（`[h]:mm`）：累計的時間，可以超過 24 小時，不是日期。"""
+_QUOTED = re.compile(r'"[^"]*"|\\.')
 _LITERALS = re.compile(r'"[^"]*"|\[[^\]]*\]|\\.')
 """格式代碼裡的字面文字與色彩、條件（`"元"`、`[Red]`），判斷是不是日期時要先拿掉。"""
 _EPOCH = datetime(1899, 12, 30)
+_EPOCH_1904 = datetime(1904, 1, 1)
+"""`workbookPr` 標了 `date1904` 的檔案（舊版 Mac Excel）從這天起算。"""
+
+
+@dataclass(frozen=True, slots=True)
+class _Dates:
+    """數字要轉成日期、時間或時數的儲存格樣式編號，不然 Agent 只看到 46000 這種序號。"""
+
+    epoch: datetime
+    dates: set[int]
+    durations: set[int]
 
 
 def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
     workbook = "xl/workbook.xml"
     targets = _targets(archive, workbook)
+    root = _xml(archive, workbook)
+    properties = root.find(f"{_S}workbookPr")
+    is_1904 = properties is not None and properties.get("date1904") in ("1", "true")
+    epoch = _EPOCH_1904 if is_1904 else _EPOCH
     sheets = [
         (sheet.get("name", ""), targets[rid][1])
-        for sheet in _xml(archive, workbook).iter(f"{_S}sheet")
+        for sheet in root.iter(f"{_S}sheet")
         if (rid := sheet.get(f"{_R}id", "")) in targets and targets[rid][0] == "worksheet"
     ]
     parts = dict(targets.values())
     strings = _shared_strings(archive, parts.get("sharedStrings"))
-    dates = _date_styles(archive, parts.get("styles"))
+    dates = _date_styles(archive, parts.get("styles"), epoch)
     chunks: list[str] = []
     length = 0
     for number, (title, path) in enumerate(sheets, 1):
@@ -242,21 +261,45 @@ def _shared_strings(archive: zipfile.ZipFile, path: str | None) -> list[str]:
     return strings
 
 
-def _date_styles(archive: zipfile.ZipFile, path: str | None) -> set[int]:
-    """日期格式的儲存格樣式編號：數字要轉成日期，不然 Agent 只看到 46000 這種序號。"""
+def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Dates:
     if path is None:
-        return set()
+        return _Dates(epoch, set(), set())
     root = _xml(archive, path)
-    date_formats = set(_BUILTIN_DATES)
+    dates, durations = set(_BUILTIN_DATES), {_BUILTIN_DURATION}
     for fmt in root.iter(f"{_S}numFmt"):
-        if re.search(r"[dy]", _LITERALS.sub("", fmt.get("formatCode", "")).lower()):
-            date_formats.add(int(fmt.get("numFmtId", "0")))
+        code, number = fmt.get("formatCode", ""), int(fmt.get("numFmtId", "0"))
+        if _DURATION.search(_QUOTED.sub("", code)):
+            durations.add(number)
+        elif re.search(r"[dmyhs]", _LITERALS.sub("", code).lower()):
+            dates.add(number)
     xfs = root.find(f"{_S}cellXfs")
-    return {
-        index
-        for index, xf in enumerate(xfs if xfs is not None else ())
-        if int(xf.get("numFmtId", "0")) in date_formats
-    }
+    formats = [int(xf.get("numFmtId", "0")) for xf in (xfs if xfs is not None else ())]
+    return _Dates(
+        epoch,
+        {index for index, number in enumerate(formats) if number in dates},
+        {index for index, number in enumerate(formats) if number in durations},
+    )
+
+
+def _moment(value: str, epoch: datetime) -> str:
+    """日期序號 → 日期、時間（小於一天的只有時間）；Excel 顯示不出來的（`####`）照原始數字。"""
+    seconds = round(float(value) * 86400)  # 浮點誤差取到秒
+    if seconds < 0:
+        return value
+    try:
+        moment = epoch + timedelta(seconds=seconds)
+    except OverflowError:
+        return value
+    if seconds < 86400:
+        return str(moment.time())
+    return str(moment.date()) if moment.time() == datetime.min.time() else str(moment)
+
+
+def _duration(value: str) -> str:
+    """`1.0625` → `25:30:00`。"""
+    seconds = round(float(value) * 86400)
+    sign, seconds = "-" if seconds < 0 else "", abs(seconds)
+    return f"{sign}{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
 MAX_COLUMNS = 16_384
@@ -275,7 +318,7 @@ def _column(reference: str) -> int:
     return number - 1
 
 
-def _cell_value(cell: Element, strings: list[str], dates: set[int]) -> str:
+def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
     kind = cell.get("t", "n")
     if kind == "inlineStr":
         return "".join(t.text or "" for t in cell.iter(f"{_S}t"))
@@ -286,14 +329,16 @@ def _cell_value(cell: Element, strings: list[str], dates: set[int]) -> str:
         return strings[int(value)]
     if kind == "b":
         return "TRUE" if value == "1" else "FALSE"
-    if kind == "n" and int(cell.get("s", "0")) in dates:
-        moment = _EPOCH + timedelta(seconds=round(float(value) * 86400))  # 浮點誤差取到秒
-        return str(moment.date()) if moment.time() == datetime.min.time() else str(moment)
+    style = int(cell.get("s", "0"))
+    if kind == "n" and style in dates.dates:
+        return _moment(value, dates.epoch)
+    if kind == "n" and style in dates.durations:
+        return _duration(value)
     return value
 
 
 def _sheet_rows(
-    archive: zipfile.ZipFile, path: str, strings: list[str], dates: set[int]
+    archive: zipfile.ZipFile, path: str, strings: list[str], dates: _Dates
 ) -> Iterator[str]:
     """`列 3：品名 | 數量 | 單價`；空白列略過，所以標上列號，Agent 才對得到原本的位置。"""
     for row in _stream(archive, path, (f"{_S}row",)):

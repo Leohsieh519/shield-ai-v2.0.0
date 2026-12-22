@@ -185,3 +185,11 @@ async def test_fetch_failures_become_error_results(
     result = await _call(session, url)
     assert result.is_error
     assert "untrusted_content" not in result.content
+
+
+def test_svg_titles_are_not_the_page_title() -> None:
+    html = (
+        "<title>公告</title><svg><title>搜尋圖示</title><path/></svg>"
+        "<svg><title>選單</title></svg><p>內文</p>"
+    )
+    assert html_to_text(html) == ("公告", "內文")
