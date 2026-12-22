@@ -3,6 +3,7 @@
 - 閒置超過 `idle`（預設 12 小時）或 `/新對話` 之後，下一次提問開始新對話。
 - 送進模型的歷史是滑動視窗：最近 `max_turns` 輪，而且總字數（含思考內容）
   不超過 `max_chars`，從最新的往回取，一輪問答不拆開。更舊的仍保存在 DB。
+  最新一輪的問答一定保留，太長時只拿掉它的思考內容。
 - 掉出視窗的舊輪次在背景整理成滾動摘要（#259），載入時和歷史一起交給 Agent。
 - 跨回合只保存使用者問題與最終回答：工具結果多半是不可信的外部內容、又大，
   需要時模型會再查一次。
@@ -82,18 +83,25 @@ def _format(summary: Summary | None, fallen: Sequence[StoredMessage]) -> str:
 
 
 def _window(stored: list[StoredMessage], max_chars: int) -> tuple[Message, ...]:
-    """從最新的一輪往回取，超過字數就停。`stored` 由舊到新、user / assistant 交錯。"""
+    """從最新的一輪往回取，超過字數就停。`stored` 由舊到新、user / assistant 交錯。
+
+    最新一輪一定保留：思考內容可能比上限還長，不能讓下一則訊息看不到剛才的回答。
+    """
     kept: list[Message] = []
     total = 0
     for i in range(len(stored) - 2, -1, -2):
         question, answer = stored[i], stored[i + 1]
-        size = len(question.content) + len(answer.content) + len(answer.reasoning or "")
+        reasoning = answer.reasoning
+        size = len(question.content) + len(answer.content) + len(reasoning or "")
         if total + size > max_chars:
-            break
+            if kept:
+                break
+            size -= len(reasoning or "")
+            reasoning = None
         total += size
         kept[:0] = [
             Message("user", question.content),
-            Message("assistant", answer.content, reasoning=answer.reasoning),
+            Message("assistant", answer.content, reasoning=reasoning),
         ]
     return tuple(kept)
 

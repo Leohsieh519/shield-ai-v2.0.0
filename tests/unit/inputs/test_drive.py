@@ -22,6 +22,7 @@ from shield_ai.inputs.drive import (
     file_id,
 )
 from shield_ai.inputs.files import CSV, MAX_BYTES, PDF_BROKEN, TOO_BIG, InputFile
+from shield_ai.inputs.links import FETCH_FAILED
 from shield_ai.safety import netguard
 
 KEY = "test-google-key"
@@ -156,3 +157,13 @@ async def test_without_key_drive_links_are_plain_links(
     url = f"https://docs.google.com/document/d/{DOC}/edit"
     await Inputs(session).prepare("s1", _inbound(url))  # 沒有設定 GOOGLE_API_KEY
     assert seen == [url]
+
+
+@pytest.mark.parametrize("url", ["http://localhost:port/x", "http://a.tw:99999/"])
+async def test_invalid_port_does_not_break_the_turn(
+    base: str, session: aiohttp.ClientSession, url: str
+) -> None:
+    inputs = Inputs(session, drive=Drive(session, KEY, base_url=base))
+    await inputs.prepare("s1", _inbound(f"看 {url}"))
+    file = inputs.get("s1", 1)
+    assert file is not None and file.kind == "unsupported" and file.note == FETCH_FAILED
