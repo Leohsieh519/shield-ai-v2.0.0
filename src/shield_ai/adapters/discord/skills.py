@@ -1,25 +1,43 @@
-"""`/技能 列表`、`/技能 執行` 與前綴 `&技能`（06 §3.3、#280）。
+"""`/技能` 與前綴 `&技能`（06 §3.3、§3.4，#280、#322）。
 
-- 列表：Skill 不是私密內容，前綴指令直接回覆在頻道裡；Slash 指令回 ephemeral。
+- 列表：Slash 指令回 ephemeral，分成內建的和自己建立的；前綴指令回覆在頻道裡，只列內建的
+  （自己建立的只有本人看得到）。
 - 執行：和 `/問` 相同，只是 Agent 這回合一開始就載入指定的 Skill（`InboundMessage.skill`）。
   名稱不存在時由 Agent 回覆「沒有這個技能」，不送進模型。
-- `建立`、`編輯`、`分享` 是 P3-11。
+- 建立、編輯：輸入框在 `skill_forms.py`；前綴指令開不了輸入框，請使用者改用 Slash 指令。
+- `分享` 是 P3-11 的下一個 PR。
 """
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import discord
-from discord import app_commands
+from discord import app_commands, ui
 from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.commands import ASK_OPTION_MAX, InboundHandler, ask_with_skill
 from shield_ai.adapters.discord.inbound import attachment_ref
-from shield_ai.skills import Skill
+from shield_ai.adapters.discord.skill_forms import ManageView, SkillModal, manage_text
+from shield_ai.control.flags import Flags
+from shield_ai.skills import USER_SKILLS_FLAG, Skill, UserSkills
+from shield_ai.skills.custom import MISSING
+from shield_ai.storage.skills import StoredSkill
 
 NO_SKILLS = "目前沒有可用的技能。"
 RUN_WORDS = ("執行", "run")
 RUN_USAGE = "用法：`&技能 執行 <技能名稱> <內容>`，例如 `&技能 執行 translate 把這段翻成英文：…`"
+
+FORM_WORDS = ("建立", "create", "編輯", "edit")
+FORM_ONLY_SLASH = "建立和編輯技能要用輸入框，請改用 `/技能 建立` 或 `/技能 編輯`。"
+CLOSED = "目前不開放自己建立的技能。"
+MAX_CHOICES = 25
+"""Discord 自動完成最多幾個選項。"""
+
+
+def wants_form(text: str) -> bool:
+    """`&技能 建立`、`&技能 編輯`。"""
+    words = text.split(maxsplit=1)
+    return bool(words) and words[0].casefold() in FORM_WORDS
 
 
 def parse_run(text: str) -> tuple[str, str] | None:
@@ -34,10 +52,19 @@ def parse_run(text: str) -> tuple[str, str] | None:
     return name.strip(), content.lstrip()
 
 
-def skills_text(skills: Sequence[Skill]) -> str:
-    if not skills:
+def _own_line(skill: StoredSkill) -> str:
+    escape = discord.utils.escape_markdown
+    return f"- **{escape(skill.name)}**：{escape(skill.description)}"
+
+
+def skills_text(skills: Sequence[Skill], mine: Sequence[StoredSkill] | None = None) -> str:
+    """`mine` 是自己建立的；None 時不提（公開的回覆，或功能關掉）。"""
+    if not skills and mine is None:
         return NO_SKILLS
     lines = [f"- **{s.name}**：{s.description}" for s in skills]
+    if mine is not None:
+        own = [_own_line(s) for s in mine] or ["還沒有。用 `/技能 建立` 新增一個。"]
+        lines = ["### 內建", *lines, "### 我的（只有你能用）", *own]
     return "\n".join(
         [
             "## 🧩 可用的技能",
@@ -49,9 +76,31 @@ def skills_text(skills: Sequence[Skill]) -> str:
 
 
 def make_skills_command(
-    skills: Sequence[Skill], handle: InboundHandler | None = None
+    skills: Sequence[Skill],
+    handle: InboundHandler | None = None,
+    user_skills: UserSkills | None = None,
+    flags: Flags | None = None,
 ) -> app_commands.Group:
-    """`handle` 是 `/問` 用的同一個 handler；沒有給時只有 `列表`。"""
+    """`handle` 是 `/問` 用的同一個 handler；沒有給時沒有 `執行`。
+
+    `user_skills` 是使用者自建的 Skill；沒有給時沒有 `建立`、`編輯`。
+    `flags` 關掉 `skills.user` 時，自己建立的不列出，也不能建立；仍然可以編輯與刪除已經有的。
+    """
+
+    async def owned(interaction: discord.Interaction[Any]) -> list[StoredSkill] | None:
+        """按的人自己建立的；功能關掉時是 None。"""
+        if user_skills is None or not await is_open(interaction):
+            return None
+        return await user_skills.owned(interaction.user.id)
+
+    async def is_open(interaction: discord.Interaction[Any]) -> bool:
+        return flags is None or await flags.enabled(
+            USER_SKILLS_FLAG,
+            guild_id=interaction.guild_id,
+            channel_id=interaction.channel_id,
+            user_id=interaction.user.id,
+        )
+
     group = app_commands.Group(
         name=locale_str("skill", zh_TW="技能"),
         description="Skill：輝盾做特定工作的步驟說明",
@@ -63,12 +112,15 @@ def make_skills_command(
 
     @group.command(name=locale_str("list", zh_TW="列表"), description="列出可用的技能")
     async def list_(interaction: discord.Interaction[Any]) -> None:
-        await interaction.response.send_message(skills_text(skills), ephemeral=True)
+        # 自己的加上內建的可能超過一般訊息的 2000 字：用上限 4000 字的文字元件
+        view = ui.LayoutView(timeout=None)
+        view.add_item(ui.TextDisplay(skills_text(skills, await owned(interaction))))
+        await interaction.response.send_message(view=view, ephemeral=True)
 
-    if handle is None or not skills:
+    if user_skills is not None:
+        _add_forms(group, user_skills, is_open)
+    if handle is None:
         return group
-    # Discord 的選項最多 25 個；內建 Skill 遠少於這個數字
-    choices = [app_commands.Choice(name=s.name, value=s.name) for s in skills[:25]]
 
     @group.command(name=locale_str("run", zh_TW="執行"), description="用指定的技能處理這件事")
     @app_commands.rename(
@@ -81,14 +133,60 @@ def make_skills_command(
         content="要處理的內容；不填會開一個可以換行的輸入框",
         attachment="要一起交給 AI 讀的檔案（上限 8 MB）",
     )
-    @app_commands.choices(name=choices)
     async def run(
         interaction: discord.Interaction[Any],
-        name: app_commands.Choice[str],
+        name: str,
         content: app_commands.Range[str, 1, ASK_OPTION_MAX] | None = None,
         attachment: discord.Attachment | None = None,
     ) -> None:
         attachments = () if attachment is None else (attachment_ref(attachment),)
-        await ask_with_skill(handle, interaction, name.value, content, attachments)
+        await ask_with_skill(handle, interaction, name.strip(), content, attachments)
+
+    @run.autocomplete("name")
+    async def names(
+        interaction: discord.Interaction[Any], current: str
+    ) -> list[app_commands.Choice[str]]:
+        # 每個人能用的不一樣，所以不是固定選單；自己建立的排前面
+        mine = await owned(interaction) or []
+        return _choices([s.name for s in mine] + [s.name for s in skills], current)
 
     return group
+
+
+def _choices(names: Sequence[str], current: str) -> list[app_commands.Choice[str]]:
+    found = [n for n in dict.fromkeys(names) if current.strip().casefold() in n.casefold()]
+    return [app_commands.Choice(name=n, value=n) for n in found[:MAX_CHOICES]]
+
+
+def _add_forms(
+    group: app_commands.Group,
+    user_skills: UserSkills,
+    is_open: Callable[[discord.Interaction[Any]], Awaitable[bool]],
+) -> None:
+    @group.command(
+        name=locale_str("create", zh_TW="建立"), description="建立自己的技能（只有你能用）"
+    )
+    async def create(interaction: discord.Interaction[Any]) -> None:
+        if not await is_open(interaction):
+            await interaction.response.send_message(CLOSED, ephemeral=True)
+            return
+        await interaction.response.send_modal(SkillModal(user_skills))
+
+    @group.command(name=locale_str("edit", zh_TW="編輯"), description="修改或刪除自己的技能")
+    @app_commands.rename(name=locale_str("name", zh_TW="名稱"))
+    @app_commands.describe(name="要修改或刪除的技能")
+    async def edit(interaction: discord.Interaction[Any], name: str) -> None:
+        owned = await user_skills.owned(interaction.user.id)
+        skill = next((s for s in owned if s.name == name.strip()), None)
+        if skill is None:
+            await interaction.response.send_message(MISSING, ephemeral=True)
+            return
+        await interaction.response.send_message(
+            manage_text(skill), view=ManageView(user_skills, skill), ephemeral=True
+        )
+
+    @edit.autocomplete("name")
+    async def names(
+        interaction: discord.Interaction[Any], current: str
+    ) -> list[app_commands.Choice[str]]:
+        return _choices([s.name for s in await user_skills.owned(interaction.user.id)], current)

@@ -60,7 +60,13 @@ from shield_ai.adapters.discord.prefix import (
 from shield_ai.adapters.discord.quote import Quote, with_quote
 from shield_ai.adapters.discord.renderer import AnswerRenderer, MessageSink
 from shield_ai.adapters.discord.settings import open_prompt as settings_prompt
-from shield_ai.adapters.discord.skills import RUN_USAGE, parse_run, skills_text
+from shield_ai.adapters.discord.skills import (
+    FORM_ONLY_SLASH,
+    RUN_USAGE,
+    parse_run,
+    skills_text,
+    wants_form,
+)
 from shield_ai.adapters.discord.tasks_panel import open_prompt as tasks_prompt
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
@@ -306,6 +312,9 @@ def make_inbound_handler(
             await notify(inbound, anchor, None, tasks_prompt())
             return
         if inbound.command == SKILLS:
+            if wants_form(inbound.text):
+                await notify(inbound, anchor, FORM_ONLY_SLASH)
+                return
             run = parse_run(inbound.text)
             if run is None:
                 await notify(inbound, anchor, skills_text(skills))
