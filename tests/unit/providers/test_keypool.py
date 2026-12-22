@@ -50,6 +50,15 @@ def test_401_disables_key() -> None:
     assert pool.acquire() is None
 
 
+def test_402_cools_down_then_comes_back() -> None:
+    clock = Clock()
+    pool = KeyPool(KEYS[:1], cooldown_s=60, clock=clock)
+    pool.report(KEYS[0], 402)
+    assert pool.acquire() is None
+    clock.now += 61  # 儲值後不用重啟就能再用
+    assert pool.acquire() == KEYS[0]
+
+
 def test_logs_only_last_four() -> None:
     pool = KeyPool(KEYS, name="deepseek")
     with capture_logs() as logs:
@@ -92,6 +101,11 @@ async def test_retries_next_key_on_429_and_401() -> None:
     assert await texts(provider) == [KEYS[2], KEYS[2]]
     # 第一把冷卻中、第二把停用：之後都用第三把
     assert [pool.acquire() for _ in range(2)] == [KEYS[2], KEYS[2]]
+
+
+async def test_retries_next_key_when_balance_is_empty() -> None:
+    provider, _ = pooled({KEYS[0]: 402})
+    assert await texts(provider) == [KEYS[1], KEYS[1]]
 
 
 async def test_other_errors_are_not_retried() -> None:
