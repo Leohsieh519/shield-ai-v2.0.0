@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from shield_ai.adapters.discord.billing_admin import (
     ANY_TIER,
     BillingView,
+    CardModal,
     GrantModal,
     ModeModal,
     PriceModal,
+    ResetModal,
     TierModal,
     parse_multiplier,
     parse_time,
@@ -168,6 +170,57 @@ async def test_paid_without_tiers_is_refused(billing: Billing) -> None:
     assert (await billing.status()).mode is BillingMode.TRIAL
 
 
+# ── 重置 ──
+
+
+async def test_reset_one_user(view: BillingView, db_sessions: Sessions) -> None:
+    await submit(ResetModal(view), target="<@123456789012345678>", reason="補償")
+    assert "✅ 已重置使用者 `123456789012345678` 今天的用量" in text(view)
+    [row] = await AuditRepo(db_sessions).recent(1)
+    assert (row.action, row.target, row.reason) == (
+        "usage.reset",
+        "user:123456789012345678",
+        "補償",
+    )
+
+
+async def test_reset_everyone_needs_confirmation(view: BillingView, db_sessions: Sessions) -> None:
+    await submit(ResetModal(view), target="", reason="")
+    assert "確定要重置所有人" in text(view)
+    assert "usage.reset" not in await actions(db_sessions)
+    await button(view, "cancel").callback(click())
+    assert "usage.reset" not in await actions(db_sessions)
+    await submit(ResetModal(view), target="", reason="")
+    confirm = button(view, "confirm")
+    for _ in range(2):  # 連按兩次
+        await confirm.callback(click())
+    assert (await actions(db_sessions)).count("usage.reset") == 1 and "所有人今天" in text(view)
+
+
+async def test_mistyped_id_does_not_reset_everyone(view: BillingView) -> None:
+    await submit(ResetModal(view), target="小明", reason="")
+    assert "⛔ 使用者的 ID" in text(view) and view.pending is None
+
+
+async def test_give_cards(view: BillingView, billing: Billing) -> None:
+    await submit(CardModal(view), target="123456789012345678", count="2", days="7", reason="")
+    assert "✅ 已送 2 張重置卡" in text(view)
+    cards = await billing.cards(123456789012345678)
+    assert [c.expires_at for c in cards] == [NOW + timedelta(days=7)] * 2
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"target": "小明"}, {"target": " "}, {"count": "0"}, {"count": "101"}, {"days": "0"}],
+)
+async def test_bad_cards_are_refused(
+    view: BillingView, db_sessions: Sessions, changed: dict[str, str]
+) -> None:
+    values = {"target": "123456789012345678", "count": "1", "days": "", "reason": ""} | changed
+    await submit(CardModal(view), **values)
+    assert "⛔" in text(view) and "reset_card.give" not in await actions(db_sessions)
+
+
 # ── 等級 ──
 
 
@@ -264,6 +317,8 @@ async def test_everything_rechecks_permission(view: BillingView, catalog: Catalo
         ModeModal(view),
         TierModal(view, None),
         GrantModal(view),
+        ResetModal(view),
+        CardModal(view),
         PriceModal(catalog, model, view.tiers, deny, saved),
     ):
         assert not await item.interaction_check(click())
