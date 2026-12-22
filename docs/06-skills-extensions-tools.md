@@ -154,7 +154,7 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 使用者 /技能 建立
   → 自動檢查：格式、長度與數量上限、內容審查（違規內容）
   → 通過後只有建立者能用
-  → 申請分享給伺服器 → 該伺服器管理員看過全文後核准（之後的 PR，#322）
+  → 申請分享給伺服器 → 該伺服器管理員看過全文後核准
   → 申請公開到市集 → 市集開始做時（P5）再一起做
 ```
 
@@ -167,7 +167,13 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 > - 建立與編輯時，名稱、說明與內容都經過內容審查，審查無法使用時不儲存（fail-open 期間也一樣）；違規照一般輸入寫入審查事件、計入違規次數。審查擋的是違規內容，不保證擋得住 prompt injection。
 > - Agent 每回合開始時讀這位使用者的 Skill，和內建的一起列出；同名時自己的優先。刪除之後，下一回合就不再帶入。讀不到時只用內建的，照常回答。
 > - 功能旗標 `skills.user`（`/admin` 功能旗標頁的「使用者自建技能」）關掉時，所有自建的 Skill 都不載入、不能再建立，內建的不受影響；已經有的仍可編輯與刪除。
-> - 「匯出 / 刪除我的所有資料」包含自己的 Skill。
+> - 「匯出 / 刪除我的所有資料」包含自己的 Skill，以及分享到伺服器的副本。
+> - **分享到伺服器**（規則與 Agent 的載入已完成，`/技能 分享` 與審核頁還沒有）：
+>   - 送審時存一份內容副本。核准後再編輯，伺服器用的仍是核准過的那一份；要更新就重新送審，審核期間舊版照用。
+>   - 核准、拒絕、下架只限有「管理伺服器」權限的人，都寫入稽核（只記編號，不記內容）。
+>   - 同一個伺服器裡核准的名稱不能重複，每個伺服器最多 20 個。刪除自己的 Skill 時，分享的副本也一起刪。
+>   - 只在那個伺服器能用，私訊與其他伺服器都用不到。同名時依序是自己的、內建的、伺服器的。
+>   - **套用別人分享的 Skill 時，這回合不能寫入記憶**，和讀到外部內容相同（10 文件 §4.1）。
 
 Skill **不能擴權**：載入 Skill 時，它宣告的 `tools` 裡**目前看得到的**工具一起載入（延遲載入的工具不用再 `tool_search`）；被功能旗標關掉、權限不足的工具不會因此出現。載入 Skill 不會拿掉其他工具（#280 第 1 點，取代 #253 第 4 點「只能縮小可用工具」的寫法）。Skill 文字在 context 中標記為「使用者提供的指示」（`<skill_instructions>`），優先順序低於 system prompt 與安全規則。
 
@@ -256,6 +262,8 @@ config_schema:
 
 ```
 skills(id, owner_id, name, description, body, created_at, updated_at)      # 唯一：(owner_id, name)
+skill_shares(id, skill_id, guild_id, status[pending|approved|rejected], name, description, body,
+             requested_at, decided_by, decided_at)      # 送審時的內容副本
 extensions(name, version, source_ref, enabled)
 extension_enables(extension_name, guild_id)
 connectors(id, name, transport, url, auth_type, tool_allowlist[], enabled)

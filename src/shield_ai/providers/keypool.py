@@ -33,7 +33,10 @@ KEY_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*_API_KEYS?")
 """
 
 COOLDOWN_S = 60.0
-"""429 之後這把金鑰暫停使用的秒數。"""
+"""429（限流）、402（餘額不足）之後這把金鑰暫停使用的秒數。"""
+
+KEY_STATUSES = (401, 402, 429)
+"""換一把金鑰就可能成功的狀態碼。"""
 
 WINDOW_S = 60.0
 """`rpm` 計算的時間窗。"""
@@ -156,10 +159,14 @@ class KeyPool:
         return key
 
     def report(self, key: str, status: int | None) -> None:
-        """請求失敗時回報：429 冷卻、401 停用，其他狀態不影響這把金鑰。"""
+        """請求失敗時回報：429、402 冷卻、401 停用，其他狀態不影響這把金鑰。"""
         if status == 429:
             self._cooling_until[key] = self._clock() + self._cooldown_s
             log.warning("金鑰被限流，暫停使用", provider=self._name, last4=last4(key))
+        elif status == 402:
+            # 儲值後就能再用，所以是冷卻不是停用
+            self._cooling_until[key] = self._clock() + self._cooldown_s
+            log.error("金鑰餘額不足，暫停使用", provider=self._name, last4=last4(key))
         elif status == 401:
             self._disabled.add(key)
             log.error("金鑰無效，已停用", provider=self._name, last4=last4(key))
@@ -168,7 +175,7 @@ class KeyPool:
 class PooledProvider:
     """`ChatProvider`：每次請求從 `KeyPool` 取一把金鑰。
 
-    429 / 401 且還沒收到任何內容時，換下一把重試；已經開始串流就不重試（內容會重複）。
+    429 / 402 / 401 且還沒收到任何內容時，換下一把重試；已經開始串流就不重試（內容會重複）。
     金鑰都用完時丟可重試的 `ProviderError`，讓 Router 換備援模型（#89）。
     """
 
@@ -198,16 +205,16 @@ class PooledProvider:
                     yield chunk
                 return
             except ProviderError as exc:
-                if exc.status not in (401, 429):
+                if exc.status not in KEY_STATUSES:
                     raise
                 self._pool.report(key, exc.status)
                 if started:
                     raise
-        raise ProviderError("沒有可用的金鑰（冷卻中或已停用）", retryable=True)
+        raise ProviderError("沒有可用的金鑰（冷卻中、餘額不足或已停用）", retryable=True)
 
 
 class PooledImageProvider:
-    """`ImageProvider`：每次請求從 `KeyPool` 取一把金鑰，429 / 401 換下一把重試（#125）。"""
+    """`ImageProvider`：每次請求從 `KeyPool` 取一把金鑰，429 / 402 / 401 換下一把重試（#125）。"""
 
     def __init__(
         self,
@@ -228,7 +235,7 @@ class PooledImageProvider:
             try:
                 return await self._make(key).generate(prompt, image=image)
             except ProviderError as exc:
-                if exc.status not in (401, 429):
+                if exc.status not in KEY_STATUSES:
                     raise
                 self._pool.report(key, exc.status)
-        raise ProviderError("沒有可用的金鑰（冷卻中或已停用）", retryable=True)
+        raise ProviderError("沒有可用的金鑰（冷卻中、餘額不足或已停用）", retryable=True)
