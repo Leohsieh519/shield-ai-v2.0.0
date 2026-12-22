@@ -25,6 +25,8 @@ THIN_TEXT_CHARS = 200
 """HTML 轉出來的文字少於這個字數時，提示可能是 JavaScript 渲染的頁面。"""
 
 _TEXT_TYPES = {"application/json", "application/xml", "application/xhtml+xml"}
+_TEXT_SUFFIXES = ("+xml", "+json")
+"""結構化後綴（RFC 6839）：RSS `application/rss+xml`、JSON-LD `application/ld+json` 等。"""
 _SKIP_TAGS = {"script", "style", "noscript", "template", "svg"}
 _BLOCK_TAGS = {
     "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
@@ -106,6 +108,12 @@ def decode_text(body: bytes) -> str:
     return body.decode("utf-8", errors="replace")
 
 
+def _is_text(content_type: str) -> bool:
+    if content_type.startswith("text/") or content_type in _TEXT_TYPES:
+        return True
+    return content_type.startswith("application/") and content_type.endswith(_TEXT_SUFFIXES)
+
+
 def _error(message: str) -> ToolResult:
     return ToolResult(message, is_error=True)
 
@@ -134,7 +142,7 @@ async def _fetch_url(
             )
         if title:
             text = f"# {title}\n\n{text}"
-    elif content_type.startswith("text/") or content_type in _TEXT_TYPES:
+    elif _is_text(content_type):
         text = decode_text(result.body)
     else:
         return _error(f"不支援讀取這種內容（{content_type}）。")
