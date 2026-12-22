@@ -19,12 +19,14 @@ def test_parse_models_converts_prices_and_skips_junk() -> None:
                 "pricing": {"prompt": "0.0000003", "completion": "0.0000012"},
             },
             {"id": "free", "pricing": {"prompt": "x"}},
+            {"id": "dynamic", "pricing": {"prompt": "-1", "completion": "-1"}},
             {"name": "沒有 id"},
             "壞掉的項目",
         ]
     }
     assert parse_models(data) == [
         Discovered("a/model", "A Model", pytest.approx(0.3), pytest.approx(1.2)),  # type: ignore[arg-type]
+        Discovered("dynamic"),
         Discovered("free"),
         Discovered("z-model"),
     ]
