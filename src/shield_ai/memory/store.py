@@ -12,8 +12,21 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from sqlalchemy import ColumnElement, Integer, and_, delete, func, or_, select, text, update
+from sqlalchemy import (
+    ColumnElement,
+    Integer,
+    and_,
+    case,
+    delete,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import InstrumentedAttribute
 
 from shield_ai.storage.models import Memory, MemoryEvent
 
@@ -82,6 +95,16 @@ def _visible(
 def _match(terms: Sequence[str]) -> str:
     """FTS5 查詢字串：每個詞當成片語（雙引號跳脫），用 OR 連接。"""
     return " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
+
+
+def _hits(
+    content: ColumnElement[str] | InstrumentedAttribute[str], terms: Sequence[str]
+) -> ColumnElement[int]:
+    """`content` 含有幾個詞：排序用，只碰到一個常見詞的不能擠掉最相關的（#432）。"""
+    hits: ColumnElement[int] = literal(0)
+    for t in terms:
+        hits = hits + case((content.like(_like(t), escape="\\"), 1), else_=0)
+    return hits
 
 
 class MemoryStore:
@@ -266,7 +289,8 @@ class MemoryStore:
     async def search(
         self, user_id: int, terms: Sequence[str], *, visibilities: Sequence[str], limit: int
     ) -> list[StoredMemory]:
-        """含有任一個詞的記憶。三個字以上用 FTS5 `MATCH`，更短的用 `LIKE`。"""
+        """含有任一個詞的記憶，符合越多詞的越前面，一樣多時新的在前。
+        三個字以上用 FTS5 `MATCH`，更短的用 `LIKE`。"""
         long = [t for t in terms if len(t) >= 3]
         short = [t for t in terms if len(t) < 3]
         conditions = [Memory.content.like(_like(t), escape="\\") for t in short]
@@ -283,7 +307,7 @@ class MemoryStore:
             rows = await session.scalars(
                 select(Memory)
                 .where(_visible(user_id, visibilities), or_(*conditions))
-                .order_by(Memory.id.desc())
+                .order_by(_hits(Memory.content, terms).desc(), Memory.id.desc())
                 .limit(limit)
             )
             return [_stored(m) for m in rows]
