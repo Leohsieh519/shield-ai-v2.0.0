@@ -14,6 +14,7 @@ from shield_ai.tools.base import Risk, ToolContext, ToolResult
 from shield_ai.tools.builtin.fetch_url import (
     PAGE_CHARS,
     FetchUrlArgs,
+    decode_text,
     html_to_text,
     make_fetch_url,
 )
@@ -157,6 +158,20 @@ async def test_big5_page_decoded(session: aiohttp.ClientSession, server: Any) ->
     base = await server({"/": _reply(body=html.encode("big5"), content_type="text/html")})
     result = await _call(session, f"{base}/")
     assert LONG_PARAGRAPH in result.content
+
+
+@pytest.mark.parametrize(
+    ("text", "meta", "encoding"),
+    [
+        ("宏碁電腦", '<meta charset="big5">', "cp950"),  # Python 的 big5 沒有「碁」
+        ("朱镕基", '<meta charset="GB2312">', "gbk"),
+        ("台灣的舊網站", "", "cp950"),  # 沒有在網頁裡宣告編碼
+        ("一般網頁", "", "utf-8"),
+    ],
+)
+def test_legacy_encodings_decoded(text: str, meta: str, encoding: str) -> None:
+    html = f"{meta}<p>{text}</p>"
+    assert decode_text(html.encode(encoding)) == html
 
 
 @pytest.mark.parametrize(("status", "hint"), [(404, False), (403, True), (503, True)])

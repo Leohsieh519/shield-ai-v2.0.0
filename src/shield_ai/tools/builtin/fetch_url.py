@@ -32,6 +32,8 @@ _BLOCK_TAGS = {
     "ol", "p", "pre", "section", "table", "td", "th", "tr", "ul",
 }  # fmt: skip
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
+_CHARSET_ALIASES = {"big5": "cp950", "gb2312": "gb18030", "gbk": "gb18030"}
+"""網頁宣告的編碼和瀏覽器一樣用擴充的版本解讀：Python 的 `big5` 沒有「碁」，`gb2312` 沒有「镕」。"""
 _BLOCKED_STATUS = {401, 403, 429, 503}
 
 
@@ -92,10 +94,15 @@ def decode_text(body: bytes) -> str:
         pass
     match = _META_CHARSET.search(body[:4096])
     if match:
+        charset = match[1].decode("ascii").lower()
         try:
-            return body.decode(match[1].decode("ascii"), errors="replace")
+            return body.decode(_CHARSET_ALIASES.get(charset, charset), errors="replace")
         except LookupError:
             pass
+    try:
+        return body.decode("cp950")  # 沒有宣告編碼的台灣舊網站，和附件一樣試 Big5
+    except UnicodeDecodeError:
+        pass
     return body.decode("utf-8", errors="replace")
 
 
