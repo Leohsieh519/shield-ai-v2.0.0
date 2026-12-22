@@ -102,6 +102,10 @@ class FakeHandler:
         self.answers: list[dict[str, Answer]] = []
         self.sinks: list[Any] = []
         self.files: list[tuple[Any, ...]] = []
+        self.refused: str | None = None
+
+    async def refusal(self, interaction: Any, owner_id: int) -> str | None:
+        return self.refused
 
     async def waiting(self, session_id: str) -> Waiting | None:
         if session_id != SESSION or self._questions is None:
@@ -379,3 +383,12 @@ async def test_upload_button_refuses_other_people() -> None:
     interaction = await press(cid(0, "file"), handler, user_id=8)
     assert interaction.response.modal is None
     assert interaction.response.sent == [(ask_not_owner(OWNER), True)]
+
+
+async def test_blocked_user_cannot_answer() -> None:
+    # 緊急停止、被封鎖時不交出答案；等待中的提問保留（#360）
+    handler = FakeHandler((PERIOD,))
+    handler.refused = "維護中"
+    interaction = await press(cid(0, "1"), handler)
+    assert handler.answers == [] and not interaction.response.deferred
+    assert interaction.response.sent == [("維護中", True)]

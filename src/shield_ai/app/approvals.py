@@ -24,6 +24,7 @@ from shield_ai.adapters.discord.server import ServerSettings
 from shield_ai.agent.protocol import Agent, Decision
 from shield_ai.agent.turn import load
 from shield_ai.app.handler import (
+    ButtonAccess,
     ChannelSink,
     RunningAnswers,
     finish_turn,
@@ -79,6 +80,7 @@ class PendingApprovals:
         approvers: Approvers | None = None,
         notifier: Notifier | None = None,
         inputs: Inputs | None = None,
+        access: ButtonAccess | None = None,
     ) -> None:
         self._agent = agent
         self._approvers = approvers
@@ -87,6 +89,7 @@ class PendingApprovals:
         self._writes = writes
         self._notifier = notifier
         self._inputs = inputs
+        self._access = access
         self._pressed: set[str] = set()
 
     async def press(
@@ -104,6 +107,8 @@ class PendingApprovals:
             refusal = approval_not_owner(stored.user_id)
         else:
             refusal = None
+        if refusal is None and self._access is not None:
+            refusal = await self._access.refusal(interaction, stored.user_id)
         if refusal is not None:
             await interaction.response.send_message(refusal, ephemeral=True)
             return
