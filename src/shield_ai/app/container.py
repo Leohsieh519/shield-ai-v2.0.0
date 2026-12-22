@@ -481,6 +481,14 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 episodes=episodes,
             )
             episode_writer = EpisodeWriter(episodes, extraction, moderator)
+            learner = AutoLearner(
+                store,
+                extraction,
+                incognito=incognito,
+                writes=writes,
+                profiles=profiles,
+                conversations=memory,
+            )
             tools = build_tools(tool_deps)
             # 內建 Skill 從檔案載入、啟動時讀一次；宣告的工具對照所有內建工具（#280）
             skills = tuple(load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES))
@@ -540,16 +548,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 flags,
                 store,
                 writes,
-                AutoLearner(
-                    store,
-                    extraction,
-                    incognito=incognito,
-                    writes=writes,
-                    profiles=profiles,
-                    conversations=memory,
-                ),
+                learner,
                 profiles,
-                UserData(sessions, moderation_repo, episodes=episode_writer),
+                UserData(sessions, moderation_repo, episodes=episode_writer, learner=learner),
                 moderator,
                 GuildSettingsRepo(sessions),
                 directory,
