@@ -7,6 +7,7 @@
 """
 
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
@@ -21,6 +22,7 @@ from shield_ai.agent.inbound import (
 )
 from shield_ai.memory.session import LoadedConversation
 from shield_ai.providers.base import ImagePart, Message, ProviderMeta, ToolCall, Usage
+from shield_ai.skills import Skill
 
 VERSION = 1
 """格式版本：之後改格式時，讀到舊版可以回覆「已過期」而不是讀錯。"""
@@ -55,6 +57,8 @@ class Turn:
     # 只在等待核准時有值
     approval_call_id: str | None = None
     # 以下只在記憶體（不存進 DB，#127）
+    skills: Mapping[str, Skill] | None = None
+    """這位使用者能用的 Skill（內建＋自己的）；恢復的回合是 None，開始跑時重新讀（#322）。"""
     images: tuple[tuple[int, ImagePart], ...] = ()
     """這回合審查通過的圖片（附件編號, 圖片）。"""
     described: str | None = None

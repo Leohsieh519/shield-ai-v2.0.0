@@ -1,6 +1,7 @@
 import sqlite3
 from pathlib import Path
 
+import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
@@ -231,3 +232,23 @@ def test_tiers_upgrade_and_downgrade(tmp_path: Path) -> None:
     assert tables() == {"tiers", "tier_grants"}
     command.downgrade(config, "0013")
     assert tables() == set()
+
+
+def test_skills_upgrade_and_downgrade(tmp_path: Path) -> None:
+    """0016 接在 0015 後面，只加 `skills`；同一個人不能有兩個同名的（#322）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+    insert = (
+        "INSERT INTO skills (owner_id, name, description, body, created_at, updated_at) "
+        "VALUES (?, '週報', 'd', 'b', '2026-12-22 00:00:00', '2026-12-22 00:00:00')"
+    )
+    command.upgrade(config, "0016")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(insert, (1,))
+        conn.execute(insert, (2,))
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(insert, (1,))
+    command.downgrade(config, "0015")
+    with sqlite3.connect(db_path) as conn:
+        left = conn.execute("SELECT name FROM sqlite_master WHERE name = 'skills'").fetchall()
+        assert left == []
