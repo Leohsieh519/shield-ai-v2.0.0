@@ -5,7 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from shield_ai.adapters.discord.approval import (
     APPROVAL_BUSY,
@@ -271,3 +271,17 @@ async def test_waiting_again_keeps_files_and_inputs(session_repo: SessionRepo) -
     await handler.press(press(1, FakeMessage()), "s1", "once")
     inputs.drop.assert_not_called()
     assert running.take_files("s1") == (image,)
+
+
+async def test_blocked_user_cannot_approve(session_repo: SessionRepo) -> None:
+    # 緊急停止、被封鎖時不接著做；核准保留，恢復後可以再按（#360）
+    agent = FakeAgent(session_repo)
+    access = MagicMock()
+    access.refusal = AsyncMock(return_value="維護中")
+    handler = PendingApprovals(agent, session_repo, RunningAnswers(agent), access=access)  # type: ignore[arg-type]
+    await save_approval(session_repo)
+    interaction = press(1, FakeMessage())
+    await handler.press(interaction, "s1", "once")
+    interaction.response.send_message.assert_called_once_with("維護中", ephemeral=True)
+    assert agent.approved == []
+    assert await session_repo.peek_approval("s1") is not None
