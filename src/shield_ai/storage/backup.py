@@ -14,7 +14,9 @@
 """
 
 import asyncio
+import codecs
 import os
+import re
 import sqlite3
 import struct
 import zlib
@@ -35,6 +37,10 @@ FRAME_BYTES = 1024 * 1024  # 每一框約 1 MiB 的壓縮資料
 PART_BYTES = 8 * 1024 * 1024  # R2 分段上傳每段至少 5 MiB（最後一段除外）
 _NONCE = 12
 _HEADER = struct.Struct(">BI")
+# `iterdump()` 對虛擬資料表（FTS5）不輸出 CREATE，而是直接寫入 sqlite_master
+_VIRTUAL_TABLE = re.compile(
+    r"INSERT INTO sqlite_master\(type,name,tbl_name,rootpage,sql\)VALUES\('table','(\w+)',"
+)
 
 
 class ObjectStore(Protocol):
@@ -86,6 +92,8 @@ def iter_restore(blob: bytes, key: bytes) -> Iterator[str]:
         raise BackupError("不是輝盾 AI 的備份檔（檔頭不符）")
     aes = AESGCM(key)
     decompressor = zlib.decompressobj()
+    # 一框的結尾可能切在一個中文字中間，剩下的位元組留到下一框
+    decoder = codecs.getincrementaldecoder("utf-8")()
     pos, index = len(MAGIC), 0
     while pos < len(blob):
         final, length = _HEADER.unpack_from(blob, pos)
@@ -94,7 +102,7 @@ def iter_restore(blob: bytes, key: bytes) -> Iterator[str]:
         pos += length
         # 金鑰錯誤或內容被竄改時 AESGCM 會丟出 InvalidTag
         data = aes.decrypt(frame[:_NONCE], frame[_NONCE:], _aad(index, bool(final)))
-        yield decompressor.decompress(data).decode()
+        yield decoder.decode(decompressor.decompress(data), final=bool(final))
         if final:
             if pos != len(blob):
                 raise BackupError("備份檔在最後一框之後還有多餘的資料")
@@ -104,7 +112,11 @@ def iter_restore(blob: bytes, key: bytes) -> Iterator[str]:
 
 
 def restore_to(blob: bytes, key: bytes, target: Path) -> None:
-    """把備份還原成一個新的 SQLite 檔。目標檔案必須不存在。"""
+    """把備份還原成一個新的 SQLite 檔。目標檔案必須不存在。
+
+    虛擬資料表（`memories_fts`、`episodes_fts`）的列略過不寫：它的定義直接寫進 sqlite_master，
+    這條連線還看不到這張表；索引內容在影子資料表（`*_fts_data` 等）裡，已經跟著還原。
+    """
     if target.exists():
         raise BackupError(f"{target} 已經存在，請指定新的檔案")
     conn = sqlite3.connect(target, isolation_level=None)
@@ -112,11 +124,15 @@ def restore_to(blob: bytes, key: bytes, target: Path) -> None:
         # 和 storage/db.py 一樣：建表之前先設 auto_vacuum
         conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         buffer = ""
+        virtual_rows: tuple[str, ...] = ()
         for chunk in iter_restore(blob, key):
             for line in chunk.splitlines(keepends=True):
                 buffer += line
                 if sqlite3.complete_statement(buffer):
-                    conn.execute(buffer)
+                    if (table := _VIRTUAL_TABLE.match(buffer)) is not None:
+                        virtual_rows += (f'INSERT INTO "{table[1]}" VALUES(',)
+                    if not buffer.startswith(virtual_rows):
+                        conn.execute(buffer)
                     buffer = ""
         if buffer.strip():
             raise BackupError("備份檔的 SQL 不完整")
