@@ -323,7 +323,7 @@ class TierGrant(Base):
     """`user`、`role` 或 `guild`。"""
     target_id: Mapped[int] = mapped_column(BigInteger)
     guild_id: Mapped[int | None] = mapped_column(BigInteger)
-    """`role` 所屬的伺服器；其他是 NULL。"""
+    """`role` 所屬的伺服器；其他是 NULL。只用來記錄：角色 id 全域唯一，查詢不用比對伺服器。"""
     tier_id: Mapped[str] = mapped_column(ForeignKey("tiers.id"))
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     """NULL 是永久。"""
