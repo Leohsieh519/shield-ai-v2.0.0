@@ -189,7 +189,6 @@ def _docx_text(paragraph: Element) -> str:
     """段落文字；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。"""
     parts: list[str] = []
     boxes: list[str] = []
-<<<<<<< HEAD
     raised = False
     for element in _walk(paragraph, _BOX):
         if element.tag == _BOX:
@@ -201,13 +200,6 @@ def _docx_text(paragraph: Element) -> str:
         elif element.tag == f"{_W}t":
             text = element.text or ""
             parts.append(superscript(text) if raised else text)
-=======
-    for element in _walk(paragraph, _BOX):
-        if element.tag == _BOX:
-            boxes += (_docx_text(p) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p")
-        elif element.tag == f"{_W}t":
-            parts.append(element.text or "")
->>>>>>> origin/main
         elif element.tag == f"{_W}tab":
             parts.append("\t")
         elif element.tag in (f"{_W}br", f"{_W}cr"):
