@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from shield_ai.agent.events import PlanItem
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.extract import Complete
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, _like, _match
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, _hits, _like, _match
 from shield_ai.providers.base import Message
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
@@ -165,7 +165,8 @@ class EpisodeStore:
     async def search(
         self, user_id: int, terms: Sequence[str], *, visibilities: Sequence[str], limit: int
     ) -> list[StoredEpisode]:
-        """標題或摘要含有任一個詞的回顧，新的在前。三個字以上用 FTS5，更短的用 `LIKE`。"""
+        """標題或摘要含有任一個詞的回顧，符合越多詞的越前面，一樣多時新的在前。
+        三個字以上用 FTS5，更短的用 `LIKE`。"""
         conditions: list[ColumnElement[bool]] = []
         for t in (t for t in terms if len(t) < 3):
             pattern = _like(t)
@@ -187,7 +188,9 @@ class EpisodeStore:
             rows = await session.scalars(
                 select(Episode)
                 .where(self._visible(user_id, visibilities), or_(*conditions))
-                .order_by(Episode.id.desc())
+                .order_by(
+                    _hits(Episode.title + "\n" + Episode.summary, terms).desc(), Episode.id.desc()
+                )
                 .limit(limit)
             )
             return [_stored(e) for e in rows]

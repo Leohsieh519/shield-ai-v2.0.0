@@ -15,6 +15,7 @@ import discord
 import structlog
 from discord import ui
 
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.adapters.discord.ui import ids, theme
 
 log = structlog.get_logger(__name__)
@@ -122,8 +123,8 @@ class PanelView(ui.LayoutView):
             return
         try:
             await self.origin.edit_original_response(view=self.render())
-        except discord.HTTPException as exc:
-            log.warning("更新面板失敗", panel=self.panel.name, status=exc.status)
+        except DISCORD_ERRORS as exc:
+            log.warning("更新面板失敗", panel=self.panel.name, status=reason(exc))
 
     async def _switch(self, interaction: discord.Interaction) -> None:
         data: dict[str, Any] = dict(interaction.data or {})

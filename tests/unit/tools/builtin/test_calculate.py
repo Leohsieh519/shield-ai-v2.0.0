@@ -49,6 +49,25 @@ def test_evaluates(expression: str, expected: float) -> None:
     assert evaluate(expression) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("round(2.5)", 3),
+        ("round(-2.5)", -3),
+        ("round(1250.5)", 1251),
+        ("round(2.675, 2)", 2.68),
+        ("round(0.285 * 100)", 29),
+        ("round(1250, -2)", 1300),
+        ("round(7, 2)", 7),
+        ("round(1e300)", 10**300),
+        ("round(2 ** 4095, -3) % 1000", 0),
+        ("round(1.5, 100)", 1.5),
+    ],
+)
+def test_round_half_up(expression: str, expected: float) -> None:
+    assert evaluate(expression) == expected
+
+
 def test_constants_and_trig() -> None:
     assert evaluate("sin(pi / 2)") == pytest.approx(1)
     assert evaluate("e") == pytest.approx(2.718281828459045)
