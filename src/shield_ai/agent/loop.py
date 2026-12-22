@@ -836,6 +836,9 @@ class AgentLoop:
                             tuple(turn.files),
                         )
                     )
+                notice = None
+                if self._billing is not None and turn.charge is not None:
+                    notice = await self._billing.notice(turn.charge, inbound.user.id)
                 yield TurnCompleted(
                     final,
                     model=used.name if used is not None else choices[0].name,
@@ -843,7 +846,7 @@ class AgentLoop:
                     effort=effort_for(used, params.reasoning_effort) if used else None,
                     usage=turn.usage,
                     new_conversation=turn.loaded is not None and turn.loaded.is_new,
-                    notice=None if turn.charge is None else turn.charge.downgrade,
+                    notice=notice,
                 )
                 return
 
