@@ -6,6 +6,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.agent.inbound import Scope
+from shield_ai.inputs.files import IMAGE_READY, InputFile, listing
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment
 from shield_ai.storage.models import Conversation, ConversationAttachment
@@ -41,6 +42,18 @@ async def test_numbering_continues_and_later_turns_read_back(
     # 別人、別的地方讀不到
     assert await memory.attachment(2, CHANNEL, 2) is None
     assert await memory.attachment(1, Scope(channel_id=11), 2) is None
+
+
+async def test_numbering_skips_images_listed_in_history(
+    conversation_repo: ConversationRepo,
+) -> None:
+    memory = ConversationMemory(conversation_repo, clock=lambda: NOW)
+    image = InputFile(1, "貓.png", "image", 2048, note=IMAGE_READY)
+    question = f"這是什麼\n\n{listing((image,))}"
+    await memory.save_turn(await memory.load(1, CHANNEL), question, "一隻貓", None)
+    assert await memory.next_attachment_seq(1, CHANNEL) == 2
+    await _turn(memory, 1, _file(2))
+    assert await memory.next_attachment_seq(1, CHANNEL) == 3
 
 
 async def test_new_conversation_starts_from_one(conversation_repo: ConversationRepo) -> None:

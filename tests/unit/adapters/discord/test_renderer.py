@@ -6,10 +6,12 @@ from collections.abc import AsyncIterator, Iterable, Sequence
 from typing import Any
 from unittest.mock import MagicMock
 
+import aiohttp
 import discord
 import pytest
 from discord import ui
 
+from shield_ai.adapters.discord import renderer
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT
@@ -184,7 +186,7 @@ def _http_error(cls: type[discord.HTTPException], status: int) -> discord.HTTPEx
 
 
 class FailingSink(FakeSink):
-    def __init__(self, error: discord.HTTPException, *, times: int = 1_000) -> None:
+    def __init__(self, error: Exception, *, times: int = 1_000) -> None:
         super().__init__()
         self.error = error
         self.failures_left = times
@@ -227,6 +229,22 @@ async def test_transient_error_is_retried() -> None:
     assert not state.deleted
     await asyncio.sleep(0)
     assert _texts(sink.messages[0])[0] == "好"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [_http_error(discord.HTTPException, 503), aiohttp.ServerDisconnectedError()],
+)
+async def test_failed_last_update_is_retried(
+    error: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(renderer, "FINAL_RETRY_S", (0.0, 0.0))
+    # 沒有定時更新：失敗的就是回答結束後的那一次
+    sink = FailingSink(error, times=2)
+    events: list[AgentEvent] = [TurnCompleted(text="完整答案", model="m")]
+    state = await AnswerRenderer(sink, interval_s=60).run(_events(events))
+    assert state.done
+    assert _texts(sink.messages[0])[0] == "完整答案"
 
 
 async def test_status_stays_until_all_parallel_tools_finish() -> None:

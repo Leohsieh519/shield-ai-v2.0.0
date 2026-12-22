@@ -26,10 +26,27 @@ EXTENSIONS = (
     "html",
     "css",
     "js",
+    "jsx",
     "ts",
+    "tsx",
     "py",
     "sql",
+    "java",
+    "kt",
+    "c",
+    "h",
+    "cpp",
+    "hpp",
+    "cs",
+    "go",
+    "rs",
+    "php",
+    "rb",
+    "swift",
+    "toml",
+    "ini",
 )
+"""文字與程式的原始碼。雙擊就會執行的 script（sh、bat、ps1…）不允許。"""
 MAX_CONTENT_CHARS = 100_000
 """內容上限：模型一次輸出本來就寫不了更長，也避免審查送出過大的內容。"""
 

@@ -39,7 +39,7 @@
 import functools
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -693,7 +693,18 @@ def role_options(
         )
         for m in catalog.models()
         if m.kind == ROLE_KIND[role] and catalog.usable(m) and m.id != exclude
-    ][:MAX_OPTIONS]
+    ]
+
+
+def page_count(count: int) -> int:
+    """選單一頁 `MAX_OPTIONS` 個，總共幾頁；沒有選項也算一頁。"""
+    return max(1, -(-count // MAX_OPTIONS))
+
+
+def on_page[T](options: Sequence[T], page: int) -> list[T]:
+    """選單第 `page` 頁（從 0 開始）的選項；超過最後一頁時給最後一頁。"""
+    start = min(page, page_count(len(options)) - 1) * MAX_OPTIONS
+    return list(options[start : start + MAX_OPTIONS])
 
 
 async def probe(catalog: Catalog, provider: ProviderRecord) -> str:
@@ -2798,13 +2809,34 @@ def working(
     )
 
 
+def turn_buttons(
+    prefix: str,
+    page: int,
+    pages: int,
+    turn: Callable[[int, discord.Interaction], Coroutine[Any, Any, None]],
+) -> ui.ActionRow[Any]:
+    """選單的「上一頁／下一頁」；`turn` 收到 -1 或 1。"""
+    prev = ui.Button[Any](label="◀ 上一頁", custom_id=f"{prefix}_prev", disabled=page == 0)
+    nxt = ui.Button[Any](label="▶ 下一頁", custom_id=f"{prefix}_next", disabled=page >= pages - 1)
+    prev.callback = functools.partial(turn, -1)  # type: ignore[method-assign]
+    nxt.callback = functools.partial(turn, 1)  # type: ignore[method-assign]
+    return ui.ActionRow(prev, nxt)
+
+
 class RolesView(_StaffOnly, ui.LayoutView):
     """🎭 每個角色選主要模型與備援；改完立刻生效（Router 與審查器每次都讀目錄）。"""
 
     def __init__(self, panel: AdminPanel) -> None:
         super().__init__(timeout=TIMEOUT_S)
         self._panel = panel
+        self._page = 0
+        """超過 25 個模型時選單顯示第幾頁；所有角色一起換頁。"""
         self.render()
+
+    def _backups(self, role: str, chosen: Sequence[int] = ()) -> list[discord.SelectOption]:
+        """這個角色可以選的備援（所有頁）。"""
+        catalog = self._panel.catalog
+        return role_options(catalog, role, chosen, exclude=catalog.role_ids(role)[0])
 
     def render(self) -> "RolesView":
         self.clear_items()
@@ -2812,32 +2844,45 @@ class RolesView(_StaffOnly, ui.LayoutView):
         items: list[ui.Item[RolesView]] = [
             ui.TextDisplay("### 🎭 角色\n備援依選單裡的順序（模型目錄的順序）。")
         ]
+        pages = 1
         for role in ROLES:
             chain = catalog.role_ids(role)
             primary = role_options(catalog, role, chain[:1])
             if not primary:
                 items.append(ui.TextDisplay(f"`{role}`：沒有可用的 {ROLE_KIND[role]} 模型。"))
                 continue
+            pages = max(pages, page_count(len(primary)))
             pick = ui.Select[RolesView](
-                placeholder=f"{role}：主要模型",
-                options=primary,
+                placeholder=self._placeholder(f"{role}：主要模型", primary),
+                options=on_page(primary, self._page),
                 custom_id=f"admin:role:{role}",
             )
             pick.callback = functools.partial(self._primary, role)  # type: ignore[method-assign]
             items.append(ui.ActionRow(pick))
-            backups = role_options(catalog, role, chain[1:], exclude=chain[0] if chain else None)
-            if chain and backups:
+            backups = self._backups(role, chain[1:]) if chain else []
+            if backups:
+                shown = on_page(backups, self._page)
                 more = ui.Select[RolesView](
-                    placeholder=f"{role}：備援（可以不選）",
-                    options=backups,
+                    placeholder=self._placeholder(f"{role}：備援（可以不選）", backups),
+                    options=shown,
                     min_values=0,
-                    max_values=len(backups),
+                    max_values=len(shown),
                     custom_id=f"admin:fallback:{role}",
                 )
                 more.callback = functools.partial(self._fallbacks, role)  # type: ignore[method-assign]
                 items.append(ui.ActionRow(more))
+        if pages > 1:
+            items.append(turn_buttons("admin:roles", self._page, pages, self._turn))
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
+
+    def _placeholder(self, label: str, options: Sequence[discord.SelectOption]) -> str:
+        pages = page_count(len(options))
+        return label if pages == 1 else f"{label}（{min(self._page + 1, pages)} / {pages}）"
+
+    async def _turn(self, step: int, interaction: discord.Interaction) -> None:
+        self._page = max(0, self._page + step)
+        await interaction.response.edit_message(view=self.render())
 
     async def _primary(self, role: str, interaction: discord.Interaction) -> None:
         first = int(_selected(interaction))
@@ -2846,12 +2891,14 @@ class RolesView(_StaffOnly, ui.LayoutView):
 
     async def _fallbacks(self, role: str, interaction: discord.Interaction) -> None:
         catalog = self._panel.catalog
-        first = catalog.role_ids(role)[0]
+        first, *old = catalog.role_ids(role)
         picked = {int(v) for v in _values(interaction)}
-        # 不在選單裡的備援（停用中、或排在前 25 個之後）使用者沒有機會取消，保留在最後面
-        listed = {int(o.value) for o in role_options(catalog, role, (), exclude=first)}
-        kept = [i for i in catalog.role_ids(role)[1:] if catalog.model(i) and i not in listed]
-        rest = [m.id for m in catalog.models() if m.id in picked and m.id != first]
+        # 不在這一頁選單裡的備援（停用中、或在其他頁）使用者沒有機會取消，要保留
+        options = self._backups(role)
+        listed = {int(o.value) for o in on_page(options, self._page)}
+        picked |= {i for i in old if i not in listed}
+        rest = [int(o.value) for o in options if int(o.value) in picked]
+        kept = [i for i in old if catalog.model(i) and i in picked and i not in rest]
         await self._save(interaction, role, [first, *rest, *kept])
 
     async def _save(self, interaction: discord.Interaction, role: str, chain: list[int]) -> None:
@@ -2887,6 +2934,7 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
     ) -> None:
         super().__init__(timeout=TIMEOUT_S)
         self._panel, self._provider, self._model_id = panel, provider, model_id
+        self._page = 0
         self._tiers: list[TierInfo] = []
         """選了模型之後才讀，顯示最低等級的名稱。"""
         self.render()
@@ -2896,10 +2944,10 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
         catalog = self._panel.catalog
         models = _chat_models(catalog, self._provider.id)
         text = f"### 🧩 {self._provider.name} 的模型能力"
-        if len(models) > MAX_OPTIONS:
-            text += f"\n只列前 {MAX_OPTIONS} 個模型。"
+        pages = page_count(len(models))
+        where = f"（{self._page + 1} / {pages}）" if pages > 1 else ""
         pick = ui.Select[CapabilityView](
-            placeholder="選要編輯的模型",
+            placeholder=f"選要編輯的模型{where}",
             options=[
                 discord.SelectOption(
                     label=m.display_name[:100],
@@ -2907,12 +2955,14 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
                     description=_clip(capability_summary(m.capabilities) or "沒有設定能力", 100),
                     default=m.id == self._model_id,
                 )
-                for m in models[:MAX_OPTIONS]
+                for m in on_page(models, self._page)
             ],
             custom_id="admin:capability_model",
         )
         pick.callback = self._picked  # type: ignore[method-assign]
         items: list[ui.Item[CapabilityView]] = [ui.TextDisplay(text), ui.ActionRow(pick)]
+        if pages > 1:
+            items.append(turn_buttons("admin:capability", self._page, pages, self._turn))
         model = catalog.model(self._model_id) if self._model_id is not None else None
         if model is not None:
             caps = {**CAPABILITY_DEFAULTS, **model.capabilities}
@@ -2956,6 +3006,10 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
             items += [ui.ActionRow(reasoning), ui.ActionRow(vision), ui.ActionRow(price)]
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
+
+    async def _turn(self, step: int, interaction: discord.Interaction) -> None:
+        self._page = max(0, self._page + step)
+        await interaction.response.edit_message(view=self.render())
 
     async def _picked(self, interaction: discord.Interaction) -> None:
         self._model_id = int(_selected(interaction))

@@ -1,5 +1,6 @@
 """引用回覆（D16、11 §2.3、#128）。"""
 
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -33,6 +34,8 @@ def message(content: str = "", **kwargs: Any) -> Any:
         "attachments": [],
         "message_snapshots": [],
         "components": [],
+        "stickers": [],
+        "poll": None,
     }
     values.update(kwargs)
     return SimpleNamespace(**values)
@@ -48,7 +51,7 @@ def test_quote_has_text_embeds_and_attachments() -> None:
 
 def test_forwarded_message_uses_snapshot() -> None:
     snapshot = SimpleNamespace(
-        content="原文", embeds=[], attachments=[attachment("b.pdf")], components=[]
+        content="原文", embeds=[], attachments=[attachment("b.pdf")], components=[], stickers=[]
     )
     quote = quote_of(message("", message_snapshots=[snapshot]))
     assert quote.forwarded and quote.text == "原文"
@@ -65,8 +68,53 @@ def test_bot_messages_without_plain_text() -> None:
     view.add_item(ui.Container(ui.TextDisplay("## 公告"), section))
     components = [_component_factory(c) for c in view.to_components()]
     assert quote_of(message(components=components)).text == "## 公告\n\n第二段"
-    snapshot = SimpleNamespace(content="", embeds=[], attachments=[], components=components)
+    snapshot = SimpleNamespace(
+        content="", embeds=[], attachments=[], components=components, stickers=[]
+    )
     assert quote_of(message(message_snapshots=[snapshot])).text == "## 公告\n\n第二段"
+
+
+def test_images_shown_by_bots_are_attachments() -> None:
+    card = discord.Embed.from_dict(
+        {
+            "type": "rich",
+            "title": "今日貓咪",
+            "image": {"url": "https://x.test/cat.png", "proxy_url": "https://media.test/cat.png"},
+        }
+    )
+    preview = discord.Embed.from_dict(
+        {"type": "article", "title": "新聞", "image": {"url": "https://x.test/news.png"}}
+    )
+    gallery = _component_factory(
+        {
+            "type": 12,
+            "items": [
+                {"media": {"url": "https://cdn/dog.webp", "content_type": "image/webp"}},
+                {"media": {"url": "https://cdn/clip.mp4", "content_type": "video/mp4"}},
+            ],
+        }
+    )
+    quote = quote_of(message(embeds=[card, preview], components=[gallery]))
+    assert [(a.filename, a.url) for a in quote.attachments] == [
+        ("cat.png", "https://media.test/cat.png"),
+        ("dog.webp", "https://cdn/dog.webp"),
+    ]
+
+
+def test_polls_and_stickers() -> None:
+    poll = discord.Poll("晚餐吃什麼？", timedelta(hours=1))
+    poll.add_answer(text="火鍋")
+    poll.add_answer(text="咖哩")
+    asked = quote_of(message(poll=poll))
+    assert asked.text == "投票：晚餐吃什麼？\n- 火鍋（0 票）\n- 咖哩（0 票）"
+    kinds = discord.StickerFormatType
+    stickers = [
+        SimpleNamespace(name="貓貓", url="https://cdn/1.png", format=kinds.png),
+        SimpleNamespace(name="動畫", url="https://cdn/2.json", format=kinds.lottie),
+    ]
+    sent = quote_of(message(stickers=stickers))
+    assert sent.text == "貼圖：貓貓\n\n貼圖：動畫"
+    assert [a.url for a in sent.attachments] == ["https://cdn/1.png"]
 
 
 async def test_fetch_refetches_replied_message() -> None:
@@ -103,7 +151,7 @@ async def test_fetch_missing_forbidden_or_discord_error() -> None:
 async def test_message_forwarded_to_the_bot_uses_its_own_snapshot() -> None:
     """直接轉發給 bot：原訊息在別的頻道，在這裡抓會 404，內容就不見了。"""
     snapshot = SimpleNamespace(
-        content="原文", embeds=[], attachments=[attachment("b.pdf")], components=[]
+        content="原文", embeds=[], attachments=[attachment("b.pdf")], components=[], stickers=[]
     )
     ref = discord.MessageReference(
         message_id=3, channel_id=9, type=discord.MessageReferenceType.forward
