@@ -1,10 +1,11 @@
 """bot 重啟後暫停的任務：記下卡片、啟動時改成暫停、繼續 / 停止（#255）。"""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
@@ -17,7 +18,14 @@ from shield_ai.adapters.discord.task import (
     InstructModal,
     task_not_owner,
 )
-from shield_ai.agent.events import AgentEvent, PlanItem, TextDelta, TurnCompleted
+from shield_ai.agent.events import (
+    AgentEvent,
+    FileProduced,
+    PlanItem,
+    TextDelta,
+    TurnCompleted,
+    TurnFailed,
+)
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump
@@ -344,3 +352,89 @@ async def test_tasks_stop_running_goes_through_running_answers(session_repo: Ses
     with running.track("s1"):
         assert await paused.stop_listed(1, "s1")
     assert agent.cancelled == ["s1"]
+
+
+async def test_continue_keeps_plan_and_files_then_notifies(session_repo: SessionRepo) -> None:
+    # 暫停前的計畫與產生的圖片要還在；做完後通知、丟掉附件（#357）
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, answer())
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    notifier, inputs = MagicMock(), MagicMock()
+    notifier.task_done = MagicMock(side_effect=_noop)
+    paused = PausedTasks(
+        agent,  # type: ignore[arg-type]
+        session_repo,
+        running,
+        {10: channel}.__getitem__,  # type: ignore[arg-type]
+        notifier=notifier,
+        inputs=inputs,
+    )
+    running.keep_files("s1", (FileProduced("cat.png", url="https://cdn.example.com/cat.png"),))
+    await save_status(session_repo, "s1", PAUSED)
+    message = channel.get_partial_message(99)
+    await paused.press(press_interaction(1, message), "s1", PROCEED)
+    final = json.dumps(message.views[-1].to_components(), ensure_ascii=False)
+    assert "### ✅ 完成" in final and "https://cdn.example.com/cat.png" in final
+    notifier.task_done.assert_called_once_with(1, 10, message)
+    inputs.drop.assert_called_once_with("s1")
+
+
+async def test_blocked_user_can_only_stop(session_repo: SessionRepo) -> None:
+    # 緊急停止、被封鎖時不能繼續或補充指示，但可以停止（#360）
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, answer())
+    access = MagicMock()
+    access.refusal = AsyncMock(return_value=None)
+    paused = PausedTasks(
+        agent,  # type: ignore[arg-type]
+        session_repo,
+        RunningAnswers(agent),  # type: ignore[arg-type]
+        {10: channel}.__getitem__,  # type: ignore[arg-type]
+        access=access,
+    )
+    await save_status(session_repo, "s1", PAUSED)
+    message = channel.get_partial_message(99)
+    opened = press_interaction(1, message)
+    await paused.press(opened, "s1", INSTRUCT)
+    modal = opened.response.send_modal.call_args.args[0]
+
+    access.refusal.return_value = "維護中"
+    submitted = press_interaction(1, message)
+    submitted.followup.send = AsyncMock()
+    await modal._submit(submitted, "改成英文")
+    submitted.followup.send.assert_awaited_once_with("維護中", ephemeral=True)
+    for action in (PROCEED, INSTRUCT):
+        interaction = press_interaction(1, message)
+        await paused.press(interaction, "s1", action)
+        interaction.response.send_message.assert_called_once_with("維護中", ephemeral=True)
+    assert agent.proceeded == []
+    await paused.press(press_interaction(1, message), "s1", STOP)
+    assert agent.cancelled == ["s1"]
+
+
+async def test_blocked_instruction_keeps_task_paused(session_repo: SessionRepo) -> None:
+    # 補充指示被審查擋下：任務還是暫停，卡片要能再按繼續（#366）
+    class Blocking(FakeAgent):
+        async def _proceed(
+            self, session_id: str, instruction: str | None
+        ) -> AsyncIterator[AgentEvent]:
+            yield TurnFailed("不符合使用規範")
+
+    channel = FakeChannel()
+    agent = Blocking(session_repo, [])
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    image = FileProduced("cat.png", url="https://cdn.example.com/cat.png")
+    running.keep_files("s1", (image,))
+    inputs = MagicMock()
+    paused = PausedTasks(agent, session_repo, running, {10: channel}.__getitem__, inputs=inputs)  # type: ignore[arg-type]
+    await save_status(session_repo, "s1", PAUSED)
+    message = channel.get_partial_message(99)
+    opened = press_interaction(1, message)
+    await paused.press(opened, "s1", INSTRUCT)
+    await opened.response.send_modal.call_args.args[0]._submit(
+        press_interaction(1, message), "壞指示"
+    )
+    card = json.dumps(message.views[-1].to_components(), ensure_ascii=False)
+    assert "不符合使用規範" in card and "繼續" in card and "寫報告" in card
+    assert running.take_files("s1") == (image,)
+    inputs.drop.assert_not_called()

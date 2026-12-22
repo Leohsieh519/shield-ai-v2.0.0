@@ -1,10 +1,11 @@
 """核准區塊的按鈕（07 §7，#269）：只有提問者本人能決定、在同一張卡片上接著畫。"""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from shield_ai.adapters.discord.approval import (
     APPROVAL_BUSY,
@@ -12,7 +13,14 @@ from shield_ai.adapters.discord.approval import (
     approval_not_owner,
 )
 from shield_ai.adapters.discord.server import ServerSettings
-from shield_ai.agent.events import AgentEvent, TextDelta, TurnCompleted
+from shield_ai.agent.events import (
+    AgentEvent,
+    ApprovalRequested,
+    FileProduced,
+    PlanItem,
+    TextDelta,
+    TurnCompleted,
+)
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Decision
 from shield_ai.agent.turn import Turn, dump
@@ -21,6 +29,7 @@ from shield_ai.app.handler import RunningAnswers
 from shield_ai.control.access import Role
 from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.sessions import APPROVAL, SessionRepo
+from shield_ai.tools.base import Risk
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "跑一下")
 
@@ -62,8 +71,10 @@ class FakeAgent:
         pass
 
 
-async def save_approval(repo: SessionRepo, session_id: str = "s1") -> None:
-    turn = Turn(INBOUND, [], None, approval_call_id="c1")
+async def save_approval(
+    repo: SessionRepo, session_id: str = "s1", plan: tuple[PlanItem, ...] = ()
+) -> None:
+    turn = Turn(INBOUND, [], None, approval_call_id="c1", plan=plan)
     now = datetime.now(UTC)
     await repo.save(
         session_id,
@@ -92,6 +103,17 @@ def press(user_id: int, message: FakeMessage) -> Any:
 
 def approvals(repo: SessionRepo, agent: FakeAgent) -> PendingApprovals:
     return PendingApprovals(agent, repo, RunningAnswers(agent))  # type: ignore[arg-type]
+
+
+class FakeNotifier:
+    def __init__(self) -> None:
+        self.done: list[tuple[int, int]] = []
+
+    async def allows_dm(self, user_id: int) -> bool:
+        return False
+
+    async def task_done(self, user_id: int, place_id: int, card: Any) -> None:
+        self.done.append((user_id, place_id))
 
 
 def _texts(view: Any) -> list[str]:
@@ -205,3 +227,61 @@ async def test_dm_and_unset_guild_are_owner_only(db_sessions: Any) -> None:
     other_guild = press_in_guild(1)
     other_guild.guild_id = 31
     assert await approvers.refusal(other_guild, owner_id=1) is None
+
+
+async def test_continues_with_plan_and_files_and_finishes(session_repo: SessionRepo) -> None:
+    # 停下來之前的計畫與產生的圖片要還在；做完後通知、丟掉附件（#357）
+    image = FileProduced("cat.png", url="https://cdn.example.com/cat.png")
+    agent = FakeAgent(session_repo)
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    notifier, inputs = FakeNotifier(), MagicMock()
+    handler = PendingApprovals(
+        agent,  # type: ignore[arg-type]
+        session_repo,
+        running,
+        notifier=notifier,  # type: ignore[arg-type]
+        inputs=inputs,
+    )
+    running.keep_files("s1", (image,))
+    await save_approval(session_repo, plan=(PlanItem("畫貓", "done"),))
+    message = FakeMessage()
+    await handler.press(press(1, message), "s1", "once")
+    final = json.dumps(message.views[-1].to_components(), ensure_ascii=False)
+    assert "### ✅ 完成" in final and "https://cdn.example.com/cat.png" in final
+    assert notifier.done == [(1, 10)]
+    inputs.drop.assert_called_once_with("s1")
+    assert running.take_files("s1") == ()
+
+
+async def test_waiting_again_keeps_files_and_inputs(session_repo: SessionRepo) -> None:
+    image = FileProduced("cat.png", url="https://cdn.example.com/cat.png")
+
+    class AsksAgain(FakeAgent):
+        async def _approve(
+            self, session_id: str, call_id: str, decision: Decision
+        ) -> AsyncIterator[AgentEvent]:
+            yield image
+            yield ApprovalRequested("c2", "danger", "{}", Risk.DANGEROUS, "")
+
+    agent = AsksAgain(session_repo)
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    inputs = MagicMock()
+    handler = PendingApprovals(agent, session_repo, running, inputs=inputs)  # type: ignore[arg-type]
+    await save_approval(session_repo)
+    await handler.press(press(1, FakeMessage()), "s1", "once")
+    inputs.drop.assert_not_called()
+    assert running.take_files("s1") == (image,)
+
+
+async def test_blocked_user_cannot_approve(session_repo: SessionRepo) -> None:
+    # 緊急停止、被封鎖時不接著做；核准保留，恢復後可以再按（#360）
+    agent = FakeAgent(session_repo)
+    access = MagicMock()
+    access.refusal = AsyncMock(return_value="維護中")
+    handler = PendingApprovals(agent, session_repo, RunningAnswers(agent), access=access)  # type: ignore[arg-type]
+    await save_approval(session_repo)
+    interaction = press(1, FakeMessage())
+    await handler.press(interaction, "s1", "once")
+    interaction.response.send_message.assert_called_once_with("維護中", ephemeral=True)
+    assert agent.approved == []
+    assert await session_repo.peek_approval("s1") is not None

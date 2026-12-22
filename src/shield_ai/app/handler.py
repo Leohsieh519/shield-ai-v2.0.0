@@ -19,6 +19,7 @@
 
 import asyncio
 import uuid
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import aclosing, contextmanager
 from dataclasses import replace
@@ -43,7 +44,7 @@ from shield_ai.adapters.discord.commands import (
     incognito_reply,
 )
 from shield_ai.adapters.discord.help import help_prompt
-from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes
+from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes, scope_of
 from shield_ai.adapters.discord.interaction_sink import InteractionSink, notice, with_files
 from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
@@ -70,7 +71,7 @@ from shield_ai.adapters.discord.skills import (
 from shield_ai.adapters.discord.tasks_panel import open_prompt as tasks_prompt
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
-from shield_ai.agent.events import AgentEvent, Question, TurnCompleted, TurnFailed
+from shield_ai.agent.events import AgentEvent, FileProduced, Question, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
@@ -205,12 +206,21 @@ async def track_card(
             yield event
 
 
+MAX_HALTED = 16
+"""最多記得幾個停下來的回合產生的檔案，超過丟最舊的。"""
+
+
 class RunningAnswers:
-    """這個行程裡進行中的回答（停止按鈕用）。bot 重啟後的卡片由 `app/tasks.py` 改成暫停。"""
+    """這個行程裡進行中的回答（停止按鈕用）。bot 重啟後的卡片由 `app/tasks.py` 改成暫停。
+
+    也記得停下來等人（提問、核准、暫停）的回合已經產生的檔案：檔案在回答完成時才附上，
+    接著做的時候要還給新的 renderer（#357）。只在記憶體，bot 重啟後就沒有了。
+    """
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
         self._sessions: dict[str, asyncio.Event] = {}
+        self._files: OrderedDict[str, tuple[FileProduced, ...]] = OrderedDict()
 
     async def stop(self, session_id: str) -> bool:
         """停止按鈕：回答已經結束時回傳 False。"""
@@ -224,6 +234,15 @@ class RunningAnswers:
         if (done := self._sessions.get(session_id)) is not None:
             await done.wait()
 
+    def keep_files(self, session_id: str, files: tuple[FileProduced, ...]) -> None:
+        if files:
+            self._files[session_id] = files
+            while len(self._files) > MAX_HALTED:
+                self._files.popitem(last=False)
+
+    def take_files(self, session_id: str) -> tuple[FileProduced, ...]:
+        return self._files.pop(session_id, ())
+
     @contextmanager
     def track(self, session_id: str) -> Iterator[None]:
         done = self._sessions[session_id] = asyncio.Event()
@@ -232,6 +251,30 @@ class RunningAnswers:
         finally:
             del self._sessions[session_id]
             done.set()
+
+
+async def finish_turn(
+    session_id: str,
+    owner_id: int,
+    renderer: AnswerRenderer,
+    running: RunningAnswers,
+    *,
+    place: int,
+    inputs: Inputs | None,
+    writes: TurnWrites | None,
+    notifier: Notifier | None,
+) -> None:
+    """卡片停下來之後的收尾；新的回合和接著做的回合（回答、核准、繼續）都要呼叫。"""
+    state = renderer.state
+    if state.waiting or state.paused:
+        running.keep_files(session_id, state.files)
+        return
+    if inputs is not None:
+        inputs.drop(session_id)
+    if writes is not None:
+        writes.end(session_id)
+    if notifier is not None and state.done and state.plan:
+        await notifier.task_done(owner_id, place, renderer.card)
 
 
 def make_inbound_handler(
@@ -403,16 +446,20 @@ def make_inbound_handler(
         if state.deleted:
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
-        if not state.waiting and not state.paused:
-            # 這回合已經明確記住了就不再擷取，避免同一件事記兩次
-            if learner is not None and state.done and not state.remembered:
-                learner.schedule(session_id, inbound.user.id, inbound.scope, own_text, state.text)
-            if inputs is not None:
-                inputs.drop(session_id)
-            if writes is not None:
-                writes.end(session_id)
-            if notifier is not None and state.done and state.plan:
-                await notifier.task_done(inbound.user.id, place, renderer.card)
+        # 這回合已經明確記住了就不再擷取，避免同一件事記兩次。要在 `finish_turn` 清掉
+        # 「讀過外部內容」的標記之前
+        if learner is not None and state.done and not state.remembered:
+            learner.schedule(session_id, inbound.user.id, inbound.scope, own_text, state.text)
+        await finish_turn(
+            session_id,
+            inbound.user.id,
+            renderer,
+            running,
+            place=place,
+            inputs=inputs,
+            writes=writes,
+            notifier=notifier,
+        )
 
     return handle
 
@@ -446,6 +493,24 @@ def guard_inbound(
     return guarded
 
 
+class ButtonAccess:
+    """卡片上會讓 Agent 接著做的按鈕（回答、核准、繼續）也要過存取控制，和新的訊息一樣（#360）。"""
+
+    def __init__(self, access: AccessGate) -> None:
+        self._access = access
+
+    async def refusal(self, interaction: discord.Interaction, owner_id: int) -> str | None:
+        """不能接著做的原因。按的人與提問的人都要能使用（核准的人不一定是提問的人）。"""
+        channel = interaction.channel
+        assert channel is not None  # 按鈕一定在某個頻道或私訊的訊息上
+        scope = scope_of(channel, interaction.guild_id)
+        for user_id in dict.fromkeys((interaction.user.id, owner_id)):
+            decision = await self._access.check(user_id, scope.guild_id, scope.channel_id)
+            if not decision.allowed:
+                return decision.reason
+        return None
+
+
 class PendingQuestions:
     """提問區塊的 `AskHandler`：題目從 DB 的等待狀態讀，回答後在同一張卡片上繼續（07 §6）。"""
 
@@ -457,7 +522,9 @@ class PendingQuestions:
         writes: TurnWrites | None = None,
         notifier: Notifier | None = None,
         inputs: Inputs | None = None,
+        access: ButtonAccess | None = None,
     ) -> None:
+        self._access = access
         self._agent = agent
         self._sessions = sessions
         self._running = running
@@ -472,6 +539,9 @@ class PendingQuestions:
         if waiting is None or turn is None:
             return None
         return Waiting(waiting.user_id, turn.questions)
+
+    async def refusal(self, interaction: discord.Interaction, owner_id: int) -> str | None:
+        return None if self._access is None else await self._access.refusal(interaction, owner_id)
 
     async def answer(
         self,
@@ -518,6 +588,8 @@ class PendingQuestions:
             if isinstance(renderer.sink, ChannelSink):
                 renderer.state.task_id = session_id
             renderer.state.unprocessed = unprocessed
+            renderer.state.plan = turn.plan
+            renderer.state.files = self._running.take_files(session_id)
             resumed = track_card(
                 self._agent.resume(session_id, answers), renderer, self._sessions, session_id
             )
@@ -526,13 +598,16 @@ class PendingQuestions:
                 state = await run_card(self._agent, session_id, renderer, events)
             if state.deleted:
                 await self._agent.cancel(session_id)
-            if not state.waiting and not state.paused:
-                if self._inputs is not None:
-                    self._inputs.drop(session_id)
-                if self._writes is not None:
-                    self._writes.end(session_id)
-            if self._notifier is not None and state.done and state.plan:
-                await self._notifier.task_done(owner_id, message.channel.id, message)
+            await finish_turn(
+                session_id,
+                owner_id,
+                renderer,
+                self._running,
+                place=message.channel.id,
+                inputs=self._inputs,
+                writes=self._writes,
+                notifier=self._notifier,
+            )
         finally:
             self._answering.discard(session_id)
         return True

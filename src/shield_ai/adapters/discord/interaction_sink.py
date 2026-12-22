@@ -65,12 +65,19 @@ class InteractionSink:
     `original` 是已經存在的卡片訊息（按提問卡按鈕繼續回答時），沒有時第一則寫在
     interaction 的原始回覆上（呼叫端要先 `defer`）。`ephemeral` 時長答案的 followup
     也只給本人看（右鍵「摘要」「翻譯」，#290；原始回覆是否 ephemeral 由 `defer` 決定）。
+    `owner_id` 是提問的人，轉私訊時傳給他；沒給時是按的人（別人按核准時兩者不同，#369）。
     """
 
     def __init__(
-        self, interaction: discord.Interaction, *, original: Any = None, ephemeral: bool = False
+        self,
+        interaction: discord.Interaction,
+        *,
+        original: Any = None,
+        ephemeral: bool = False,
+        owner_id: int | None = None,
     ) -> None:
         self._interaction = interaction
+        self._owner_id = interaction.user.id if owner_id is None else owner_id
         self._ephemeral = ephemeral
         self._original: Any = original if original is not None else interaction
         self._original_used = original is not None
@@ -153,7 +160,7 @@ class InteractionSink:
             await self._stop(DM_DISALLOWED)
             return False
         try:
-            dm = await self._interaction.user.create_dm()
+            dm = await self._interaction.client.create_dm(discord.Object(self._owner_id))
             moved = {key: await dm.send(view=view) for key, (_, view) in self._views.items()}
         except discord.HTTPException as exc:
             log.warning("轉私訊失敗", status=exc.status)

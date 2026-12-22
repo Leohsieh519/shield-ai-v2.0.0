@@ -3,6 +3,7 @@
 import io
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -76,10 +77,12 @@ class FakeInteraction:
         self.followup = FakeFollowup(limit=None if guild_install else FOLLOWUP_LIMIT)
         self.dm = FakeDM(closed=closed_dm)
 
-        async def create_dm() -> FakeDM:
+        async def create_dm(user: discord.abc.Snowflake) -> FakeDM:
+            self.dm_to = user.id
             return self.dm
 
-        self.user = type("U", (), {"create_dm": staticmethod(create_dm)})()
+        self.user = discord.Object(7)
+        self.client = SimpleNamespace(create_dm=create_dm)
 
     def is_guild_integration(self) -> bool:
         return self.guild_install
@@ -219,3 +222,12 @@ async def test_dm_disallowed_in_settings_stops_without_dm() -> None:
     assert interaction.dm.messages == [] and stopped == [True]
     assert sink.stopped and "/設定" in interaction.original
     assert DM_DISALLOWED.split("，")[0] in interaction.original
+
+
+async def test_dm_goes_to_the_owner_not_the_presser() -> None:
+    # 別人按核准：轉私訊要傳給提問的人（#369）
+    interaction = FakeInteraction()
+    await InteractionSink(interaction, original="card").hand_off()  # type: ignore[arg-type]
+    assert interaction.dm_to == 7
+    await InteractionSink(interaction, original="card", owner_id=1).hand_off()  # type: ignore[arg-type]
+    assert interaction.dm_to == 1
