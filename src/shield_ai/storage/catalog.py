@@ -13,7 +13,7 @@ from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
-from shield_ai.storage.models import Model, ModelRole, Provider, UserModelPref
+from shield_ai.storage.models import Model, ModelRole, Provider, Tier, UserModelPref
 
 GLOBAL = "global"
 """P1 只有全域層級；伺服器 / 頻道層級是 P2。全域的 `scope_id` 固定為 0。"""
@@ -232,6 +232,29 @@ class CatalogRepo:
             # 整個換成新的 dict：JSON 欄位不會偵測到就地修改
             row.capabilities_json = {**row.capabilities_json, key: value}
             add_audit(session, change, old, value, now)
+            return True
+
+    async def set_price(
+        self,
+        model_id: int,
+        multiplier: float,
+        min_tier: str | None,
+        *,
+        change: Change,
+        now: datetime,
+    ) -> bool:
+        """設定倍率與最低等級，回傳有沒有實際變更；和稽核在同一個交易裡。"""
+        async with self._sessions.begin() as session:
+            row = await session.get(Model, model_id)
+            assert row is not None
+            if min_tier is not None and await session.get(Tier, min_tier) is None:
+                raise ValueError("沒有這個等級，可能剛被刪除")
+            old = {"multiplier": row.multiplier, "min_tier": row.min_tier}
+            new = {"multiplier": multiplier, "min_tier": min_tier}
+            if old == new:
+                return False
+            row.multiplier, row.min_tier = multiplier, min_tier
+            add_audit(session, change, old, new, now)
             return True
 
     async def set_role(
