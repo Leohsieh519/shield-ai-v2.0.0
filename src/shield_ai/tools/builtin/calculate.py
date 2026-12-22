@@ -14,6 +14,7 @@ import operator
 import re
 import unicodedata
 from collections.abc import Callable
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
@@ -28,6 +29,8 @@ MAX_INT_BITS = 4096
 """整數結果的上限（約 1200 位數）。"""
 MAX_FACTORIAL = 1000
 MAX_ROUND_DIGITS = 100
+_ROUND_PRECISION = 2000
+"""夠放 `MAX_INT_BITS` 的整數與 `MAX_ROUND_DIGITS` 位小數。"""
 
 Number = int | float
 
@@ -39,10 +42,24 @@ _BIN_OPS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
     ast.FloorDiv: operator.floordiv,
     ast.Mod: operator.mod,
 }
+
+
+def _round(value: Number, digits: int | None = None) -> Number:
+    """四捨五入（#436）；Python 的 `round` 剛好一半時取偶數，`round(2.5)` 是 2。"""
+    places = 0 if digits is None else operator.index(digits)
+    if isinstance(value, int) and places >= 0:
+        return value
+    # 浮點數先取 15 位有效數字（和 `format_number` 一樣），`0.285 * 100` 才會是 28.5
+    text = format(value, ".15g") if isinstance(value, float) and abs(value) < 1e15 else str(value)
+    with localcontext(prec=_ROUND_PRECISION):
+        rounded = Decimal(text).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+    return int(rounded) if isinstance(value, int) or digits is None else float(rounded)
+
+
 _CONSTANTS: dict[str, float] = {"pi": math.pi, "e": math.e, "tau": math.tau}
 _FUNCS: dict[str, Callable[..., Any]] = {
     "abs": abs,
-    "round": round,
+    "round": _round,
     "sqrt": math.sqrt,
     "cbrt": math.cbrt,
     "exp": math.exp,
