@@ -26,6 +26,7 @@ from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider
+from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.tiers import TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRepo
 
@@ -72,6 +73,7 @@ def billing(db_sessions: Sessions) -> Billing:
         TierRepo(db_sessions),
         UsageRepo(db_sessions),
         CampaignRepo(db_sessions),
+        ResetRepo(db_sessions),
         clock=lambda: NOW,
     )
 

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.agent.billing import (
     CHEAPEST,
+    HAS_CARDS,
     LOCKED_OUT,
     NO_ALLOWED_MODEL,
     Charge,
@@ -33,6 +34,7 @@ from shield_ai.providers.router import Choice, Router
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.models import Campaign, UsageEvent
+from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.tiers import TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
@@ -74,6 +76,7 @@ async def billing(db_sessions: Sessions) -> Billing:
         TierRepo(db_sessions),
         UsageRepo(db_sessions),
         CampaignRepo(db_sessions),
+        ResetRepo(db_sessions),
         clock=lambda: NOW,
     )
     await b.save_tier(TierInfo("free", "免費", 0, 3, True), actor_id=1)
@@ -196,6 +199,14 @@ async def test_not_enough_points_uses_cheapest(db_sessions: Sessions, billing: B
     done = await ask(agent(db_sessions, billing, [big], every), "s2")
     assert isinstance(done, TurnCompleted) and done.model == "mid"
     assert (await points(db_sessions))[-1] == 0
+
+
+async def test_downgrade_mentions_reset_cards(db_sessions: Sessions, billing: Billing) -> None:
+    await billing.give_cards(USER, 2, days=None, actor_id=1, reason=None)
+    await spend(db_sessions, 25)
+    chain = [choice("main", Fake(), 1), choice("low", Fake(), 0.5)]
+    done = await ask(agent(db_sessions, billing, chain))
+    assert isinstance(done, TurnCompleted) and done.notice == CHEAPEST + HAS_CARDS.format(2)
 
 
 async def test_unlimited_tier_never_downgrades(db_sessions: Sessions, billing: Billing) -> None:

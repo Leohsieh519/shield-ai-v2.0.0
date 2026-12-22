@@ -18,10 +18,13 @@
 
 **試用活動**：正式計費時，符合資格的人提問或打開 `/模型` 就自動領取，優惠到活動結束為止。
 暫時升級和授予的等級取最高的；每天多給的點數、扣點折扣同一種只取最好的一個，不累加。
+
+**重置**：今天的點數與每日回合數一起從重置的時間重新計算；預算、速率限制、工具次數不變。
+Developer 可以立即重置（試用期也有效），或送重置卡讓使用者自己用（只有正式計費時能用）。
 """
 
 import math
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -31,12 +34,19 @@ from shield_ai.control.quotas import TAIPEI
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import Change
 from shield_ai.storage.campaigns import CampaignRepo, Claim
+from shield_ai.storage.resets import Card, ResetRepo
 from shield_ai.storage.tiers import Grant, TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRepo
 
 BILLING_MODE = "billing_mode"
 
 HOW_TO_GET_MORE = "用 `/模型` 看各模型扣幾點與今天剩下的點數，需要更多請聯絡開發者"
+
+MAX_CARDS = 100
+"""一次最多送幾張重置卡。"""
+NO_CARD = "這張重置卡已經用過或過期了。"
+NOTHING_TO_RESET = "你今天還沒用過額度，先把重置卡留著。"
+CARDS_NEED_PAID = "現在是試用期，不需要用重置卡。"
 
 TargetType = Literal["user", "role", "guild"]
 
@@ -123,6 +133,8 @@ def _was_better(claim: Claim, now: Allowance) -> bool:
         return claim.tier is not None and claim.tier.rank > now.tier.rank
     if claim.benefit == "points_bonus":
         return now.daily_points != 0 and claim.amount > now.bonus
+    if claim.benefit == "reset_card":
+        return False  # 卡片有自己的期限，活動結束不影響
     return now.daily_points != 0 and claim.amount > now.discount
 
 
@@ -133,6 +145,7 @@ class Billing:
         tiers: TierRepo,
         usage: UsageRepo,
         campaigns: CampaignRepo,
+        resets: ResetRepo,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -140,6 +153,7 @@ class Billing:
         self._tiers = tiers
         self._usage = usage
         self._campaigns = campaigns
+        self._resets = resets
         self._clock = clock
 
     # ── 計費模式 ──
@@ -201,11 +215,11 @@ class Billing:
             if c.tier is not None and c.tier.rank > tier.rank:
                 tier = c.tier
         lower = tuple(t.id for t in await self._tiers.tiers() if t.rank <= tier.rank)
-        day = self._clock().astimezone(TAIPEI).replace(hour=0, minute=0, second=0, microsecond=0)
+        since = await self._usage.counted_from(user_id, self._today())
         return Allowance(
             tier,
             lower,
-            await self._usage.points_since(user_id, day),
+            await self._usage.points_since(user_id, since),
             bonus=_best(claims, "points_bonus"),
             discount=_best(claims, "multiplier_discount"),
         )
@@ -231,6 +245,49 @@ class Billing:
             if tier.is_default:
                 return tier
         raise LookupError("還沒有建立等級")
+
+    def _today(self) -> datetime:
+        local = self._clock().astimezone(TAIPEI)
+        return local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # ── 重置 ──
+
+    async def reset(self, user_id: int | None, *, actor_id: int, reason: str | None) -> None:
+        """立即重置這位使用者；None 是所有人。"""
+        target = "all" if user_id is None else f"user:{user_id}"
+        change = Change(actor_id, "usage.reset", target, reason)
+        await self._resets.reset(user_id, change=change, now=self._clock())
+
+    async def give_cards(
+        self, user_id: int, count: int, *, days: int | None, actor_id: int, reason: str | None
+    ) -> None:
+        """送重置卡；`days` 是幾天內有效，None 是不會過期。"""
+        if not 1 <= count <= MAX_CARDS:
+            raise ValueError(f"張數要在 1 到 {MAX_CARDS} 之間")
+        if days is not None and days < 1:
+            raise ValueError("有效天數至少要 1 天")
+        now = self._clock()
+        await self._resets.give(
+            user_id,
+            count,
+            None if days is None else now + timedelta(days=days),
+            change=Change(actor_id, "reset_card.give", f"user:{user_id}", reason),
+            now=now,
+        )
+
+    async def cards(self, user_id: int) -> Sequence[Card]:
+        """還能用的重置卡，快到期的在前。"""
+        return await self._resets.cards(user_id, self._clock())
+
+    async def use_card(self, user_id: int, card_id: int) -> None:
+        """用掉這一張並重置；不能用時丟 `ValueError`（訊息可以給使用者看），卡片不會少。"""
+        if (await self.status()).mode is BillingMode.TRIAL:
+            raise ValueError(CARDS_NEED_PAID)
+        result = await self._resets.use(user_id, card_id, self._today(), self._clock())
+        if result == "gone":
+            raise ValueError(NO_CARD)
+        if result == "nothing_to_reset":
+            raise ValueError(NOTHING_TO_RESET)
 
     # ── 告知一次 ──
 

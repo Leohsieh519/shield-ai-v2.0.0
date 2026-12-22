@@ -83,6 +83,7 @@ from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
+from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
@@ -448,7 +449,13 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
             access_repo = AccessRepo(sessions)
-            billing = Billing(access_repo, TierRepo(sessions), usage, CampaignRepo(sessions))
+            billing = Billing(
+                access_repo,
+                TierRepo(sessions),
+                usage,
+                CampaignRepo(sessions),
+                ResetRepo(sessions),
+            )
             fail_open = ModerationFailOpen(access_repo)
             moderator = _moderator(
                 catalog, http, fail_open.active, required=settings.app_env == "production"
