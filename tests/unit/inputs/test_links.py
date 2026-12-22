@@ -62,6 +62,19 @@ def _inbound(text: str, *refs: AttachmentRef) -> InboundMessage:
             ["https://a.tw/x", "https://b.tw/y"],
         ),
         ("ftp://a.tw/x 沒有網址", []),
+        (
+            "https://a.tw/Mercury_(planet) https://a.tw/Python_(程式語言)。https://a.tw/b(v=1).aspx",
+            [
+                "https://a.tw/Mercury_(planet)",
+                "https://a.tw/Python_(程式語言)",
+                "https://a.tw/b(v=1).aspx",
+            ],
+        ),
+        ("[wiki](https://a.tw/M_(p))看這個", ["https://a.tw/M_(p)"]),
+        (
+            "(見 https://a.tw/x)看 https://b.tw/y(很重要) https://c.tw/z(沒有結尾",
+            ["https://a.tw/x", "https://b.tw/y", "https://c.tw/z"],
+        ),
     ],
 )
 def test_find_links(text: str, links: list[str]) -> None:
