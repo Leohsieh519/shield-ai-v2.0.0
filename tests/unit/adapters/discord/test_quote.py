@@ -68,6 +68,33 @@ def test_bot_messages_without_plain_text() -> None:
     assert quote_of(message(message_snapshots=[snapshot])).text == "## 公告\n\n第二段"
 
 
+def test_images_shown_by_bots_are_attachments() -> None:
+    card = discord.Embed.from_dict(
+        {
+            "type": "rich",
+            "title": "今日貓咪",
+            "image": {"url": "https://x.test/cat.png", "proxy_url": "https://media.test/cat.png"},
+        }
+    )
+    preview = discord.Embed.from_dict(
+        {"type": "article", "title": "新聞", "image": {"url": "https://x.test/news.png"}}
+    )
+    gallery = _component_factory(
+        {
+            "type": 12,
+            "items": [
+                {"media": {"url": "https://cdn/dog.webp", "content_type": "image/webp"}},
+                {"media": {"url": "https://cdn/clip.mp4", "content_type": "video/mp4"}},
+            ],
+        }
+    )
+    quote = quote_of(message(embeds=[card, preview], components=[gallery]))
+    assert [(a.filename, a.url) for a in quote.attachments] == [
+        ("cat.png", "https://media.test/cat.png"),
+        ("dog.webp", "https://cdn/dog.webp"),
+    ]
+
+
 async def test_fetch_refetches_replied_message() -> None:
     replied = message("最新內容")
     mine = SimpleNamespace(
