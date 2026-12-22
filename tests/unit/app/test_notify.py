@@ -3,20 +3,22 @@
 from typing import Any
 from unittest.mock import MagicMock
 
+import aiohttp
 import discord
+import pytest
 
 from shield_ai.app.notify import DONE, Notifier
 from shield_ai.memory.profile import ProfileStore
 
 
 class FakeChannel:
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: Exception | None = None) -> None:
         self.sent: list[tuple[str, Any]] = []
         self.fail = fail
 
     async def send(self, content: str, *, allowed_mentions: Any = None) -> None:
-        if self.fail:
-            raise discord.Forbidden(MagicMock(status=403, reason="x"), "no")
+        if self.fail is not None:
+            raise self.fail
         self.sent.append((content, allowed_mentions))
 
 
@@ -60,6 +62,13 @@ async def test_dm_respects_allow_dm(profile_store: ProfileStore) -> None:
     assert not await notifier(profile_store, channel, dm).allows_dm(1)
 
 
-async def test_send_failure_is_swallowed(profile_store: ProfileStore) -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.Forbidden(MagicMock(status=403, reason="x"), "no"),
+        aiohttp.ServerDisconnectedError(),
+    ],
+)
+async def test_send_failure_is_swallowed(profile_store: ProfileStore, error: Exception) -> None:
     await profile_store.update(1, notify_mode="mention")
-    await notifier(profile_store, FakeChannel(fail=True), FakeChannel()).task_done(1, 2, CARD)
+    await notifier(profile_store, FakeChannel(fail=error), FakeChannel()).task_done(1, 2, CARD)
