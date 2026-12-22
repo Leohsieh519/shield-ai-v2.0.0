@@ -23,6 +23,13 @@ MESSAGE_CHARS = 500
 """除錯查看時，每則訊息最多顯示幾個字（跳脫圍欄之後算，一頁才不會超過 Discord 的字數上限）。"""
 
 
+def parse_id(text: str) -> int | None:
+    """Discord ID；也接受貼上的 `<@123>`、`<#123>`。不是 ID 時回傳 `None`。"""
+    match = re.fullmatch(r"<[@#][!&]?(\d+)>|(\d+)", text.strip())
+    value = int((match and (match[1] or match[2])) or 0)
+    return value if 0 < value < 2**63 else None
+
+
 def parse_hours(text: str) -> int:
     """fail-open 的時數：1 到 `MAX_HOURS` 的整數。不合法時拋出 `ValueError`。"""
     text = text.strip()

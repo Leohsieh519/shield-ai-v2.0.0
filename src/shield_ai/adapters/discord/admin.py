@@ -50,6 +50,7 @@ from discord import app_commands, ui
 from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
+from shield_ai.adapters.discord.billing_admin import BillingView, PriceModal, price_text
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
     ApprovalOverrides,
@@ -74,6 +75,7 @@ from shield_ai.adapters.discord.system_admin import (
     debug_text,
     fail_open_line,
     parse_hours,
+    parse_id,
     system_text,
     until_text,
 )
@@ -92,6 +94,7 @@ from shield_ai.control.access import (
     BlockKind,
 )
 from shield_ai.control.access import Role as AccessRole
+from shield_ai.control.billing import Billing
 from shield_ai.control.debug_mode import DEFAULT_HOURS, DebugMode
 from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
@@ -117,6 +120,7 @@ from shield_ai.storage.debug import DebugPage, DebugSession
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
+from shield_ai.storage.tiers import TierInfo
 
 log = structlog.get_logger(__name__)
 
@@ -322,6 +326,8 @@ class Home:
     """⚙️ 審查 fail-open 的狀態與寫入；首頁也顯示狀態。"""
     debug: DebugMode
     """⚙️ 除錯模式的開關與查看。"""
+    billing: Billing
+    """🎛️ 計費模式、等級與授予（#318）；模型的最低等級也從這裡讀等級。"""
 
     async def status(self) -> Status:
         return Status(
@@ -608,13 +614,6 @@ def moderation_text(queue: ModerationQueue) -> str:
         "時間是台灣時間。"
     )
     return "\n".join(lines)
-
-
-def parse_id(text: str) -> int | None:
-    """Discord ID；也接受貼上的 `<@123>`、`<#123>`。不是 ID 時回傳 `None`。"""
-    match = re.fullmatch(r"<[@#][!&]?(\d+)>|(\d+)", text.strip())
-    value = int((match and (match[1] or match[2])) or 0)
-    return value if 0 < value < 2**63 else None
 
 
 def parse_minutes(text: str) -> int | None:
@@ -1533,7 +1532,13 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("approvals"),
         )
         approvals.callback = self._approvals  # type: ignore[method-assign]
-        items.append(ui.ActionRow(approvals))
+        billing = ui.Button[AdminPanel](
+            label="💳 計費…",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("billing"),
+        )
+        billing.callback = self._billing  # type: ignore[method-assign]
+        items.append(ui.ActionRow(approvals, billing))
         items += self.quota_items()
         return items
 
@@ -1541,6 +1546,10 @@ class AdminPanel(_StaffOnly, PanelView):
         view = ApprovalOverrideView(self)
         await view.load()
         await interaction.response.send_message(view=view.render(), ephemeral=True)
+
+    async def _billing(self, interaction: discord.Interaction) -> None:
+        view = await BillingView(self.home.billing, self.interaction_check).load()
+        await interaction.response.send_message(view=view, ephemeral=True)
 
     def quota_items(self) -> list[ui.Item["AdminPanel"]]:
         edit = ui.Button[AdminPanel](
@@ -2877,6 +2886,8 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
     ) -> None:
         super().__init__(timeout=TIMEOUT_S)
         self._panel, self._provider, self._model_id = panel, provider, model_id
+        self._tiers: list[TierInfo] = []
+        """選了模型之後才讀，顯示最低等級的名稱。"""
         self.render()
 
     def render(self) -> "CapabilityView":
@@ -2931,15 +2942,36 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
             items[0] = ui.TextDisplay(
                 f"{text}\n**{model.display_name}** `{model.model_id}`："
                 f"{capability_summary(model.capabilities) or '沒有設定能力'}\n"
+                f"{price_text(model, self._tiers)}\n"
                 "-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。"
+                "倍率與最低等級只有正式計費時有作用。"
             )
-            items += [ui.ActionRow(reasoning), ui.ActionRow(vision)]
+            price = ui.Button[CapabilityView](
+                label="💳 倍率與等級…",
+                style=discord.ButtonStyle.secondary,
+                custom_id="admin:capability_price",
+            )
+            price.callback = self._price  # type: ignore[method-assign]
+            items += [ui.ActionRow(reasoning), ui.ActionRow(vision), ui.ActionRow(price)]
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
 
     async def _picked(self, interaction: discord.Interaction) -> None:
         self._model_id = int(_selected(interaction))
+        await self._show(interaction)
+
+    async def _show(self, interaction: discord.Interaction) -> None:
+        self._tiers = await self._panel.home.billing.tiers()
         await interaction.response.edit_message(view=self.render())
+
+    async def _price(self, interaction: discord.Interaction) -> None:
+        assert self._model_id is not None
+        model = self._panel.catalog.model(self._model_id)
+        assert model is not None
+        tiers = await self._panel.home.billing.tiers()
+        await interaction.response.send_modal(
+            PriceModal(self._panel.catalog, model, tiers, self.interaction_check, self._show)
+        )
 
     async def _set(self, key: str, interaction: discord.Interaction) -> None:
         assert self._model_id is not None
