@@ -14,6 +14,7 @@ from shield_ai.storage.backup import (
     iter_backup,
     restore_to,
 )
+from shield_ai.storage.migrate import upgrade_to_head
 from shield_ai.storage.types import CompressedText, EncryptedCompressed
 
 BACKUP_KEY = secrets.token_bytes(32)
@@ -183,3 +184,50 @@ async def test_restore_refuses_existing_target(tmp_path: Path) -> None:
     db, name = await _backup(tmp_path, store)
     with pytest.raises(BackupError, match="已經存在"):
         restore_to(store.objects[name], BACKUP_KEY, db)
+
+
+def test_restores_chinese_split_across_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backup, "FRAME_BYTES", 64)
+    db = tmp_path / "shield.db"
+    _make_db(db)
+    # 隨機的中文字：很多框會切在一個字的中間
+    rows = [
+        ("".join(chr(0x4E00 + secrets.randbelow(20000)) for _ in range(500)),) for _ in range(200)
+    ]
+    with sqlite3.connect(db) as conn:
+        conn.executemany("INSERT INTO notes (memo) VALUES (?)", rows)
+    restore_to(b"".join(iter_backup(db, BACKUP_KEY)), BACKUP_KEY, tmp_path / "r.db")
+    query = "SELECT id, memo FROM notes ORDER BY id"
+    assert (
+        sqlite3.connect(tmp_path / "r.db").execute(query).fetchall()
+        == sqlite3.connect(db).execute(query).fetchall()
+    )
+
+
+def test_restores_real_schema_with_full_text_search(tmp_path: Path) -> None:
+    db, target = tmp_path / "shield.db", tmp_path / "r.db"
+    upgrade_to_head(f"sqlite+aiosqlite:///{db}")
+    with sqlite3.connect(db) as conn:
+        for i in range(3):
+            conn.execute(
+                "INSERT INTO episodes (user_id, session_id, title, summary, artifacts_json, "
+                "visibility, created_at) VALUES (1, 's', ?, '整理台北景點;\n含換行', '[]', "
+                "'anywhere', '2026-12-22 00:00:00')",
+                (f"台北旅遊{i}",),
+            )
+    restore_to(b"".join(iter_backup(db, BACKUP_KEY)), BACKUP_KEY, target)
+
+    conn = sqlite3.connect(target)
+    schema = "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
+    assert conn.execute(schema).fetchall() == sqlite3.connect(db).execute(schema).fetchall()
+    assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    found = "SELECT rowid FROM episodes_fts WHERE episodes_fts MATCH '台北旅'"
+    assert conn.execute(found).fetchall() == [(1,), (2,), (3,)]
+    # trigger 照樣同步索引，索引和內容一致
+    conn.execute("DELETE FROM episodes WHERE id = 2")
+    assert conn.execute(found).fetchall() == [(1,), (3,)]
+    conn.execute("INSERT INTO episodes_fts(episodes_fts, rank) VALUES ('integrity-check', 1)")
+    conn.close()
+    upgrade_to_head(f"sqlite+aiosqlite:///{target}")  # 還原後 bot 能照常啟動

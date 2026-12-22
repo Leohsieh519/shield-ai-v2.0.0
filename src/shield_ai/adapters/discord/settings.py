@@ -488,6 +488,12 @@ def _privacy(view: "SettingsPanel") -> list[ui.Item[Any]]:
     return items
 
 
+def _done(text: str) -> ui.LayoutView:
+    view = ui.LayoutView(timeout=None)
+    view.add_item(ui.Container(ui.TextDisplay(text)))
+    return view
+
+
 class ConfirmDelete(ui.LayoutView):
     """刪除我的所有資料的二次確認（ephemeral）。"""
 
@@ -513,18 +519,16 @@ class ConfirmDelete(ui.LayoutView):
             )
         )
 
-    async def _done(self, interaction: discord.Interaction, text: str) -> None:
-        view = ui.LayoutView(timeout=None)
-        view.add_item(ui.Container(ui.TextDisplay(text)))
-        await interaction.response.edit_message(view=view)
+    async def _confirm(self, interaction: discord.Interaction) -> None:
+        # 要先等背景的記憶寫入結束（可能在呼叫模型）：先回應，避免超過 Discord 的 3 秒期限
+        await interaction.response.defer()
+        await self._data.delete(self._user_id)
+        await interaction.edit_original_response(view=_done(DELETED))
         self.stop()
 
-    async def _confirm(self, interaction: discord.Interaction) -> None:
-        await self._data.delete(self._user_id)
-        await self._done(interaction, DELETED)
-
     async def _cancel(self, interaction: discord.Interaction) -> None:
-        await self._done(interaction, CANCELLED)
+        await interaction.response.edit_message(view=_done(CANCELLED))
+        self.stop()
 
 
 MEMORY_TOGGLES = (
