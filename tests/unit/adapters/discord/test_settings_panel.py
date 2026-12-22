@@ -1,6 +1,8 @@
 """`/設定` 面板、`&設定` 的「🔒 開啟」與引導區塊的「⚙️ 快速設定」（10 §3、#135）。"""
 
+import io
 import json
+import zipfile
 from datetime import UTC, datetime
 from typing import Any
 
@@ -80,6 +82,7 @@ class FakeInteraction:
         self.user = type("U", (), {"id": user_id})()
         self.guild_id: int | None = 3
         self.channel_id = 2
+        self.filesize_limit = 10 * 1024 * 1024
         self.data = {"values": values or []}
         self.response = FakeResponse()
         self.followup = FakeFollowup()
@@ -376,6 +379,24 @@ async def test_export_sends_my_data_as_file(profile_store: ProfileStore) -> None
     assert file.filename == EXPORT_FILENAME
     assert json.loads(file.fp.read())["memories"] == ["不吃辣"]
     assert interaction.followup.sent[0][1]  # ephemeral
+
+
+async def test_big_export_is_zipped_to_fit_the_upload_limit(profile_store: ProfileStore) -> None:
+    """附件文字多時 JSON 超過 Discord 的上傳上限，直接傳會失敗，使用者拿不到資料。"""
+
+    class BigData(FakeData):
+        async def export(self, user_id: int) -> dict[str, Any]:
+            return {"attachments": ["附件內容" * 1000]}
+
+    view = await panel(profile_store, "privacy", data=BigData())
+    interaction = FakeInteraction()
+    interaction.filesize_limit = 5_000
+    await item(view, "privacy.export").callback(interaction)
+    [file] = interaction.followup.files
+    raw = file.fp.read()
+    assert file.filename == f"{EXPORT_FILENAME}.zip" and len(raw) <= 5_000
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        assert json.loads(archive.read(EXPORT_FILENAME))["attachments"] == ["附件內容" * 1000]
 
 
 async def test_delete_needs_confirmation(profile_store: ProfileStore) -> None:
