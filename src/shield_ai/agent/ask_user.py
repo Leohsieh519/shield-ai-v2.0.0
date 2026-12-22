@@ -30,6 +30,8 @@ CHOICE_KINDS = ("single", "multi")
 """從 `options` 選的題型。"""
 ALONE_KINDS = ("form", "file")
 """要單獨問的題型（各自占一個 Modal）。"""
+MAX_CHOICES = 25
+"""Discord 下拉選單最多幾個選項，「其他…」也算一個。"""
 
 
 class OptionArgs(BaseModel):
@@ -71,7 +73,7 @@ class QuestionArgs(BaseModel):
             "user / channel / role = pick Discord members / channels / roles"
         )
     )
-    options: list[OptionArgs] = Field(default_factory=list, max_length=25)
+    options: list[OptionArgs] = Field(default_factory=list, max_length=MAX_CHOICES)
     allow_other: bool = Field(
         default=True, description="single / multi: also offer 'Other' with free text"
     )
@@ -126,7 +128,8 @@ def to_event(args: AskUserArgs) -> QuestionAsked:
                 q.prompt,
                 q.kind,
                 tuple(Option(o.label, o.description, o.recommended) for o in q.options),
-                q.allow_other,
+                # 選項已經排滿時不放「其他…」，不然最後一個選項會被擠掉
+                q.allow_other and len(q.options) < MAX_CHOICES,
                 q.min_values,
                 q.max_values,
                 tuple(
