@@ -25,11 +25,9 @@ class Discovered:
 
 def _per_million(value: Any) -> float | None:
     try:
-        price = float(value) * PER_MILLION
+        return float(value) * PER_MILLION
     except (TypeError, ValueError):
         return None
-    # OpenRouter 用 -1 表示浮動計價（例如 openrouter/auto），沒有固定價格
-    return price if price >= 0 else None
 
 
 def parse_models(data: dict[str, Any]) -> list[Discovered]:
