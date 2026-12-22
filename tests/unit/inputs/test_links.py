@@ -81,6 +81,27 @@ def test_find_links(text: str, links: list[str]) -> None:
     assert find_links(text) == links
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "**https://a.tw/x_1**",
+        "公告：**https://a.tw/x_1**請看",
+        "||https://a.tw/x_1||",
+        "~~https://a.tw/x_1~~",
+        "__https://a.tw/x_1__",
+        "*https://a.tw/x_1*",
+        "看 https://a.tw/x_1… 謝謝",
+        "https://a.tw/x_1——很好看",
+    ],
+)
+def test_discord_markup_is_not_part_of_the_link(text: str) -> None:
+    assert find_links(text) == ["https://a.tw/x_1"]
+
+
+def test_trailing_underscore_without_markup_is_kept() -> None:
+    assert find_links("看 https://a.tw/x_") == ["https://a.tw/x_"]
+
+
 async def test_links_are_fetched_and_listed(base: str, session: aiohttp.ClientSession) -> None:
     inputs = Inputs(session)
     text = f"比較 {base}/news 和 {base}/data，還有 {base}/p.png {base}/missing"

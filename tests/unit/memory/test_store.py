@@ -38,6 +38,14 @@ async def test_three_chars_use_fts_and_two_chars_use_like(memory_store: MemorySt
     assert await found(memory_store, "高雄市") == []
 
 
+async def test_more_matching_terms_rank_first(memory_store: MemoryStore) -> None:
+    await add(memory_store, "喜歡喝深焙咖啡")
+    for i in range(3):
+        await add(memory_store, f"喜歡第 {i} 種顏色")
+    best = await memory_store.search(1, ["喜歡", "深焙"], visibilities=BOTH, limit=2)
+    assert [m.content for m in best] == ["喜歡喝深焙咖啡", "喜歡第 2 種顏色"]
+
+
 async def test_like_wildcards_are_escaped(memory_store: MemoryStore) -> None:
     await add(memory_store, "不吃辣")
     assert await found(memory_store, "%") == []

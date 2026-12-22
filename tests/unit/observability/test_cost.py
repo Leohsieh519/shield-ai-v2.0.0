@@ -45,6 +45,22 @@ async def test_recorder_writes_event(usage_repo: UsageRepo) -> None:
     assert await usage_repo.cost_since(MONDAY) == pytest.approx((1000 * 0.3 + 500 * 1.2) / 1e6)
 
 
+async def test_background_memory_work_is_not_a_turn(usage_repo: UsageRepo) -> None:
+    recorder = UsageRecorder(usage_repo, price=FLASH, clock=lambda: MONDAY)
+    for session_id, purpose in (("s", "chat"), ("s", "memory"), ("summary:7", "memory")):
+        await recorder.record(
+            user_id=1,
+            guild_id=None,
+            session_id=session_id,
+            model="m",
+            usage=Usage(1000, 0),
+            purpose=purpose,
+        )
+    assert await usage_repo.turns_since(1, MONDAY) == 1
+    # 費用照算
+    assert await usage_repo.cost_since(MONDAY) == pytest.approx(3 * 1000 * 0.3 / 1e6)
+
+
 @pytest.mark.parametrize(("deepseek", "expected"), [(False, 1.0), (True, 0.5)])
 async def test_offpeak_discount_only_with_deepseek_schedule(
     usage_repo: UsageRepo, deepseek: bool, expected: float
