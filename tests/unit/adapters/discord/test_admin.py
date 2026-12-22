@@ -4143,3 +4143,21 @@ async def test_open_billing_from_controls(catalog: Catalog, home: Home) -> None:
     view = click.response.sent[0][1]
     assert "### 💳 計費" in _text(view)
     assert not await view.interaction_check(FakeInteraction(user_id=99))
+
+
+async def test_model_price_from_capabilities(catalog: Catalog, home: Home) -> None:
+    from shield_ai.storage.tiers import TierInfo
+
+    await home.billing.save_tier(TierInfo("plus", "進階", 1, 5, True), actor_id=OWNER)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    model = catalog.models()[0]
+    view = CapabilityView(panel, catalog.providers()[0])
+    await view._picked(FakeInteraction(values=[str(model.id)]))  # type: ignore[arg-type]
+    assert "倍率 ×1 ・ 最低等級：不限" in _text(view) and within_limits(view)
+    click = FakeInteraction()
+    await view._price(click)  # type: ignore[arg-type]
+    [modal] = click.response.modals
+    fill(modal, multiplier="2")
+    modal.tier._values = ["plus"]
+    await modal.on_submit(FakeInteraction())
+    assert "倍率 ×2 ・ 最低等級：進階" in _text(view)

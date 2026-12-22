@@ -6,7 +6,7 @@
     "components": [
       {
         "type": 10,
-        "content": "### 🧩 deepseek 的模型能力\n**DeepSeek** `deepseek-chat`：沒有設定能力\n-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。"
+        "content": "### 🧩 deepseek 的模型能力\n**DeepSeek** `deepseek-chat`：沒有設定能力\n倍率 ×1 ・ 最低等級：不限\n-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。倍率與最低等級只有正式計費時有作用。"
       },
       {
         "type": 1,
@@ -84,6 +84,18 @@
                 "default": true
               }
             ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "💳 倍率與等級…",
+            "custom_id": "admin:capability_price"
           }
         ]
       }
