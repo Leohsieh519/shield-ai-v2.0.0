@@ -24,6 +24,7 @@ from shield_ai.control.billing import Billing, BillingMode
 from shield_ai.providers.catalog import Catalog
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider
 from shield_ai.storage.tiers import TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRepo
@@ -67,7 +68,11 @@ async def allow(interaction: Any) -> bool:
 @pytest.fixture
 def billing(db_sessions: Sessions) -> Billing:
     return Billing(
-        AccessRepo(db_sessions), TierRepo(db_sessions), UsageRepo(db_sessions), clock=lambda: NOW
+        AccessRepo(db_sessions),
+        TierRepo(db_sessions),
+        UsageRepo(db_sessions),
+        CampaignRepo(db_sessions),
+        clock=lambda: NOW,
     )
 
 

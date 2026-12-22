@@ -223,6 +223,15 @@ async def test_paid_shows_tier_and_points(
     assert "**DeepSeek Pro**（你選的）" in page_text(catalog, pro, (1, 20), allowance("plus"))
 
 
+async def test_paid_shows_campaign_offers(catalog: Catalog) -> None:
+    tier = TierInfo("free", "免費", 0, 20, True)
+    offer = Allowance(tier, ("free",), 295, bonus=10, discount=50)
+    text = page_text(catalog, None, (1, 20), offer)
+    assert "今天剩下 0.5 / 30 點" in text and "點數不夠" not in text  # ×1 打折後扣 0.5 點
+    assert "試用活動：每天多 10 點、每次少扣 50%。" in text
+    assert "試用活動" not in page_text(catalog, None, (1, 20), allowance())
+
+
 async def test_locked_model_is_marked_and_rejected(
     catalog: Catalog, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:

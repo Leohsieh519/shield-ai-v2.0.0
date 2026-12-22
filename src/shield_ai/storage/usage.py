@@ -63,6 +63,12 @@ class UsageRepo:
         async with self._sessions() as session:
             return int((await session.execute(stmt)).scalar_one())
 
+    async def first_use(self, user_id: int) -> datetime | None:
+        """這位使用者第一次使用的時間；還沒用過是 None（試用活動判斷新使用者，#318）。"""
+        stmt = select(func.min(UsageEvent.created_at)).where(UsageEvent.user_id == user_id)
+        async with self._sessions() as session:
+            return (await session.execute(stmt)).scalar_one()
+
     async def points_since(self, user_id: int, since: datetime) -> int:
         """這位使用者從 `since` 起扣了多少點（單位 0.1 點）。"""
         stmt = select(func.coalesce(func.sum(UsageEvent.points), 0)).where(

@@ -14,7 +14,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
-from shield_ai.storage.models import Model, Tier, TierGrant, UserProfile
+from shield_ai.storage.models import Campaign, CampaignClaim, Model, Tier, TierGrant, UserProfile
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +46,7 @@ class Grant:
         }
 
 
-def _tier(row: Tier) -> TierInfo:
+def tier_info(row: Tier) -> TierInfo:
     return TierInfo(row.id, row.name, row.rank, row.daily_points, row.is_default)
 
 
@@ -69,7 +69,7 @@ class TierRepo:
         """由低到高。"""
         async with self._sessions() as session:
             rows = await session.scalars(select(Tier).order_by(Tier.rank, Tier.id))
-            return [_tier(r) for r in rows]
+            return [tier_info(r) for r in rows]
 
     async def save_tier(self, tier: TierInfo, *, change: Change, now: datetime) -> TierInfo:
         """新增或修改。第一個等級一定是預設；設成預設時取消原本的預設。
@@ -79,7 +79,7 @@ class TierRepo:
         async with self._sessions.begin() as session:
             await _lock(session)
             row = await session.get(Tier, tier.id)
-            old = None if row is None else _tier(row)
+            old = None if row is None else tier_info(row)
             has_default = await session.scalar(select(Tier.id).where(Tier.is_default)) is not None
             if not has_default:
                 tier = TierInfo(tier.id, tier.name, tier.rank, tier.daily_points, True)
@@ -96,7 +96,8 @@ class TierRepo:
         return tier
 
     async def delete_tier(self, tier_id: str, *, change: Change, now: datetime) -> None:
-        """預設等級、還有人在用（沒過期的授予）或有模型要求的等級不能刪，丟 `ValueError`。"""
+        """預設等級、還有人在用（沒過期的授予、沒結束的活動）或有模型要求的等級不能刪，
+        丟 `ValueError`。"""
         async with self._sessions.begin() as session:
             await _lock(session)
             row = await session.get(Tier, tier_id)
@@ -109,9 +110,22 @@ class TierRepo:
             active = select(TierGrant.id).where(TierGrant.tier_id == tier_id, _not_expired(now))
             if await session.scalar(active.limit(1)):
                 raise ValueError("這個等級還有授予，請先移除")
+            in_use = (
+                select(Campaign.id)
+                .outerjoin(CampaignClaim, CampaignClaim.campaign_id == Campaign.id)
+                .where(
+                    Campaign.tier_id == tier_id,
+                    or_(Campaign.ends_at > now, CampaignClaim.expires_at > now),
+                )
+            )
+            if await session.scalar(in_use.limit(1)):
+                raise ValueError("還有沒結束的試用活動使用這個等級，不能刪除")
             await session.execute(delete(TierGrant).where(TierGrant.tier_id == tier_id))
+            await session.execute(
+                update(Campaign).where(Campaign.tier_id == tier_id).values(tier_id=None)
+            )
             await session.delete(row)
-            add_audit(session, change, asdict(_tier(row)), None, now)
+            add_audit(session, change, asdict(tier_info(row)), None, now)
 
     # ── tier_grants ──
 
@@ -127,7 +141,7 @@ class TierRepo:
                 )
                 .order_by(Tier.rank.desc(), Tier.id)
             )
-            return [_tier(r) for r in rows]
+            return [tier_info(r) for r in rows]
 
     async def expired(
         self, targets: Collection[tuple[str, int]], since: datetime, now: datetime
@@ -144,7 +158,7 @@ class TierRepo:
                 )
                 .order_by(Tier.rank.desc(), Tier.id)
             )
-            return [_tier(r) for r in rows]
+            return [tier_info(r) for r in rows]
 
     async def grants(self, now: datetime) -> list[Grant]:
         """沒過期的授予，新的在前（`/admin` 列出用）。"""

@@ -74,6 +74,7 @@ from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
 from shield_ai.skills import BUILTIN_DIR, Skill, UserSkills, load_skills
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
@@ -447,7 +448,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
             access_repo = AccessRepo(sessions)
-            billing = Billing(access_repo, TierRepo(sessions), usage)
+            billing = Billing(access_repo, TierRepo(sessions), usage, CampaignRepo(sessions))
             fail_open = ModerationFailOpen(access_repo)
             moderator = _moderator(
                 catalog, http, fail_open.active, required=settings.app_env == "production"

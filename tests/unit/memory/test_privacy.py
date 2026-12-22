@@ -32,8 +32,8 @@ NOW = datetime(2026, 12, 12, tzinfo=UTC)
 KEY = bytes(32)
 ME, OTHER = 1, 2
 USER_COLUMNS = {"user_id", "owner_id", "scope_id", "target_id"}
-NOT_USER_TABLES = {"model_roles"}
-"""`scope_id` 是全域或伺服器，不是使用者。"""
+NOT_USER_TABLES = {"model_roles", "campaigns"}
+"""`scope_id` 是全域、伺服器或角色，不是使用者。"""
 
 
 def user_data(sessions: async_sessionmaker[AsyncSession], **kwargs: Any) -> UserData:
