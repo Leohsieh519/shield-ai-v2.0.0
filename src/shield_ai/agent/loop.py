@@ -731,6 +731,11 @@ class AgentLoop:
                 ):
                     first = time.monotonic() - started
                 if chunk.text_delta:
+                    if not text and turn.answer:
+                        # 接在前面步驟的文字後面：空一行，標題、清單才會在行首（#371）
+                        turn.answer.append("\n\n")
+                        if self._moderator is None:
+                            yield TextDelta("\n\n")
                     text.append(chunk.text_delta)
                     # 有輸出審查時先不顯示：審查通過才在 TurnCompleted 一次送出（#84 決定 A）
                     if self._moderator is None:
