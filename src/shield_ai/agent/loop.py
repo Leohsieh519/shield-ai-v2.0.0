@@ -1057,6 +1057,8 @@ class AgentLoop:
                     yield blocked
                     return
                 for file in result.files:
+                    if file.name not in turn.files:
+                        turn.files.append(file.name)
                     yield file
             turn.step += 1
             await self._checkpoint(turn, session_id)
