@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 import json
+import re
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2416,6 +2417,107 @@ async def test_loaded_skill_carries_to_next_turn(
     # 新回合再帶一次 Skill 全文，宣告的工具也還在
     assert any('<skill_instructions name="weather">' in m.content for m in third.messages)
     assert offered(third) == ["a", "use_skill", "tool_search", "air"]
+
+
+class FakeUserSkills:
+    """使用者自建的 Skill（#322）；`broken` 時讀不到。"""
+
+    def __init__(self, *names: str, owner: int = INBOUND.user.id, broken: bool = False) -> None:
+        self.names = list(names)
+        self.owner = owner
+        self.broken = broken
+
+    async def available(self, user_id: int) -> list[Any]:
+        from shield_ai.skills import Skill
+
+        if self.broken:
+            raise OSError("database is locked")
+        return [Skill(n, "我的說明", f"{n} 的步驟") for n in self.names if user_id == self.owner]
+
+
+def skill_names(request: ChatRequest) -> list[str]:
+    [tool] = [t for t in request.tools if t.name == "use_skill"]
+    return re.findall(r"^- (\S+): ", tool.description, re.MULTILINE)
+
+
+async def test_own_skill_is_listed_and_loaded(tmp_path: Any) -> None:
+    provider = FakeProvider(calls(("c1", "use_skill", {"name": "週報"})), text("好"))
+    mine: Any = FakeUserSkills("週報")
+    await run(provider, skills=[make_skill(tmp_path)], user_skills=mine)
+    assert skill_names(provider.requests[0]) == ["weather", "週報"]
+    body = tool_messages(provider.requests[1])["c1"]
+    assert "使用者提供的指示" in body and "週報 的步驟" in body
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"user_skills": FakeUserSkills("週報", owner=INBOUND.user.id + 1)},  # 別人的
+        {"user_skills": FakeUserSkills("週報", broken=True)},
+        {"user_skills": FakeUserSkills("週報"), "flags": FakeFlags("skills.user")},
+    ],
+)
+async def test_only_builtin_skills_when_own_are_unavailable(tmp_path: Any, kwargs: Any) -> None:
+    from shield_ai.agent.loop import NO_SKILL
+
+    provider = FakeProvider(text("好"))
+    loop_ = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[],
+        system_prompt="你是輝盾",
+        skills=[make_skill(tmp_path)],
+        **kwargs,
+    )
+    await collect(loop_.run_turn(INBOUND, session_id="s1"))
+    assert skill_names(provider.requests[0]) == ["weather"]
+    # `/技能 執行` 指定時當成不存在
+    named = dataclasses.replace(INBOUND, skill="週報")
+    assert await collect(loop_.run_turn(named, session_id="s2")) == [TurnFailed(NO_SKILL)]
+
+
+async def test_deleted_own_skill_is_not_carried_to_next_turn(
+    conversation_repo: ConversationRepo,
+) -> None:
+    provider = FakeProvider(text("好"), text("好"), text("好"))
+    mine: Any = FakeUserSkills("週報")
+    loop_ = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[],
+        system_prompt="你是輝盾",
+        memory=ConversationMemory(conversation_repo),
+        user_skills=mine,
+    )
+    named = dataclasses.replace(INBOUND, skill="週報")
+    await collect(loop_.run_turn(named, session_id="s1"))
+    await collect(loop_.run_turn(INBOUND, session_id="s2"))
+    mine.names.clear()
+    await collect(loop_.run_turn(INBOUND, session_id="s3"))
+    carried = [any("週報 的步驟" in m.content for m in r.messages) for r in provider.requests]
+    assert carried == [True, True, False]
+    assert offered(provider.requests[2]) == []
+
+
+async def test_own_skills_are_reloaded_when_turn_resumes(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)), text("好"))
+    mine: Any = FakeUserSkills("週報")
+    loop_ = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[],
+        system_prompt="你是輝盾",
+        sessions=session_repo,
+        user_skills=mine,
+        clock=Clock(),
+    )
+    await collect(loop_.run_turn(INBOUND, session_id="s1"))
+    mine.names.append("食譜")
+    await collect(loop_.resume("s1", {"period": "今年", "ok": True}))
+    assert skill_names(provider.requests[1]) == ["週報", "食譜"]
 
 
 async def test_loaded_skill_survives_ask_user_pause(
