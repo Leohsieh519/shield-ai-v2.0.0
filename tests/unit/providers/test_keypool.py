@@ -146,6 +146,19 @@ def test_rpm_limits_each_key_per_minute() -> None:
     assert pool.acquire() == KEYS[0]
 
 
+def test_no_wait_when_a_slot_opens_after_acquire() -> None:
+    # `take` 先 acquire 再算要等多久，名額或冷卻可能剛好在中間到期
+    clock = Clock()
+    pool = KeyPool(KEYS[:1], rpm=1, clock=clock)
+    assert pool.acquire() == KEYS[0] and pool.acquire() is None
+    clock.now += 60
+    assert pool.wait_s() == 0.0
+    pool.report(KEYS[0], 429)
+    assert pool.acquire() is None
+    clock.now += 60
+    assert pool.wait_s() == 0.0 and pool.acquire() == KEYS[0]
+
+
 def test_no_wait_when_keys_are_cooling_not_full() -> None:
     # 429 冷卻或停用不是「滿額」，等也沒用，交給 Router 換備援
     pool = KeyPool(KEYS[:1], rpm=40)
