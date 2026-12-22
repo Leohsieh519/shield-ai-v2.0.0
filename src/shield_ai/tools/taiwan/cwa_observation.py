@@ -43,7 +43,7 @@ class CwaObservationArgs(BaseModel):
         default=None,
         max_length=20,
         description="Full Chinese name of a county / city (臺北市) or township / district "
-        "(秀林鄉, 淡水區). Empty = the six special municipalities",
+        "(秀林鄉, 淡水區), or both (臺北市中山區). Empty = the six special municipalities",
     )
     station: str | None = Field(
         default=None,
@@ -71,11 +71,13 @@ def match_stations(
         return []
     if not region:
         return [s for s in stations if _geo(s, "CountyName") in MAJOR_CITIES]
-    # 縣市全名 → 鄉鎮市區全名 → 縣市的一部分（「臺中」）→ 鄉鎮市區少了最後一個字（「淡水」）
+    # 縣市加鄉鎮市區（「臺北市中山區」：好幾個縣市有同名的區）→ 縣市全名 → 鄉鎮市區全名
+    # → 縣市的一部分（「臺中」）→ 鄉鎮市區少了最後一個字（「淡水」）
     wanted = _norm(region)
     counties = match_counties(region)
     return (
-        [s for s in stations if _geo(s, "CountyName") == wanted]
+        [s for s in stations if _geo(s, "CountyName") + _geo(s, "TownName") == wanted]
+        or [s for s in stations if _geo(s, "CountyName") == wanted]
         or [s for s in stations if _geo(s, "TownName") == wanted]
         or [s for s in stations if _geo(s, "CountyName") in counties]
         or [s for s in stations if same_town(_geo(s, "TownName"), wanted)]
@@ -167,7 +169,7 @@ def make_cwa_observation(
         ),
         when_to_use=(
             "conditions right now. A district name shared by several cities (中山區, 信義區) is "
-            "ambiguous: ask which city."
+            "ambiguous: ask which city, then pass both (臺北市中山區)."
         ),
         when_not_to_use="forecasts: use cwa_forecast.",
         args_model=CwaObservationArgs,
