@@ -231,9 +231,10 @@ def _docx_table(table: Element) -> str:
 
 # ── Excel ───────────────────────────────────────────────────────────────────
 
-_BUILTIN_DATES = {*range(14, 23), 45, 47}
+_BUILTIN_DATES = {*range(14, 23), 45, 47, *range(27, 37), *range(50, 59)}
 _BUILTIN_DURATION = 46
-"""內建的日期時間格式編號（ECMA-376 §18.8.30）；46 是 `[h]:mm:ss`。"""
+"""內建的日期時間格式編號（ECMA-376 §18.8.30）；46 是 `[h]:mm:ss`。27–36、50–58 是中文版
+Excel 的日期（`yyyy"年"m"月"d"日"`、民國年），檔案裡通常只有編號、沒有格式代碼。"""
 _DURATION = re.compile(r"\[(h+|m+|s+)\]", re.IGNORECASE)
 """時數格式（`[h]:mm`）：累計的時間，可以超過 24 小時，不是日期。"""
 _QUOTED = re.compile(r'"[^"]*"|\\.')
@@ -303,6 +304,9 @@ def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) ->
     dates, durations = set(_BUILTIN_DATES), {_BUILTIN_DURATION}
     for fmt in root.iter(f"{_S}numFmt"):
         code, number = fmt.get("formatCode", ""), int(fmt.get("numFmtId", "0"))
+        # 檔案自己定義的格式優先於同編號的內建格式
+        dates.discard(number)
+        durations.discard(number)
         if _DURATION.search(_QUOTED.sub("", code)):
             durations.add(number)
         elif re.search(r"[dmyhs]", _LITERALS.sub("", code).lower()):
