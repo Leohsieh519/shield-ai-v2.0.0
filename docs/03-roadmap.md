@@ -61,7 +61,7 @@
 - [ ] `ask_user` 補齊其他題型：multi / form / file / user / channel / role，以及 Modal 多題表單
 - [ ] 右鍵選單指令、`/任務`
 - [ ] 記憶：回顧記憶（episodes）與 `recall` 查詢過去的 Session（基礎記憶已在 P2，見 10 文件 §11）
-- [ ] **文件 Skills**：`pdf`、`docx`、`xlsx`、`pptx`（主機上用輕量解析器，12 文件 §4）
+- [x] **文件 Skills**：`pdf`、`docx`、`xlsx`、`pptx`（主機上用輕量解析器，12 文件 §4）
 - [ ] 人工核准流程（按鈕）
 - [ ] **Skills**：格式、漸進式載入、`use_skill`、`/技能` 指令、內建第一批 Skills
 - [ ] 使用者自建 Skill + 審查流程
