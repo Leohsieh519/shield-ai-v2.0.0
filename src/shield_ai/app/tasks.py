@@ -31,6 +31,7 @@ from shield_ai.adapters.discord.task import (
 )
 from shield_ai.adapters.discord.tasks_panel import TaskRow
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answer
+from shield_ai.adapters.discord.ui.cards.task_controls import USER_PAUSED
 from shield_ai.agent.loop import PAUSED_TTL
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
@@ -245,6 +246,13 @@ class PausedTasks:
             state = await run_card(self._agent, session_id, renderer, events)
         if state.deleted:
             await self._agent.cancel(session_id)
+        if state.error is not None and (await self._find(session_id))[0] is not None:
+            # 補充指示沒通過審查：任務還是暫停（可以再試），卡片要留著「繼續」「停止」（#366）
+            state.paused, state.status, state.error = True, f"❌ {state.error}\n{USER_PAUSED}", None
+            try:
+                await message.edit(view=render_answer(state, ""))
+            except discord.HTTPException as exc:
+                log.warning("paused_card_edit_failed", status=exc.status)
         await finish_turn(
             session_id,
             owner_id,

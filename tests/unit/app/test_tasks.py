@@ -18,7 +18,14 @@ from shield_ai.adapters.discord.task import (
     InstructModal,
     task_not_owner,
 )
-from shield_ai.agent.events import AgentEvent, FileProduced, PlanItem, TextDelta, TurnCompleted
+from shield_ai.agent.events import (
+    AgentEvent,
+    FileProduced,
+    PlanItem,
+    TextDelta,
+    TurnCompleted,
+    TurnFailed,
+)
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump
@@ -370,3 +377,31 @@ async def test_continue_keeps_plan_and_files_then_notifies(session_repo: Session
     assert "### ✅ 完成" in final and "https://cdn.example.com/cat.png" in final
     notifier.task_done.assert_called_once_with(1, 10, message)
     inputs.drop.assert_called_once_with("s1")
+
+
+async def test_blocked_instruction_keeps_task_paused(session_repo: SessionRepo) -> None:
+    # 補充指示被審查擋下：任務還是暫停，卡片要能再按繼續（#366）
+    class Blocking(FakeAgent):
+        async def _proceed(
+            self, session_id: str, instruction: str | None
+        ) -> AsyncIterator[AgentEvent]:
+            yield TurnFailed("不符合使用規範")
+
+    channel = FakeChannel()
+    agent = Blocking(session_repo, [])
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    image = FileProduced("cat.png", url="https://cdn.example.com/cat.png")
+    running.keep_files("s1", (image,))
+    inputs = MagicMock()
+    paused = PausedTasks(agent, session_repo, running, {10: channel}.__getitem__, inputs=inputs)  # type: ignore[arg-type]
+    await save_status(session_repo, "s1", PAUSED)
+    message = channel.get_partial_message(99)
+    opened = press_interaction(1, message)
+    await paused.press(opened, "s1", INSTRUCT)
+    await opened.response.send_modal.call_args.args[0]._submit(
+        press_interaction(1, message), "壞指示"
+    )
+    card = json.dumps(message.views[-1].to_components(), ensure_ascii=False)
+    assert "不符合使用規範" in card and "繼續" in card and "寫報告" in card
+    assert running.take_files("s1") == (image,)
+    inputs.drop.assert_not_called()
