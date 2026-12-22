@@ -119,6 +119,21 @@ async def test_char_budget_drops_whole_old_turns(conversation_repo: Conversation
     assert [m.content for m in history] == ["Q", "A"]
 
 
+async def test_long_reasoning_does_not_drop_the_latest_turn(
+    conversation_repo: ConversationRepo,
+) -> None:
+    memory = make(conversation_repo, max_chars=25)
+    await memory.save_turn(await memory.load(1, CHANNEL), "old", "old", reasoning=None)
+    await memory.save_turn(await memory.load(1, CHANNEL), "q" * 10, "a" * 10, reasoning="r" * 30)
+    assert (await memory.load(1, CHANNEL)).history == (
+        Message("user", "q" * 10),
+        Message("assistant", "a" * 10),
+    )
+    # 連問答本身都超過上限時也保留
+    await memory.save_turn(await memory.load(1, CHANNEL), "Q" * 20, "A" * 20, reasoning="r")
+    assert [m.content for m in (await memory.load(1, CHANNEL)).history] == ["Q" * 20, "A" * 20]
+
+
 async def test_last_answer_is_the_current_conversations_latest(
     conversation_repo: ConversationRepo,
 ) -> None:
