@@ -6,6 +6,7 @@ import zipfile
 from dataclasses import dataclass, field
 from typing import Literal
 
+from shield_ai.inputs import notebook
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE
 
 MAX_FILES = 5
@@ -39,6 +40,7 @@ OFFICE_LEGACY = (
     "舊版 Office 格式（.doc、.xls、.ppt）或有密碼保護的 Office 檔案讀不到，"
     "請另存成 .docx、.xlsx、.pptx"
 )
+RTF = "RTF 文件讀不到內容，請另存成 .docx"
 OFFICE_BROKEN = "檔案損毀，讀不到內容"
 OFFICE_TOO_BIG = "檔案內容太大（解壓後），主機上讀不了"
 ARCHIVE = "壓縮檔與執行檔不支援，不會解壓或執行"
@@ -255,15 +257,22 @@ def to_input_file(index: int, name: str, data: bytes) -> InputFile:
         return InputFile(
             index, name, "image", size, media_type=media_type, note=IMAGE_PENDING, data=data
         )
+    if data.startswith(b"{\\rtf"):
+        # 整份是 ASCII，會被當成文字；但中文都寫成代碼，讀到的不是內容
+        return InputFile(index, name, "unsupported", size, note=RTF)
     text = _decode(data)
     if text is None:
         return InputFile(index, name, "unsupported", size, note=_unsupported(data))
-    note = ""
+    note = label = ""
+    if (cells := notebook.extract(text)) is not None:
+        text, label = cells, "Jupyter 筆記本"
     if len(text) > MAX_TEXT_CHARS:
         text, note = text[:MAX_TEXT_CHARS], TRUNCATED
     # 副檔名只決定 read_attachment 怎麼分段，不決定類型（類型已經看過內容）
     media_type = CSV if name.lower().endswith(".csv") else ""
-    return InputFile(index, name, "text", size, media_type=media_type, text=text, note=note)
+    return InputFile(
+        index, name, "text", size, media_type=media_type, text=text, note=note, label=label
+    )
 
 
 def unprocessed(files: tuple[InputFile, ...], *, max_lines: int = 3) -> tuple[str, ...]:
