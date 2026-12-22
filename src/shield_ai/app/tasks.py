@@ -38,10 +38,13 @@ from shield_ai.app.handler import (
     ChannelLookup,
     ChannelSink,
     RunningAnswers,
+    finish_turn,
     note_memories,
     run_card,
     track_card,
 )
+from shield_ai.app.notify import Notifier
+from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.storage.sessions import RUNNING, SessionRepo, StoredSession, TaskRecord
 
@@ -59,12 +62,16 @@ class PausedTasks:
         running: RunningAnswers,
         channel: ChannelLookup,
         writes: TurnWrites | None = None,
+        notifier: Notifier | None = None,
+        inputs: Inputs | None = None,
     ) -> None:
         self._agent = agent
         self._sessions = sessions
         self._running = running
         self._channel = channel
         self._writes = writes
+        self._notifier = notifier
+        self._inputs = inputs
         self._pressed: set[str] = set()
 
     async def restore(self) -> None:
@@ -172,11 +179,12 @@ class PausedTasks:
                 # 做完目前這一步才停：等卡片停下來，再帶著指示接著做
                 await self._agent.pause(session_id)
                 await self._running.finished(session_id)
-                if await self._sessions.peek_paused(session_id) is None:
+                session = await self._sessions.peek_paused(session_id)
+                if session is None:
                     # 暫停前就做完了（或失敗、被停止）
                     await interaction.followup.send(TASK_ENDED, ephemeral=True)
                     return
-            await self._proceed(session_id, session.user_id, message, instruction)
+            await self._proceed(session_id, session, message, instruction)
 
         return submit
 
@@ -203,17 +211,19 @@ class PausedTasks:
                 await interaction.response.edit_message(view=render_answer(state, ""))
                 return
             await interaction.response.defer()
-            await self._proceed(session_id, session.user_id, interaction.message)
+            await self._proceed(session_id, session, interaction.message)
         finally:
             self._pressed.discard(session_id)
 
     async def _proceed(
         self,
         session_id: str,
-        owner_id: int,
+        session: StoredSession,
         message: discord.Message,
         instruction: str | None = None,
     ) -> None:
+        owner_id = session.user_id
+        turn = load(session.state)
         renderer = AnswerRenderer(
             ChannelSink(message.channel),
             stop_id=stop_custom_id(session_id, owner_id),
@@ -222,6 +232,8 @@ class PausedTasks:
             handles=[message],
         )
         renderer.state.task_id = session_id
+        renderer.state.plan = turn.plan if turn is not None else ()
+        renderer.state.files = self._running.take_files(session_id)
         events = track_card(
             self._agent.proceed(session_id, instruction=instruction),
             renderer,
@@ -233,8 +245,16 @@ class PausedTasks:
             state = await run_card(self._agent, session_id, renderer, events)
         if state.deleted:
             await self._agent.cancel(session_id)
-        if self._writes is not None and not state.waiting and not state.paused:
-            self._writes.end(session_id)
+        await finish_turn(
+            session_id,
+            owner_id,
+            renderer,
+            self._running,
+            place=message.channel.id,
+            inputs=self._inputs,
+            writes=self._writes,
+            notifier=self._notifier,
+        )
 
 
 def _row(record: TaskRecord, bot_dm: bool) -> TaskRow:
