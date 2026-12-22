@@ -395,7 +395,9 @@ async def test_delete_needs_confirmation(profile_store: ProfileStore) -> None:
 
     done = FakeInteraction()
     await item(await ask(), "privacy.confirm").callback(done)
-    assert data.deleted == [1] and DELETED in dumped(done.response.edited[0])
+    # 刪除前要等背景寫入，先回應 interaction，刪完再更新畫面
+    assert done.response.deferred and done.response.edited == []
+    assert data.deleted == [1] and DELETED in dumped(done.original[0])
 
 
 async def test_privacy_page_without_data_has_no_buttons(profile_store: ProfileStore) -> None:

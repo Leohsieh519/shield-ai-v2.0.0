@@ -45,7 +45,10 @@ FOLDER_ID = ""
 
 def file_id(url: str) -> str | None:
     """Google 雲端連結的檔案 ID；資料夾回傳 `FOLDER_ID`，不是 Google 雲端連結回傳 None。"""
-    parsed = URL(url)
+    try:
+        parsed = URL(url)
+    except ValueError:  # 例如連接埠不是數字：當成一般連結，由 `load_link` 列為讀取失敗
+        return None
     if parsed.host not in _HOSTS:
         return None
     if _FOLDER.search(parsed.path):
