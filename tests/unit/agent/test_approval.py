@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from pydantic import BaseModel
@@ -12,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from shield_ai.agent.events import (
     AgentEvent,
     ApprovalRequested,
+    FileProduced,
     ToolCallFinished,
     ToolCallStarted,
     TurnCompleted,
@@ -19,11 +21,14 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import APPROVAL_TTL, DENIED, AgentLoop
+from shield_ai.memory.episodes import Finished
+from shield_ai.memory.session import ConversationMemory
 from shield_ai.providers.base import ChatChunk, ChatRequest, ToolCallDelta, Usage
 from shield_ai.safety.moderation.base import CategoryScore
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
@@ -313,3 +318,29 @@ async def test_approval_card_text_is_moderated(session_repo: SessionRepo) -> Non
     events = await collect(loop.run_turn(INBOUND, session_id="s1"))
     assert events[-1] == TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
     assert await session_repo.peek_approval("s1") is None
+
+
+async def test_files_from_an_approved_tool_go_to_episodes(
+    session_repo: SessionRepo, conversation_repo: ConversationRepo
+) -> None:
+    # 核准後才產生的檔案，和一般步驟產生的一樣要記進回顧記憶（#359）
+    async def make(args: Args, ctx: ToolContext) -> ToolResult:
+        return ToolResult("已產生", files=(FileProduced("a.md", data=b"# hi"),))
+
+    finished: list[Finished] = []
+    spy = SimpleNamespace(schedule=finished.append)
+    loop = AgentLoop(
+        FakeProvider(calls(("c1", "make", {"value": "x"})), text("好了")),
+        model="m",
+        model_name="Fake",
+        tools=[ToolSpec("make", "產生檔案", Args, make, Risk.DANGEROUS)],
+        system_prompt="你是輝盾",
+        sessions=session_repo,
+        clock=Clock(),
+        memory=ConversationMemory(conversation_repo),
+        episodes=spy,  # type: ignore[arg-type]
+    )
+    await collect(loop.run_turn(INBOUND, session_id="s1"))
+    events = await collect(loop.approve("s1", "c1", "once"))
+    assert isinstance(events[-1], TurnCompleted)
+    assert [task.files for task in finished] == [("a.md",)]
