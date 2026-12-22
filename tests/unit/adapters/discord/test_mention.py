@@ -101,6 +101,16 @@ async def test_no_hint_where_bot_cannot_speak() -> None:
     message.reply.assert_not_awaited()
 
 
+async def test_hint_in_a_thread_uses_the_thread_permission() -> None:
+    message = _message()
+    message.channel = MagicMock(spec=discord.Thread, id=CHANNEL)
+    message.channel.permissions_for.return_value = discord.Permissions(
+        send_messages_in_threads=True
+    )
+    await send_hint(message, "&", HintLimiter())
+    message.reply.assert_awaited_once()
+
+
 class FakeResponse:
     def __init__(self) -> None:
         self.sent: list[str] = []

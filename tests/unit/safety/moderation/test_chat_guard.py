@@ -418,3 +418,20 @@ async def test_llm_allows_room_for_reasoning_tokens(nim: Any) -> None:
             with pytest.raises(ModerationUnavailable):
                 await guard(http, api_key=KEY, model="m", base_url=url).classify("原文")
     assert [body["max_tokens"] for _, body in app[SEEN]] == [1000, 100]
+
+
+@pytest.mark.parametrize("status", [401, 402, 429])
+async def test_rejected_key_is_replaced_by_the_next_one(nim: Any, status: int) -> None:
+    """一把金鑰被限流、沒餘額或失效時換下一把，不要讓使用者看到「審查無法使用」。"""
+
+    async def by_key(request: web.Request) -> web.Response:
+        if request.headers["Authorization"] == "Bearer bad":
+            return web.Response(status=status)
+        return web.json_response(completion('{"User Safety": "safe"}'))
+
+    base_url, _ = await nim(by_key)
+    keys = Keys(["bad", "good"])
+    async with aiohttp.ClientSession() as http:
+        guard = ChatGuard(http, api_key=keys, model="guard", base_url=base_url)
+        assert await guard.classify("你好") == ()
+    assert keys.reports == [("bad", status)] and keys.taken == 2

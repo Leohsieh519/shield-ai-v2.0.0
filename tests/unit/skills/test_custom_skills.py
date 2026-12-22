@@ -18,10 +18,16 @@ from shield_ai.skills.custom import (
     BUILTIN_NAME,
     DUPLICATE,
     FULL,
+    MAX_PER_GUILD,
     MAX_PER_USER,
     MISSING,
+    SHARE_DUPLICATE,
+    SHARE_FULL,
+    SHARE_MISSING,
     UNAVAILABLE,
 )
+from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
 
 ME, OTHER = 1, 2
@@ -56,6 +62,7 @@ def make(
 ) -> UserSkills:
     return UserSkills(
         SkillRepo(sessions),
+        SkillShareRepo(sessions),
         moderator or FakeModerator(),  # type: ignore[arg-type]
         violations,
         builtin=["translate"],
@@ -70,14 +77,14 @@ async def test_saved_skill_is_only_visible_to_owner(db_sessions: Sessions) -> No
     moderator = FakeModerator()
     skills = make(db_sessions, moderator)
     assert await save(skills) is None
-    [skill] = await skills.available(ME)
+    [skill] = await skills.available(ME, None)
     assert (skill.name, skill.description, skill.body) == (
         DRAFT.name,
         DRAFT.description,
         DRAFT.body,
     )
     assert skill.tools == () and skill.references() == []
-    assert await skills.available(OTHER) == []
+    assert await skills.available(OTHER, 7) == []
     # 名稱、說明與內容都有審查
     assert all(t in moderator.checked[0] for t in (DRAFT.name, DRAFT.description, DRAFT.body))
 
@@ -175,3 +182,132 @@ async def test_delete_is_limited_to_owner(db_sessions: Sessions) -> None:
     assert not await skills.delete(OTHER, mine.id)
     assert await skills.delete(ME, mine.id)
     assert await skills.owned(ME) == [] and not await skills.delete(ME, mine.id)
+
+
+# ── 分享到伺服器 ──
+
+GUILD, ADMIN = 7, 99
+
+
+async def shared(skills: UserSkills, draft: SkillDraft = DRAFT, user: int = ME) -> int:
+    """建立並送審，回傳分享的編號。"""
+    assert await save(skills, draft, user) is None
+    skill = next(s for s in await skills.owned(user) if s.name == draft.name)
+    assert await skills.share(user, skill.id, GUILD) is None
+    return next(s.id for s in await skills.pending(GUILD) if s.skill_id == skill.id)
+
+
+async def names(skills: UserSkills, user: int = OTHER, guild: int | None = GUILD) -> list[str]:
+    return [s.name for s in await skills.available(user, guild)]
+
+
+async def test_share_is_usable_only_after_approval_and_only_in_that_guild(
+    db_sessions: Sessions,
+) -> None:
+    skills = make(db_sessions)
+    share_id = await shared(skills)
+    assert await names(skills) == []
+    # 別的伺服器的管理員不能核准
+    assert await skills.approve(8, share_id, actor_id=ADMIN) == SHARE_MISSING
+    assert await skills.approve(GUILD, share_id, actor_id=ADMIN) is None
+    [usable] = await skills.available(OTHER, GUILD)
+    assert usable.shared and usable.body == DRAFT.body
+    assert await names(skills, guild=8) == [] and await names(skills, guild=None) == []
+    # 自己分享的，用的是自己的版本，不算別人的
+    [own] = await skills.available(ME, GUILD)
+    assert not own.shared
+
+    [audit] = await AuditRepo(db_sessions).recent(5)
+    assert (audit.actor_id, audit.action) == (ADMIN, "skill_share.approve")
+    assert DRAFT.name not in str((audit.target, audit.old, audit.new))
+
+
+async def test_editing_after_approval_does_not_change_the_server_copy(
+    db_sessions: Sessions,
+) -> None:
+    skills = make(db_sessions)
+    first = await shared(skills)
+    await skills.approve(GUILD, first, actor_id=ADMIN)
+    [mine] = await skills.owned(ME)
+    await save(skills, SkillDraft(mine.name, "新說明", "新內容"), skill_id=mine.id)
+    assert [s.body for s in await skills.available(OTHER, GUILD)] == [DRAFT.body]
+
+    # 重新送審期間、被拒絕之後，舊版都照用
+    assert await skills.share(ME, mine.id, GUILD) is None
+    [waiting] = await skills.pending(GUILD)
+    assert waiting.body == "新內容"
+    assert await skills.share_statuses(ME, GUILD) == {mine.id: {"approved", "pending"}}
+    assert [s.body for s in await skills.available(OTHER, GUILD)] == [DRAFT.body]
+    assert await skills.reject(GUILD, waiting.id, actor_id=ADMIN) is None
+    assert [s.body for s in await skills.available(OTHER, GUILD)] == [DRAFT.body]
+
+    await skills.share(ME, mine.id, GUILD)
+    [again] = await skills.pending(GUILD)
+    assert await skills.approve(GUILD, again.id, actor_id=ADMIN) is None
+    assert [s.body for s in await skills.available(OTHER, GUILD)] == ["新內容"]
+    assert len(await skills.approved(GUILD)) == 1
+
+
+async def test_stale_review_cannot_approve_newer_content(db_sessions: Sessions) -> None:
+    skills = make(db_sessions)
+    seen = await shared(skills)
+    [mine] = await skills.owned(ME)
+    await save(skills, SkillDraft(mine.name, "d", "換掉的內容"), skill_id=mine.id)
+    await skills.share(ME, mine.id, GUILD)
+    assert await skills.approve(GUILD, seen, actor_id=ADMIN) == SHARE_MISSING
+    assert await names(skills) == []
+
+
+async def test_approved_names_are_unique_in_a_guild(db_sessions: Sessions) -> None:
+    skills = make(db_sessions)
+    mine = await shared(skills, SkillDraft("Weekly", "d", "b"))
+    theirs = await shared(skills, SkillDraft("weekly", "d", "b"), OTHER)
+    results = await asyncio.gather(
+        *(skills.approve(GUILD, i, actor_id=ADMIN) for i in (mine, theirs))
+    )
+    assert sorted(results, key=str) == sorted([None, SHARE_DUPLICATE], key=str)
+
+
+async def test_guild_limit(db_sessions: Sessions) -> None:
+    skills = make(db_sessions)
+    for i in range(MAX_PER_GUILD):
+        share_id = await shared(skills, SkillDraft(f"s{i}", "d", "b"), user=100 + i)
+        assert await skills.approve(GUILD, share_id, actor_id=ADMIN) is None
+    extra = await shared(skills)
+    assert await skills.approve(GUILD, extra, actor_id=ADMIN) == SHARE_FULL
+
+
+async def test_unshare_and_delete_remove_it_from_the_guild(db_sessions: Sessions) -> None:
+    skills = make(db_sessions)
+    share_id = await shared(skills)
+    await skills.approve(GUILD, share_id, actor_id=ADMIN)
+    assert await skills.unshare(8, share_id, actor_id=ADMIN) == SHARE_MISSING
+    assert await skills.unshare(GUILD, share_id, actor_id=ADMIN) is None
+    assert await names(skills) == []
+    [mine] = await skills.owned(ME)
+    assert await skills.share_statuses(ME, GUILD) == {mine.id: {"rejected"}}
+
+    await skills.share(ME, mine.id, GUILD)
+    [again] = await skills.pending(GUILD)
+    await skills.approve(GUILD, again.id, actor_id=ADMIN)
+    assert await names(skills) == [DRAFT.name]
+    assert not await skills.delete(OTHER, mine.id)  # 別人刪不掉，副本也還在
+    assert await names(skills) == [DRAFT.name]
+    assert await skills.delete(ME, mine.id)
+    assert await skills.approved(GUILD) == []
+
+
+async def test_cannot_share_someone_elses_skill(db_sessions: Sessions) -> None:
+    skills = make(db_sessions)
+    await save(skills)
+    [mine] = await skills.owned(ME)
+    assert await skills.share(OTHER, mine.id, GUILD) == MISSING
+    assert await skills.pending(GUILD) == []
+
+
+async def test_own_skill_wins_over_shared_one_with_same_name(db_sessions: Sessions) -> None:
+    skills = make(db_sessions)
+    await skills.approve(GUILD, await shared(skills), actor_id=ADMIN)
+    await save(skills, SkillDraft(DRAFT.name, "d", "自己的內容"), OTHER)
+    [skill] = await skills.available(OTHER, GUILD)
+    assert skill.body == "自己的內容" and not skill.shared

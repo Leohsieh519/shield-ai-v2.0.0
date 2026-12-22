@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from shield_ai.adapters.discord.help import (
+    ATTACHMENTS_TEXT,
     COMMANDS_TEXT,
     help_panel,
     help_prompt,
@@ -155,3 +156,11 @@ async def test_expired_open_button_is_refused() -> None:
     interaction = FakeInteraction()
     await make_help_button(open_help)(old).callback(interaction)  # type: ignore[arg-type]
     assert opened == [] and interaction.response.sent == [(theme.EXPIRED_BUTTON, True)]
+
+
+def test_attachments_page_matches_what_is_read_and_kept() -> None:
+    """附件的文字會跟著對話存進 DB（12 §2.2），不能說「不會保存」。"""
+    for kind in ("圖片", "PDF", "Word", "Excel", "PowerPoint"):
+        assert kind in ATTACHMENTS_TEXT
+    assert "只在這一題使用" not in ATTACHMENTS_TEXT
+    assert "跟著對話保存" in ATTACHMENTS_TEXT and "30 天" in ATTACHMENTS_TEXT
