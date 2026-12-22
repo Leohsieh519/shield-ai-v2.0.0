@@ -118,7 +118,7 @@ class PendingApprovals:
             sink = (
                 ChannelSink(message.channel)
                 if can_post(interaction)
-                else InteractionSink(interaction, original=message)
+                else InteractionSink(interaction, original=message, owner_id=stored.user_id)
             )
             owner_id = stored.user_id
             renderer = AnswerRenderer(
