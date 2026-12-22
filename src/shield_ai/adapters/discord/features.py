@@ -52,6 +52,9 @@ DISCORD_TOOLS = Feature("discord", "Discord 資訊", "ℹ️", ("tools.discord_l
 DELEGATE = Feature("delegate", "派子 Agent", "🔀", ("tools.delegate",))
 ADMIN_FEATURES = (*FEATURES, MEMORY_TOOLS, DISCORD_TOOLS, DELEGATE)
 """`/admin` 能管的功能：使用者的類別加上記憶工具、Discord 資訊查詢與子 Agent。"""
+USER_SKILLS = Feature("user_skills", "使用者自建技能", "🧩", ("skills.user",))
+FLAG_FEATURES = (*ADMIN_FEATURES, USER_SKILLS)
+"""`/admin` 功能旗標頁能開關的：再加上使用者自建的 Skill（#322）。它不是工具，沒有核准可以設。"""
 
 CLOSED_GLOBAL = "目前不開放"
 CLOSED_GUILD = "此伺服器已關閉"
@@ -163,7 +166,7 @@ async def load_flag_rows(
 ) -> list[FlagRow]:
     """每個功能在這個地方（`guild_id`、`channel_id`）的實際狀態，與 `layer` 那一層自己的設定。"""
     rows = []
-    for feature in ADMIN_FEATURES:
+    for feature in FLAG_FEATURES:
         closed = [
             await closed_layer(flags, k, guild_id=guild_id, channel_id=channel_id)
             for k in feature.flags

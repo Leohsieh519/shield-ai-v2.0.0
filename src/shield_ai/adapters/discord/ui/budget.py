@@ -21,7 +21,8 @@ def within_limits(view: ui.LayoutView) -> bool:
 
 
 # CommonMark 的程式碼圍欄：最多 3 個空白縮排，3 個以上的 ` 或 ~。
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+# ` 圍欄的後面不能再有 `：「```pip install x```」是寫在同一行的程式碼，不是圍欄的開頭。
+_FENCE = re.compile(r" {0,3}(`{3,}(?!.*`)|~{3,})(.*)")
 
 
 @dataclass(frozen=True, slots=True)

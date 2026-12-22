@@ -31,7 +31,9 @@ MAX_CUSTOM_BODY = 4_000
 """Discord 輸入框的上限。"""
 MAX_PER_USER = 10
 
-BAD_NAME = f"名稱要是 1～{MAX_CUSTOM_NAME} 個字，只能用中文、英文、數字、`-` 和 `_`，不能有空白。"
+BAD_NAME = (
+    f"名稱要是 1～{MAX_CUSTOM_NAME} 個字，只能用文字、數字、`-` 和 `_`，不能有空白或其他符號。"
+)
 BUILTIN_NAME = "這個名稱和內建技能相同，請換一個。"
 BAD_DESCRIPTION = f"說明要是一行、1～{MAX_CUSTOM_DESCRIPTION} 個字。"
 BAD_BODY = f"內容要是 1～{MAX_CUSTOM_BODY:,} 個字。"
