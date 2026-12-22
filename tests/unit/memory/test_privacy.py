@@ -25,6 +25,7 @@ from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.models import Base, ModerationEvent, UserGuildProfile
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent
 from shield_ai.storage.sessions import WAITING, SessionRepo
+from shield_ai.storage.skills import SkillRepo
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 KEY = bytes(32)
@@ -82,6 +83,9 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     )
     flags = LayeredFlags(FlagRepo(sessions), defaults={})
     await flags.set("user", user_id, "tools.web_search", False, actor_id=user_id, reason=None)
+    await SkillRepo(sessions).save(
+        user_id, None, name=f"技能{user_id}", description="說明", body="步驟", limit=10, now=NOW
+    )
     await ModerationRepo(sessions, master_key=KEY).add(
         NewModerationEvent(
             user_id=user_id,
@@ -127,7 +131,7 @@ async def test_delete_removes_only_my_rows(
     ).get(ME)
     exported = await user_data(migrated_sessions).export(ME)
     assert exported["memories"] == [] and exported["conversations"] == []
-    assert exported["episodes"] == []
+    assert exported["episodes"] == [] and exported["skills"] == []
     assert exported["settings"] is None and exported["disabled_features"] == []
     # 審查事件保留，只清掉我的原文片段（#138）
     assert counts["moderation_excerpts"] == 1
@@ -154,7 +158,8 @@ async def test_export_has_my_data_only(
     assert (
         "名字2" not in text and "摘要2" not in text and "問題2" not in text and "記憶2" not in text
     )
-    assert "回顧2" not in text
+    assert "回顧2" not in text and "技能2" not in text
+    assert [s["name"] for s in exported["skills"]] == ["技能1"]  # 自建的 Skill（#322）
     [episode] = exported["episodes"]  # 回顧記憶也是我的資料（#281）
     assert episode["title"] == "回顧1" and episode["artifacts_json"] == ["報告1.md"]
     assert exported["settings"]["display_name"] == "名字1"
