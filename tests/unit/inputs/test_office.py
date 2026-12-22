@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from docx import Document
 from openpyxl import Workbook
+from openpyxl.utils.datetime import CALENDAR_MAC_1904
 
 from shield_ai.inputs.files import (
     ARCHIVE,
@@ -193,6 +194,45 @@ def _sheet_zip(cell: str) -> bytes:
             "</row></sheetData></worksheet>".encode(),
         }
     )
+
+
+@pytest.mark.parametrize(
+    ("value", "number_format", "expected"),
+    [
+        (0.75, "h:mm", "18:00:00"),
+        (0.75, "[$-404]AM/PM h:mm;@", "18:00:00"),
+        (0, "h:mm", "00:00:00"),
+        (1.0625, "[h]:mm:ss", "25:30:00"),
+        (1.0625, "[h]:mm", "25:30:00"),
+        (-0.5, "[h]:mm", "-12:00:00"),
+        (46000, 'm"月"', "2025-12-09"),
+        (46000.5, "[Red]yyyy/m/d", "2025-12-09 12:00:00"),
+        # Excel 顯示成 #### 的：照原始數字，不影響其他儲存格
+        (912345678, "yyyy/m/d", "912345678"),
+        (-5, "yyyy/m/d", "-5"),
+        # 不是日期的格式
+        (1234.5, '#,##0.00 "days"', "1234.5"),
+        (1234.5, "[Red]0.00E+00", "1234.5"),
+        (1234.5, "General", "1234.5"),
+    ],
+)
+def test_xlsx_dates_times_and_durations(value: float, number_format: str, expected: str) -> None:
+    book = Workbook()
+    book.active["A1"] = value
+    book.active["A1"].number_format = number_format
+    buf = io.BytesIO()
+    book.save(buf)
+    assert to_input_file(1, "a.xlsx", buf.getvalue()).text.endswith(f"列 1：{expected}\n\n")
+
+
+def test_xlsx_1904_dates() -> None:
+    book = Workbook()
+    book.epoch = CALENDAR_MAC_1904
+    book.active.append([datetime(2026, 1, 1), datetime(2026, 1, 1, 8, 30)])
+    buf = io.BytesIO()
+    book.save(buf)
+    text = to_input_file(1, "a.xlsx", buf.getvalue()).text
+    assert "列 1：2026-01-01 | 2026-01-01 08:30:00" in text
 
 
 def test_xlsx_column_beyond_excel_limit_is_broken() -> None:
