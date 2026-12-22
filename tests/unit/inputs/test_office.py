@@ -320,3 +320,12 @@ def test_docx_moved_text_is_read_at_its_new_place() -> None:
         f"<w:p><w:moveTo>{moved}</w:moveTo></w:p>"
     )
     assert text == "中間\n\n搬移\n\n"
+
+
+def test_docx_superscript_numbers_do_not_join_the_base() -> None:
+    def run(text: str, align: str = "") -> str:
+        style = f'<w:rPr><w:vertAlign w:val="{align}"/></w:rPr>' if align else ""
+        return f"<w:r>{style}<w:t>{text}</w:t></w:r>"
+
+    body = run("10") + run("3", "superscript") + run(" H") + run("2", "subscript") + run("O")
+    assert _docx_body(f"<w:p>{body}</w:p>").strip() == "10³ H2O"
