@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import MagicMock
 
+import aiohttp
 import discord
 import pytest
 
@@ -22,7 +23,7 @@ class FakeAttachment:
     url: str = "https://cdn.discordapp.com/attachments/1/2/file"
     size: int = -1
     reads: int = 0
-    fail: bool = False
+    fail: Exception | None = None
 
     def __post_init__(self) -> None:
         if self.size < 0:
@@ -30,8 +31,8 @@ class FakeAttachment:
 
     async def read(self) -> bytes:
         self.reads += 1
-        if self.fail:
-            raise discord.NotFound(MagicMock(status=404, reason="Not Found"), "Unknown Attachment")
+        if self.fail is not None:
+            raise self.fail
         return self.body
 
     def __hash__(self) -> int:
@@ -179,8 +180,15 @@ async def test_unrelated_guild_paste_is_not_downloaded() -> None:
     assert paste.reads == 0
 
 
-async def test_failed_paste_read_keeps_attachment() -> None:
-    paste = FakeAttachment("message.txt", b"", size=10, fail=True)
+@pytest.mark.parametrize(
+    "error",
+    [
+        discord.NotFound(MagicMock(status=404, reason="Not Found"), "Unknown Attachment"),
+        aiohttp.ServerDisconnectedError(),
+    ],
+)
+async def test_failed_paste_read_keeps_attachment(error: Exception) -> None:
+    paste = FakeAttachment("message.txt", b"", size=10, fail=error)
     inbound = await _convert(FakeMessage("&問 看看", guild=_guild(), attachments=[paste]))
     assert inbound.text == "看看"
     assert [a.filename for a in inbound.attachments] == ["message.txt"]

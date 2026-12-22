@@ -14,6 +14,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Sequence
 from contextlib import aclosing
 from typing import Any, Protocol, cast
 
+import aiohttp
 import discord
 import structlog
 from discord import ui
@@ -57,6 +58,8 @@ def thinking(event: TurnCompleted) -> str | None:
 
 
 EDIT_INTERVAL_S = 1.2
+FINAL_RETRY_S = (1.0, 3.0, 5.0)
+"""回答結束後的最後一次更新失敗時，隔幾秒再試（之後不會再有定時更新，#435）。"""
 
 
 class MessageSink(Protocol):
@@ -138,6 +141,11 @@ class AnswerRenderer:
                 ticker.cancel()
         self.state.elapsed_s = self._clock() - start
         await self._flush()
+        for delay in FINAL_RETRY_S:
+            if not self._dirty:
+                break
+            await asyncio.sleep(delay)
+            await self._flush()
         return self.state
 
     def _apply(self, event: AgentEvent) -> None:
@@ -213,6 +221,10 @@ class AnswerRenderer:
             except discord.HTTPException as exc:
                 # 暫時性錯誤：下一次 tick 再試。
                 log.warning("更新回答卡失敗", status=exc.status)
+                self._dirty = True
+            except (aiohttp.ClientError, OSError) as exc:
+                # 連線中斷：discord.py 不會包成 HTTPException
+                log.warning("更新回答卡失敗", error=type(exc).__name__)
                 self._dirty = True
 
     async def _send_parts(self) -> None:
