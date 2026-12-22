@@ -4,7 +4,7 @@
 - 內建 Skill 放 `skills/builtin/<name>/`，從檔案載入、不進 DB；啟動時讀一次放記憶體。
 - 格式不對的 Skill 記 warning 並略過，不讓 bot 起不來。
 - `tools` 必須都是已註冊的工具；載入 Skill 時只會帶入目前看得到的（不擴權，#280 第 1 點）。
-- `model_role` 先只讀不用（#280 第 3 點）；`visibility`、`author` 給 P3-11 用。
+- `model_role` 先只讀不用（#280 第 3 點）；`visibility`、`author` 不讀。使用者自建的在 `custom.py`。
 """
 
 import re
@@ -35,14 +35,16 @@ class Skill:
     description: str
     body: str
     """`SKILL.md` 去掉 frontmatter 的內文。"""
-    path: Path
-    """Skill 的資料夾。"""
+    path: Path | None = None
+    """Skill 的資料夾；使用者自建的沒有（#322）。"""
     tools: tuple[str, ...] = ()
     model_role: str | None = None
     version: str | None = None
 
     def references(self) -> list[str]:
         """資料夾裡 `SKILL.md` 以外的檔案（相對路徑），給模型知道有哪些參考檔。"""
+        if self.path is None:
+            return []
         return sorted(
             p.relative_to(self.path).as_posix()
             for p in self.path.rglob("*")
@@ -110,6 +112,8 @@ def load_skills(root: Path, known_tools: Collection[str]) -> list[Skill]:
 
 def read_reference(skill: Skill, file: str) -> str | None:
     """Skill 自己資料夾裡的文字檔；路徑跑出資料夾（`..`、絕對路徑、連結）或不是文字檔時回 None。"""
+    if skill.path is None:
+        return None
     root = skill.path.resolve()
     try:
         target = (root / file).resolve()

@@ -13,9 +13,11 @@
 按鈕用 `DynamicItem` 依 `custom_id` 樣式比對註冊，bot 重啟後舊訊息上的按鈕也能按（07 §8）。
 """
 
+import asyncio
 import io
 import json
 import re
+import zipfile
 from collections.abc import Awaitable, Callable
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -405,6 +407,7 @@ def _features(view: "SettingsPanel") -> list[ui.Item[Any]]:
 
 EXPORT_FILENAME = "shield-ai-my-data.json"
 EXPORTED = "📤 這是你的所有資料（JSON），只有你看得到。"
+EXPORTED_ZIP = "📤 這是你的所有資料，只有你看得到。檔案比較大，壓縮成 zip，解開後是 JSON。"
 CONFIRM_DELETE = (
     "## ⚠️ 確定要刪除你的所有資料嗎？\n"
     "會刪掉：記憶、所有對話與附件文字、設定（含只套用在伺服器的設定）、選的模型、關掉的功能。\n"
@@ -486,6 +489,13 @@ def _privacy(view: "SettingsPanel") -> list[ui.Item[Any]]:
         erase.callback = view.confirm_delete  # type: ignore[method-assign]
         items.append(ui.ActionRow(export, erase))
     return items
+
+
+def _zipped(raw: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(EXPORT_FILENAME, raw)
+    return buffer.getvalue()
 
 
 def _done(text: str) -> ui.LayoutView:
@@ -616,8 +626,13 @@ class SettingsPanel(panel.PanelView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         exported = await self.data.export(self._user_id)
         raw = json.dumps(exported, ensure_ascii=False, indent=2).encode()
+        text, filename = EXPORTED, EXPORT_FILENAME
+        if len(raw) > interaction.filesize_limit:
+            # 附件文字多的人會超過 Discord 的上傳上限，整份傳不出去
+            raw = await asyncio.to_thread(_zipped, raw)
+            text, filename = EXPORTED_ZIP, f"{EXPORT_FILENAME}.zip"
         await interaction.followup.send(
-            EXPORTED, file=discord.File(io.BytesIO(raw), filename=EXPORT_FILENAME), ephemeral=True
+            text, file=discord.File(io.BytesIO(raw), filename=filename), ephemeral=True
         )
 
     async def confirm_delete(self, interaction: discord.Interaction) -> None:

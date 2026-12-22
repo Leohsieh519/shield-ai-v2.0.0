@@ -32,7 +32,7 @@
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from functools import partial
@@ -124,7 +124,7 @@ from shield_ai.safety.moderation.violations import (
     penalty_reply,
     report,
 )
-from shield_ai.skills import Skill, read_reference
+from shield_ai.skills import USER_SKILLS_FLAG, Skill, UserSkills, read_reference
 from shield_ai.storage.conversations import StoredAttachment
 from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING, SessionRepo
 from shield_ai.tools.base import (
@@ -353,6 +353,7 @@ class AgentLoop:
         approval: ApprovalPolicy | None = None,
         episodes: EpisodeWriter | None = None,
         skills: Sequence[Skill] = (),
+        user_skills: UserSkills | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`provider` 是 `Router` 時依它選模型與備援（#89）；是單一 `ChatProvider` 時固定用
@@ -380,7 +381,8 @@ class AgentLoop:
         None 時只有 `DANGEROUS` 要核准。
         `episodes` 有值時，有計畫或產出檔案的任務完成後在背景寫一筆回顧記憶；
         和對話紀錄一樣，無痕、不保存對話的回合不寫（#281）。
-        `skills` 有值時提供 `use_skill`（06 §3.2、#280）。
+        `skills` 是內建 Skill，`user_skills` 是使用者自建的；這位使用者有任何一個能用時
+        提供 `use_skill`（06 §3.2、#280、#322）。
         """
         if planner is not None:
             tools = [*tools, planner.tool()]
@@ -428,6 +430,7 @@ class AgentLoop:
         self._running: set[str] = set()
         self._loaded_tools = LoadedTools()
         self._skills = {s.name: s for s in skills}
+        self._user_skills = user_skills
         self._loaded_skills = LoadedTools()
         """同一段對話載入過的 Skill（和 `tool_search` 載入的工具同一套，#280）。"""
         self._cancelled: set[str] = set()
@@ -445,8 +448,9 @@ class AgentLoop:
                     "請縮短後再試一次。"
                 )
                 return
+            available = await self._available_skills(inbound)
             # 指定的 Skill 不存在：不送進模型、不計用量（#280）
-            if inbound.skill is not None and inbound.skill not in self._skills:
+            if inbound.skill is not None and inbound.skill not in available:
                 yield TurnFailed(NO_SKILL)
                 return
             if self._quota is not None:
@@ -496,16 +500,16 @@ class AgentLoop:
             keeps = not incognito and keeps_history(profile)
             loaded = await self._load(self._memory, inbound) if self._memory and keeps else None
             history = loaded.history if loaded else ()
-            turn = Turn(inbound, [], loaded, charge=charge)
+            turn = Turn(inbound, [], loaded, charge=charge, skills=available)
             if loaded is not None:  # 同一段對話之前用 tool_search 載入的工具（#233）
                 turn.tools_loaded = self._loaded_tools.get(_place(loaded), new=loaded.is_new)
                 kept = self._loaded_skills.get(_place(loaded), new=loaded.is_new)
-                turn.skills_loaded = [n for n in kept if n in self._skills]
+                turn.skills_loaded = [n for n in kept if n in available]
             if inbound.skill is not None:
                 # `/技能 執行`：和模型自己呼叫 `use_skill` 一樣載入（#280）
-                self._load_skill(turn, self._skills[inbound.skill])
+                self._load_skill(turn, available[inbound.skill])
             # 之前回合載入的 Skill：全文只在當時的工具結果裡，新回合要再帶一次（#280）
-            skills = [self._skills[n] for n in turn.skills_loaded]
+            skills = [available[n] for n in turn.skills_loaded]
             skill_block = "\n\n".join(wrap_skill(s, s.body) for s in skills)
             turn.images = tuple(self._images(session_id)) if self._images else ()
             turn.messages = [
@@ -663,9 +667,13 @@ class AgentLoop:
         # 延遲載入的工具要先 `tool_search` 找到才提供（#233）
         deferred = deferred_of(self._tools.values(), visible)
         finder = tool_search_tool(deferred, self._finder(turn, deferred)) if deferred else None
+        if turn.skills is None:  # 恢復的回合：暫停期間可能改過或刪掉了
+            turn.skills = await self._available_skills(inbound)
         skill_tool = (
-            use_skill_tool(list(self._skills.values()), self._skill_runner(turn, deferred))
-            if self._skills
+            use_skill_tool(
+                list(turn.skills.values()), self._skill_runner(turn, turn.skills, deferred)
+            )
+            if turn.skills
             else None
         )
         ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
@@ -1503,6 +1511,28 @@ class AgentLoop:
                         ctx.user.id, ctx.scope.guild_id, ctx.session_id, p.spec.name
                     )
 
+    async def _available_skills(self, inbound: InboundMessage) -> dict[str, Skill]:
+        """這位使用者能用的 Skill：內建的，再加上自己建立的（同名時自己的優先，#322）。
+
+        讀不到旗標或自建的 Skill 時只用內建的，照常回答。
+        """
+        if self._user_skills is None:
+            return self._skills
+        scope = inbound.scope
+        try:
+            if self._flags is not None and not await self._flags.enabled(
+                USER_SKILLS_FLAG,
+                guild_id=scope.guild_id,
+                channel_id=scope.channel_id,
+                user_id=inbound.user.id,
+            ):
+                return self._skills
+            mine = await self._user_skills.available(inbound.user.id)
+        except Exception as exc:
+            log.warning("user_skills_load_failed", error=type(exc).__name__)
+            return self._skills
+        return {**self._skills, **{s.name: s for s in mine}}
+
     def _load_skill(
         self, turn: Turn, skill: Skill, deferred: Sequence[str] | None = None
     ) -> list[str]:
@@ -1522,12 +1552,14 @@ class AgentLoop:
         turn.tools_loaded.extend(added)
         return added
 
-    def _skill_runner(self, turn: Turn, deferred: Sequence[ToolSpec]) -> ToolFunc:
+    def _skill_runner(
+        self, turn: Turn, skills: Mapping[str, Skill], deferred: Sequence[ToolSpec]
+    ) -> ToolFunc:
         # 只有看得到的延遲載入工具會跟著 Skill 載入：被關掉的不會因此出現（#280 第 1 點）
         deferred_names = [t.name for t in deferred]
 
         async def run(args: UseSkillArgs, ctx: ToolContext) -> ToolResult:
-            skill = self._skills.get(args.name)
+            skill = skills.get(args.name)
             if skill is None:
                 return ToolResult(f"沒有名為 {args.name} 的 Skill", is_error=True)
             if args.file is not None:
