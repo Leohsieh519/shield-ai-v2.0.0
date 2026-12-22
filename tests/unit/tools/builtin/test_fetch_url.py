@@ -115,7 +115,18 @@ async def test_plain_text_and_json_returned_as_is(
     assert '\n{"a": 1}\n' in (await _call(session, f"{base}/j")).content
 
 
-@pytest.mark.parametrize("content_type", ["application/pdf", "image/png"])
+@pytest.mark.parametrize("content_type", ["application/rss+xml", "application/ld+json"])
+async def test_structured_text_types(
+    session: aiohttp.ClientSession, server: Any, content_type: str
+) -> None:
+    """RSS、JSON-LD 的類型不是 `application/xml`、`application/json`，但一樣是文字。"""
+    base = await server({"/": _reply(text="<rss>新聞</rss>", content_type=content_type)})
+    result = await _call(session, f"{base}/")
+    assert not result.is_error
+    assert "<rss>新聞</rss>" in result.content
+
+
+@pytest.mark.parametrize("content_type", ["application/pdf", "image/png", "image/svg+xml"])
 async def test_unsupported_content_type(
     session: aiohttp.ClientSession, server: Any, content_type: str
 ) -> None:

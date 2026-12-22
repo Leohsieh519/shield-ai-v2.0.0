@@ -3,17 +3,21 @@
 - 只帶**那一則**訊息（不往上追）：顯示名稱、文字、embed 的文字、附件；不碰對方的記憶與設定。
 - 觸發時重新抓取（`fetch_message`）：Discord 附件網址有簽章、會過期，快取裡的可能已失效，
   也才看得到對方後來編輯過的內容。
-- 轉發訊息帶入轉發內容（message snapshot）的文字與附件。
+- 轉發訊息帶入轉發內容（message snapshot）的文字與附件；直接轉發給 bot 的也一樣。
+- 其他 bot 的訊息常常沒有一般文字，內容在 embed 的欄位或 Components V2 的文字區塊，一起帶入；
+  回覆自己長答案的前幾段（沒有按鈕，不是 §2.2 的卡片）時也靠它才有內容。
 - 帶入的內容一律包成 `<untrusted_content>`（01 §6.3），附件接在自己的附件後面
   （合計算在每回合 5 個的上限內，自己的優先，12 §2.1）。訊息裡的連結和自己貼的一樣會被抓取。
 - 對方在 `/設定` →「隱私」拒絕被引用（11 §2.3 第 6 點）時文字和附件都不帶入，頁尾提示 `REFUSED`。
 """
 
 import dataclasses
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import discord
 
+from shield_ai.adapters.discord.branch import walk
 from shield_ai.adapters.discord.inbound import attachment_ref
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage
 from shield_ai.tools.base import wrap_untrusted
@@ -53,10 +57,21 @@ REFUSED_QUOTE = Quote("", "", refused=True)
 
 def _embed_text(embeds: list[discord.Embed]) -> list[str]:
     return [
-        "\n".join(part for part in (embed.title, embed.description) if part)
+        "\n".join(
+            part
+            for part in (
+                embed.title,
+                embed.description,
+                *(f"{field.name}：{field.value}" for field in embed.fields),
+            )
+            if part
+        )
         for embed in embeds
-        if embed.title or embed.description
     ]
+
+
+def _component_text(components: Sequence[discord.Component]) -> list[str]:
+    return [c.content for c in walk(components) if isinstance(c, discord.TextDisplay)]
 
 
 def quote_of(message: discord.Message) -> Quote:
@@ -64,9 +79,12 @@ def quote_of(message: discord.Message) -> Quote:
     if snapshots:
         source = snapshots[0]
         content, embeds, attachments = source.content, source.embeds, source.attachments
+        components: Sequence[discord.Component] = source.components
     else:
         content, embeds, attachments = message.content, message.embeds, message.attachments
-    text = "\n\n".join(part for part in (content, *_embed_text(embeds)) if part)
+        components = message.components
+    parts = (content, *_embed_text(embeds), *_component_text(components))
+    text = "\n\n".join(part for part in parts if part)
     return Quote(
         author=message.author.display_name,
         text=text,
@@ -77,10 +95,13 @@ def quote_of(message: discord.Message) -> Quote:
 
 
 async def fetch_quote(message: discord.Message) -> Quote | None:
-    """`message` 回覆的訊息；不是回覆時回傳 `None`，讀不到時回傳 `NOT_FOUND`。"""
+    """`message` 回覆（或轉發）的訊息；不是回覆時回傳 `None`，讀不到時回傳 `NOT_FOUND`。"""
     ref = message.reference
     if ref is None or ref.message_id is None:
         return None
+    if ref.type is discord.MessageReferenceType.forward:
+        # 直接把訊息轉發給 bot：reference 指到原本的頻道，在這裡抓不到，內容在自己的 snapshot 裡
+        return quote_of(message)
     try:
         replied = await message.channel.fetch_message(ref.message_id)
     except discord.HTTPException:
