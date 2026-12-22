@@ -59,6 +59,10 @@ class AskHandler(Protocol):
         """還在等待回答的提問；已經回答、取消或過期時回傳 None。"""
         ...
 
+    async def refusal(self, interaction: discord.Interaction, owner_id: int) -> str | None:
+        """現在不能回答的原因（緊急停止、被封鎖…）；可以時是 None。"""
+        ...
+
     async def answer(
         self,
         session_id: str,
@@ -102,6 +106,9 @@ async def _submit(
     answers: dict[str, Answer],
     files: tuple[AttachmentRef, ...] = (),
 ) -> None:
+    if (refusal := await handler.refusal(interaction, owner_id)) is not None:
+        await interaction.response.send_message(refusal, ephemeral=True)
+        return
     await interaction.response.defer()
     message = interaction.message
     # bot 不能自己發訊息的地方，卡片要經由這次 interaction 編輯（D6）

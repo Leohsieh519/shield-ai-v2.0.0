@@ -22,6 +22,7 @@ from shield_ai.app.approvals import Approvers, PendingApprovals
 from shield_ai.app.backup import daily_backup, seconds_until_next
 from shield_ai.app.container import AgentServices, agent_services, quota_defaults
 from shield_ai.app.handler import (
+    ButtonAccess,
     PendingQuestions,
     RunningAnswers,
     guard_inbound,
@@ -132,12 +133,16 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         sessions=services.sessions,
         skills=services.skills,
     )
+    button_access = ButtonAccess(services.access)
     tasks = PausedTasks(
         services.agent,
         services.sessions,
         running,
         lambda channel_id: bot.get_partial_messageable(channel_id),
         services.writes,
+        notifier,
+        services.inputs,
+        button_access,
     )
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
@@ -150,7 +155,13 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_new_chat=services.memory.reset,
         on_stop=running.stop,
         on_ask=PendingQuestions(
-            services.agent, services.sessions, running, services.writes, notifier, services.inputs
+            services.agent,
+            services.sessions,
+            running,
+            services.writes,
+            notifier,
+            services.inputs,
+            button_access,
         ),
         admin=make_admin_command(
             services.catalog,
@@ -190,6 +201,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
             running,
             services.writes,
             Approvers(servers, services.access.role),
+            notifier,
+            services.inputs,
+            button_access,
         ).press,
         on_start=tasks.restore,
     )

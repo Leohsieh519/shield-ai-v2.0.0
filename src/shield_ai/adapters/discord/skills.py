@@ -25,13 +25,13 @@ RUN_USAGE = "用法：`&技能 執行 <技能名稱> <內容>`，例如 `&技能
 def parse_run(text: str) -> tuple[str, str] | None:
     """`&技能` 後面的內容是 `執行 <名稱> <內容>` 時回傳（名稱, 內容）；不是執行時回傳 None。
 
-    名稱或內容缺少時回傳的字串是空的，由呼叫端回覆用法。內容原樣保留（只去掉開頭的空白）。
+    名稱或內容缺少時回傳的字串是空的，由呼叫端回覆用法。中間可以用換行或全形空白隔開；
+    內容原樣保留（只去掉開頭的空白）。
     """
-    head, _, rest = text.lstrip().partition(" ")
+    head, name, content = (*text.split(None, 2), "", "", "")[:3]
     if head.casefold() not in RUN_WORDS:
         return None
-    name, _, content = rest.lstrip().partition(" ")
-    return name.strip(), content.lstrip()
+    return name, content
 
 
 def skills_text(skills: Sequence[Skill]) -> str:

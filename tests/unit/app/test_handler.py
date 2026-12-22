@@ -4,6 +4,7 @@ import io
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -24,7 +25,15 @@ from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.settings import open_custom_id as settings_open_custom_id
 from shield_ai.adapters.discord.tasks_panel import open_custom_id as tasks_open_custom_id
 from shield_ai.adapters.discord.ui.cards.welcome import dismiss_custom_id
-from shield_ai.agent.events import AgentEvent, Option, Question, TextDelta, TurnCompleted
+from shield_ai.agent.events import (
+    AgentEvent,
+    FileProduced,
+    Option,
+    Question,
+    QuestionAsked,
+    TextDelta,
+    TurnCompleted,
+)
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump
@@ -54,6 +63,8 @@ class FakeMessage:
 
 
 class FakeChannel:
+    id = 10
+
     def __init__(self, *, deleted: bool = False) -> None:
         self.deleted = deleted
         self.sent = 0
@@ -840,6 +851,33 @@ async def test_answer_continues_on_same_card(session_repo: SessionRepo) -> None:
     assert channel.sent == 0 and channel.edits >= 1
 
 
+async def test_files_made_before_a_question_are_attached_at_the_end(
+    session_repo: SessionRepo,
+) -> None:
+    # 先生圖再提問：回答後做完的卡片上要有那張圖（#357）
+    image = FileProduced("cat.png", url="https://cdn.example.com/cat.png")
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+            await super().edit(view=view)
+
+    channel = FakeChannel()
+    agent = ResumingAgent([image, QuestionAsked((PERIOD,))])
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    await make_inbound_handler(agent, no_reset, lambda _: channel, running)(  # type: ignore[arg-type,return-value]
+        inbound(Scope(channel_id=10))
+    )
+    (session_id,) = agent.sessions
+    await waiting(session_repo, session_id)
+    agent.events = [TurnCompleted(text="畫好了", model="m")]
+    pending = PendingQuestions(agent, session_repo, running)  # type: ignore[arg-type]
+    await pending.answer(session_id, 1, (PERIOD,), {"period": "全年"}, RecordingMessage(channel))  # type: ignore[arg-type]
+    final = json.dumps(views[-1].to_components(), ensure_ascii=False)
+    assert "https://cdn.example.com/cat.png" in final
+
+
 async def test_answer_only_once_and_stoppable_while_running(session_repo: SessionRepo) -> None:
     channel = FakeChannel()
     agent = ResumingAgent([TextDelta(str(i)) for i in range(5)], delay=0.05)
@@ -913,10 +951,12 @@ class SlashInteraction:
         self.original_edits = 0
         self.dm = FakeDM(closed=closed_dm)
 
-        async def create_dm() -> FakeDM:
+        async def create_dm(user: discord.abc.Snowflake) -> FakeDM:
+            self.dm_to = user.id
             return self.dm
 
-        self.user = type("U", (), {"create_dm": staticmethod(create_dm)})()
+        self.user = discord.Object(7)
+        self.client = SimpleNamespace(create_dm=create_dm)
 
     async def edit_original_response(self, *, view: Any) -> None:
         self.original_edits += 1

@@ -33,6 +33,9 @@ def test_parse_run() -> None:
     assert parse_run("列表") is None
     assert parse_run("執行 translate 把這段\n翻成英文") == ("translate", "把這段\n翻成英文")
     assert parse_run("  RUN translate hi") == ("translate", "hi")
+    # 名稱後面換行、全形空白也算隔開
+    assert parse_run("執行 translate\n第一行\n第二行") == ("translate", "第一行\n第二行")
+    assert parse_run("執行\u3000translate\u3000你好") == ("translate", "你好")
     assert parse_run("執行") == ("", "")
     assert parse_run("執行 translate") == ("translate", "")
 
