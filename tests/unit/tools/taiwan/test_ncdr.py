@@ -251,6 +251,28 @@ async def test_alerts_region_no_match(proxy: Any, http: aiohttp.ClientSession) -
     )
 
 
+async def test_county_wide_alert_covers_its_districts(
+    proxy: Any, http: aiohttp.ClientSession
+) -> None:
+    routes = {
+        "/feed": {"entry": [entry("降雨", "中央氣象署", f"{TARGET}/rain.cap")]},
+        "/rain.cap": cap(info("橙色", "臺北市", "新北市淡水區", level="豪雨")),
+    }
+    result, _ = await _run(proxy, http, routes, "台北市中山區")
+    assert "豪雨影響地區：臺北市\n" in result.content
+
+    result, _ = await _run(proxy, http, routes, "新北市板橋區")
+    assert result.content == "目前沒有影響「新北市板橋區」的天氣警特報。"
+
+
+async def test_district_without_county_is_not_reported_as_safe(
+    proxy: Any, http: aiohttp.ClientSession
+) -> None:
+    result, _ = await _run(proxy, http, WEATHER_ROUTES, "梧棲區")
+    assert result.is_error
+    assert "無法確認有沒有警報" in result.content
+
+
 async def test_alerts_cap_rate_limited(proxy: Any, http: aiohttp.ClientSession) -> None:
     # #151：其中一則 CAP 被 NCDR 擋下、回 JSON 的 Warning：其他照常顯示，並註明讀取失敗
     routes = {

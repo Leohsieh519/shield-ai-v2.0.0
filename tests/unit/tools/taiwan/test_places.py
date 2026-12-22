@@ -33,6 +33,32 @@ def test_match_counties() -> None:
     assert match_counties("  ") == []
 
 
+@pytest.mark.parametrize(
+    ("text", "county"),
+    [
+        ("台东", "臺東縣"),
+        ("屏东县", "屏東縣"),
+        ("宜兰", "宜蘭縣"),
+        ("花莲", "花蓮縣"),
+        ("连江", "連江縣"),
+        ("嘉义县", "嘉義縣"),
+        ("云林", "雲林縣"),
+        ("桃园", "桃園市"),
+        ("新竹县", "新竹縣"),
+        ("金门", "金門縣"),
+    ],
+)
+def test_simplified_county_names(text: str, county: str) -> None:
+    assert match_counties(text) == [county]
+
+
+@pytest.mark.parametrize(
+    ("text", "town"), [("信义区", "信義區"), ("板桥", "板橋區"), ("凤山区", "鳳山區")]
+)
+def test_simplified_town_names(text: str, town: str) -> None:
+    assert same_town(town, normalize(text))
+
+
 def test_same_town() -> None:
     assert same_town("淡水區", "淡水區")
     assert same_town("淡水區", "淡水")
