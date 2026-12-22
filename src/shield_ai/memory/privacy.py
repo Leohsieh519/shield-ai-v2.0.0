@@ -16,6 +16,7 @@ from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.memory.episodes import EpisodeWriter
+from shield_ai.memory.extract import AutoLearner
 from shield_ai.storage.models import (
     AgentSession,
     Conversation,
@@ -83,12 +84,15 @@ class UserData:
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         episodes: EpisodeWriter | None = None,
+        learner: AutoLearner | None = None,
     ) -> None:
-        """`episodes` 有值時，刪除前先等這位使用者背景寫入中的回顧寫完（#281）。"""
+        """`episodes`、`learner` 有值時，刪除前先等這位使用者背景寫入中的回顧（#281）
+        與自動記憶（#332）寫完。"""
         self._sessions = sessions
         self._moderation = moderation
         self._clock = clock
         self._episodes = episodes
+        self._learner = learner
 
     async def export(self, user_id: int) -> dict[str, Any]:
         """可以直接 `json.dumps` 的字典。"""
@@ -169,6 +173,8 @@ class UserData:
         counts: dict[str, int] = {}
         if self._episodes is not None:
             await self._episodes.settle(user_id)
+        if self._learner is not None:
+            await self._learner.settle(user_id)
         async with self._sessions.begin() as session:
 
             async def run(name: str, statement: Any) -> None:

@@ -13,9 +13,12 @@ from shield_ai.agent.events import PlanItem
 from shield_ai.agent.inbound import Scope
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter, Finished
+from shield_ai.memory.extract import AutoLearner
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import DELETED_TABLES, KEPT_TABLES, UserData
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
+from shield_ai.memory.writes import TurnWrites
 from shield_ai.providers.base import Message
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
 from shield_ai.storage.flags import FlagRepo
@@ -194,3 +197,40 @@ async def test_delete_waits_for_episode_being_written(
     release.set()
     counts = await deleting
     assert counts["episodes"] == 1 and await count(migrated_sessions, "episodes") == 0
+
+
+async def test_delete_waits_for_memories_being_learned(
+    migrated_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """問完就按「刪除我的所有資料」：背景擷取的記憶不能在刪除之後才落地（#332）。"""
+    release = asyncio.Event()
+
+    async def slow(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
+        await release.wait()
+        memory = {
+            "content": "在學 Rust",
+            "category": "fact",
+            "kind": "direct",
+            "sensitive": False,
+            "about_user": True,
+        }
+        return json.dumps({"memories": [memory]})
+
+    writes = TurnWrites()
+    learner = AutoLearner(
+        MemoryStore(migrated_sessions), slow, incognito=Incognito(), writes=writes
+    )
+    writes.begin("s")
+    learner.schedule("s", ME, Scope(channel_id=1), "我在學 Rust", "加油")
+    learner.schedule("s", OTHER, Scope(channel_id=1), "我在學 Rust", "加油")
+    data = user_data(migrated_sessions, learner=learner)
+    # 別人的擷取不用等：沒有在背景擷取的使用者馬上刪完
+    await asyncio.wait_for(data.delete(OTHER + ME), timeout=5)
+    deleting = asyncio.create_task(data.delete(ME))
+    await asyncio.sleep(0.05)
+    assert not deleting.done()
+    release.set()
+    counts = await deleting
+    assert counts["memories"] == 1
+    await learner.settle(OTHER)
+    assert await count(migrated_sessions, "memories") == 1  # 只剩別人的

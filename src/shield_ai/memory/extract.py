@@ -169,7 +169,8 @@ class AutoLearner:
         self._complete = complete
         self._incognito = incognito
         self._writes = writes
-        self._tasks: set[asyncio.Task[list[int]]] = set()
+        self._tasks: dict[asyncio.Task[list[int]], int] = {}
+        """背景中的擷取 → 使用者。"""
         self._learned: dict[tuple[int, int], list[int]] = {}
         self.counts: Counter[str] = Counter()
         """§8.1 指標：saved、pending、sensitive、third_party、one_off、duplicate、full、
@@ -188,8 +189,13 @@ class AutoLearner:
         task = asyncio.create_task(
             self.learn(session_id, user_id, scope, question, "" if external else answer)
         )
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._tasks[task] = user_id
+        task.add_done_callback(lambda finished: self._tasks.pop(finished, None))
+
+    async def settle(self, user_id: int) -> None:
+        """等這位使用者還在背景的擷取結束：「刪除我的所有資料」先等它，
+        否則記憶會在刪除之後才寫進去（#332）。`learn` 不會丟例外。"""
+        await asyncio.gather(*(task for task, owner in self._tasks.items() if owner == user_id))
 
     def take(self, user_id: int, scope: Scope) -> list[int]:
         """取出上次在這個地方自動記住、還沒告訴使用者的記憶（只在同一個地方顯示）。"""
