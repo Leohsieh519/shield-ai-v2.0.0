@@ -53,6 +53,20 @@ def test_text_is_decoded(data: bytes) -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "encoding"),
+    [
+        ("简体中文说明文件，请阅读", "gbk"),
+        ("姓名,分数\n张三,90\n李四,85", "gbk"),
+        ("繁體中文說明文件，請閱讀", "cp950"),
+        ("姓名,分數\n王小明,90", "cp950"),
+        ("小華瀏覽碁石", "cp950"),
+    ],
+)
+def test_big5_and_gbk_are_told_apart(text: str, encoding: str) -> None:
+    assert to_input_file(1, "x.txt", text.encode(encoding)).text == text
+
+
+@pytest.mark.parametrize(
     ("data", "media_type"),
     [
         (b"\x89PNG\r\n\x1a\n\x00\x00", "image/png"),
