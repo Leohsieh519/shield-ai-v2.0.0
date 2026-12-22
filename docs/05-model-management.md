@@ -196,7 +196,7 @@ usage_resets:    id, user_id（空 = 所有人）, created_by, created_at
 
 ### 模式 B：正式計費（等級 + 點數倍率）
 
-> **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示、`/admin` 的「💳 計費」（模式、等級、授予）與模型的倍率、最低等級。沒有切換過就是試用期。切換或到期時會告知一次。試用活動的領取與三種優惠也做好了（`storage/campaigns.py`），但還沒有建立活動的介面。重置與重置卡也做好了（`storage/resets.py`）：在 `/admin` 的「💳 計費」重置或送卡，使用者在 `/模型` 用卡。活動管理、公告與統計在後面的 PR。
+> **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示、`/admin` 的「💳 計費」（模式、等級、授予）與模型的倍率、最低等級。沒有切換過就是試用期。切換或到期時會告知一次。試用活動也做好了（`storage/campaigns.py`），在 `/admin` 的「🎉 試用活動」建立與管理。重置與重置卡也做好了（`storage/resets.py`）：在 `/admin` 的「💳 計費」重置或送卡，使用者在 `/模型` 用卡。公告、結束前提醒與統計在下一個 PR。
 
 ```
 tiers:        id, name, rank, daily_points, is_default

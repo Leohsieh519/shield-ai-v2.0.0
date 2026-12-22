@@ -114,14 +114,14 @@ def billing_text(
     return "\n".join(lines)
 
 
-class _Checked:
+class Checked:
     _check: Check
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await self._check(interaction)
 
 
-class BillingView(_Checked, ui.LayoutView):
+class BillingView(Checked, ui.LayoutView):
     def __init__(
         self,
         billing: Billing,
@@ -357,7 +357,7 @@ class BillingView(_Checked, ui.LayoutView):
     # ── 等級 ──
 
     async def _pick_tier(self, interaction: discord.Interaction) -> None:
-        self.tier_id = _picked(interaction)
+        self.tier_id = picked(interaction)
         await self.show(interaction)
 
     async def _add_tier(self, interaction: discord.Interaction) -> None:
@@ -378,7 +378,7 @@ class BillingView(_Checked, ui.LayoutView):
     # ── 授予 ──
 
     async def _pick_grant(self, interaction: discord.Interaction) -> None:
-        self.grant_id = int(_picked(interaction))
+        self.grant_id = int(picked(interaction))
         await self.show(interaction)
 
     async def _grant(self, interaction: discord.Interaction) -> None:
@@ -412,12 +412,12 @@ class BillingView(_Checked, ui.LayoutView):
         )
 
 
-def _picked(interaction: discord.Interaction) -> str:
+def picked(interaction: discord.Interaction) -> str:
     data: dict[str, Any] = dict(interaction.data or {})
     return str(data["values"][0])
 
 
-class ModeModal(_Checked, ui.Modal, title="切換計費模式"):
+class ModeModal(Checked, ui.Modal, title="切換計費模式"):
     def __init__(self, view: BillingView) -> None:
         super().__init__()
         self._view, self._check = view, view._check
@@ -452,7 +452,7 @@ class ModeModal(_Checked, ui.Modal, title="切換計費模式"):
         )
 
 
-class TierModal(_Checked, ui.Modal):
+class TierModal(Checked, ui.Modal):
     """新增或修改等級；代號建立後不能改（模型與授予用它對應）。"""
 
     def __init__(self, view: BillingView, tier: TierInfo | None) -> None:
@@ -525,7 +525,7 @@ class TierModal(_Checked, ui.Modal):
         return key
 
 
-class GrantModal(_Checked, ui.Modal, title="授予等級"):
+class GrantModal(Checked, ui.Modal, title="授予等級"):
     def __init__(self, view: BillingView) -> None:
         super().__init__()
         self._view, self._check = view, view._check
@@ -591,7 +591,7 @@ def _reason() -> ui.TextInput[Any]:
     )
 
 
-class ResetModal(_Checked, ui.Modal, title="重置今天的用量"):
+class ResetModal(Checked, ui.Modal, title="重置今天的用量"):
     def __init__(self, view: BillingView) -> None:
         super().__init__()
         self._view, self._check = view, view._check
@@ -614,7 +614,7 @@ class ResetModal(_Checked, ui.Modal, title="重置今天的用量"):
             await view.show(interaction)
 
 
-class CardModal(_Checked, ui.Modal, title="送重置卡"):
+class CardModal(Checked, ui.Modal, title="送重置卡"):
     def __init__(self, view: BillingView) -> None:
         super().__init__()
         self._view, self._check = view, view._check
@@ -661,7 +661,7 @@ def price_text(model: ModelRecord, tiers: Sequence[TierInfo]) -> str:
     return f"倍率 ×{model.multiplier:g} ・ 最低等級：{lowest}"
 
 
-class PriceModal(_Checked, ui.Modal, title="倍率與最低等級"):
+class PriceModal(Checked, ui.Modal, title="倍率與最低等級"):
     """模型的倍率與最低等級；只有正式計費時才有作用。"""
 
     def __init__(

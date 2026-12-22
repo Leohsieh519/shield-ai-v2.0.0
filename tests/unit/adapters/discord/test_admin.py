@@ -2800,6 +2800,7 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "🔄 重新整理",
         "✏️ 設定配額…",
         "💳 計費…",
+        "🎉 試用活動…",
         "🛡️ 要核准的工具…",
     }
     # 上層（全域預設）關掉的功能，伺服器層沿用上層仍然是關
@@ -2813,6 +2814,7 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "🔄 重新整理",
         "✏️ 設定配額…",
         "💳 計費…",
+        "🎉 試用活動…",
         "🛡️ 要核准的工具…",
     }
 

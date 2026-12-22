@@ -51,6 +51,7 @@ from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
 from shield_ai.adapters.discord.billing_admin import BillingView, PriceModal, price_text
+from shield_ai.adapters.discord.campaign_admin import CampaignView
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
     FLAG_FEATURES,
@@ -1550,7 +1551,13 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("billing"),
         )
         billing.callback = self._billing  # type: ignore[method-assign]
-        items.append(ui.ActionRow(approvals, billing))
+        campaigns = ui.Button[AdminPanel](
+            label="🎉 試用活動…",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("campaigns"),
+        )
+        campaigns.callback = self._campaigns  # type: ignore[method-assign]
+        items.append(ui.ActionRow(approvals, billing, campaigns))
         items += self.quota_items()
         return items
 
@@ -1561,6 +1568,10 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _billing(self, interaction: discord.Interaction) -> None:
         view = await BillingView(self.home.billing, self.interaction_check).load()
+        await interaction.response.send_message(view=view, ephemeral=True)
+
+    async def _campaigns(self, interaction: discord.Interaction) -> None:
+        view = await CampaignView(self.home.billing, self.interaction_check).load()
         await interaction.response.send_message(view=view, ephemeral=True)
 
     def quota_items(self) -> list[ui.Item["AdminPanel"]]:
