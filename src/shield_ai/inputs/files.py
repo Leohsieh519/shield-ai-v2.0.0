@@ -27,6 +27,7 @@ _OVER = f"文字超過 {MAX_TEXT_CHARS:,} 字"
 TRUNCATED = f"{_OVER}，只讀取前 {MAX_TEXT_CHARS:,} 字"
 PDF_ENCRYPTED = "PDF 有密碼保護，讀不到內容"
 PDF_BROKEN = "PDF 檔案損毀，讀不到內容"
+PDF_PAGE_BROKEN = "（這一頁損毀，讀不到內容）"
 PDF_NO_TEXT = "PDF 沒有文字層（可能是掃描檔），目前還不支援文字辨識（OCR）"
 IMAGE_PENDING = "還沒經過圖片審查"
 IMAGE_READY = "圖片不用 read_attachment 讀取"
@@ -207,21 +208,27 @@ def _pdf(index: int, name: str, data: bytes) -> InputFile:
         total = len(reader.pages)
         chunks: list[str] = []
         starts: list[int] = []
+        broken: list[int] = []
         length, found = 0, False
         for number, page in enumerate(reader.pages, 1):
             if length >= MAX_TEXT_CHARS:
                 break
-            page_text = page.extract_text().strip()
-            found = found or bool(page_text)
+            try:
+                page_text = page.extract_text().strip()
+            except Exception:  # 一頁壞掉不影響其他頁
+                page_text, broken = PDF_PAGE_BROKEN, [*broken, number]
+            else:
+                found = found or bool(page_text)
             starts.append(length)
             chunks.append(f"〔第 {number} 頁〕\n{page_text}\n\n")
             length += len(chunks[-1])
     except Exception:  # 壞掉的 PDF 會讓 pypdf 丟出各種例外，不只 PyPdfError
         return InputFile(index, name, "unsupported", size, note=PDF_BROKEN)
     if not found:
-        return InputFile(index, name, "unsupported", size, note=PDF_NO_TEXT)
+        note = PDF_BROKEN if broken else PDF_NO_TEXT
+        return InputFile(index, name, "unsupported", size, note=note)
     text = "".join(chunks)
-    note = ""
+    note = f"第 {'、'.join(map(str, broken))} 頁損毀，讀不到內容" if broken else ""
     if len(starts) < total or len(text) > MAX_TEXT_CHARS:
         text = text[:MAX_TEXT_CHARS]
         note = f"{_OVER}，只讀取到第 {len(starts)} 頁（共 {total} 頁）"
@@ -234,7 +241,8 @@ def to_input_file(index: int, name: str, data: bytes) -> InputFile:
     抽字會花幾秒 CPU，呼叫端要用 `asyncio.to_thread` 執行，不要卡住事件迴圈。
     """
     size = len(data)
-    if data.startswith(b"%PDF-"):
+    # 有些系統產生的 PDF 前面多了 BOM 或換行，一般閱讀器照樣打得開
+    if data[:1024].lstrip(b"\xef\xbb\xbf\x00\t\r\n ").startswith(b"%PDF-"):
         return _pdf(index, name, data)
     if data.startswith(b"PK\x03\x04") and (file := _zip(index, name, data)) is not None:
         return file
