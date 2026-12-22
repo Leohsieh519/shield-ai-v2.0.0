@@ -73,6 +73,13 @@ def test_splits_at_paragraph_boundary() -> None:
         assert chunk.lstrip("\n").startswith("第"), chunk
 
 
+def test_leading_blank_lines_do_not_make_an_empty_part() -> None:
+    text = "\n\n```py\n" + "x = 1\n" * 700 + "```"
+    chunks = split_text(text)
+    _assert_valid(text, chunks, 3500)
+    assert "x = 1" in chunks[0]
+
+
 def test_reopens_code_fence_with_language() -> None:
     code = "\n".join(f"print({i})  # {'x' * 20}" for i in range(20))
     text = f"說明\n\n```python\n{code}\n```\n\n結尾"

@@ -85,6 +85,8 @@ def split_text(text: str, limit: int = CHUNK_LIMIT) -> list[str]:
         size = len(opener.opener) + 1 if opener is not None else 0
         end = start
         cut: int | None = None
+        blank = True
+        """到目前為止只有空白行：在這裡切會送出一則空的訊息（#437）。"""
         while end < len(lines):
             line, after = lines[end], fences[end + 1]
             tail = len(after.marker) + (0 if line.endswith("\n") else 1) if after else 0
@@ -92,7 +94,9 @@ def split_text(text: str, limit: int = CHUNK_LIMIT) -> list[str]:
                 break
             size += len(line)
             end += 1
-            if line.strip() == "" and after is None:
+            if line.strip():
+                blank = False
+            elif after is None and not blank:
                 cut = end
         if end == len(lines) or cut is None:
             cut = end
