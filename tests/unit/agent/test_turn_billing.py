@@ -32,7 +32,7 @@ from shield_ai.providers.base import (
 )
 from shield_ai.providers.router import Choice, Router
 from shield_ai.storage.access import AccessRepo
-from shield_ai.storage.campaigns import CampaignRepo
+from shield_ai.storage.campaigns import CampaignInfo, CampaignRepo
 from shield_ai.storage.models import Campaign, UsageEvent
 from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.tiers import TierInfo, TierRepo
@@ -180,10 +180,16 @@ async def test_locked_default_uses_cheapest_allowed(
     every = [vip, choice("mid", Fake(), 2), choice("low", Fake(), 1)]
     loop = agent(db_sessions, billing, [vip], every)
     done = await ask(loop)
-    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == ("low", LOCKED_OUT)
+    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == (
+        "low",
+        f"🪙 {LOCKED_OUT}",
+    )
     await spend(db_sessions, 15)  # 剩 0.5 點，不夠再扣一次
     done = await ask(loop, "s2")
-    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == ("low", CHEAPEST)
+    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == (
+        "low",
+        f"🪙 {CHEAPEST}",
+    )
     assert await points(db_sessions) == [10, 15, 0]
 
 
@@ -193,7 +199,10 @@ async def test_not_enough_points_uses_cheapest(db_sessions: Sessions, billing: B
     big = choice("big", Fake(), 2)
     every = [big, choice("mid", Fake(), 1), choice("vip", Fake(), 0.1, "plus")]
     done = await ask(agent(db_sessions, billing, [big], every))
-    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == ("mid", CHEAPEST)
+    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == (
+        "mid",
+        f"🪙 {CHEAPEST}",
+    )
     assert (await points(db_sessions))[-1] == 10
     # 連最便宜的也不夠：照樣回答，但不再扣
     done = await ask(agent(db_sessions, billing, [big], every), "s2")
@@ -206,7 +215,7 @@ async def test_downgrade_mentions_reset_cards(db_sessions: Sessions, billing: Bi
     await spend(db_sessions, 25)
     chain = [choice("main", Fake(), 1), choice("low", Fake(), 0.5)]
     done = await ask(agent(db_sessions, billing, chain))
-    assert isinstance(done, TurnCompleted) and done.notice == CHEAPEST + HAS_CARDS.format(2)
+    assert isinstance(done, TurnCompleted) and done.notice == f"🪙 {CHEAPEST}{HAS_CARDS.format(2)}"
 
 
 async def test_unlimited_tier_never_downgrades(db_sessions: Sessions, billing: Billing) -> None:
@@ -239,7 +248,7 @@ async def test_switch_is_explained_once(db_sessions: Sessions, billing: Billing)
     assert isinstance(await ask(agent(db_sessions, billing, failing)), TurnFailed)
     done = await ask(loop, "s2")  # 上一次失敗，使用者沒看到，所以這次才說明
     assert isinstance(done, TurnCompleted) and done.notice is not None
-    assert done.notice.startswith("現在是正式計費：你的等級是「免費」，每天 3 點\n")
+    assert done.notice.startswith("🪙 現在是正式計費：你的等級是「免費」，每天 3 點\n")
     done = await ask(loop, "s3")
     assert isinstance(done, TurnCompleted) and done.notice is None
 
@@ -249,7 +258,7 @@ async def test_explanation_follows_downgrade(db_sessions: Sessions, billing: Bil
     await spend(db_sessions, 30)
     done = await ask(agent(db_sessions, billing, [choice("m", Fake())]))
     assert isinstance(done, TurnCompleted) and done.notice is not None
-    assert done.notice.startswith(f"{CHEAPEST}\n現在是正式計費")
+    assert done.notice.startswith(f"🪙 {CHEAPEST}\n🪙 現在是正式計費")
 
 
 async def test_discount_applies_to_the_model_used(db_sessions: Sessions, billing: Billing) -> None:
@@ -273,6 +282,17 @@ async def test_discount_applies_to_the_model_used(db_sessions: Sessions, billing
     assert await points(db_sessions) == [16, 4]
 
 
+async def test_banner_is_shown_on_every_answer(db_sessions: Sessions, billing: Billing) -> None:
+    ends = datetime(2027, 1, 1, tzinfo=UTC)
+    info = CampaignInfo(
+        "歲末", NOW, ends, benefit="points_bonus", amount=1, banner_text="🎉 試用中"
+    )
+    await billing.save_campaign(info, actor_id=1)
+    for session_id in ("a", "b"):
+        done = await ask(agent(db_sessions, billing, [choice("m", Fake(), 1)]), session_id)
+        assert isinstance(done, TurnCompleted) and done.notice == "🎉 試用中"
+
+
 async def test_unsaved_explanation_still_answers(
     db_sessions: Sessions, billing: Billing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -288,13 +308,16 @@ async def test_unsaved_explanation_still_answers(
 def test_charge_survives_pause() -> None:
     """暫停、提問、核准之後照原本的決定跑完，不會再扣一次；舊的存檔照試用期。"""
     turn = Turn(
-        INBOUND, [], None, charge=Charge(("free",), CHEAPEST, 0, Explanation("說明", NOW), 20)
+        INBOUND,
+        [],
+        None,
+        charge=Charge(("free",), CHEAPEST, 0, Explanation("說明", NOW), 20, "公告"),
     )
     loaded = load(dump(turn))
     assert loaded is not None and loaded.charge == turn.charge
     before = dump(Turn(INBOUND, [], None, charge=Charge(("free",), None, 5)))
     loaded = load(
-        before.replace(', "explanation": null, "discount": 0', "")
+        before.replace(', "explanation": null, "discount": 0, "banner": null', "")
     )  # 加上告知與活動之前的存檔
     assert loaded is not None and loaded.charge == Charge(("free",), None, 5)
     old = load(dump(Turn(INBOUND, [], None)).replace(', "charge": null', ""))

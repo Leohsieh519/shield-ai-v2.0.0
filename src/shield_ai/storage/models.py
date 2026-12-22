@@ -355,7 +355,7 @@ class Campaign(Base):
     starts_at: Mapped[datetime] = mapped_column(UTCDateTime)
     ends_at: Mapped[datetime] = mapped_column(UTCDateTime)
     banner_text: Mapped[str | None] = mapped_column(Text)
-    """活動期間的公告（PR F）。"""
+    """領了的人在活動期間看到的公告。"""
     max_users: Mapped[int] = mapped_column(Integer)
     """名額；0 = 不限。"""
     enabled: Mapped[bool] = mapped_column(Boolean)

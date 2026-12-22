@@ -106,7 +106,7 @@ def _dump_charge(charge: Charge) -> dict[str, Any]:
 
 
 def _charge(d: dict[str, Any]) -> Charge:
-    # `.get`：加上告知與試用活動之前存的狀態沒有這兩項
+    # `.get`：加上告知與試用活動之前存的狀態沒有這幾項
     note = d.get("explanation")
     return Charge(
         tuple(d["tiers"]),
@@ -114,6 +114,7 @@ def _charge(d: dict[str, Any]) -> Charge:
         d["points"],
         None if note is None else Explanation(note["text"], datetime.fromisoformat(note["at"])),
         d.get("discount", 0),
+        d.get("banner"),
     )
 
 

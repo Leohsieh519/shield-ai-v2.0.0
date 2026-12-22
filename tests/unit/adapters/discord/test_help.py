@@ -112,6 +112,16 @@ async def test_opener_shows_the_guilds_own_prefixes() -> None:
     assert "目前的前綴：`ai!`" in text and "`ai!問 內容`" in text
 
 
+async def test_start_page_shows_campaign_banners() -> None:
+    async def banners(interaction: Any) -> list[str]:
+        return ["🎉 限時試用中"]
+
+    interaction = FakeInteraction()
+    await make_help_opener(default_prefixes, banners)(interaction)  # type: ignore[arg-type]
+    assert "🎉 限時試用中" in dumped(interaction.response.sent[0][0])
+    assert "🎉 限時試用中" not in dumped(help_prompt(("&",)))  # 公開的卡片不顯示
+
+
 async def test_opener_sends_ephemeral_panel_and_switches_pages() -> None:
     interaction = FakeInteraction()
     await make_help_opener(default_prefixes)(interaction)  # type: ignore[arg-type]
