@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 from xml.etree import ElementTree
 
+from shield_ai.inputs.equation import EQUATION, equation
 from shield_ai.inputs.superscript import superscript
 
 Format = Literal["docx", "xlsx", "pptx"]
@@ -190,7 +191,7 @@ def _docx_text(paragraph: Element) -> str:
     parts: list[str] = []
     boxes: list[str] = []
     raised = False
-    for element in _walk(paragraph, _BOX):
+    for element in _walk(paragraph, _BOX, EQUATION):
         if element.tag == _BOX:
             boxes += (_docx_text(p) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p")
         elif element.tag == f"{_W}r":
@@ -200,6 +201,10 @@ def _docx_text(paragraph: Element) -> str:
         elif element.tag == f"{_W}t":
             text = element.text or ""
             parts.append(superscript(text) if raised else text)
+        elif element.tag == EQUATION:
+            parts.append(equation(element))
+        elif element.tag == f"{_W}noBreakHyphen":
+            parts.append("-")  # Ctrl+Shift+- 打的連字號，電話號碼常用；不是文字而是一個元素
         elif element.tag == f"{_W}tab":
             parts.append("\t")
         elif element.tag in (f"{_W}br", f"{_W}cr"):
@@ -434,6 +439,10 @@ def _shapes(tree: Element) -> Iterator[Element]:
     for child in tree:
         if child.tag == f"{_P}grpSp":
             yield from _shapes(child)
+        elif child.tag == f"{_MC}AlternateContent":
+            # 有公式的文字方塊放在這裡面；`Fallback` 是給舊版的圖片，不讀
+            for choice in child.findall(f"{_MC}Choice")[:1]:
+                yield from _shapes(choice)
         elif child.tag in (f"{_P}sp", f"{_P}graphicFrame"):
             yield child
 
@@ -447,11 +456,14 @@ def _placeholder(shape: Element) -> str | None:
 def _paragraphs(body: Element) -> list[str]:
     lines = []
     for paragraph in body.iter(f"{_A}p"):
-        parts = [
-            (e.text or "") if e.tag == f"{_A}t" else "\n"
-            for e in paragraph.iter()
-            if e.tag in (f"{_A}t", f"{_A}br")
-        ]
+        parts = []
+        for element in paragraph.iter():
+            if element.tag == f"{_A}t":
+                parts.append(element.text or "")
+            elif element.tag == f"{_A}br":
+                parts.append("\n")
+            elif element.tag == EQUATION:
+                parts.append(equation(element))
         lines += [line.strip() for line in "".join(parts).splitlines() if line.strip()]
     return lines
 
