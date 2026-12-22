@@ -18,6 +18,7 @@ from shield_ai.inputs.files import (
     PDF_BROKEN,
     PDF_ENCRYPTED,
     PDF_NO_TEXT,
+    PHOTO,
     TOO_MANY,
     TRUNCATED,
     UNKNOWN,
@@ -81,6 +82,8 @@ def test_image_over_limit() -> None:
         (b"\x7fELF\x02\x01\x01\x00", "unsupported", ARCHIVE),
         (b"ID3\x04\x00\x00", "unsupported", MEDIA),
         (b"\x00\x00\x00\x18ftypmp42", "unsupported", MEDIA),
+        (b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00", "unsupported", PHOTO),  # iPhone 照片
+        (b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00", "unsupported", PHOTO),
         (b"\x00\x01\x02\x03", "unsupported", UNKNOWN),
     ],
 )
