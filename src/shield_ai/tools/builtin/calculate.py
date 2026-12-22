@@ -11,6 +11,7 @@ v1 用 `eval()`，`9**9**9**9` 這種算式可以讓 bot 卡死（00 文件 X2�
 import ast
 import math
 import operator
+import re
 import unicodedata
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -64,7 +65,8 @@ _FUNCS: dict[str, Callable[..., Any]] = {
     "comb": math.comb,
     "perm": math.perm,
 }
-_REPLACEMENTS = {"×": "*", "÷": "/", "^": "**"}
+_REPLACEMENTS = {"×": "*", "÷": "/", "^": "**", "−": "-"}
+_SUPERSCRIPT = re.compile("[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+")
 
 
 class CalcError(Exception):
@@ -81,8 +83,10 @@ class CalculateArgs(BaseModel):
 
 
 def normalize(expression: str) -> str:
-    """全形轉半形（NFKC），並把 `×` `÷` `^` 換成 Python 寫法。"""
-    text = unicodedata.normalize("NFKC", expression)
+    """全形轉半形（NFKC），並把 `×` `÷` `^` `−` 和上標次方換成 Python 寫法。"""
+    # 上標要先換：NFKC 會把 `5²` 變成 `52`，算出錯的答案
+    text = _SUPERSCRIPT.sub(lambda m: f"**({m[0]})", expression)
+    text = unicodedata.normalize("NFKC", text)
     for old, new in _REPLACEMENTS.items():
         text = text.replace(old, new)
     return text.strip()

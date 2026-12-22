@@ -639,6 +639,7 @@ def notice(text: str) -> ui.LayoutView:
 
 
 def toggle_options(catalog: Catalog) -> list[discord.SelectOption]:
+    """所有供應商與模型；選單一次放 `MAX_OPTIONS` 個，超過時由 `models_page` 分頁。"""
     options = []
     for p in catalog.providers():
         verb = "停用" if p.enabled else "啟用"
@@ -650,7 +651,7 @@ def toggle_options(catalog: Catalog) -> list[discord.SelectOption]:
             options.append(
                 discord.SelectOption(label=f"{verb} {m.display_name}"[:100], value=f"m:{m.id}")
             )
-    return options[:MAX_OPTIONS]
+    return options
 
 
 def masked(keys: Sequence[str]) -> str:
@@ -798,6 +799,8 @@ class AdminPanel(_StaffOnly, PanelView):
         """🔑 存取頁的資料：切換到存取頁、每次變更、按 🔄 時讀。"""
         self.queue: ModerationQueue | None = None
         """🛡️ 審查頁的資料：切換到審查頁、選事件、處理之後、按 🔄 時讀。"""
+        self.toggle_page = 0
+        """🤖 模型頁「啟用 / 停用」選單的第幾頁（從 0 開始）。"""
         self.flag_layer: FlagLayer = "global"
         self.flag_guild: int | None = None
         """開面板的伺服器；切換到功能與配額頁時從 interaction 讀。"""
@@ -1737,12 +1740,36 @@ class AdminPanel(_StaffOnly, PanelView):
             ui.ActionRow(capabilities, balance),
         ]
         if options := toggle_options(self.catalog):
+            pages = -(-len(options) // MAX_OPTIONS)
+            self.toggle_page = min(self.toggle_page, pages - 1)
+            start = self.toggle_page * MAX_OPTIONS
+            where = f"（{self.toggle_page + 1} / {pages}）" if pages > 1 else ""
             toggle = ui.Select[AdminPanel](
-                placeholder="啟用 / 停用…", options=options, custom_id=self.custom_id("toggle")
+                placeholder=f"啟用 / 停用…{where}",
+                options=options[start : start + MAX_OPTIONS],
+                custom_id=self.custom_id("toggle"),
             )
             toggle.callback = self._toggle  # type: ignore[method-assign]
             items.append(ui.ActionRow(toggle))
+            if pages > 1:
+                prev = ui.Button[AdminPanel](
+                    label="◀ 上一頁",
+                    custom_id=self.custom_id("toggle_prev"),
+                    disabled=self.toggle_page == 0,
+                )
+                prev.callback = functools.partial(self._toggle_turn, -1)  # type: ignore[method-assign]
+                nxt = ui.Button[AdminPanel](
+                    label="▶ 下一頁",
+                    custom_id=self.custom_id("toggle_next"),
+                    disabled=self.toggle_page == pages - 1,
+                )
+                nxt.callback = functools.partial(self._toggle_turn, 1)  # type: ignore[method-assign]
+                items.append(ui.ActionRow(prev, nxt))
         return items
+
+    async def _toggle_turn(self, step: int, interaction: discord.Interaction) -> None:
+        self.toggle_page = max(0, self.toggle_page + step)
+        await interaction.response.edit_message(view=self.render())
 
     async def _add_provider(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(view=VendorPick(self), ephemeral=True)
@@ -2825,12 +2852,9 @@ class RolesView(_StaffOnly, ui.LayoutView):
         catalog = self._panel.catalog
         first = catalog.role_ids(role)[0]
         picked = {int(v) for v in _values(interaction)}
-        # 備援選單只列可用的模型；停用中的備援不在選單裡，保留在最後面（重新啟用後仍是備援）
-        kept = [
-            i
-            for i in catalog.role_ids(role)[1:]
-            if (m := catalog.model(i)) and not catalog.usable(m)
-        ]
+        # 不在選單裡的備援（停用中、或排在前 25 個之後）使用者沒有機會取消，保留在最後面
+        listed = {int(o.value) for o in role_options(catalog, role, (), exclude=first)}
+        kept = [i for i in catalog.role_ids(role)[1:] if catalog.model(i) and i not in listed]
         rest = [m.id for m in catalog.models() if m.id in picked and m.id != first]
         await self._save(interaction, role, [first, *rest, *kept])
 
