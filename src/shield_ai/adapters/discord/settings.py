@@ -507,9 +507,9 @@ def _done(text: str) -> ui.LayoutView:
 class ConfirmDelete(ui.LayoutView):
     """刪除我的所有資料的二次確認（ephemeral）。"""
 
-    def __init__(self, data: UserData, user_id: int) -> None:
+    def __init__(self, data: UserData, user_id: int, incognito: Incognito | None = None) -> None:
         super().__init__(timeout=panel.TIMEOUT_S)
-        self._data, self._user_id = data, user_id
+        self._data, self._user_id, self._incognito = data, user_id, incognito
         confirm = ui.Button[ConfirmDelete](
             label="確定刪除",
             emoji="🗑",
@@ -533,6 +533,8 @@ class ConfirmDelete(ui.LayoutView):
         # 要先等背景的記憶寫入結束（可能在呼叫模型）：先回應，避免超過 Discord 的 3 秒期限
         await interaction.response.defer()
         await self._data.delete(self._user_id)
+        if self._incognito is not None:
+            self._incognito.drop_default(self._user_id)
         await interaction.edit_original_response(view=_done(DELETED))
         self.stop()
 
@@ -638,7 +640,7 @@ class SettingsPanel(panel.PanelView):
     async def confirm_delete(self, interaction: discord.Interaction) -> None:
         assert self.data is not None
         await interaction.response.send_message(
-            view=ConfirmDelete(self.data, self._user_id), ephemeral=True
+            view=ConfirmDelete(self.data, self._user_id, self._incognito), ephemeral=True
         )
 
     async def load_features(self) -> None:

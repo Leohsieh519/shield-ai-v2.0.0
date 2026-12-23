@@ -43,6 +43,7 @@ from shield_ai.app.handler import (
     RunningAnswers,
     make_inbound_handler,
 )
+from shield_ai.inputs.links import find_links
 from shield_ai.memory.extract import AutoLearner
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import ConversationMemory
@@ -195,10 +196,17 @@ class FakeInputs:
         self.prepared: list[str] = []
         self.incognito: list[bool] = []
         self.dropped: list[str] = []
+        self.link_text: str | None = None
 
     async def prepare(
-        self, session_id: str, inbound: InboundMessage, *, incognito: bool = False
+        self,
+        session_id: str,
+        inbound: InboundMessage,
+        *,
+        incognito: bool = False,
+        link_text: str | None = None,
     ) -> InboundMessage:
+        self.link_text = link_text
         self.prepared.append(session_id)
         self.incognito.append(incognito)
         return dataclasses.replace(inbound, text=f"{inbound.text}\n[附件 1] a.txt")
@@ -730,6 +738,36 @@ async def test_card_is_brought_when_history_is_not_saved(hidden: bool, owner: in
     assert forks.calls == []
     others = owner != 1
     assert ("<untrusted_content" in sent.text) is others and bool(external) is others
+
+
+async def test_links_the_user_sent_come_before_card_and_quote() -> None:
+    """回答卡列出的來源不重新下載，也不佔掉使用者自己貼的連結的名額（每回合 5 個）。"""
+    agent = FakeAgent([TurnCompleted(text="有", model="m")])
+    inputs, writes = FakeInputs(), TurnWrites()
+    external: list[str] = []
+    writes.mark_external = external.append  # type: ignore[method-assign]
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),
+        RunningAnswers(agent),
+        inputs,  # type: ignore[arg-type]
+        last_answer=LastAnswer("別的回答"),
+        writes=writes,
+    )
+    asked = inbound(Scope(channel_id=10))
+    sources = "\n".join(f"[來源](https://source.example/{i})" for i in range(6))
+    await handle(asked, branch=CardBranch(1, running=False, question="q", answer=sources))
+    assert inputs.link_text is not None and find_links(inputs.link_text) == []
+    assert external == []  # 沒有讀外部內容，`remember` 照常可用
+
+    mine = dataclasses.replace(asked, text="和 https://mine.example 比較")
+    card = CardBranch(1, running=False, question="看 https://asked.example", answer=sources)
+    await handle(mine, branch=card)
+    assert find_links(inputs.link_text) == ["https://mine.example", "https://asked.example"]
+
+    await handle(mine, quote=Quote("別人", "看 https://quoted.example"))
+    assert find_links(inputs.link_text) == ["https://mine.example", "https://quoted.example"]
 
 
 async def test_reply_to_running_card_is_refused() -> None:
