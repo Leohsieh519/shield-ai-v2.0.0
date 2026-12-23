@@ -34,14 +34,11 @@ _ROUND_PRECISION = 2000
 
 Number = int | float
 
-_BIN_OPS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.FloorDiv: operator.floordiv,
-    ast.Mod: operator.mod,
-}
+
+def _exact(value: Number) -> Decimal:
+    """浮點數先取 15 位有效數字（和 `format_number` 一樣），`0.285 * 100` 才會是 28.5。"""
+    small = isinstance(value, float) and abs(value) < 1e15
+    return Decimal(format(value, ".15g") if small else str(value))
 
 
 def _round(value: Number, digits: int | None = None) -> Number:
@@ -49,13 +46,44 @@ def _round(value: Number, digits: int | None = None) -> Number:
     places = 0 if digits is None else operator.index(digits)
     if isinstance(value, int) and places >= 0:
         return value
-    # 浮點數先取 15 位有效數字（和 `format_number` 一樣），`0.285 * 100` 才會是 28.5
-    text = format(value, ".15g") if isinstance(value, float) and abs(value) < 1e15 else str(value)
     with localcontext(prec=_ROUND_PRECISION):
-        rounded = Decimal(text).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
+        rounded = _exact(value).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP)
     return int(rounded) if isinstance(value, int) or digits is None else float(rounded)
 
 
+def _floor(value: Number) -> int:
+    return math.floor(_exact(value))
+
+
+def _ceil(value: Number) -> int:
+    """`110 * 1.1` 存成 121.00000000000001，直接進位會變成 122（#477）。"""
+    return math.ceil(_exact(value))
+
+
+def _floordiv(left: Number, right: Number) -> Number:
+    if (isinstance(left, int) and isinstance(right, int)) or right == 0:
+        return left // right
+    with localcontext(prec=_ROUND_PRECISION):
+        return float(math.floor(_exact(left) / _exact(right)))
+
+
+def _mod(left: Number, right: Number) -> Number:
+    """和 Python 一樣，餘數的正負號跟著除數。"""
+    if (isinstance(left, int) and isinstance(right, int)) or right == 0:
+        return left % right
+    with localcontext(prec=_ROUND_PRECISION):
+        a, b = _exact(left), _exact(right)
+        return float(a - b * math.floor(a / b))
+
+
+_BIN_OPS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: _floordiv,
+    ast.Mod: _mod,
+}
 _CONSTANTS: dict[str, float] = {"pi": math.pi, "e": math.e, "tau": math.tau}
 _FUNCS: dict[str, Callable[..., Any]] = {
     "abs": abs,
@@ -74,8 +102,8 @@ _FUNCS: dict[str, Callable[..., Any]] = {
     "atan": math.atan,
     "degrees": math.degrees,
     "radians": math.radians,
-    "floor": math.floor,
-    "ceil": math.ceil,
+    "floor": _floor,
+    "ceil": _ceil,
     "factorial": math.factorial,
     "gcd": math.gcd,
     "lcm": math.lcm,
