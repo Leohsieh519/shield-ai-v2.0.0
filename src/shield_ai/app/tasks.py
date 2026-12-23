@@ -127,6 +127,15 @@ class PausedTasks:
             self._pressed.discard(session_id)
         return True
 
+    async def stop_running(self, user_id: int) -> None:
+        """停止這位使用者進行中的回答並等卡片停下來（「刪除我的所有資料」之前）。"""
+        records = await self._sessions.list_user(user_id, datetime.now(UTC))
+        ids = [r.session_id for r in records if r.status == RUNNING]
+        for session_id in ids:
+            await self._running.stop(session_id)
+        for session_id in ids:
+            await self._running.finished(session_id)
+
     async def _mark_stopped(self, record: TaskRecord) -> None:
         if record.card_channel_id is None or record.card_message_id is None:
             return
