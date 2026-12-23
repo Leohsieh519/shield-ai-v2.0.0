@@ -17,6 +17,13 @@ class ModerationUnavailable(Exception):
     """審查模型無法使用（網路、HTTP 錯誤、回應看不懂）。訊息不含金鑰與原文。"""
 
 
+class BadFormat(ModerationUnavailable):
+    """回應看不懂。`problem` 說明哪裡不對，不含模型寫的內容。"""
+
+    def __init__(self, problem: str) -> None:
+        super().__init__(f"審查模型的回應格式不正確：{problem}")
+
+
 class ModerationProvider(Protocol):
     name: str
 

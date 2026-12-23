@@ -11,7 +11,8 @@ API catalog 上的模型會在伺服器端套用審查 prompt 模板，所以只
 - 金鑰只放在 header，不寫進日誌或錯誤訊息；日誌不記原文，也不記圖片內容。
 - 每個 HTTP 請求都向 `KeySource` 拿一把金鑰：長內容切成好幾段時每段都算一次，
   供應商的每分鐘上限（NIM 每把 40 RPM）才算得準；429 / 402 / 401 回報給它（#116），
-  再換下一把金鑰重送；每把都不行才算審查無法使用。
+  再換下一把金鑰重送；429 的金鑰可以再試一次（等多久由 `KeySource` 決定，#575）。
+  每把都不行才算審查無法使用。
 """
 
 import asyncio
@@ -23,7 +24,7 @@ from typing import Any, Protocol
 import aiohttp
 import structlog
 
-from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.base import BadFormat, CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 
 log = structlog.get_logger(__name__)
@@ -158,11 +159,17 @@ class ChatCompletionsGuard(ABC):
     @abstractmethod
     async def _check(self, part: str, prompt: str | None) -> tuple[CategoryScore, ...]: ...
 
-    async def _complete(self, messages: list[dict[str, Any]], *, json_mode: bool = False) -> str:
+    async def _complete(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        json_mode: bool = False,
+        max_tokens: int | None = None,
+    ) -> str:
         body: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
-            "max_tokens": self.max_tokens,
+            "max_tokens": max_tokens or self.max_tokens,
             "temperature": 0,
             "stream": False,
         }
@@ -178,13 +185,17 @@ class ChatCompletionsGuard(ABC):
 
     async def _request(self, body: dict[str, Any]) -> str:
         tried: set[str] = set()
+        limited: set[str] = set()
         status: int | None = None
         while (api_key := await self._keys.take()) is not None and api_key not in tried:
-            tried.add(api_key)
             try:
                 return await self._send(body, api_key)
             except _KeyRejected as exc:
                 status = exc.status
+            if status == 429 and api_key not in limited:
+                limited.add(api_key)  # 限流多半很快就過了，再試一次
+            else:
+                tried.add(api_key)
         if status is not None:
             raise ModerationUnavailable(f"審查模型回應 HTTP {status}")
         log.warning("moderation_no_key", model=self._model)
@@ -215,11 +226,13 @@ class ChatCompletionsGuard(ABC):
             log.warning("moderation_request_failed", model=self._model, error=type(exc).__name__)
             raise ModerationUnavailable("連不上審查模型") from None
         try:
-            content = data["choices"][0]["message"]["content"]
-        except (KeyError, IndexError, TypeError) as exc:
-            raise ModerationUnavailable("審查模型的回應格式不正確") from exc
-        if not isinstance(content, str):
-            raise ModerationUnavailable("審查模型的回應格式不正確")
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+        except (KeyError, IndexError, TypeError):
+            raise BadFormat("沒有回答") from None
+        if not isinstance(content, str) or not content.strip():
+            truncated = choice.get("finish_reason") == "length"
+            raise BadFormat("回答是空的" + ("，長度上限用完了" if truncated else ""))
         return content
 
 

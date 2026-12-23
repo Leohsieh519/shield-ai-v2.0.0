@@ -41,6 +41,9 @@ KEY_STATUSES = (401, 402, 429)
 WINDOW_S = 60.0
 """`rpm` 計算的時間窗。"""
 
+REVIEW_COOLDOWN_S = 2.0
+"""審查碰到 429 後等幾秒再試一次（`KeyPool.for_review`，#575）。"""
+
 MAX_WAIT_S = 15.0
 """所有金鑰都滿額時最多等多久；再久就當成沒有金鑰，讓 Router 換備援（#116）。"""
 
@@ -70,6 +73,8 @@ class KeyPool:
         self._cooling_until: dict[str, float] = {}
         self._disabled: set[str] = set()
         self._sent: dict[str, deque[float]] = {}
+        self._limited_s: float | None = None
+        """429 之後的冷卻秒數，而且 `take` 會等它結束；None 是用 `cooldown_s`、不等。"""
 
     @classmethod
     def from_env(
@@ -85,6 +90,23 @@ class KeyPool:
         raw = environ.get(key_ref, "") if key_ref else ""
         keys = [*(k.strip() for k in raw.split(",") if k.strip()), *extra]
         return cls(keys, name=name, rpm=rpm)
+
+    def for_review(self) -> "KeyPool":
+        """審查用的同一組金鑰：冷卻分開算，429 只等 `REVIEW_COOLDOWN_S` 秒（#575）。
+
+        審查全部失敗時 bot 會拒絕回答，不能因為聊天碰到一次 429 就整整停 60 秒。
+        每分鐘的用量與 401 停用是金鑰本身的狀態，照樣共用。
+        """
+        pool = KeyPool(
+            self._keys,
+            name=self._name,
+            rpm=self._rpm,
+            cooldown_s=self._cooldown_s,
+            clock=self._clock,
+        )
+        pool._sent, pool._disabled = self._sent, self._disabled
+        pool._limited_s = REVIEW_COOLDOWN_S
+        return pool
 
     def __repr__(self) -> str:
         # 不印出金鑰
@@ -128,18 +150,23 @@ class KeyPool:
     def wait_s(self) -> float | None:
         """`acquire` 拿不到時，最快幾秒後有金鑰的名額空出來。
 
-        只有「滿額」才需要等；金鑰都在 429 冷卻或已停用時回傳 None，不等。
+        只有「滿額」才需要等；金鑰都在 429 冷卻或已停用時回傳 None，不等（審查用的會等冷卻）。
         `acquire` 之後名額（或冷卻）剛好到期、已經有空位時是 0。
         """
-        if self._rpm is None:
+        if self._rpm is None and self._limited_s is None:
             return None
         now = self._clock()
         waits = []
         for key in self._keys:
-            if key in self._disabled or self._cooling_until.get(key, 0.0) > now:
+            if key in self._disabled:
+                continue
+            if (cooling := self._cooling_until.get(key, 0.0) - now) > 0:
+                if self._limited_s is not None:
+                    waits.append(cooling)
                 continue
             sent = self._recent(key, now)
-            waits.append(sent[0] + WINDOW_S - now if len(sent) >= self._rpm else 0.0)
+            full = self._rpm is not None and len(sent) >= self._rpm
+            waits.append(sent[0] + WINDOW_S - now if full else 0.0)
         return max(0.0, min(waits)) if waits else None
 
     async def take(
@@ -161,7 +188,8 @@ class KeyPool:
     def report(self, key: str, status: int | None) -> None:
         """請求失敗時回報：429、402 冷卻、401 停用，其他狀態不影響這把金鑰。"""
         if status == 429:
-            self._cooling_until[key] = self._clock() + self._cooldown_s
+            seconds = self._cooldown_s if self._limited_s is None else self._limited_s
+            self._cooling_until[key] = self._clock() + seconds
             log.warning("金鑰被限流，暫停使用", provider=self._name, last4=last4(key))
         elif status == 402:
             # 儲值後就能再用，所以是冷卻不是停用

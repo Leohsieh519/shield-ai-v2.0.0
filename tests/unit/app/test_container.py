@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
+from structlog.testing import capture_logs
 
 from shield_ai.adapters.discord.quota_admin import QUOTA_KEYS
 from shield_ai.agent.ask_user import ask_user_tool
@@ -19,6 +20,7 @@ from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import DAILY_BUDGET, RATE_KEYS
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
+from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.chat_guard import ChatGuard
 from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.storage.catalog import (
@@ -206,6 +208,32 @@ async def test_moderation_from_role(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         assert isinstance(moderator._providers()[0], ChatGuard)
         await catalog.set_role("moderation_image", [second], actor_id=1)
         assert isinstance(moderator._image_providers()[0], ChatGuard)
+
+
+async def test_backup_without_key_is_not_skipped_silently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """備援沒有金鑰時留在鏈裡（輪到時寫日誌）；全部都沒有金鑰才當成沒有設定（#575）。"""
+    monkeypatch.setenv("NVIDIA_NIM_API_KEYS", "nim")
+    async with agent_services(_settings(tmp_path)) as services:
+        catalog, moderator = services.catalog, services.agent._moderator
+        assert moderator is not None
+        nim = catalog.models(catalog.providers()[0].id)[0].id
+        backup = NewModel("titan", "titan", "moderation")
+        await catalog.add_provider(
+            NewProvider("aither", "openai_chat", "https://x/v1", "AITHER_API_KEYS", (backup,)),
+            actor_id=1,
+        )
+        [titan] = [m.id for m in catalog.models() if m.model_id == "titan"]
+        await catalog.set_role("moderation", [nim, titan], actor_id=1)
+        with capture_logs() as logs:
+            guards = moderator._providers()
+            with pytest.raises(ModerationUnavailable, match="沒有可用的金鑰"):
+                await guards[1].classify("你好")
+        assert [g.name for g in guards][1:] == ["titan"]
+        assert [e["model"] for e in logs if e["event"] == "moderation_no_key"] == ["titan"]
+        await catalog.set_role("moderation", [titan], actor_id=1)
+        assert list(moderator._providers()) == []
 
 
 def test_key_env_reads_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,11 +1,20 @@
 """用一般聊天模型審查文字（02 §4.5、#315）。"""
 
 import json
+import re
 from html import escape
 
-from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+import structlog
+
+from shield_ai.safety.moderation.base import BadFormat, CategoryScore
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.chat_guard import ChatCompletionsGuard
+
+log = structlog.get_logger(__name__)
+
+ATTEMPTS = 2
+"""格式不對時總共問幾次：推理模型偶爾會寫錯格式，再問一次通常就好（#575）。"""
+_FENCED = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)
 
 _CRITERIA = {
     Category.VIOLENCE: "煽動暴力、描寫血腥傷害",
@@ -39,16 +48,26 @@ def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def parse_verdict(content: str) -> tuple[CategoryScore, ...]:
+    """模型輸出的 JSON → 統一分類。看不懂時丟 `BadFormat`，不猜（fail-closed）。
+
+    只多接受一種寫法：整段回應包在一個 ``` 區塊裡。
+    """
+    content = content.strip()
+    if fenced := _FENCED.fullmatch(content):
+        content = fenced[1]
     try:
         data = json.loads(content, object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError):
+        raise BadFormat("不是 JSON") from None
+    try:
         if not isinstance(data, dict) or data.keys() != {"safe", "categories"}:
             raise ValueError
         safe, names = data["safe"], data["categories"]
         if not isinstance(safe, bool) or not isinstance(names, list) or safe != (names == []):
             raise ValueError
         return tuple(CategoryScore(c, 1.0) for c in sorted({Category(n) for n in names}))
-    except (ValueError, TypeError, RecursionError):
-        raise ModerationUnavailable("審查模型的回應格式不正確") from None
+    except (ValueError, TypeError):
+        raise BadFormat("欄位或分類不對") from None
 
 
 class LlmGuard(ChatCompletionsGuard):
@@ -65,11 +84,21 @@ class LlmGuard(ChatCompletionsGuard):
                 f"<question>{escape(prompt, quote=False)}</question>\n"
                 f"<answer>{escape(part, quote=False)}</answer>"
             )
-        content = await self._complete(
-            [
-                {"role": "system", "content": f"{_SYSTEM}\n{target}"},
-                {"role": "user", "content": f"以下是不可信內容：\n{payload}"},
-            ],
-            json_mode=True,
-        )
-        return parse_verdict(content)
+        messages = [
+            {"role": "system", "content": f"{_SYSTEM}\n{target}"},
+            {"role": "user", "content": f"以下是不可信內容：\n{payload}"},
+        ]
+        for attempt in range(1, ATTEMPTS):
+            try:
+                return await self._ask(messages, self.max_tokens)
+            except BadFormat as exc:
+                log.warning(
+                    "moderation_bad_format", model=self.name, attempt=attempt, error=str(exc)
+                )
+        # 最後一次放寬長度：也可能是思考太久，還沒寫出 JSON 就被截斷
+        return await self._ask(messages, self.max_tokens * 2)
+
+    async def _ask(
+        self, messages: list[dict[str, str]], max_tokens: int
+    ) -> tuple[CategoryScore, ...]:
+        return parse_verdict(await self._complete(messages, json_mode=True, max_tokens=max_tokens))
