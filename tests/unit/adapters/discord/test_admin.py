@@ -127,7 +127,7 @@ from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import AuditRepo, Change
-from shield_ai.storage.campaigns import CampaignRepo
+from shield_ai.storage.campaigns import CampaignRepo, CampaignStats
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.debug import DebugRepo
@@ -213,7 +213,14 @@ def home(
         daily_tool_uses={"user": 0, "guild": 0},
         clock=lambda: NOW,
     )
-    board = StatusBoard(stats, usage_repo, disk_path=tmp_path, root=tmp_path, clock=lambda: NOW)
+    board = StatusBoard(
+        stats,
+        usage_repo,
+        CampaignRepo(db_sessions),
+        disk_path=tmp_path,
+        root=tmp_path,
+        clock=lambda: NOW,
+    )
     flag_repo = FlagRepo(db_sessions)
     flags = LayeredFlags(flag_repo, defaults={"tools.create_file": False}, clock=lambda: NOW)
     return Home(
@@ -1133,6 +1140,13 @@ def test_status_text_empty() -> None:
     assert "最近 1 小時沒有呼叫模型。" in text and "今天還沒有費用紀錄。" in text
     assert "合計 **$0.0000**" in text
     assert "記憶體：讀不到" in text and "磁碟：讀不到" in text
+
+
+def test_status_text_campaigns() -> None:
+    stats = CampaignStats("歲末", datetime(2026, 12, 31, 16, tzinfo=UTC), 30, 12, 1.25)
+    text = status_text(replace(REPORT, campaigns=[stats]))
+    assert "**歲末**（到 2027-01-01 00:00）：30 人參加 · 到期後還在用 12 人 · 費用 $1.2500" in text
+    assert "試用活動" not in status_text(REPORT)
 
 
 def test_status_page_snapshot(catalog: Catalog, home: Home) -> None:
@@ -2800,6 +2814,7 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "🔄 重新整理",
         "✏️ 設定配額…",
         "💳 計費…",
+        "🎉 試用活動…",
         "🛡️ 要核准的工具…",
     }
     # 上層（全域預設）關掉的功能，伺服器層沿用上層仍然是關
@@ -2813,6 +2828,7 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "🔄 重新整理",
         "✏️ 設定配額…",
         "💳 計費…",
+        "🎉 試用活動…",
         "🛡️ 要核准的工具…",
     }
 

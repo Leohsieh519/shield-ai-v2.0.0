@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.observability.status import (
     DISK_LIMIT_BYTES,
@@ -16,6 +17,7 @@ from shield_ai.observability.status import (
 )
 from shield_ai.providers.base import ChatChunk, ChatRequest, Message, ProviderError
 from shield_ai.providers.router import Choice, Router
+from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
 REQUEST = ChatRequest(model="", messages=(Message("user", "hi"),))
@@ -117,7 +119,9 @@ def event(model: str, cost: float, at: datetime, purpose: str = "chat") -> Usage
     return UsageRecord(1, None, "s", model, purpose, 1, 1, 0, 0, cost, at)
 
 
-async def test_cost_today_by_model(usage_repo: UsageRepo, tmp_path: Path) -> None:
+async def test_cost_today_by_model(
+    usage_repo: UsageRepo, db_sessions: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
     # 台灣時間 12-05 23:30 是昨天；12-06 00:10 是今天
     yesterday = datetime(2026, 12, 5, 15, 30, tzinfo=UTC)
     today = yesterday + timedelta(minutes=40)
@@ -130,7 +134,12 @@ async def test_cost_today_by_model(usage_repo: UsageRepo, tmp_path: Path) -> Non
     ]:
         await usage_repo.add(record)
     board = StatusBoard(
-        ModelStats(), usage_repo, disk_path=tmp_path, root=tmp_path, clock=lambda: NOW
+        ModelStats(),
+        usage_repo,
+        CampaignRepo(db_sessions),
+        disk_path=tmp_path,
+        root=tmp_path,
+        clock=lambda: NOW,
     )
     report = await board.report()
     assert report.cost_today_by_model == {"flash": pytest.approx(0.75), "pro": pytest.approx(1.0)}

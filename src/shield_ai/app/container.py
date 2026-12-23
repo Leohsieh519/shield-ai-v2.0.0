@@ -582,7 +582,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 GuildSettingsRepo(sessions),
                 directory,
                 violations,
-                StatusBoard(stats, usage),
+                StatusBoard(stats, usage, CampaignRepo(sessions)),
                 conversations,
                 moderation_repo,
                 flag_repo,
