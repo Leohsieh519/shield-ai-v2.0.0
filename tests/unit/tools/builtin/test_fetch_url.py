@@ -364,6 +364,15 @@ def test_paragraphs_in_short_cells_keep_the_row() -> None:
     assert lines == ["時段 | 週一 | 週二", "下午 | | 門診 李醫師 205 診"]
 
 
+def test_lists_in_short_cells_keep_the_row() -> None:
+    html = (
+        "<table><tr><td>下午</td><td></td><td><ul><li>王醫師<li>李醫師</ul></td></tr>"
+        "<tr><td>議程</td><td><ol><li>報到</li><li>開場</li></ol></td></tr></table>"
+    )
+    lines = [line for line in html_to_text(html)[1].split("\n") if line]
+    assert lines == ["下午 | | 王醫師 李醫師", "議程 | 1. 報到 2. 開場"]
+
+
 def test_line_breaks_in_a_single_cell_stay() -> None:
     html = "<table><tr><td><p>第一段</p><p>第二段</p>第三段<br>第四段</td></tr></table>"
     lines = [line for line in html_to_text(html)[1].splitlines() if line]

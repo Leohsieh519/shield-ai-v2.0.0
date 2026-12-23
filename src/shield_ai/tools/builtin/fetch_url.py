@@ -52,7 +52,7 @@ _KEEP_SPACE = "\0"
 """`<pre>` 裡的空白先換成這個字元，收合連續空白時才不會被拿掉。"""
 _CELL_BREAK = "\1"
 """儲存格裡 `_CELL_BREAK_TAGS` 的換行先換成這個字元，一列結束時才決定。"""
-_CELL_BREAK_TAGS = {"br", "div", "p"}
+_CELL_BREAK_TAGS = {"br", "div", "li", "ol", "p", "ul"}
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
 _CHARSET_ALIASES = {"big5": "cp950", "gb2312": "gb18030", "gbk": "gb18030"}
 """網頁宣告的編碼和瀏覽器一樣用擴充的版本解讀：Python 的 `big5` 沒有「碁」，`gb2312` 沒有「镕」。"""
