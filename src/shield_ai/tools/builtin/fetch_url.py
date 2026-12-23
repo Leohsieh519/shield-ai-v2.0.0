@@ -8,6 +8,7 @@
 
 import asyncio
 import re
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING
 
@@ -37,6 +38,11 @@ _BLOCK_TAGS = {
 }  # fmt: skip
 MAX_TABLE_DEPTH = 10
 """每一層表格都要重組一次內容；惡意網頁疊很多層時不能拖慢 bot。"""
+MAX_COLSPAN = 50
+MAX_REPEATED_CHARS = 100
+"""往下合併的儲存格，內容不超過這個字數才在每一列重複。"""
+MAX_FILLED_CHARS = 100_000
+"""整頁為合併儲存格補上的字數上限：惡意網頁寫很大的 `rowspan`、`colspan` 時不能撐爆記憶體。"""
 _KEEP_SPACE = "\0"
 """`<pre>` 裡的空白先換成這個字元，收合連續空白時才不會被拿掉。"""
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
@@ -54,8 +60,31 @@ class FetchUrlArgs(BaseModel):
     )
 
 
+@dataclass(slots=True)
+class _Cell:
+    colspan: int
+    rowspan: int
+    parts: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class _Table:
+    row: list[_Cell] = field(default_factory=list)
+    """目前這一列的儲存格。"""
+    above: dict[int, tuple[int, str]] = field(default_factory=dict)
+    """上面的列用 `rowspan` 佔住的欄位：第幾欄 → （還要佔幾列、內容）。"""
+
+
+def _span(attrs: list[tuple[str, str | None]], name: str) -> int:
+    value = dict(attrs).get(name) or ""
+    return max(1, int(value)) if re.fullmatch("[0-9]{1,5}", value) else 1
+
+
 class _TextExtractor(HTMLParser):
-    """`<pre>` 保留縮排；表格一列的儲存格用 ` | ` 隔開，空的儲存格也留著位置。"""
+    """`<pre>` 保留縮排；表格一列的儲存格用 ` | ` 隔開，空的儲存格也留著位置。
+
+    合併的儲存格：往下合併時每一列都補上內容，往右合併時補空格，欄位才對得到標題（#480）。
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -65,25 +94,57 @@ class _TextExtractor(HTMLParser):
         self._in_title = False
         self._pre = 0
         self._sup = 0
-        self._tables: list[list[list[str]]] = []
-        """外層到內層的表格，各自目前這一列的儲存格（每格是文字片段）。"""
+        self._tables: list[_Table] = []
+        """外層到內層的表格。"""
+        self._filled = 0
+        """為合併儲存格補上的字數。"""
         self._deeper = 0
         """超過 `MAX_TABLE_DEPTH` 的表格層數，內容併進最後一層。"""
 
     def _emit(self, text: str) -> None:
-        cells = next((row for row in reversed(self._tables) if row), None)
-        (self.parts if cells is None else cells[-1]).append(text)
+        row = next((table.row for table in reversed(self._tables) if table.row), None)
+        (self.parts if row is None else row[-1].parts).append(text)
 
     def _end_row(self) -> None:
         """一列結束：單行的儲存格排成一行；格子裡有段落的（排版用的表格）照樣分行。"""
-        if not self._tables or not self._tables[-1]:
+        if not self._tables or not self._tables[-1].row:
             return
-        cells = ["".join(cell).strip() for cell in self._tables[-1]]
-        self._tables[-1] = []
-        if any("\n" in cell for cell in cells):
-            self._emit("\n\n".join(cells))
-        elif any(cells):
-            self._emit(" | ".join(cells))
+        table = self._tables[-1]
+        row, table.row = table.row, []
+        texts = ["".join(cell.parts).strip() for cell in row]
+        aligned = self._align(table, row, texts)
+        if any("\n" in text for text in texts):
+            self._emit("\n\n".join(texts))
+        elif any(texts):
+            self._emit(" | ".join(aligned))
+
+    def _align(self, table: _Table, row: list[_Cell], texts: list[str]) -> list[str]:
+        """補上合併儲存格佔住的欄位，並記下這一列往下佔的。"""
+        above, table.above = table.above, {}
+        cells: dict[int, str] = {}
+        column = 0
+
+        for cell, text in zip(row, texts, strict=True):
+            while column in above:
+                column += 1
+            cells[column] = text
+            if cell.rowspan > 1:
+                for at in range(column, column + cell.colspan):
+                    # 長的多半是說明或排版用的大格子，不重複，只留位置
+                    short = len(text) <= MAX_REPEATED_CHARS and "\n" not in text
+                    shown = text if at == column and short else ""
+                    table.above[at] = (cell.rowspan - 1, shown)
+            column += cell.colspan
+        for at, (left, text) in above.items():
+            cells.setdefault(at, text)
+            if left > 1:
+                table.above.setdefault(at, (left - 1, text))
+        filled = [cells.get(at, "") for at in range(max(cells) + 1)]
+        self._filled += sum(map(len, filled)) - sum(map(len, texts)) + len(filled) - len(texts)
+        if self._filled > MAX_FILLED_CHARS:
+            table.above = {}
+            return texts
+        return filled
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "title":
@@ -94,14 +155,19 @@ class _TextExtractor(HTMLParser):
             self._sup += 1
         elif tag in ("td", "th"):
             if self._tables:
-                self._tables[-1].append([])
+                # 超過補字上限之後照原本的格子排
+                fill = self._filled <= MAX_FILLED_CHARS
+                colspan = min(_span(attrs, "colspan"), MAX_COLSPAN) if fill else 1
+                rowspan = _span(attrs, "rowspan") if fill else 1
+                self._filled += colspan - 1
+                self._tables[-1].row.append(_Cell(colspan, rowspan))
         elif tag in _BLOCK_TAGS:
             if tag == "tr":
                 self._end_row()  # `</tr>` 可以省略
             self._emit("\n")
             if tag == "table":
                 if len(self._tables) < MAX_TABLE_DEPTH:
-                    self._tables.append([])
+                    self._tables.append(_Table())
                 else:
                     self._deeper += 1
             elif tag == "pre":
@@ -134,7 +200,7 @@ class _TextExtractor(HTMLParser):
             self._emit(superscript(data))
         elif self._pre:
             self._emit(data.expandtabs(4).replace(" ", _KEEP_SPACE))
-        elif any(self._tables):
+        elif any(table.row for table in self._tables):
             self._emit(" ".join(re.split(r"\s+", data)))  # 儲存格裡原始碼的換行只是空白
         else:
             self._emit(data)

@@ -180,21 +180,42 @@ def _docx_blocks(archive: zipfile.ZipFile) -> Iterator[Element]:
     return _stream(archive, DOCUMENT, (f"{_W}p", f"{_W}tbl"))
 
 
-_COPIES = (f"{_MC}Fallback", f"{_W}moveFrom")
-"""重複的內容：文字方塊給舊版 Word 的備用版本，以及追蹤修訂中搬走的原文（新位置還有一份）。"""
+_SKIPPED = (f"{_MC}Fallback", f"{_W}moveFrom", f"{_W}rt")
+"""不讀的內容：文字方塊給舊版 Word 的備用版本、追蹤修訂中搬走的原文（新位置還有一份），以及注音。"""
 _BOX = f"{_W}txbxContent"
 
 
 def _walk(root: Element, *leaves: str) -> Iterator[Element]:
-    """依文件順序走訪 `root` 底下的元素，略過 `_COPIES`；`leaves` 的元素不再往下走。"""
+    """依文件順序走訪 `root` 底下的元素，略過 `_SKIPPED`；`leaves` 的元素不再往下走。"""
     stack = list(reversed(root))
     while stack:
         element = stack.pop()
-        if element.tag in _COPIES:
+        if element.tag in _SKIPPED:
             continue
         yield element
         if element.tag not in leaves:
             stack.extend(reversed(element))
+
+
+_SYMBOLS = {
+    "Wingdings": {0x6F: "☐", 0xA8: "☐", 0xFB: "✗", 0xFC: "✓", 0xFD: "☒", 0xFE: "☑"},
+    "Wingdings 2": {0x4F: "✗", 0x50: "✓", 0x51: "☒", 0x52: "☑", 0xA3: "☐"},
+}
+"""表單常用的勾選符號（`w:sym`：字型與字碼）；其他多半是裝飾，不讀。"""
+
+
+def _symbol(element: Element) -> str:
+    code = int(element.get(f"{_W}char", "0"), 16) & 0xFF  # 有 `F0FE` 與 `00FE` 兩種寫法
+    return _SYMBOLS.get(element.get(f"{_W}font", ""), {}).get(code, "")
+
+
+def _checkbox(element: Element) -> str:
+    """舊式表單的核取方塊：沒有動過時只有預設值。"""
+    state = element.find(f"{_W}checked")
+    if state is None:
+        state = element.find(f"{_W}default")
+    checked = state is not None and state.get(f"{_W}val", "1") in ("1", "true", "on")
+    return "☑" if checked else "☐"
 
 
 def _docx_text(paragraph: Element, numbering: Numbering) -> str:
@@ -219,7 +240,11 @@ def _docx_text(paragraph: Element, numbering: Numbering) -> str:
             parts.append(equation(element))
         elif element.tag == f"{_W}noBreakHyphen":
             parts.append("-")  # Ctrl+Shift+- 打的連字號，電話號碼常用；不是文字而是一個元素
-        elif element.tag == f"{_W}tab":
+        elif element.tag == f"{_W}sym":
+            parts.append(_symbol(element))
+        elif element.tag == f"{_W}checkBox":
+            parts.append(_checkbox(element))
+        elif element.tag in (f"{_W}tab", f"{_W}ptab"):
             parts.append("\t")
         elif element.tag in (f"{_W}br", f"{_W}cr"):
             parts.append("\n")
@@ -237,20 +262,35 @@ def _docx_paragraph(paragraph: Element, headings: dict[str, int], numbering: Num
     return f"{'#' * level} {text}" if text and level else text
 
 
+MAX_SPAN = 63
+"""Word 表格的欄數上限；壞檔寫了很大的數字時不要補出上億格。"""
+
+
+def _span(element: Element | None, default: int) -> int:
+    """跨幾欄（`w:gridSpan`、`w:gridBefore`）。"""
+    value = "" if element is None else element.get(f"{_W}val", "")
+    return min(int(value), MAX_SPAN) if value.isdecimal() else default
+
+
 def _docx_table(table: Element, numbering: Numbering) -> str:
-    """每列一行；儲存格裡的表格併進那一格，不另外成列。"""
+    """每列一行；儲存格裡的表格併進那一格，不另外成列。
+
+    橫向合併的儲存格後面還有其他格時補上空格，欄位才對得到標題。
+    """
     tr, tc, p = f"{_W}tr", f"{_W}tc", f"{_W}p"
     rows = []
     for row in _walk(table, tr):
         if row.tag != tr:
             continue
-        cells = (cell for cell in _walk(row, tc) if cell.tag == tc)
-        rows.append(
-            _row(
-                " ".join(_docx_text(e, numbering) for e in _walk(cell, p) if e.tag == p)
-                for cell in cells
-            )
-        )
+        cells: list[str] = []
+        skipped = _span(row.find(f"{_W}trPr/{_W}gridBefore"), 0)
+        for cell in _walk(row, tc):
+            if cell.tag != tc:
+                continue
+            cells += [""] * skipped
+            cells.append(" ".join(_docx_text(e, numbering) for e in _walk(cell, p) if e.tag == p))
+            skipped = _span(cell.find(f"{_W}tcPr/{_W}gridSpan"), 1) - 1
+        rows.append(_row(cells))
     return "\n".join(rows)
 
 
@@ -314,12 +354,21 @@ def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
 def _shared_strings(archive: zipfile.ZipFile, path: str | None) -> list[str]:
     if path is None:
         return []
-    strings = []
-    for item in _xml(archive, path).iter(f"{_S}si"):
-        # 注音／振假名（`rPh`）不是儲存格的內容
-        phonetic = {t for ph in item.iter(f"{_S}rPh") for t in ph.iter(f"{_S}t")}
-        strings.append("".join(t.text or "" for t in item.iter(f"{_S}t") if t not in phonetic))
-    return strings
+    return [_rich_text(item) for item in _xml(archive, path).iter(f"{_S}si")]
+
+
+def _rich_text(item: Element) -> str:
+    """整格的文字，或分段設定格式的文字；注音／振假名（`rPh`）不是儲存格的內容。"""
+    parts = []
+    for child in item:
+        if child.tag == f"{_S}t":
+            parts.append(child.text or "")
+        elif child.tag == f"{_S}r":
+            text = child.findtext(f"{_S}t") or ""
+            align = child.find(f"{_S}rPr/{_S}vertAlign")
+            raised = align is not None and align.get("val") == "superscript"
+            parts.append(superscript(text) if raised else text)
+    return "".join(parts)
 
 
 def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Dates:
@@ -385,9 +434,11 @@ def _column(reference: str) -> int:
 def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
     kind = cell.get("t", "n")
     if kind == "inlineStr":
-        return "".join(t.text or "" for t in cell.iter(f"{_S}t"))
+        inline = cell.find(f"{_S}is")
+        return "" if inline is None else _rich_text(inline)
     value = cell.findtext(f"{_S}v")
-    if value is None:  # 沒有快取計算結果的公式（不是 Excel 存的檔）也讀不到值
+    # 沒有快取計算結果的公式（不是 Excel 存的檔）讀不到值：沒有 `<v>`，或 openpyxl 寫的空 `<v/>`
+    if not value:
         return ""
     if kind == "s":
         return strings[int(value)]
@@ -398,6 +449,8 @@ def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
         return _moment(value, dates.epoch)
     if kind == "n" and style in dates.durations:
         return _duration(value)
+    if kind == "n" and re.fullmatch(r"-?[0-9]+\.[0-9]{12,}", value):
+        return format(float(value), ".15g")  # `0.30000000000000004`：Excel 最多只顯示 15 位
     return value
 
 
