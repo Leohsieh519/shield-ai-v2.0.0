@@ -167,7 +167,7 @@ def _western(data: bytes) -> str | None:
     if not high or not _WESTERN.issuperset(high) or len(high) > len(data) * MAX_WESTERN:
         return None
     single = sum(len(run) == 1 for run in runs)
-    return data.decode("cp1252") if single >= len(runs) * 0.9 else None
+    return data.decode("cp1252") if single >= len(runs) * 0.6 else None
 
 
 def _legacy_chinese(data: bytes) -> str | None:
