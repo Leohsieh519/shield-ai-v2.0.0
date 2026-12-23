@@ -26,7 +26,8 @@ EMPTY_DRAFT = SkillDraft("", "", "")
 def saved_text(name: str) -> str:
     return (
         f"✅ 已儲存技能「{discord.utils.escape_markdown(name)}」，只有你能用。\n"
-        "-# 輝盾會在適合時自己套用，也可以用 `/技能 執行` 指定。"
+        "-# 輝盾會在適合時自己套用，也可以用 `/技能 執行` 指定。\n"
+        "-# 要給整個伺服器用，請用 `/技能 分享`；已經分享的，修改後要重新分享才會更新。"
     )
 
 
@@ -113,7 +114,8 @@ class ManageView(ui.View):
     async def delete(self, interaction: discord.Interaction, _: ui.Button[Any]) -> None:
         name = discord.utils.escape_markdown(self.skill.name)
         await interaction.response.edit_message(
-            content=f"確定要刪除技能「{name}」嗎？刪除後無法復原。",
+            content=f"確定要刪除技能「{name}」嗎？刪除後無法復原。\n"
+            "如果有分享到伺服器，那裡的也會一起刪除，其他人不能再用。",
             view=DeleteView(self._skills, self.skill),
         )
 
