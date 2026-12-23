@@ -56,6 +56,7 @@ from shield_ai.memory.profile import (
     TONES,
     Profile,
     ProfileStore,
+    keeps_history,
 )
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
@@ -568,6 +569,8 @@ MEMORY_TOGGLES = (
 def _memory(view: "SettingsPanel") -> list[ui.Item[Any]]:
     p = view.profile
     lines = ["## 🧠 記憶"]
+    if not keeps_history(p):
+        lines.append("⚠️ 「🔒 隱私」的對話保留選了「不保存」：目前不讀取也不寫入記憶。")
     buttons: list[ui.Item[Any]] = []
     for name, label, hint in MEMORY_TOGGLES:
         on = getattr(p, name) is not False
