@@ -74,6 +74,7 @@ from shield_ai.providers.router import (
 )
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
+from shield_ai.safety.moderation.base import ModerationProvider
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
@@ -193,6 +194,8 @@ class AgentServices:
     """使用者自建的 Skill（#322）：Agent 與 `/技能` 共用。"""
     billing: Billing
     """計費模式與等級（#318）：`/模型` 顯示等級與點數。"""
+    review_chain: Callable[[], Sequence[ModerationProvider]]
+    """`/admin` 測試文字審查：目前的主要模型與備援（#575）。"""
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -458,6 +461,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             moderator = _moderator(
                 catalog, http, fail_open.active, required=settings.app_env == "production"
             )
+            review_limits: dict[int, asyncio.Semaphore] = {}
             inputs = Inputs(web, drive=drive, memory=memory, moderator=moderator)
             master_key = decode_key(settings.master_key)
             access = AccessControl(access_repo, owner_ids=settings.owner_ids)
@@ -590,6 +594,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 episodes,
                 user_skills,
                 billing,
+                lambda: _guards(catalog, http, review_limits),
                 skills=skills,
             )
     finally:
