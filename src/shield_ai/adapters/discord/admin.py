@@ -2605,7 +2605,7 @@ class QuotaModal(_StaffOnly, ui.Modal, title="設定配額"):
             ],
         )
         self.amount: ui.TextInput[QuotaModal] = ui.TextInput(
-            label="數值（0 = 不限制；預算 0 = 停止服務；留空 = 改回預設）",
+            label="0 = 不限制、不扣點（預算 0 = 停止服務）；留空 = 改回預設",
             required=False,
             max_length=12,
         )
