@@ -32,11 +32,19 @@ def notifier(store: ProfileStore, channel: FakeChannel, dm: FakeChannel) -> Noti
 CARD = type("Card", (), {"jump_url": "https://discord.com/channels/1/2/3"})()
 
 
-async def test_default_only_updates_card(profile_store: ProfileStore) -> None:
+async def test_default_sends_dm(profile_store: ProfileStore) -> None:
+    # 編輯卡片不會跳通知：沒有設定過的人用私訊（#579）
+    channel, dm = FakeChannel(), FakeChannel()
+    await notifier(profile_store, channel, dm).task_done(1, 2, CARD)
+    assert channel.sent == [] and dm.sent == [(f"{DONE}：{CARD.jump_url}", None)]
+    assert await notifier(profile_store, channel, dm).allows_dm(1)
+
+
+async def test_card_mode_sends_nothing(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, notify_mode="card")
     channel, dm = FakeChannel(), FakeChannel()
     await notifier(profile_store, channel, dm).task_done(1, 2, CARD)
     assert channel.sent == [] and dm.sent == []
-    assert await notifier(profile_store, channel, dm).allows_dm(1)
 
 
 async def test_mention_pings_only_the_user(profile_store: ProfileStore) -> None:

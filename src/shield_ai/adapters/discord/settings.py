@@ -43,6 +43,7 @@ from shield_ai.memory.profile import (
     BASIC,
     DEFAULT_EFFORT,
     DEFAULT_LANGUAGE,
+    DEFAULT_NOTIFY,
     EFFORTS,
     GUILD,
     LANGUAGES,
@@ -419,13 +420,13 @@ DELETED = "🗑 已刪除你的所有資料。之後再使用時會從頭開始�
 CANCELLED = "已取消，沒有刪除任何資料。"
 
 
-NOTIFY_MODES = {"card": "只更新卡片", "mention": "在頻道 @我", "dm": "私訊我"}
-"""值和 `app.notify` 的 `CARD`、`MENTION`、`DM` 一致（adapters 不 import app）。"""
+NOTIFY_MODES = {"dm": "私訊我", "mention": "在頻道 @我", "card": "只更新卡片"}
+"""值和 `app.notify` 一致（adapters 不 import app）。"""
 
 
 def _notify(view: "SettingsPanel") -> list[ui.Item[Any]]:
     p = view.profile
-    mode = p.notify_mode or "card"
+    mode = p.notify_mode or DEFAULT_NOTIFY
     dm = p.allow_dm is not False
     lines = [
         "## 🔔 通知",
@@ -442,7 +443,7 @@ def _notify(view: "SettingsPanel") -> list[ui.Item[Any]]:
             "長任務完成時",
             {k: f"長任務完成時：{v}" for k, v in NOTIFY_MODES.items()},
             mode,
-            lambda v: view.save(notify_mode=None if v == "card" else v),
+            lambda v: view.save(notify_mode=None if v == DEFAULT_NOTIFY else v),
         ),
         ui.ActionRow(view.toggle_button("allow_dm", "允許私訊", dm), view.reset_button(NOTIFY)),
     ]
