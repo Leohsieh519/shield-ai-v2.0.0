@@ -19,6 +19,7 @@ from shield_ai.inputs.files import decode_legacy
 from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.builtin.mathml import MathReader
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -108,6 +109,11 @@ class _TextExtractor(HTMLParser):
         self._struck = 0
         self._ruby = False
         """在注音裡；`</rt>` 可以省略。"""
+        self._math: MathReader | None = None
+        self._after_math = False
+        """上一個內容是公式。"""
+        self._katex = 0
+        """在 KaTeX 給畫面用的重複公式裡，`<span>` 的層數。"""
         self._lists: list[int | None] = []
         """外層到內層的清單，下一項的編號；沒有編號的清單是 None。"""
         self._marker = ""
@@ -173,6 +179,12 @@ class _TextExtractor(HTMLParser):
             return texts
         return filled
 
+    def _end_math(self) -> None:
+        if self._math is not None:
+            math, self._math = self._math, None
+            self.handle_data(math.result())
+            self._after_math = True
+
     def _start_item(self, attrs: list[tuple[str, str | None]]) -> None:
         self._marker = ""
         if self._lists and (following := self._lists[-1]) is not None:
@@ -181,7 +193,18 @@ class _TextExtractor(HTMLParser):
             self._marker = f"{number}. "
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "title":
+        if tag in _BLOCK_TAGS or tag in ("td", "th"):
+            self._end_math()  # 沒有寫 `</math>`、`</span>` 時，後面的內容照樣要讀
+            self._katex = 0
+        if self._math is not None:
+            self._math.start(tag, attrs)
+        elif tag == "math":
+            self._math = MathReader(attrs)
+        elif tag == "span":
+            repeated = self._after_math and "katex-html" in (dict(attrs).get("class") or "").split()
+            if self._katex or repeated:
+                self._katex += 1
+        elif tag == "title":
             self._in_title = not self._skip  # 內嵌 SVG 圖示也有 `<title>`，不是網頁的標題
         elif tag in _SKIP_TAGS:
             self._skip += 1
@@ -220,7 +243,13 @@ class _TextExtractor(HTMLParser):
                 self._start_item(attrs)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "title":
+        if tag == "math" or tag in _BLOCK_TAGS:
+            self._end_math()
+        if self._math is not None:
+            self._math.end(tag)
+        elif tag == "span":
+            self._katex = max(0, self._katex - 1)
+        elif tag == "title":
             self._in_title = False
         elif tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)
@@ -246,6 +275,12 @@ class _TextExtractor(HTMLParser):
             self._break(tag)
 
     def handle_data(self, data: str) -> None:
+        if self._math is not None:
+            self._math.data(data)
+            return
+        if self._katex:
+            return
+        self._after_math = False
         if self._in_title:
             self.title += data
             return
@@ -271,6 +306,7 @@ class _TextExtractor(HTMLParser):
 
     def close(self) -> None:
         super().close()
+        self._end_math()
         while self._tables:  # 沒有寫 `</table>`
             self._end_row()
             self._tables.pop()
