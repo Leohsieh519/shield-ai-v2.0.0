@@ -29,6 +29,7 @@ from shield_ai.adapters.discord.admin import (
     FLAG_NO_TARGET,
     NO_SANCTION_DEVELOPER,
     RESOLVED_ELSEWHERE,
+    REVIEW_SAMPLE,
     WARNING_DM,
     AccessLists,
     AdminPanel,
@@ -81,6 +82,7 @@ from shield_ai.adapters.discord.admin import (
     parse_prices,
     pick_options,
     probe,
+    probe_review,
     role_options,
     status_text,
     vendor_options,
@@ -126,6 +128,8 @@ from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
+from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
+from shield_ai.safety.moderation.categories import Category
 from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.campaigns import CampaignRepo, CampaignStats
@@ -241,7 +245,21 @@ def home(
             ResetRepo(db_sessions),
             clock=lambda: NOW,
         ),
+        lambda: (),
     )
+
+
+class FakeReviewer:
+    def __init__(self, name: str, result: tuple[CategoryScore, ...] | str) -> None:
+        self.name, self._result = name, result
+
+    async def classify(
+        self, text: str, *, response: str | None = None
+    ) -> tuple[CategoryScore, ...]:
+        assert text == REVIEW_SAMPLE
+        if isinstance(self._result, str):
+            raise ModerationUnavailable(self._result)
+        return self._result
 
 
 class FakeResponse:
@@ -606,6 +624,51 @@ async def test_roles_snapshot(catalog: Catalog, home: Home) -> None:
     if os.environ.get("UPDATE_SNAPSHOTS"):
         path.write_text(actual, encoding="utf-8", newline="\n")
     assert actual == path.read_text(encoding="utf-8")
+
+
+async def test_review_button_checks_every_model(catalog: Catalog, home: Home) -> None:
+    """平常用不到備援，壞了也看不出來：測試時每個都真的審查一次（#575）。"""
+    chain = [
+        FakeReviewer("nim", "審查模型回應 HTTP 404"),
+        FakeReviewer("titan", ()),
+        FakeReviewer("strict", (CategoryScore(Category.HATE, 1.0),)),
+    ]
+    home = replace(home, review_chain=lambda: chain)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    interaction = FakeInteraction()
+    [test] = [
+        c for c in view.walk_children() if getattr(c, "custom_id", "") == "admin:roles:test_review"
+    ]
+    await test.callback(interaction)  # type: ignore[attr-defined]
+    shown = str(interaction.original[-1].to_components())
+    assert "1. ❌ `nim`：審查模型回應 HTTP 404" in shown and "2. ✅ `titan`：正常" in shown
+    assert "3. ⚠️ `strict`：有回應，但把問候判成 hate" in shown and "全部失敗" not in shown
+    # 改了角色之後，舊的結果不留在畫面上
+    [chat] = catalog.role_ids("default")
+    await view._primary("default", FakeInteraction(values=[str(chat)]))  # type: ignore[arg-type]
+    assert "文字審查測試" not in str(view.to_components())  # type: ignore[no-untyped-call]
+
+
+async def test_review_probe_when_nothing_works() -> None:
+    assert "全部失敗" in await probe_review([FakeReviewer("nim", "連不上審查模型")])
+    assert "沒有可用的文字審查模型" in await probe_review([])
+
+
+async def test_roles_warn_about_missing_keys(catalog: Catalog, home: Home) -> None:
+    backup = NewModel("titan", "Titan", "moderation")
+    provider = NewProvider("aither", "openai_chat", "https://x/v1", "NO_API_KEYS", (backup,))
+    await catalog.add_provider(provider, actor_id=OWNER)
+    guard = await catalog.add_model(
+        catalog.providers()[0].id, NewModel("guard", "Guard", "moderation"), actor_id=OWNER
+    )
+    [titan] = [m.id for m in catalog.models() if m.model_id == "titan"]
+    await catalog.set_role("moderation", [guard, titan], actor_id=OWNER)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    shown = str(view.to_components())  # type: ignore[no-untyped-call]
+    assert (
+        "⚠️ 🛡️ 文字審查：Titan 沒有金鑰，輪到時會失敗。" in shown
+        and "聊天：DeepSeek 沒有" not in shown
+    )
 
 
 async def test_set_primary_keeps_fallbacks(catalog: Catalog, home: Home) -> None:
