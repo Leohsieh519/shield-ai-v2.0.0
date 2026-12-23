@@ -15,6 +15,9 @@ from pathlib import Path
 import pytest
 from docx import Document
 from openpyxl import Workbook
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.cell.text import InlineFont
+from openpyxl.styles import Font
 from openpyxl.utils.datetime import CALENDAR_MAC_1904
 
 from shield_ai.inputs.files import (
@@ -304,6 +307,21 @@ def test_xlsx_keeps_leading_zeros(value: float, number_format: str, expected: st
     buf = io.BytesIO()
     workbook.save(buf)
     assert to_input_file(1, "名單.xlsx", buf.getvalue()).text.splitlines()[1] == f"列 1：{expected}"
+
+
+def test_xlsx_struck_cells_are_marked() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["停售品", 1200, "正常", None])
+    for cell in (sheet["A1"], sheet["B1"], sheet["D1"]):
+        cell.font = Font(strike=True)
+    old = TextBlock(InlineFont(strike=True), "1,000")
+    sheet["A2"] = CellRichText("特價 ", old, " 800")
+    buf = io.BytesIO()
+    workbook.save(buf)
+    lines = to_input_file(1, "價目表.xlsx", buf.getvalue()).text.splitlines()
+    assert lines[1:3] == ["列 1：~~停售品~~ | ~~1200~~ | 正常", "列 2：特價 ~~1,000~~ 800"]
 
 
 def test_xlsx_column_beyond_excel_limit_is_broken() -> None:
