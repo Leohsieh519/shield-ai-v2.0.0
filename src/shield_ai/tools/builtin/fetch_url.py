@@ -17,6 +17,7 @@ import aiohttp
 from pydantic import BaseModel, Field
 
 from shield_ai.inputs.files import decode_legacy
+from shield_ai.inputs.hyperlinks import LinkTargets
 from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
@@ -54,16 +55,6 @@ _KEEP_SPACE = "\0"
 _CELL_BREAK = "\1"
 """儲存格裡 `_CELL_BREAK_TAGS` 的換行先換成這個字元，一列結束時才決定。"""
 _CELL_BREAK_TAGS = {"br", "div", "li", "ol", "p", "ul"}
-_VAGUE_LINK = re.compile(
-    r"這裡|這裏|這邊|此處|點此|按此|點我|連結|網址|下載|報名|申請|表單|附件"
-    r"|\b(?:here|link|download|form|apply|register)\b",
-    re.IGNORECASE,
-)
-"""看不出目的地的連結文字（「報名請按這裡」）：後面要補上網址（#533）。"""
-MAX_VAGUE_CHARS = 12
-_FILE_LINK = re.compile(r"\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|csv|zip)(?:[?#]|$)", re.IGNORECASE)
-MAX_LINKS = 100
-MAX_LINK_CHARS = 500
 _SHOWN_LINK = re.compile(r"（https?://[^）]*）")
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
 _CHARSET_ALIASES = {"big5": "cp950", "gb2312": "gb18030", "gbk": "gb18030"}
@@ -134,7 +125,7 @@ class _TextExtractor(HTMLParser):
         self._link: str | None = None
         """目前這個 `<a>` 的網址。"""
         self._link_text: list[str] = []
-        self._links = 0
+        self._targets = LinkTargets()
         self.parts: list[str] = []
         self.title = ""
         self._skip = 0
@@ -225,16 +216,9 @@ class _TextExtractor(HTMLParser):
     def _end_link(self) -> None:
         """看不出目的地的連結（「這裡」）和檔案，在文字後面補上網址；其他的只留文字。"""
         link, self._link = self._link, None
-        text = " ".join("".join(self._link_text).split())
-        self._link_text = []
-        if not link or not link.startswith(("http://", "https://")) or not text or link in text:
-            return
-        vague = len(text) <= MAX_VAGUE_CHARS and _VAGUE_LINK.search(text)
-        if not (vague or _FILE_LINK.search(link)):
-            return
-        if len(link) <= MAX_LINK_CHARS and self._links < MAX_LINKS:
-            self._links += 1
-            self._emit(f"（{link}）")
+        text, self._link_text = "".join(self._link_text), []
+        if link and (suffix := self._targets.suffix(text, link)):
+            self._emit(suffix)
 
     def _end_math(self) -> None:
         if self._math is not None:
