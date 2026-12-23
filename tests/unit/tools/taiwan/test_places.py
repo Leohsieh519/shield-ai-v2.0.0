@@ -2,7 +2,7 @@
 
 import pytest
 
-from shield_ai.tools.taiwan.places import match_counties, normalize, same_town
+from shield_ai.tools.taiwan.places import match_counties, normalize, same_town, split_county
 
 
 @pytest.mark.parametrize(
@@ -31,6 +31,23 @@ def test_match_counties() -> None:
     assert match_counties("Chiayi County") == ["嘉義縣"]
     assert match_counties("Tokyo") == []
     assert match_counties("  ") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("台北市中山區", (["臺北市"], "中山區")),
+        ("台北中山區", (["臺北市"], "中山區")),
+        ("新北板桥", (["新北市"], "板橋")),
+        ("嘉義東區", (["嘉義市", "嘉義縣"], "東區")),
+        ("花蓮市", (["花蓮縣"], "市")),
+        ("中山區", ([], "中山區")),
+        ("新北投", ([], "新北投")),  # 臺北市北投區的地名
+        ("", ([], "")),
+    ],
+)
+def test_split_county(text: str, expected: tuple[list[str], str]) -> None:
+    assert split_county(text) == expected
 
 
 @pytest.mark.parametrize(
