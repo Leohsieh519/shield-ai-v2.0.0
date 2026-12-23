@@ -55,6 +55,7 @@
 | HEIC、AVIF 圖片 | 不支援，請使用者轉成 JPG 或 PNG | — |
 | 純文字、Markdown、程式碼、JSON、CSV | 直接解碼；CSV 先給欄位名稱與前 20 列 | P2 |
 | Jupyter 筆記本（.ipynb） | 每一格的程式、文字與文字輸出；圖片輸出不讀 | P2 |
+| 電子郵件（.eml） | 寄件者、收件者、日期、主旨與內文；郵件裡的附件只列出檔名 | P2 |
 | PDF（有文字層的） | 抽字（`pypdf`，純 Python、記憶體小），可以依頁讀取 | P2 |
 | 網頁連結 | 和 `fetch_url` 相同：抽出正文 | P2 |
 | Word / Excel / PowerPoint | 文件 Skills（§4） | P3 |
