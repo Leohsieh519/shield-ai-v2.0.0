@@ -345,6 +345,8 @@ class _Formats:
     durations: set[int]
     padded: dict[int, str]
     """補零的格式，例如 `0000-000-000`。"""
+    struck: set[int]
+    """整格畫了刪除線的樣式。"""
 
 
 def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
@@ -385,6 +387,11 @@ def _shared_strings(archive: zipfile.ZipFile, path: str | None) -> list[str]:
     return [_rich_text(item) for item in _xml(archive, path).iter(f"{_S}si")]
 
 
+def _is_struck(font: Element | None) -> bool:
+    strike = None if font is None else font.find(f"{_S}strike")
+    return strike is not None and strike.get("val", "1") not in ("0", "false")
+
+
 def _rich_text(item: Element) -> str:
     """整格的文字，或分段設定格式的文字；注音／振假名（`rPh`）不是儲存格的內容。"""
     parts = []
@@ -395,13 +402,15 @@ def _rich_text(item: Element) -> str:
             text = child.findtext(f"{_S}t") or ""
             align = child.find(f"{_S}rPr/{_S}vertAlign")
             raised = align is not None and align.get("val") == "superscript"
-            parts.append(superscript(text) if raised else text)
+            text = superscript(text) if raised else text
+            struck = text.strip() and _is_struck(child.find(f"{_S}rPr"))
+            parts.append(f"~~{text}~~" if struck else text)
     return "".join(parts)
 
 
 def _formats(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Formats:
     if path is None:
-        return _Formats(epoch, set(), set(), {})
+        return _Formats(epoch, set(), set(), {}, set())
     root = _xml(archive, path)
     dates, durations = set(_BUILTIN_DATES), {_BUILTIN_DURATION}
     padded: dict[int, str] = {}
@@ -419,12 +428,18 @@ def _formats(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Fo
             if _PADDED.fullmatch(shown):
                 padded[number] = shown
     xfs = root.find(f"{_S}cellXfs")
-    formats = [int(xf.get("numFmtId", "0")) for xf in (xfs if xfs is not None else ())]
+    styles = list(xfs) if xfs is not None else []
+    formats = [int(xf.get("numFmtId", "0")) for xf in styles]
+    fonts = root.find(f"{_S}fonts")
+    struck = {
+        str(i) for i, font in enumerate(fonts if fonts is not None else ()) if _is_struck(font)
+    }
     return _Formats(
         epoch,
         {index for index, number in enumerate(formats) if number in dates},
         {index for index, number in enumerate(formats) if number in durations},
         {index: padded[number] for index, number in enumerate(formats) if number in padded},
+        {index for index, xf in enumerate(styles) if xf.get("fontId", "0") in struck},
     )
 
 
@@ -509,7 +524,11 @@ def _sheet_rows(
             if column >= MAX_COLUMNS:
                 raise ValueError("欄數超出範圍")
             cells.extend([""] * (column + 1 - len(cells)))
-            cells[column] = _cell_value(cell, strings, formats)
+            text = _cell_value(cell, strings, formats)
+            # 作廢的品項、原價：和 Word 一樣標示出來（#503）；只劃掉一部分的已經標好
+            if text.strip() and int(cell.get("s", "0")) in formats.struck and "~~" not in text:
+                text = f"~~{text}~~"
+            cells[column] = text
         while cells and not cells[-1].strip():
             cells.pop()
         if cells:
