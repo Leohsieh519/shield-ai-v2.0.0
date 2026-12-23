@@ -79,6 +79,8 @@ class PausedTasks:
         self._inputs = inputs
         self._access = access
         self._pressed: set[str] = set()
+        self._instructing: set[str] = set()
+        """有補充指示正在等這一步做完的 Session。"""
 
     async def restore(self) -> None:
         """bot 啟動時呼叫一次（重新連線時不能再呼叫：會把這個行程的回答也改成暫停）。"""
@@ -205,15 +207,27 @@ class PausedTasks:
             if refusal := await self._refusal(interaction, session):
                 await interaction.followup.send(refusal, ephemeral=True)
                 return
+            # 前一個補充指示還在等這一步做完：檢查和加入之間不能有 await
+            if session_id in self._instructing:
+                await interaction.followup.send(BUSY, ephemeral=True)
+                return
             if running:
                 # 做完目前這一步才停：等卡片停下來，再帶著指示接著做
-                await self._agent.pause(session_id)
-                await self._running.finished(session_id)
-                session = await self._sessions.peek_paused(session_id)
+                self._instructing.add(session_id)
+                try:
+                    await self._agent.pause(session_id)
+                    await self._running.finished(session_id)
+                    session = await self._sessions.peek_paused(session_id)
+                finally:
+                    self._instructing.discard(session_id)
                 if session is None:
                     # 暫停前就做完了（或失敗、被停止）
                     await interaction.followup.send(TASK_ENDED, ephemeral=True)
                     return
+            # 已經有人按了繼續（例如它的補充指示還在審查）：再畫一次會蓋掉那張卡片
+            if self._running.active(session_id):
+                await interaction.followup.send(BUSY, ephemeral=True)
+                return
             await self._proceed(session_id, session, message, instruction)
 
         return submit
@@ -227,8 +241,8 @@ class PausedTasks:
     ) -> None:
         """暫停卡片上的繼續 / 停止。連點兩下、或兩個人同時按：只處理第一次。"""
         assert interaction.message is not None
-        # 檢查和加入之間不能有 await
-        if session_id in self._pressed:
+        # 檢查和加入之間不能有 await。停止不看 `active`：隨時都要能停下來
+        if session_id in self._pressed or (proceed and self._running.active(session_id)):
             await interaction.response.send_message(BUSY, ephemeral=True)
             return
         self._pressed.add(session_id)
