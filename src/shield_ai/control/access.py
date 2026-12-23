@@ -76,7 +76,7 @@ def blocked_reply(block: Block) -> str:
 
 
 class AccessControl:
-    """`AccessGate` 的 DB 實作，加上 `/admin`「存取」頁要用的寫入 API（#132）。
+    """`AccessGate` 的 DB 實作，加上 `/admin`「使用者與伺服器」頁要用的寫入 API（#132）。
 
     所有寫入都和稽核日誌在同一個交易裡（`storage.audit.add_audit`），一起成功、一起失敗，
     不會有沒留下稽核的變更（02 §2）。是不是 Developer 由呼叫端檢查。
@@ -146,7 +146,7 @@ class AccessControl:
         return await self._repo.beta_list()
 
     async def modes(self) -> dict[str, bool]:
-        """緊急停止、維護模式、內測模式現在有沒有開（`/admin` 首頁顯示用）。"""
+        """緊急停止、維護模式、內測模式現在有沒有開（`/admin` 總覽顯示用）。"""
         keys = [KILL_SWITCH, MAINTENANCE, BETA_MODE]
         values = await self._repo.runtime(keys)
         return {key: bool(values.get(key)) for key in keys}

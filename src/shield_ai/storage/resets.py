@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
 from shield_ai.storage.models import ResetCard, UsageReset
-from shield_ai.storage.usage import count_turns, last_reset
+from shield_ai.storage.usage import last_reset, points_used
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +74,7 @@ class ResetRepo:
     ) -> Literal["used", "gone", "nothing_to_reset"]:
         """用掉這一張並重置；`day` 是今天的開始。
 
-        先更新卡片取得寫入鎖，再檢查今天有沒有用過額度：同時按很多次、或同時用不同的卡，
+        先更新卡片取得寫入鎖，再檢查今天有沒有扣過點數：同時按很多次、或同時用不同的卡，
         第二次都會看到已經重置過，不會多用一張。
         """
         async with self._sessions.begin() as session:
@@ -93,7 +93,7 @@ class ResetRepo:
                 return "gone"
             last = await session.scalar(last_reset(user_id))
             since = day if last is None else max(day, last)
-            if not await session.scalar(count_turns(user_id, since)):
+            if not await session.scalar(points_used(user_id, since)):
                 await session.rollback()
                 return "nothing_to_reset"
             session.add(UsageReset(user_id=user_id, created_by=user_id, created_at=now))

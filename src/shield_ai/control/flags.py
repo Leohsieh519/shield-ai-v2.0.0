@@ -29,7 +29,7 @@ FlagScope = Literal["global", "guild", "channel", "user"]
 
 
 class LayeredFlags:
-    """`Flags` 的 DB 實作，加上 `/admin`「功能與配額」頁、`/設定`「功能」頁要用的寫入 API。
+    """`Flags` 的 DB 實作，加上 `/admin`「功能與工具」頁、`/設定`「功能」頁要用的寫入 API。
 
     每次查詢都讀 DB，所以變更即時生效。寫入和稽核日誌在同一個交易裡
     （`storage.audit.add_audit`）。誰可以改哪一層（例如 Guild Admin 只能改自己的伺服器、

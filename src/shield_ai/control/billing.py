@@ -20,8 +20,8 @@
 **試用活動**：正式計費時，符合資格的人提問或打開 `/模型` 就自動領取，優惠到活動結束為止。
 暫時升級和授予的等級取最高的；每天多給的點數、扣點折扣同一種只取最好的一個，不累加。
 
-**重置**：今天的點數與每日回合數一起從重置的時間重新計算；預算、速率限制、工具次數不變。
-Developer 可以立即重置（試用期也有效），或送重置卡讓使用者自己用（只有正式計費時能用）。
+**重置**：今天的點數從重置的時間重新計算；預算、速率限制、工具次數不變。只有正式計費時能用。
+Developer 可以立即重置，或送重置卡讓使用者自己用。
 """
 
 import math
@@ -54,7 +54,8 @@ MAX_BONUS = 1_000_000
 MAX_BANNER = 80
 """公告的字數：回答卡頁尾一行放得下。"""
 NO_CARD = "這張重置卡已經用過或過期了。"
-NOTHING_TO_RESET = "你今天還沒用過額度，先把重置卡留著。"
+NOTHING_TO_RESET = "你今天還沒扣過點數，先把重置卡留著。"
+RESET_NEEDS_PAID = "現在是試用期，不扣點數，沒有東西可以重置。"
 CARDS_NEED_PAID = "現在是試用期，不需要用重置卡。"
 
 TargetType = Literal["user", "role", "guild"]
@@ -119,7 +120,17 @@ class Allowance:
         return min_tier is None or min_tier in self.tiers
 
     def affords(self, points: int) -> bool:
-        return self.daily_points == 0 or self.used + points <= self.daily_points * 10
+        return points == 0 or self.daily_points == 0 or points <= self.left
+
+    @property
+    def left(self) -> int:
+        """今天剩下的點數，單位 0.1 點；不限時沒有意義。"""
+        return max(self.daily_points * 10 - self.used, 0)
+
+    def answers(self, multiplier: float) -> int | None:
+        """這個倍率的模型大約還能回答幾次；None 是不限（等級不限，或這個模型不扣點）。"""
+        cost = self.cost(multiplier)
+        return None if self.daily_points == 0 or cost == 0 else self.left // cost
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,7 +345,9 @@ class Billing:
     # ── 重置 ──
 
     async def reset(self, user_id: int | None, *, actor_id: int, reason: str | None) -> None:
-        """立即重置這位使用者；None 是所有人。"""
+        """立即重置這位使用者；None 是所有人。試用期丟 `ValueError`（訊息可以給使用者看）。"""
+        if (await self.status()).mode is BillingMode.TRIAL:
+            raise ValueError(RESET_NEEDS_PAID)
         target = "all" if user_id is None else f"user:{user_id}"
         change = Change(actor_id, "usage.reset", target, reason)
         await self._resets.reset(user_id, change=change, now=self._clock())

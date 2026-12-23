@@ -16,7 +16,6 @@ from typing import Literal
 
 from shield_ai.control.quotas import (
     DAILY_BUDGET,
-    DAILY_TURNS,
     MONTHLY_BUDGET,
     NO_LIMIT,
     RATE_KEYS,
@@ -26,7 +25,7 @@ from shield_ai.control.quotas import (
 )
 
 MAX_COUNT = 1_000_000
-"""次數類上限的最大值（回合數、每分鐘請求數、工具使用次數）。"""
+"""次數類上限的最大值（每分鐘請求數、工具使用次數）。"""
 MAX_BUDGET = 100_000.0
 """預算的最大值（USD）。"""
 LIST_LIMIT = 12
@@ -52,7 +51,6 @@ class QuotaKey:
 
 
 QUOTA_KEYS = (
-    QuotaKey(DAILY_TURNS, "每人每日回合數", "count", "user"),
     QuotaKey(DAILY_BUDGET, "每日預算", "budget", "guild"),
     QuotaKey(MONTHLY_BUDGET, "每月預算", "budget", "guild"),
     QuotaKey(RATE_KEYS["user"], "使用者每分鐘請求數", "count", "user"),

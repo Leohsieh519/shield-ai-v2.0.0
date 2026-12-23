@@ -576,17 +576,13 @@ async def test_records_usage_for_every_model_call(usage_repo: UsageRepo) -> None
     assert isinstance(events[-1], TurnFailed)
     # 第二步失敗了，第一步的用量仍然記下來
     since = datetime(2000, 1, 1, tzinfo=UTC)
-    assert await usage_repo.turns_since(1, since) == 1
     assert await usage_repo.cost_since(since) == pytest.approx(15 / 1e6)  # Usage(10, 5)
 
 
-def trial(
-    usage: UsageRepo, overrides: QuotaRepo, *, turns: int = 1, tools: int = 100
-) -> TrialQuota:
+def trial(usage: UsageRepo, overrides: QuotaRepo, *, tools: int = 100) -> TrialQuota:
     return TrialQuota(
         usage,
         overrides,
-        daily_turns_per_user=turns,
         daily_budget_usd=1,
         monthly_budget_usd=1,
         rate_per_minute={"user": 100, "channel": 100, "guild": 100},
@@ -595,10 +591,10 @@ def trial(
 
 
 async def used_up(usage: UsageRepo, overrides: QuotaRepo) -> TrialQuota:
-    """今天已經用掉每日上限（1 回合）的配額；0 是不限制，不能拿來表示用完。"""
+    """今天的預算（1 美元）已經用完的配額。"""
     now = datetime.now(UTC)
-    await usage.add(UsageRecord(1, None, "earlier", "m", "chat", 1, 1, 0, 0, 0.0, now))
-    return trial(usage, overrides, turns=1)
+    await usage.add(UsageRecord(1, None, "earlier", "m", "chat", 1, 1, 0, 0, 1.0, now))
+    return trial(usage, overrides)
 
 
 class UnreadableQuota(TrialQuota):
@@ -611,7 +607,6 @@ async def test_quota_check_failure_refuses(usage_repo: UsageRepo, quota_repo: Qu
     quota = UnreadableQuota(
         usage_repo,
         quota_repo,
-        daily_turns_per_user=1,
         daily_budget_usd=1,
         monthly_budget_usd=1,
         rate_per_minute={},
@@ -628,7 +623,7 @@ async def test_quota_refusal_skips_model(usage_repo: UsageRepo, quota_repo: Quot
     quota = await used_up(usage_repo, quota_repo)
     provider = FakeProvider(text("不該呼叫"))
     events = await run(provider, quota=quota)
-    assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message
+    assert isinstance(events[-1], TurnFailed) and "今天的服務額度" in events[-1].message
     assert provider.requests == []
 
 
@@ -767,7 +762,6 @@ async def test_tool_quota_failure_does_not_run_tool(
     quota = UnreadableToolQuota(
         usage_repo,
         quota_repo,
-        daily_turns_per_user=1,
         daily_budget_usd=1,
         monthly_budget_usd=1,
         rate_per_minute={"user": 100, "channel": 100},
@@ -1222,7 +1216,7 @@ async def test_quota_is_checked_before_moderation(
     quota = await used_up(usage_repo, quota_repo)
     guard = GuardStub()
     events = await run(FakeProvider(), quota=quota, moderator=Moderator([guard]))
-    assert isinstance(events[-1], TurnFailed) and "每日上限" in events[-1].message
+    assert isinstance(events[-1], TurnFailed) and "今天的服務額度" in events[-1].message
     assert guard.seen == []  # 額度用完不打審查 API
 
 
@@ -2092,7 +2086,7 @@ async def test_delegate_context_and_usage(usage_repo: UsageRepo, quota_repo: Quo
         agent_router=lambda role: Router.fixed(child, role, role),
         writes=writes,
         recorder=UsageRecorder(usage_repo, price=Price(1, 1, 1)),
-        quota=trial(usage_repo, quota_repo, turns=1),
+        quota=trial(usage_repo, quota_repo),
     )
     assert "researcher: 搜尋並附來源" in parent.requests[0].tools[-1].description
     request = child.requests[0]
@@ -2107,7 +2101,6 @@ async def test_delegate_context_and_usage(usage_repo: UsageRepo, quota_repo: Quo
     assert "中間資料" not in result and "尾端" not in result and 3900 < len(result) < 4100
     assert writes.external("s1")
     assert [e for e in events if isinstance(e, TextDelta)] == [TextDelta("主答案")]
-    assert await usage_repo.turns_since(1, SINCE) == 1
     assert await usage_repo.tool_uses_since(SINCE, user_id=1) == {"delegate": 1, "search": 1}
     assert (await usage_repo.cost_by_model_since(SINCE))["fast"] == pytest.approx(30 / 1e6)
 
