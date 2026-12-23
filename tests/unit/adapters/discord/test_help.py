@@ -10,6 +10,7 @@ from shield_ai.adapters.discord.help import (
     COMMANDS_TEXT,
     help_panel,
     help_prompt,
+    make_banners,
     make_help_button,
     make_help_opener,
     open_custom_id,
@@ -37,7 +38,7 @@ class FakeResponse:
 
 class FakeInteraction:
     def __init__(self, values: list[str] | None = None, guild_id: int | None = None) -> None:
-        self.user = type("U", (), {"id": 1})()
+        self.user = type("U", (), {"id": 1, "display_name": "測試"})()
         self.guild_id = guild_id
         self.response = FakeResponse()
         self.data = {"values": values or []}
@@ -120,6 +121,17 @@ async def test_start_page_shows_campaign_banners() -> None:
     await make_help_opener(default_prefixes, banners)(interaction)  # type: ignore[arg-type]
     assert "🎉 限時試用中" in dumped(interaction.response.sent[0][0])
     assert "🎉 限時試用中" not in dumped(help_prompt(("&",)))  # 公開的卡片不顯示
+
+
+async def test_help_opens_when_billing_is_unavailable() -> None:
+    class Broken:
+        async def allowance(self, *args: Any) -> None:
+            raise LookupError
+
+    banners = make_banners(Broken())  # type: ignore[arg-type]
+    interaction = FakeInteraction()
+    await make_help_opener(default_prefixes, banners)(interaction)  # type: ignore[arg-type]
+    assert "開始使用" in dumped(interaction.response.sent[0][0])
 
 
 async def test_opener_sends_ephemeral_panel_and_switches_pages() -> None:

@@ -106,7 +106,7 @@ def list_text(
     if len(campaigns) > LIST_LIMIT:
         lines.append("-# 比較舊的活動可以從選單選")
     lines.append(
-        "-# 符合資格的人提問或打開 `/模型` 時自動領取，每人一次。"
+        "-# 符合資格的人提問、打開 `/模型` 或 `/說明` 時自動領取，每人一次。"
         "停用只停止新的領取。每個變更都寫進稽核日誌。"
     )
     return "\n".join(lines)

@@ -12,12 +12,15 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import discord
+import structlog
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.inbound import PrefixLookup, user_ref
 from shield_ai.adapters.discord.ui import ids, panel, theme
 from shield_ai.control.billing import Billing
+
+log = structlog.get_logger(__name__)
 
 PANEL = "help"
 OPEN = "help"
@@ -150,9 +153,15 @@ def help_panel(
 
 
 def make_banners(billing: Billing) -> Banners:
+    """讀不到計費資料時不顯示公告：說明照樣打得開，計費的 fail-closed 在提問時擋。"""
+
     async def banners(interaction: discord.Interaction) -> Sequence[str]:
         user = user_ref(interaction.user)
-        allowance = await billing.allowance(user.id, interaction.guild_id, user.role_ids)
+        try:
+            allowance = await billing.allowance(user.id, interaction.guild_id, user.role_ids)
+        except Exception as exc:
+            log.warning("help_banners_failed", error=type(exc).__name__)
+            return ()
         return () if allowance is None else allowance.banners
 
     return banners
