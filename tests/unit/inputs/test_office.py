@@ -281,6 +281,31 @@ def test_xlsx_1904_dates() -> None:
     assert "列 1：2026-01-01 | 2026-01-01 08:30:00" in text
 
 
+@pytest.mark.parametrize(
+    ("value", "number_format", "expected"),
+    [
+        (912345678, "0000000000", "0912345678"),
+        (912345678, "0000-000-000", "0912-345-678"),
+        (223456789, r"\(00\)\ 0000\-0000;@", "(02) 2345-6789"),
+        (123, '"0"0000', "00123"),
+        (1234567, "00000", "1234567"),
+        (1234567, "00-000", "1234-567"),
+        (7, "0", "7"),
+        (-7, "000", "-7"),
+        (1.5, "000", "1.5"),
+    ],
+)
+def test_xlsx_keeps_leading_zeros(value: float, number_format: str, expected: str) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["A1"] = value
+    sheet["A1"].number_format = number_format
+    buf = io.BytesIO()
+    workbook.save(buf)
+    assert to_input_file(1, "名單.xlsx", buf.getvalue()).text.splitlines()[1] == f"列 1：{expected}"
+
+
 def test_xlsx_column_beyond_excel_limit_is_broken() -> None:
     """照欄號補空格：`ZZZZZ1` 不擋的話 zip 不到 1 KB 就能吃掉幾百 MB。"""
     assert to_input_file(1, "a.xlsx", _sheet_zip("XFD1")).text.endswith(
