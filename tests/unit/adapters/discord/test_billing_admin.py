@@ -13,6 +13,7 @@ from shield_ai.adapters.discord.billing_admin import (
     BillingView,
     CardModal,
     GrantModal,
+    LimitModal,
     ModeModal,
     PriceModal,
     ResetModal,
@@ -31,7 +32,7 @@ from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider
 from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.tiers import TierInfo, TierRepo
-from shield_ai.storage.usage import UsageRepo
+from shield_ai.storage.usage import UsageRecord, UsageRepo
 
 NOW = datetime(2026, 12, 22, 4, tzinfo=UTC)  # 台灣時間 12:00
 DEV, GUILD, ROLE = 7, 77, 88
@@ -268,6 +269,61 @@ async def test_bad_tier_is_refused(
     assert error in text(view) and await billing.tiers() == before
 
 
+async def test_set_period_and_short_window(view: BillingView, billing: Billing) -> None:
+    assert button(view, "limits").disabled
+    await button(view, "tier").callback(click("free"))
+    opened = click()
+    await button(view, "limits").callback(opened)
+    [modal] = opened.response.modals
+    assert [o.value for o in modal.period.options if o.default] == ["day"]
+    await submit(modal, period="week", points="100", window_points="20", window_hours="5")
+    assert "✅ 「免費」改成每週 100 點、每 5 小時最多 20 點。" in text(view)
+    assert "- 免費 `free`：每週 100 點、每 5 小時最多 20 點" in text(view)
+    # 修改名稱時不會把週期與短時間上限改回預設
+    await submit(TierModal(view, view.tier()), name="基本", default="yes")
+    free = view.tier()
+    assert free is not None and free.is_default
+    assert (free.name, free.period, free.window_points, free.window_hours) == (
+        "基本",
+        "week",
+        20,
+        5,
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "error"),
+    [
+        ({"points": "x"}, "「每個週期的點數」"),
+        ({"window_points": "5"}, "短時間上限要一起填"),
+        ({"window_hours": "5"}, "短時間上限要一起填"),
+        ({"window_points": "5", "window_hours": "169"}, "「每幾小時」"),
+    ],
+)
+async def test_bad_limits_are_refused(
+    view: BillingView, billing: Billing, changed: dict[str, str], error: str
+) -> None:
+    before = await billing.tiers()
+    await submit(LimitModal(view, before[0]), period="week", **changed)
+    assert error in text(view) and await billing.tiers() == before
+
+
+async def test_target_shows_points(
+    view: BillingView, billing: Billing, db_sessions: Sessions
+) -> None:
+    assert "**點數**" not in text(await target(billing))  # 試用期
+    await billing.switch(BillingMode.PAID, actor_id=DEV, reason=None)
+    await UsageRepo(db_sessions).add(
+        UsageRecord(123, None, "s", "m", "chat", 0, 0, 0, 0, 0.0, NOW, points=15)
+    )
+    shown = text(await target(billing))
+    assert "**點數**（免費；不含角色與伺服器的授予）" in shown
+    assert "- 今天剩下 18.5 / 20 點（12/23 00:00 重新計算）" in shown
+    await billing.grant("user", 123, "plus", actor_id=DEV)
+    assert "**點數**（進階；不含角色與伺服器的授予）\n- 點數不限" in text(await target(billing))
+    assert "**點數**" not in text(await target(billing, "guild", GUILD))
+
+
 # ── 授予 ──
 
 
@@ -337,6 +393,7 @@ async def test_everything_rechecks_permission(view: BillingView, catalog: Catalo
         view,
         ModeModal(view),
         TierModal(view, None),
+        LimitModal(view, view.tiers[0]),
         TargetBilling("user", 123, view.billing, deny),
         GrantModal(view, "role", None),
         ResetModal(view),
