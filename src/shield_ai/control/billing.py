@@ -10,7 +10,11 @@
 讀不到、值看不懂或沒有等級時丟例外，不當成試用期或不限（fail-closed）。誰能操作由呼叫端檢查。
 
 **點數**：每回合固定扣模型的倍率，無條件進位到 0.1 點；內部與 `usage_events.points` 都用 0.1 點
-為單位的整數。台灣時間午夜重新計算。回合怎麼套用見 `agent/billing.py`。
+為單位的整數。回合怎麼套用見 `agent/billing.py`。
+
+**點數的上限**（#464）：等級設定每天 / 每週（週一）/ 每月（1 日）幾點，台灣時間午夜重新計算；
+可以另外加「每 H 小時最多 N 點」。兩個都要夠才能用。短時間的視窗從第一次使用開始，H 小時後整個
+重新計算，所以說得出確切的恢復時間；開始時間存在 `point_windows`。
 
 **告知一次**：切到正式計費後第一次使用，或等級到期後第一次使用時，說明現在的等級與點數。
 試用活動結束時、結束前 3 天也各說明一次。
@@ -18,9 +22,9 @@
 同一個人在不同地方的等級本來就可能不同，比較等級會把換地方誤認成到期。
 
 **試用活動**：正式計費時，符合資格的人提問或打開 `/模型` 就自動領取，優惠到活動結束為止。
-暫時升級和授予的等級取最高的；每天多給的點數、扣點折扣同一種只取最好的一個，不累加。
+暫時升級和授予的等級取最高的；每個週期多給的點數、扣點折扣同一種只取最好的一個，不累加。
 
-**重置**：今天的點數從重置的時間重新計算；預算、速率限制、工具次數不變。只有正式計費時能用。
+**重置**：週期與短時間的點數一起從重置的時間重新計算；預算、速率限制、工具次數不變。只有正式計費時能用。
 Developer 可以立即重置，或送重置卡讓使用者自己用。
 """
 
@@ -41,7 +45,7 @@ from shield_ai.storage.usage import UsageRepo
 
 BILLING_MODE = "billing_mode"
 
-HOW_TO_GET_MORE = "用 `/模型` 看各模型扣幾點與今天剩下的點數，需要更多請聯絡開發者"
+HOW_TO_GET_MORE = "用 `/模型` 看各模型扣幾點與剩下的點數，需要更多請聯絡開發者"
 
 REMIND = timedelta(days=3)
 """活動結束前多久提醒一次。"""
@@ -50,13 +54,18 @@ MAX_CARDS = 100
 MAX_ENDING = 2
 """一次最多提醒幾個快結束的活動：頁尾的字數有限。"""
 MAX_BONUS = 1_000_000
-"""試用活動每天最多多給幾點。"""
+"""試用活動每個週期最多多給幾點。"""
 MAX_BANNER = 80
 """公告的字數：回答卡頁尾一行放得下。"""
 NO_CARD = "這張重置卡已經用過或過期了。"
-NOTHING_TO_RESET = "你今天還沒扣過點數，先把重置卡留著。"
+NOTHING_TO_RESET = "你的點數還是滿的，先把重置卡留著。"
 RESET_NEEDS_PAID = "現在是試用期，不扣點數，沒有東西可以重置。"
 CARDS_NEED_PAID = "現在是試用期，不需要用重置卡。"
+
+PERIODS = {"day": "每天", "week": "每週", "month": "每月"}
+"""`tiers.period` 的名稱。"""
+THIS_PERIOD = {"day": "今天", "week": "這週", "month": "這個月"}
+MAX_WINDOW_HOURS = 24 * 7
 
 TargetType = Literal["user", "role", "guild"]
 
@@ -86,6 +95,31 @@ def points_for(multiplier: float, discount: int = 0) -> int:
     return math.ceil(round(multiplier * 10 * (100 - discount) / 100, 6))
 
 
+def period_bounds(period: str, now: datetime) -> tuple[datetime, datetime]:
+    """`now` 所在週期的開始與下一次重新計算的時間（台灣時間午夜）。"""
+    day = now.astimezone(TAIPEI).replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "week":
+        start = day - timedelta(days=day.weekday())
+        return start, start + timedelta(days=7)
+    if period == "month":
+        start = day.replace(day=1)
+        return start, (start + timedelta(days=32)).replace(day=1)
+    return day, day + timedelta(days=1)
+
+
+def limits_text(tier: TierInfo, bonus: int = 0) -> str:
+    """「每週 100 點、每 5 小時最多 20 點」；都沒有是「點數不限」。"""
+    parts = [f"{PERIODS[tier.period]} {tier.points + bonus} 點"] if tier.points else []
+    if tier.window_points:
+        parts.append(f"每 {tier.window_hours} 小時最多 {tier.window_points} 點")
+    return "、".join(parts) or "點數不限"
+
+
+def clock_text(at: datetime) -> str:
+    """給使用者看的時間（台灣時間）。"""
+    return f"{at.astimezone(TAIPEI):%m/%d %H:%M}"
+
+
 @dataclass(frozen=True, slots=True)
 class Allowance:
     """正式計費時，一位使用者現在的等級與點數。"""
@@ -94,13 +128,20 @@ class Allowance:
     tiers: tuple[str, ...]
     """這個等級用得到的 `min_tier`：自己和更低的等級。"""
     used: int
-    """今天扣的點數，單位 0.1 點。"""
+    """這個週期扣的點數，單位 0.1 點。"""
     bonus: int = 0
-    """試用活動每天多給的點數。"""
+    """試用活動每個週期多給的點數。"""
     discount: int = 0
     """試用活動少扣的百分比。"""
     claims: tuple[Claim, ...] = ()
     """領了、還沒到期的試用活動。"""
+    renews_at: datetime | None = None
+    """週期下一次重新計算的時間。"""
+    window_used: int = 0
+    window_ends: datetime | None = None
+    """目前的短時間視窗扣的點數與結束時間；None 是沒有視窗，下次使用才開始。"""
+    since: datetime | None = None
+    """週期與視窗比較早的開始時間：之後扣過點數，重置才有用。"""
 
     @property
     def banners(self) -> list[str]:
@@ -108,9 +149,9 @@ class Allowance:
         return [c.banner for c in sorted(self.claims, key=lambda c: c.expires_at) if c.banner]
 
     @property
-    def daily_points(self) -> int:
-        """今天總共的點數；0 = 不限。"""
-        return self.tier.daily_points and self.tier.daily_points + self.bonus
+    def points(self) -> int:
+        """這個週期總共的點數；0 = 不限。"""
+        return self.tier.points and self.tier.points + self.bonus
 
     def cost(self, multiplier: float) -> int:
         """用這個倍率的模型回答一次扣幾點（單位 0.1 點）。"""
@@ -119,18 +160,51 @@ class Allowance:
     def allows(self, min_tier: str | None) -> bool:
         return min_tier is None or min_tier in self.tiers
 
-    def affords(self, points: int) -> bool:
-        return points == 0 or self.daily_points == 0 or points <= self.left
+    def _limits(self) -> list[tuple[int, int, datetime | None]]:
+        """每個上限的 `(總共, 剩下, 重新計算的時間)`，點數單位 0.1 點。"""
+        limits = []
+        if total := self.points * 10:
+            limits.append((total, max(total - self.used, 0), self.renews_at))
+        if total := self.tier.window_points * 10:
+            limits.append((total, max(total - self.window_used, 0), self.window_ends))
+        return limits
 
     @property
-    def left(self) -> int:
-        """今天剩下的點數，單位 0.1 點；不限時沒有意義。"""
-        return max(self.daily_points * 10 - self.used, 0)
+    def left(self) -> int | None:
+        """現在最多還能扣幾點（單位 0.1 點）；None 是不限。"""
+        return min((left for _, left, _ in self._limits()), default=None)
+
+    def affords(self, points: int) -> bool:
+        return points == 0 or self.left is None or points <= self.left
+
+    def recovers_at(self, points: int) -> datetime | None:
+        """要扣 `points` 時，不夠的上限全部重新計算的時間；None 是等也不會夠（上限太小）。"""
+        short = [(total, at) for total, left, at in self._limits() if points > left]
+        times = [at for total, at in short if at is not None and points <= total]
+        return max(times, default=None) if len(times) == len(short) else None
 
     def answers(self, multiplier: float) -> int | None:
         """這個倍率的模型大約還能回答幾次；None 是不限（等級不限，或這個模型不扣點）。"""
-        cost = self.cost(multiplier)
-        return None if self.daily_points == 0 or cost == 0 else self.left // cost
+        cost, left = self.cost(multiplier), self.left
+        return None if left is None or cost == 0 else left // cost
+
+    def left_lines(self) -> list[str]:
+        """每個上限剩下多少、什麼時候重新計算；不限時是空的。"""
+        lines = []
+        if self.points:
+            left = max(self.points - self.used / 10, 0)
+            until = "" if self.renews_at is None else f"（{clock_text(self.renews_at)} 重新計算）"
+            lines.append(f"{THIS_PERIOD[self.tier.period]}剩下 {left:g} / {self.points} 點{until}")
+        if self.tier.window_points:
+            hours, limit = self.tier.window_hours, self.tier.window_points
+            left = max(limit - self.window_used / 10, 0)
+            lines.append(
+                f"每 {hours} 小時最多 {limit} 點（下次提問開始計時）"
+                if self.window_ends is None
+                else f"這 {hours} 小時剩下 {left:g} / {limit} 點"
+                f"（{clock_text(self.window_ends)} 重新計算）"
+            )
+        return lines
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,10 +233,10 @@ def _was_better(claim: Claim, now: Allowance) -> bool:
     if claim.benefit == "tier":
         return claim.tier is not None and claim.tier.rank > now.tier.rank
     if claim.benefit == "points_bonus":
-        return now.daily_points != 0 and claim.amount > now.bonus
+        return now.points != 0 and claim.amount > now.bonus
     if claim.benefit == "reset_card":
         return False  # 卡片有自己的期限，活動結束不影響
-    return now.daily_points != 0 and claim.amount > now.discount
+    return now.points != 0 and claim.amount > now.discount
 
 
 def _with_scope(info: CampaignInfo) -> CampaignInfo:
@@ -185,7 +259,7 @@ def _with_offer(info: CampaignInfo) -> CampaignInfo:
             raise ValueError("請選要暫時升級成哪個等級")
         return replace(info, amount=None, card_days=None)
     limits = {
-        "points_bonus": (MAX_BONUS, "每天多給的點數"),
+        "points_bonus": (MAX_BONUS, "每個週期多給的點數"),
         "multiplier_discount": (99, "少扣的百分比"),
         "reset_card": (MAX_CARDS, "重置卡的張數"),
     }
@@ -265,28 +339,61 @@ class Billing:
     # ── 等級 ──
 
     async def allowance(
-        self, user_id: int, guild_id: int | None, role_ids: Collection[int]
+        self,
+        user_id: int,
+        guild_id: int | None,
+        role_ids: Collection[int],
+        *,
+        claim: bool = True,
     ) -> Allowance | None:
-        """這位使用者在這個地方的等級與點數；試用期是 None。有可以領的試用活動時先領。"""
+        """這位使用者在這個地方的等級與點數；試用期是 None。
+
+        有可以領的試用活動時先領；`claim=False` 只看不領（`/admin`）。
+        """
         if (await self.status()).mode is BillingMode.TRIAL:
             return None
-        await self._claim(user_id, guild_id, role_ids)
-        claims = await self._campaigns.active(user_id, self._clock())
+        if claim:
+            await self._claim(user_id, guild_id, role_ids)
+        now = self._clock()
+        claims = await self._campaigns.active(user_id, now)
         tier = await self.tier_of(user_id, guild_id, role_ids)
         # 一樣高時用原本的等級
         for c in claims:
             if c.tier is not None and c.tier.rank > tier.rank:
                 tier = c.tier
         lower = tuple(t.id for t in await self._tiers.tiers() if t.rank <= tier.rank)
-        since = await self._usage.counted_from(user_id, self._today())
+        start, renews_at = period_bounds(tier.period, now)
+        window = await self._window(user_id, tier, now)
         return Allowance(
             tier,
             lower,
-            await self._usage.points_since(user_id, since),
+            await self._points(user_id, start),
             bonus=_best(claims, "points_bonus"),
             discount=_best(claims, "multiplier_discount"),
             claims=tuple(claims),
+            renews_at=renews_at,
+            window_used=0 if window is None else await self._points(user_id, window),
+            window_ends=None if window is None else window + timedelta(hours=tier.window_hours),
+            since=start if window is None else min(start, window),
         )
+
+    async def _points(self, user_id: int, start: datetime) -> int:
+        since = await self._usage.counted_from(user_id, start)
+        return await self._usage.points_since(user_id, since)
+
+    async def _window(self, user_id: int, tier: TierInfo, now: datetime) -> datetime | None:
+        """目前的短時間視窗的開始；沒有設定、過期或之後重置過是 None。"""
+        if not tier.window_points:
+            return None
+        start = await self._usage.window_start(user_id)
+        if start is None or start + timedelta(hours=tier.window_hours) <= now:
+            return None
+        return start if await self._usage.counted_from(user_id, start) == start else None
+
+    async def use(self, user_id: int, allowance: Allowance) -> None:
+        """要扣點的回合開始時呼叫：沒有進行中的短時間視窗就開始一個。"""
+        if allowance.tier.window_points and allowance.window_ends is None:
+            await self._usage.open_window(user_id, self._clock())
 
     async def _claim(self, user_id: int, guild_id: int | None, role_ids: Collection[int]) -> None:
         now = self._clock()
@@ -309,10 +416,6 @@ class Billing:
             if tier.is_default:
                 return tier
         raise LookupError("還沒有建立等級")
-
-    def _today(self) -> datetime:
-        local = self._clock().astimezone(TAIPEI)
-        return local.replace(hour=0, minute=0, second=0, microsecond=0)
 
     # ── 試用活動 ──
 
@@ -373,11 +476,15 @@ class Billing:
         """還能用的重置卡，快到期的在前。"""
         return await self._resets.cards(user_id, self._clock())
 
-    async def use_card(self, user_id: int, card_id: int) -> None:
+    async def use_card(
+        self, user_id: int, guild_id: int | None, role_ids: Collection[int], card_id: int
+    ) -> None:
         """用掉這一張並重置；不能用時丟 `ValueError`（訊息可以給使用者看），卡片不會少。"""
-        if (await self.status()).mode is BillingMode.TRIAL:
+        allowance = await self.allowance(user_id, guild_id, role_ids)
+        if allowance is None:
             raise ValueError(CARDS_NEED_PAID)
-        result = await self._resets.use(user_id, card_id, self._today(), self._clock())
+        assert allowance.since is not None
+        result = await self._resets.use(user_id, card_id, allowance.since, self._clock())
         if result == "gone":
             raise ValueError(NO_CARD)
         if result == "nothing_to_reset":
@@ -417,9 +524,7 @@ class Billing:
             ]
         lines = []
         if head is not None:
-            daily = allowance.daily_points
-            points = f"每天 {daily} 點" if daily else "點數不限"
-            lines = [f"{head}，{points}", HOW_TO_GET_MORE]
+            lines = [f"{head}，{limits_text(tier, allowance.bonus)}", HOW_TO_GET_MORE]
         lines += ending[:MAX_ENDING]
         return Explanation("\n".join(lines), now) if lines else None
 
@@ -438,8 +543,16 @@ class Billing:
 
     async def save_tier(self, tier: TierInfo, *, actor_id: int) -> TierInfo:
         """新增或修改；第一個等級一定是預設。規則不符時丟 `ValueError`（訊息可以給使用者看）。"""
-        if tier.daily_points < 0:
-            raise ValueError("每天的點數不能小於 0（0 = 不限）")
+        if tier.points < 0:
+            raise ValueError("點數不能小於 0（0 = 不限）")
+        if tier.period not in PERIODS:
+            raise ValueError("週期要是每天、每週或每月")
+        if (tier.window_points, tier.window_hours) != (0, 0) and not (
+            tier.window_points > 0 and 1 <= tier.window_hours <= MAX_WINDOW_HOURS
+        ):
+            raise ValueError(
+                f"短時間上限要一起填點數與小時（1 到 {MAX_WINDOW_HOURS}），都填 0 是沒有"
+            )
         change = Change(actor_id, "tier.set", f"tier:{tier.id}", None)
         return await self._tiers.save_tier(tier, change=change, now=self._clock())
 

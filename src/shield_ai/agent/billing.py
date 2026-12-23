@@ -12,15 +12,16 @@ from dataclasses import dataclass
 import structlog
 
 from shield_ai.agent.inbound import InboundMessage
-from shield_ai.control.billing import Billing, Explanation, points_for
+from shield_ai.control.billing import Allowance, Billing, Explanation, clock_text, points_for
 from shield_ai.providers.router import Choice
 
 log = structlog.get_logger(__name__)
 
 NO_ALLOWED_MODEL = "你的等級目前沒有可以使用的模型。用 `/模型` 看可以選哪些。"
 LOCKED_OUT = "你的等級不能用原本的模型，已改用倍率最低的模型"
-CHEAPEST = "今天的點數不夠，已改用倍率最低的模型（台灣時間午夜重新計算）"
-OUT_OF_POINTS = "今天剩下的點數不夠再回答一次，台灣時間午夜重新計算"
+CHEAPEST = "剩下的點數不夠，已改用倍率最低的模型"
+OUT_OF_POINTS = "剩下的點數不夠再回答一次"
+RECOVERS = "，{}（台灣時間）重新計算"
 HAS_CARDS = "。你有 {} 張重置卡，可以在 `/模型` 使用"
 
 
@@ -45,6 +46,11 @@ class Charge:
         """這次要扣的點數。改用倍率比較低的備援時扣備援的，不會扣得比原本的選擇多。"""
         points, self.points = min(self.points, points_for(used.multiplier, self.discount)), 0
         return points
+
+
+def _recovers(allowance: Allowance, points: int) -> str:
+    at = allowance.recovers_at(points)
+    return "" if at is None else RECOVERS.format(clock_text(at))
 
 
 class TurnBilling:
@@ -83,10 +89,12 @@ class TurnBilling:
         if not allowance.affords(points):
             cards = await self._billing.cards(user.id)
             hint = HAS_CARDS.format(len(cards)) if cards else ""
-            charge.downgrade = CHEAPEST + hint
+            charge.downgrade = CHEAPEST + _recovers(allowance, points) + hint
             points = allowance.cost(self.choices(charge, choices)[0].multiplier)
             if not allowance.affords(points):
-                return OUT_OF_POINTS + hint
+                return OUT_OF_POINTS + _recovers(allowance, points) + hint
+        if points:
+            await self._billing.use(user.id, allowance)
         charge.points = points
         return charge
 

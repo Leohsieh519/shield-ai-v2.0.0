@@ -3,7 +3,7 @@
 選了就存成使用者的**全域**偏好，Router 下一次回答就會先用它（#89）。選的模型被停用時，
 Router 自動改用 `default` 角色，這裡也會提示。回覆是 ephemeral，面板不是持久 view。
 
-正式計費時另外顯示等級、今天剩下的點數與大約還能問幾次，等級不夠的模型標 🔒、選了會被拒絕（#318）。
+正式計費時另外顯示等級、剩下的點數與大約還能問幾次，等級不夠的模型標 🔒、選了會被拒絕（#318）。
 這裡只是提示，真正的限制在回合開始時（`agent/billing.py`）。有重置卡時可以在這裡使用，按兩次才會扣。
 
 `scope:conversation`、伺服器限制可選模型是 P2。
@@ -20,7 +20,7 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.inbound import user_ref
 from shield_ai.adapters.discord.ui import theme
-from shield_ai.control.billing import Allowance
+from shield_ai.control.billing import PERIODS, Allowance
 from shield_ai.providers.catalog import Catalog
 from shield_ai.storage.catalog import ModelRecord
 from shield_ai.storage.resets import Card
@@ -39,7 +39,9 @@ class Account(Protocol):
 
     async def cards(self, user_id: int) -> Sequence[Card]: ...
 
-    async def use_card(self, user_id: int, card_id: int) -> None: ...
+    async def use_card(
+        self, user_id: int, guild_id: int | None, role_ids: Collection[int], card_id: int
+    ) -> None: ...
 
 
 class Usage(NamedTuple):
@@ -80,13 +82,10 @@ def current_model(
 
 
 def points_text(allowance: Allowance, model: ModelRecord | None) -> str:
-    tier, daily = allowance.tier, allowance.daily_points
-    if daily == 0:
-        return f"等級：**{tier.name}**，點數不限。"
-    lines = [
-        f"等級：**{tier.name}**，今天剩下 {allowance.left / 10:g} / {daily} 點"
-        "（每次回答扣模型的倍率，台灣時間午夜重新計算）。"
-    ]
+    left = allowance.left_lines()
+    if not left:
+        return f"等級：**{allowance.tier.name}**，點數不限。"
+    lines = [f"等級：**{allowance.tier.name}**（每次回答扣模型的倍率）", *(f"- {x}" for x in left)]
     if model is not None:
         answers = allowance.answers(model.multiplier)
         if answers is None:
@@ -95,7 +94,7 @@ def points_text(allowance: Allowance, model: ModelRecord | None) -> str:
             lines.append(f"目前的模型大約還能問 {answers} 次。")
         else:
             lines.append("點數不夠用目前的模型，會改用倍率最低的模型；都不夠時要等重新計算。")
-    offers = [f"每天多 {allowance.bonus} 點"] if allowance.bonus else []
+    offers = [f"{PERIODS[allowance.tier.period]}多 {allowance.bonus} 點"] if allowance.bonus else []
     if allowance.discount:
         offers.append(f"每次少扣 {allowance.discount}%")
     if offers:
@@ -106,7 +105,7 @@ def points_text(allowance: Allowance, model: ModelRecord | None) -> str:
 def cards_text(cards: Sequence[Card]) -> str:
     first = cards[0].expires_at
     until = "" if first is None else f"，最近一張 {discord.utils.format_dt(first, 'R')}到期"
-    return f"🎫 重置卡 {len(cards)} 張{until}：把今天的點數重新計算。"
+    return f"🎫 重置卡 {len(cards)} 張{until}：把點數重新計算。"
 
 
 def page_text(
@@ -263,7 +262,8 @@ def make_model_opener(
         return Usage(allowance, await account.cards(user_id))
 
     async def use_card(interaction: discord.Interaction, card: Card) -> Usage:
-        await account.use_card(interaction.user.id, card.id)
+        roles = user_ref(interaction.user).role_ids
+        await account.use_card(interaction.user.id, interaction.guild_id, roles, card.id)
         log.info("reset_card_used", user_id=interaction.user.id)
         return await usage(interaction)
 

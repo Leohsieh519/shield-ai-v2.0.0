@@ -21,6 +21,8 @@ from shield_ai.control.billing import (
     BillingMode,
     BillingStatus,
     Scheduled,
+    limits_text,
+    period_bounds,
 )
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.storage.access import AccessRepo
@@ -375,12 +377,12 @@ async def test_benefits_take_the_best_of_each_kind(
         await campaign(db_sessions, "multiplier_discount", discount)
     now = await allowed(billing)
     assert (now.tier, now.tiers) == (PLUS, ("free", "plus"))
-    assert (now.daily_points, now.discount) == (130, 50)
+    assert (now.points, now.discount) == (130, 50)
     assert (now.cost(1), now.cost(0.7)) == (5, 4)  # ×1 打折後真的扣得比較少
     assert now.affords(1300) and not now.affords(1301)
     clock.now = ENDS
     now = await allowed(billing)
-    assert (now.tier, now.daily_points, now.cost(1)) == (FREE, 20, 10)
+    assert (now.tier, now.points, now.cost(1)) == (FREE, 20, 10)
 
 
 @pytest.mark.usefixtures("paid")
@@ -391,7 +393,7 @@ async def test_higher_grant_and_unlimited_points_are_kept(
     await campaign(db_sessions, "points_bonus", 10)
     await billing.grant("user", USER, "pro", actor_id=DEV)
     now = await allowed(billing)
-    assert now.tier == PRO and now.daily_points == 0 and now.affords(10**6)
+    assert now.tier == PRO and now.points == 0 and now.affords(10**6)
 
 
 @pytest.mark.usefixtures("paid")
@@ -502,6 +504,119 @@ async def test_tier_in_a_running_campaign_cannot_be_deleted(
     assert [t.id for t in await billing.tiers()] == ["free", "pro"]
 
 
+# ── 週期與短時間上限（#464）──
+
+
+@pytest.mark.parametrize(
+    ("period", "now", "start", "end"),
+    [
+        # 台灣時間 12-22（二）12:00
+        ("day", NOW, "2026-12-22", "2026-12-23"),
+        ("week", NOW, "2026-12-21", "2026-12-28"),
+        ("month", NOW, "2026-12-01", "2027-01-01"),
+        # UTC 還是 12-27（日），台灣已經是週一
+        ("week", datetime(2026, 12, 27, 16, tzinfo=UTC), "2026-12-28", "2027-01-04"),
+        ("month", datetime(2026, 12, 31, 16, tzinfo=UTC), "2027-01-01", "2027-02-01"),
+        ("month", datetime(2027, 1, 31, 15, 59, tzinfo=UTC), "2027-01-01", "2027-02-01"),
+    ],
+)
+def test_period_bounds(period: str, now: datetime, start: str, end: str) -> None:
+    got = [f"{at:%Y-%m-%d %H:%M %z}" for at in period_bounds(period, now)]
+    assert got == [f"{start} 00:00 +0800", f"{end} 00:00 +0800"]
+
+
+def test_limits_text() -> None:
+    assert limits_text(FREE) == "每天 20 點" and limits_text(PRO) == "點數不限"
+    both = replace(PLUS, period="week", window_points=20, window_hours=5)
+    assert limits_text(both, bonus=10) == "每週 110 點、每 5 小時最多 20 點"
+    assert limits_text(replace(both, points=0)) == "每 5 小時最多 20 點"
+
+
+@pytest.mark.usefixtures("paid")
+async def test_weekly_points_carry_over_midnight(
+    billing: Billing, db_sessions: Sessions, clock: Clock
+) -> None:
+    await billing.save_tier(replace(FREE, period="week"), actor_id=DEV)
+    await spend(db_sessions, NOW - timedelta(days=2))  # 上週日
+    await spend(db_sessions, NOW - timedelta(days=1))  # 這週一
+    now = await allowed(billing)
+    assert (now.used, now.left) == (150, 50)
+    clock.now = NOW + timedelta(days=6)  # 下週一
+    assert await used(billing) == 0
+
+
+@pytest.mark.usefixtures("paid")
+async def test_window_starts_at_first_use_and_then_resets_entirely(
+    billing: Billing, db_sessions: Sessions, clock: Clock
+) -> None:
+    await billing.save_tier(replace(FREE, points=100, window_points=20, window_hours=5), actor_id=1)
+    start = clock.now = NOW + timedelta(hours=10)  # 台灣時間 22:00：視窗跨過午夜
+    now = await allowed(billing)
+    assert (now.window_ends, now.left) == (None, 200)
+    await billing.use(USER, now)
+    await spend(db_sessions, start)
+    clock.now = start + timedelta(hours=3)
+    now = await allowed(billing)
+    # 新的一天：每天的點數重新計算，短時間的還沒
+    assert (now.used, now.window_used, now.left) == (0, 150, 50)
+    assert now.window_ends == start + timedelta(hours=5)
+    assert now.recovers_at(60) == now.window_ends and now.answers(1) == 5
+    await billing.use(USER, now)  # 進行中的視窗不會往後延
+    clock.now = start + timedelta(hours=5)
+    now = await allowed(billing)
+    assert (now.window_ends, now.window_used, now.left) == (None, 0, 200)
+
+
+@pytest.mark.usefixtures("paid")
+async def test_reset_clears_the_window_too(
+    billing: Billing, db_sessions: Sessions, clock: Clock
+) -> None:
+    await billing.save_tier(replace(FREE, points=100, window_points=20, window_hours=5), actor_id=1)
+    clock.now = NOW + timedelta(hours=10)
+    await billing.use(USER, await allowed(billing))
+    await spend(db_sessions, clock.now)
+    await billing.give_cards(USER, 2, days=None, actor_id=DEV, reason=None)
+    clock.now += timedelta(hours=3)  # 過了午夜：今天還沒扣，但短時間的視窗扣過，卡片有用
+    first, second = await billing.cards(USER)
+    await billing.use_card(USER, GUILD, (), first.id)
+    now = await allowed(billing)
+    assert (now.window_ends, now.left) == (None, 200)
+    with pytest.raises(ValueError, match=NOTHING_TO_RESET):
+        await billing.use_card(USER, GUILD, (), second.id)
+
+
+def test_recovery_waits_for_every_short_limit() -> None:
+    day, window = NOW + timedelta(hours=12), NOW + timedelta(hours=2)
+    tier = replace(FREE, window_points=10, window_hours=5)
+    now = Allowance(tier, ("free",), 195, renews_at=day, window_used=95, window_ends=window)
+    assert now.recovers_at(10) == day  # 兩個都不夠：等比較晚的
+    assert replace(now, used=0).recovers_at(10) == window
+    assert replace(now, used=0).recovers_at(101) is None  # 上限比一次還小，等也沒用
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"period": "year"},
+        {"window_points": 5},
+        {"window_hours": 5},
+        {"window_points": -1, "window_hours": 5},
+        {"window_points": 5, "window_hours": 24 * 7 + 1},
+    ],
+)
+async def test_invalid_limits_are_rejected(billing: Billing, changed: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match=r"週期|短時間"):
+        await billing.save_tier(replace(FREE, **changed), actor_id=DEV)
+
+
+@pytest.mark.usefixtures("paid")
+async def test_looking_does_not_claim(billing: Billing, db_sessions: Sessions) -> None:
+    await campaign(db_sessions, "points_bonus", 100)
+    seen = await billing.allowance(USER, None, (), claim=False)
+    assert seen is not None and seen.points == 20
+    assert (await allowed(billing)).points == 120
+
+
 # ── 重置 ──
 
 
@@ -559,14 +674,15 @@ async def test_card_resets_once(billing: Billing, db_sessions: Sessions, clock: 
     cards = await billing.cards(USER)
     assert len(cards) == 3
     with pytest.raises(ValueError, match=NOTHING_TO_RESET):
-        await billing.use_card(USER, cards[0].id)
+        await billing.use_card(USER, GUILD, (), cards[0].id)
     assert len(await billing.cards(USER)) == 3  # 沒有東西可以重置時不會少一張
     await spend(db_sessions, NOW)
     clock.now += timedelta(minutes=1)
     with pytest.raises(ValueError, match=NO_CARD):
-        await billing.use_card(USER + 1, cards[0].id)  # 不能用別人的卡
+        await billing.use_card(USER + 1, GUILD, (), cards[0].id)  # 不能用別人的卡
     results = await asyncio.gather(
-        *(billing.use_card(USER, c.id) for c in (cards[0], *cards)), return_exceptions=True
+        *(billing.use_card(USER, GUILD, (), c.id) for c in (cards[0], *cards)),
+        return_exceptions=True,
     )
     assert sum(r is None for r in results) == 1  # 同時用很多張，只會用掉一張
     assert len(await billing.cards(USER)) == 2 and await used(billing) == 0
@@ -582,7 +698,7 @@ async def test_cards_expire_and_soonest_is_first(billing: Billing, clock: Clock)
     clock.now = NOW + timedelta(days=2)
     assert len(await billing.cards(USER)) == 2
     with pytest.raises(ValueError, match=NO_CARD):
-        await billing.use_card(USER, soonest.id)
+        await billing.use_card(USER, GUILD, (), soonest.id)
 
 
 @pytest.mark.parametrize(("count", "days"), [(0, None), (101, None), (1, 0)])
@@ -610,7 +726,7 @@ async def test_card_is_kept_when_only_free_models_were_used(
     clock.now += timedelta(minutes=1)
     [card] = await billing.cards(USER)
     with pytest.raises(ValueError, match=NOTHING_TO_RESET):
-        await billing.use_card(USER, card.id)
+        await billing.use_card(USER, GUILD, (), card.id)
     assert len(await billing.cards(USER)) == 1
 
 
@@ -629,7 +745,7 @@ async def test_card_is_kept_when_only_free_models_were_used(
 def test_answers_left(
     points: int, used: int, multiplier: float, discount: int, answers: int | None
 ) -> None:
-    now = Allowance(replace(FREE, daily_points=points), ("free",), used, discount=discount)
+    now = Allowance(replace(FREE, points=points), ("free",), used, discount=discount)
     assert now.answers(multiplier) == answers
     assert now.affords(now.cost(multiplier)) is (answers is None or answers > 0)
 
@@ -639,7 +755,7 @@ async def test_cards_are_kept_in_trial(billing: Billing, db_sessions: Sessions) 
     await spend(db_sessions, NOW)
     [card] = await billing.cards(USER)
     with pytest.raises(ValueError, match=CARDS_NEED_PAID):
-        await billing.use_card(USER, card.id)
+        await billing.use_card(USER, GUILD, (), card.id)
     assert len(await billing.cards(USER)) == 1
 
 

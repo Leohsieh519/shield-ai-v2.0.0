@@ -38,7 +38,7 @@ log = structlog.get_logger(__name__)
 SCOPES = {"all": "所有人", "new_users": "新使用者", "guild": "一個伺服器", "role": "一個角色"}
 BENEFITS = {
     "tier": "暫時升級",
-    "points_bonus": "每天多給點數",
+    "points_bonus": "每個週期多給點數",
     "multiplier_discount": "扣點打折",
     "reset_card": "送重置卡",
 }
@@ -63,7 +63,7 @@ def offer_text(info: CampaignInfo, tiers: Sequence[TierInfo]) -> str:
         names = {t.id: t.name for t in tiers}
         return f"暫時升級成「{names.get(info.tier_id or '', '已刪除的等級')}」"
     if info.benefit == "points_bonus":
-        return f"每天多 {info.amount} 點"
+        return f"每個週期多 {info.amount} 點"
     if info.benefit == "multiplier_discount":
         return f"每次少扣 {info.amount}%"
     if info.benefit == "reset_card":
@@ -421,7 +421,7 @@ class OfferModal(_DraftModal):
             ],
         )
         self.amount: ui.TextInput[Any] = ui.TextInput(
-            label="數量：每天多幾點 / 少扣幾 % / 幾張卡",
+            label="數量：每週期多幾點 / 少扣幾 % / 幾張卡",
             required=False,
             max_length=9,
             default=str(draft.amount) if draft.amount else None,
