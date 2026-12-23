@@ -103,7 +103,9 @@ class FakeAccount:
     async def cards(self, user_id: int) -> Sequence[Card]:
         return list(self.left)
 
-    async def use_card(self, user_id: int, card_id: int) -> None:
+    async def use_card(
+        self, user_id: int, guild_id: int | None, role_ids: Collection[int], card_id: int
+    ) -> None:
         if self.error:
             raise ValueError(self.error)
         assert self.now is not None
@@ -229,10 +231,26 @@ async def test_paid_shows_tier_and_points(
     pro = await _lock_pro(catalog, db_sessions)
     text = page_text(catalog, pro, allowance(used=15))
     assert "**DeepSeek Flash**（預設）" in text and "DeepSeek Pro 需要更高的等級" in text
-    assert "等級：**免費**，今天剩下 18.5 / 20 點" in text and "大約還能問 18 次" in text
+    assert (
+        "等級：**免費**" in text
+        and "- 今天剩下 18.5 / 20 點" in text
+        and "大約還能問 18 次" in text
+    )
     assert "點數不夠用目前的模型" in page_text(catalog, None, allowance(used=195))
     assert "點數不限" in page_text(catalog, None, allowance(points=0, used=999))
     assert "**DeepSeek Pro**（你選的）" in page_text(catalog, pro, allowance("plus"))
+
+
+def test_paid_shows_every_limit(catalog: Catalog) -> None:
+    tier = TierInfo("free", "免費", 0, 100, True, "week", window_points=20, window_hours=5)
+    monday, later = (datetime(2026, 12, d, h, tzinfo=UTC) for d, h in ((27, 16), (23, 7)))
+    now = Allowance(tier, ("free",), 100, renews_at=monday, window_used=180, window_ends=later)
+    text = page_text(catalog, None, now)
+    assert "- 這週剩下 90 / 100 點（12/28 00:00 重新計算）" in text
+    assert "- 這 5 小時剩下 2 / 20 點（12/23 15:00 重新計算）" in text
+    assert "大約還能問 2 次" in text
+    idle = page_text(catalog, None, replace(now, window_used=0, window_ends=None))
+    assert "- 每 5 小時最多 20 點（下次提問開始計時）" in idle and "大約還能問 20 次" in idle
 
 
 async def test_paid_shows_campaign_offers(catalog: Catalog) -> None:
@@ -290,7 +308,7 @@ async def test_reset_card_needs_second_click(catalog: Catalog) -> None:
 async def test_reset_card_error_is_shown(catalog: Catalog) -> None:
     account = FakeAccount(allowance(), [Card(1, None)])
     view = await _open(catalog, account)
-    account.error = "你今天還沒扣過點數，先把重置卡留著。"
+    account.error = "你的點數還是滿的，先把重置卡留著。"
     await _card_button(view).callback(interaction())
     i = interaction()
     await _card_button(view).callback(i)

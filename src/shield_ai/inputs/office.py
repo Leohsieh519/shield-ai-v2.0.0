@@ -68,8 +68,31 @@ def extract(fmt: Format, data: bytes, limit: int) -> Extracted:
         return _pptx(archive, limit)
 
 
+_STRICT = "{http://purl.oclc.org/ooxml/"
+"""「Strict Open XML」存檔的命名空間開頭；結構和一般存檔相同，只有命名空間不同。"""
+
+
+def _usual_name(name: str) -> str:
+    """Strict 的標籤、屬性名稱 → 一般存檔的，例如 `…/ooxml/wordprocessingml/main}p`。"""
+    if not name.startswith(_STRICT):
+        return name
+    family, _, rest = name.removeprefix(_STRICT).partition("/")
+    return f"{{http://schemas.openxmlformats.org/{family}/2006/{rest}"
+
+
+def _usual_names(element: Element) -> None:
+    if element.tag.startswith(_STRICT):
+        element.tag = _usual_name(element.tag)
+        for name in [name for name in element.attrib if name.startswith(_STRICT)]:
+            element.set(_usual_name(name), element.attrib.pop(name))
+
+
 def _xml(archive: zipfile.ZipFile, name: str) -> Element:
-    return ElementTree.fromstring(archive.read(name))
+    root = ElementTree.fromstring(archive.read(name))
+    if root.tag.startswith(_STRICT):
+        for element in root.iter():
+            _usual_names(element)
+    return root
 
 
 MAX_DEPTH = 1_000
@@ -87,6 +110,7 @@ def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Itera
     with archive.open(path) as stream:
         for event, element in ElementTree.iterparse(stream, events=("start", "end")):
             if event == "start":
+                _usual_names(element)
                 parents.append(element)
                 inside += element.tag in tags
                 if len(parents) > MAX_DEPTH:
@@ -354,12 +378,21 @@ def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
 def _shared_strings(archive: zipfile.ZipFile, path: str | None) -> list[str]:
     if path is None:
         return []
-    strings = []
-    for item in _xml(archive, path).iter(f"{_S}si"):
-        # 注音／振假名（`rPh`）不是儲存格的內容
-        phonetic = {t for ph in item.iter(f"{_S}rPh") for t in ph.iter(f"{_S}t")}
-        strings.append("".join(t.text or "" for t in item.iter(f"{_S}t") if t not in phonetic))
-    return strings
+    return [_rich_text(item) for item in _xml(archive, path).iter(f"{_S}si")]
+
+
+def _rich_text(item: Element) -> str:
+    """整格的文字，或分段設定格式的文字；注音／振假名（`rPh`）不是儲存格的內容。"""
+    parts = []
+    for child in item:
+        if child.tag == f"{_S}t":
+            parts.append(child.text or "")
+        elif child.tag == f"{_S}r":
+            text = child.findtext(f"{_S}t") or ""
+            align = child.find(f"{_S}rPr/{_S}vertAlign")
+            raised = align is not None and align.get("val") == "superscript"
+            parts.append(superscript(text) if raised else text)
+    return "".join(parts)
 
 
 def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Dates:
@@ -425,7 +458,8 @@ def _column(reference: str) -> int:
 def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
     kind = cell.get("t", "n")
     if kind == "inlineStr":
-        return "".join(t.text or "" for t in cell.iter(f"{_S}t"))
+        inline = cell.find(f"{_S}is")
+        return "" if inline is None else _rich_text(inline)
     value = cell.findtext(f"{_S}v")
     # 沒有快取計算結果的公式（不是 Excel 存的檔）讀不到值：沒有 `<v>`，或 openpyxl 寫的空 `<v/>`
     if not value:
@@ -439,6 +473,8 @@ def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
         return _moment(value, dates.epoch)
     if kind == "n" and style in dates.durations:
         return _duration(value)
+    if kind == "n" and re.fullmatch(r"-?[0-9]+\.[0-9]{12,}", value):
+        return format(float(value), ".15g")  # `0.30000000000000004`：Excel 最多只顯示 15 位
     return value
 
 

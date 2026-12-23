@@ -65,6 +65,7 @@ def _inbound(text: str, *refs: AttachmentRef) -> InboundMessage:
             ["https://a.tw/x", "https://b.tw/y"],
         ),
         ("ftp://a.tw/x 沒有網址", []),
+        ("Https://a.tw/X 幫我整理", ["Https://a.tw/X"]),  # 手機鍵盤的句首大寫
         (
             "https://a.tw/Mercury_(planet) https://a.tw/Python_(程式語言)。https://a.tw/b(v=1).aspx",
             [
