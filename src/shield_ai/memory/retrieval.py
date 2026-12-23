@@ -25,7 +25,8 @@ MAX_CHARS = 1200
 MAX_TERMS = 32
 
 _CJK = r"㐀-䶿一-鿿豈-﫿"
-_RUN_RE = re.compile(rf"[{_CJK}]+|[^\W{_CJK}_]+")
+_RUN_RE = re.compile(rf"[{_CJK}]+|(?<![a-z0-9])[a-z](?:\+\+|#)(?![a-z])|[^\W{_CJK}_]+")
+"""`C++`、`C#` 的符號要留著，只剩一個字母會被當成太短的詞。"""
 _SWAP_TAI = str.maketrans("台臺", "臺台")
 _TAG_RE = re.compile(r"<(\s*/?\s*user_memory)", re.IGNORECASE)
 
