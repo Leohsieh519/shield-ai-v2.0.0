@@ -305,18 +305,22 @@ _DURATION = re.compile(r"\[(h+|m+|s+)\]", re.IGNORECASE)
 _QUOTED = re.compile(r'"[^"]*"|\\.')
 _LITERALS = re.compile(r'"[^"]*"|\[[^\]]*\]|\\.')
 """格式代碼裡的字面文字與色彩、條件（`"元"`、`[Red]`），判斷是不是日期時要先拿掉。"""
+_PADDED = re.compile(r"\(?0[0() -]*0")
+"""補零的格式（`00000`、`0000-000-000`）：郵遞區號、員工編號、電話常用，存的數字沒有開頭的 0。"""
 _EPOCH = datetime(1899, 12, 30)
 _EPOCH_1904 = datetime(1904, 1, 1)
 """`workbookPr` 標了 `date1904` 的檔案（舊版 Mac Excel）從這天起算。"""
 
 
 @dataclass(frozen=True, slots=True)
-class _Dates:
-    """數字要轉成日期、時間或時數的儲存格樣式編號，不然 Agent 只看到 46000 這種序號。"""
+class _Formats:
+    """數字要轉成日期、時間、時數或補零的儲存格樣式編號，不然 Agent 只看到 46000 這種序號。"""
 
     epoch: datetime
     dates: set[int]
     durations: set[int]
+    padded: dict[int, str]
+    """補零的格式，例如 `0000-000-000`。"""
 
 
 def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
@@ -333,7 +337,7 @@ def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
     ]
     parts = dict(targets.values())
     strings = _shared_strings(archive, parts.get("sharedStrings"))
-    dates = _date_styles(archive, parts.get("styles"), epoch)
+    formats = _formats(archive, parts.get("styles"), epoch)
     chunks: list[str] = []
     length = 0
     for number, (title, path) in enumerate(sheets, 1):
@@ -341,7 +345,7 @@ def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
             break
         lines = [f"〔工作表 {number}：{title}〕"]
         size = len(lines[0])
-        for line in _sheet_rows(archive, path, strings, dates):
+        for line in _sheet_rows(archive, path, strings, formats):
             if length + size >= limit:
                 break
             lines.append(line)
@@ -371,11 +375,12 @@ def _rich_text(item: Element) -> str:
     return "".join(parts)
 
 
-def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Dates:
+def _formats(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Formats:
     if path is None:
-        return _Dates(epoch, set(), set())
+        return _Formats(epoch, set(), set(), {})
     root = _xml(archive, path)
     dates, durations = set(_BUILTIN_DATES), {_BUILTIN_DURATION}
+    padded: dict[int, str] = {}
     for fmt in root.iter(f"{_S}numFmt"):
         code, number = fmt.get("formatCode", ""), int(fmt.get("numFmtId", "0"))
         # 檔案自己定義的格式優先於同編號的內建格式
@@ -385,12 +390,17 @@ def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) ->
             durations.add(number)
         elif re.search(r"[dmyhs]", _LITERALS.sub("", code).lower()):
             dates.add(number)
+        else:
+            shown = re.sub(r'[\\"]', "", code.split(";")[0])
+            if _PADDED.fullmatch(shown):
+                padded[number] = shown
     xfs = root.find(f"{_S}cellXfs")
     formats = [int(xf.get("numFmtId", "0")) for xf in (xfs if xfs is not None else ())]
-    return _Dates(
+    return _Formats(
         epoch,
         {index for index, number in enumerate(formats) if number in dates},
         {index for index, number in enumerate(formats) if number in durations},
+        {index: padded[number] for index, number in enumerate(formats) if number in padded},
     )
 
 
@@ -415,6 +425,13 @@ def _duration(value: str) -> str:
     return f"{sign}{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
+def _pad(value: str, shape: str) -> str:
+    """`912345678` 照 `0000-000-000` 顯示成 `0912-345-678`；位數比格式多時，多的放在最前面。"""
+    digits = list(value.zfill(shape.count("0")))
+    shown = [digits.pop() if char == "0" else char for char in reversed(shape)]
+    return "".join([*digits, *reversed(shown)])
+
+
 MAX_COLUMNS = 16_384
 """Excel 的欄數上限（`XFD`）。"""
 
@@ -431,7 +448,7 @@ def _column(reference: str) -> int:
     return number - 1
 
 
-def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
+def _cell_value(cell: Element, strings: list[str], formats: _Formats) -> str:
     kind = cell.get("t", "n")
     if kind == "inlineStr":
         inline = cell.find(f"{_S}is")
@@ -445,17 +462,19 @@ def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
     if kind == "b":
         return "TRUE" if value == "1" else "FALSE"
     style = int(cell.get("s", "0"))
-    if kind == "n" and style in dates.dates:
-        return _moment(value, dates.epoch)
-    if kind == "n" and style in dates.durations:
+    if kind == "n" and style in formats.dates:
+        return _moment(value, formats.epoch)
+    if kind == "n" and style in formats.durations:
         return _duration(value)
+    if kind == "n" and style in formats.padded and value.isdecimal():
+        return _pad(value, formats.padded[style])
     if kind == "n" and re.fullmatch(r"-?[0-9]+\.[0-9]{12,}", value):
         return format(float(value), ".15g")  # `0.30000000000000004`：Excel 最多只顯示 15 位
     return value
 
 
 def _sheet_rows(
-    archive: zipfile.ZipFile, path: str, strings: list[str], dates: _Dates
+    archive: zipfile.ZipFile, path: str, strings: list[str], formats: _Formats
 ) -> Iterator[str]:
     """`列 3：品名 | 數量 | 單價`；空白列略過，所以標上列號，Agent 才對得到原本的位置。"""
     for row in _stream(archive, path, (f"{_S}row",)):
@@ -466,7 +485,7 @@ def _sheet_rows(
             if column >= MAX_COLUMNS:
                 raise ValueError("欄數超出範圍")
             cells.extend([""] * (column + 1 - len(cells)))
-            cells[column] = _cell_value(cell, strings, dates)
+            cells[column] = _cell_value(cell, strings, formats)
         while cells and not cells[-1].strip():
             cells.pop()
         if cells:
