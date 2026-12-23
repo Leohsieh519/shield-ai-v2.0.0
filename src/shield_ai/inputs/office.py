@@ -551,12 +551,46 @@ def _cell_value(cell: Element, strings: list[str], formats: _Formats) -> str:
     return value
 
 
+_SHEET_END = re.compile(rb"</(?:\w+:)?sheetData>")
+_MERGE = re.compile(rb'mergeCell\s[^>]*?\bref="([A-Z]{1,3})([0-9]{1,7}):[A-Z]{1,3}([0-9]{1,7})"')
+_CHUNK = 1024 * 1024
+
+
+def _merged_down(archive: zipfile.ZipFile, path: str) -> dict[int, list[tuple[int, int]]]:
+    """往下合併的儲存格：開始的列號 → （第幾欄、最後一列）。
+
+    合併的範圍寫在所有列的後面，要先讀過一次；只搜尋位元組，不解析 XML，大檔案才不會慢一倍。
+    """
+    merged: dict[int, list[tuple[int, int]]] = {}
+    with archive.open(path) as stream:
+        tail = b""
+        while chunk := stream.read(_CHUNK):
+            tail = tail[-64:] + chunk
+            if end := _SHEET_END.search(tail):
+                tail = tail[end.end() :] + stream.read(_CHUNK)
+                for column, first, last in _MERGE.findall(tail):
+                    if int(last) > int(first):
+                        at = (_column(column.decode()), int(last))
+                        merged.setdefault(int(first), []).append(at)
+                break
+    return merged
+
+
 def _sheet_rows(
     archive: zipfile.ZipFile, path: str, strings: list[str], formats: _Formats
 ) -> Iterator[str]:
-    """`列 3：品名 | 數量 | 單價`；空白列略過，所以標上列號，Agent 才對得到原本的位置。"""
+    """`列 3：品名 | 數量 | 單價`；空白列略過，所以標上列號，Agent 才對得到原本的位置。
+
+    往下合併的文字（部門、日期）每一列都補上；數字不補，加總才不會重複算（#529）。
+    """
+    merged = _merged_down(archive, path)
+    above: dict[int, tuple[int, str]] = {}
+    """目前往下合併的欄位：第幾欄 → （最後一列、內容）。"""
     for row in _stream(archive, path, (f"{_S}row",)):
         cells: list[str] = []
+        number = int(row.get("r", "0"))
+        starts = dict(merged.get(number, ()))
+        above = {column: merge for column, merge in above.items() if merge[0] >= number}
         for cell in row.iter(f"{_S}c"):
             reference = cell.get("r")
             column = _column(reference) if reference else len(cells)
@@ -568,9 +602,15 @@ def _sheet_rows(
             if text.strip() and int(cell.get("s", "0")) in formats.struck and "~~" not in text:
                 text = f"~~{text}~~"
             cells[column] = text
+            is_text = cell.get("t") in ("s", "str", "inlineStr")
+            if column in starts and is_text and len(text) <= MAX_REPEATED_CHARS:
+                above[column] = (starts[column], text)
         while cells and not cells[-1].strip():
             cells.pop()
         if cells:
+            for column, (_, text) in above.items():
+                cells.extend([""] * (column + 1 - len(cells)))
+                cells[column] = text
             yield f"列 {row.get('r', '')}：{_row(cells)}"
 
 

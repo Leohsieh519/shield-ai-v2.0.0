@@ -324,6 +324,33 @@ def test_xlsx_struck_cells_are_marked() -> None:
     assert lines[1:3] == ["列 1：~~停售品~~ | ~~1200~~ | 正常", "列 2：特價 ~~1,000~~ 800"]
 
 
+def test_xlsx_text_merged_down_is_repeated() -> None:
+    book = Workbook()
+    sheet = book.active
+    assert sheet is not None
+    for row in [
+        ("部門", "姓名", "獎金", "備註"),
+        ("業務部", "甲", 9000, "很長" * 60),
+        (None, "乙"),
+        (),
+        (None, "丙"),
+        ("財務部", "丁", 100, "無"),
+    ]:
+        sheet.append(row)
+    for merged in ("A2:A5", "C2:C5", "D2:D5", "A6:B6"):
+        sheet.merge_cells(merged)
+    buffer = io.BytesIO()
+    book.save(buffer)
+    lines = to_input_file(1, "a.xlsx", buffer.getvalue()).text.strip().split("\n")
+    assert lines[1:] == [
+        "列 1：部門 | 姓名 | 獎金 | 備註",
+        f"列 2：業務部 | 甲 | 9000 | {'很長' * 60}",
+        "列 3：業務部 | 乙",
+        "列 5：業務部 | 丙",
+        "列 6：財務部 |  | 100 | 無",
+    ]
+
+
 def test_xlsx_column_beyond_excel_limit_is_broken() -> None:
     """照欄號補空格：`ZZZZZ1` 不擋的話 zip 不到 1 KB 就能吃掉幾百 MB。"""
     assert to_input_file(1, "a.xlsx", _sheet_zip("XFD1")).text.endswith(
