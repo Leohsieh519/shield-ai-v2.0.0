@@ -142,7 +142,7 @@ class AgentServices:
     quota: TrialQuota
     """`/模型` 顯示今天的用量；配額覆寫的寫入（`/admin`「方案與額度」頁）。"""
     access: AccessControl
-    """存取控制（handler 入口）與名單、模式的寫入（`/admin`「存取」頁）。"""
+    """存取控制（handler 入口）與名單、模式的寫入（`/admin`「使用者與伺服器」頁）。"""
     incognito: Incognito
     """`/無痕` 的開關。"""
     inputs: Inputs

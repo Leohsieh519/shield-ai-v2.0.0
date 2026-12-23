@@ -93,7 +93,7 @@ class AccessRepo:
             return [Block(r.kind, r.target_id, r.reason, r.until) for r in rows]
 
     async def blocks(self, now: datetime) -> list[Block]:
-        """目前有效的黑名單（`/admin` 存取頁顯示用）：永久的在前，冷卻的依到期時間排序。"""
+        """目前有效的黑名單（`/admin` 顯示用）：永久的在前，冷卻的依到期時間排序。"""
         async with self._sessions() as session:
             rows = await session.scalars(
                 select(Blacklist)
@@ -161,7 +161,7 @@ class AccessRepo:
             return found is not None
 
     async def beta_list(self) -> list[Beta]:
-        """內測名單（`/admin` 存取頁顯示用）：依類型分組，同類型新加的在前。"""
+        """內測名單（`/admin` 顯示用）：依類型分組，同類型新加的在前。"""
         async with self._sessions() as session:
             rows = await session.scalars(
                 select(BetaAccess).order_by(
