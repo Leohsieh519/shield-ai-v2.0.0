@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import structlog
 
 from shield_ai.inputs import mail, notebook
+from shield_ai.inputs.hyperlinks import MAX_URL_CHARS
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE
 
 if TYPE_CHECKING:
@@ -318,6 +319,27 @@ def _form_fields(page: "PageObject") -> str:
     return "\n".join(["〔表單欄位〕", *lines]) if lines else ""
 
 
+MAX_PAGE_LINKS = 20
+
+
+def _page_links(page: "PageObject", text: str) -> str:
+    """這一頁的超連結，一行一個；PDF 沒有記錄是哪幾個字，內文已經寫出來的不列（#537）。"""
+    written = "".join(text.split())
+    links: list[str] = []
+    annotations = _field_value(page, "/Annots")
+    for reference in annotations if isinstance(annotations, list) else ():
+        annotation = reference.get_object()
+        if annotation.get("/Subtype") != "/Link" or "/A" not in annotation:
+            continue
+        url = str(annotation["/A"].get("/URI", "")).strip()
+        bare = url.partition("://")[2].rstrip("/")
+        if not url.startswith(("http://", "https://")) or len(url) > MAX_URL_CHARS:
+            continue
+        if url not in links and bare not in written:
+            links.append(url)
+    return "\n".join(["〔這一頁的連結〕", *links[:MAX_PAGE_LINKS]]) if links else ""
+
+
 def _pdf(index: int, name: str, data: bytes) -> InputFile:
     """逐頁抽字，每頁前面標上頁碼；累積超過 `MAX_TEXT_CHARS` 就停在那一頁。"""
     from pypdf import PdfReader  # 延遲載入：只有收到 PDF 才占記憶體（12 §4）
@@ -346,6 +368,10 @@ def _pdf(index: int, name: str, data: bytes) -> InputFile:
                 except Exception:  # 表單壞掉不影響頁面上的文字
                     log.warning("pdf_form_failed")
                 found = found or bool(page_text)
+                try:
+                    page_text = f"{page_text}\n{_page_links(page, page_text)}".strip()
+                except Exception:  # 連結壞掉不影響頁面上的文字
+                    log.warning("pdf_links_failed")
             starts.append(length)
             chunks.append(f"〔第 {number} 頁〕\n{page_text}\n\n")
             length += len(chunks[-1])
