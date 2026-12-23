@@ -229,6 +229,10 @@ class RunningAnswers:
         await self._agent.cancel(session_id)
         return True
 
+    def active(self, session_id: str) -> bool:
+        """這張卡片是不是正在畫（回答中，或剛開始接著做、還在審查補充指示）。"""
+        return session_id in self._sessions
+
     async def finished(self, session_id: str) -> None:
         """等這次回答的卡片畫完（例如補充指示要等暫停生效、卡片停下來才接著做）。"""
         if (done := self._sessions.get(session_id)) is not None:
