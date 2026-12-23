@@ -439,6 +439,8 @@ class AgentLoop:
     async def run_turn(
         self, inbound: InboundMessage, *, session_id: str
     ) -> AsyncIterator[AgentEvent]:
+        # 審查、描述圖片可能要好幾秒，卡片上已經有「⏹ 停止」：從這裡開始就要能停（#571）
+        self._running.add(session_id)
         try:
             # 太長的內容不送進模型：會超過 context，也很貴（#47）。只記長度，不記內容。
             if len(inbound.text) > self._max_input_chars:
@@ -523,7 +525,6 @@ class AgentLoop:
                 *history,
                 await self._user_message(turn, session_id),
             ]
-            self._running.add(session_id)
             await self._checkpoint(turn, session_id)
             async for event in self._steps(turn, session_id):
                 yield event
@@ -687,6 +688,9 @@ class AgentLoop:
         fallback_from: str | None = None
         used: Choice | None = None
         for step in range(turn.step, self._max_steps):
+            if session_id in self._cancelled:
+                yield TurnFailed("已停止")
+                return
             turn.step = step
             last = parent is None and step == self._max_steps - 1
             if last and step > 0:
@@ -1157,6 +1161,7 @@ class AgentLoop:
             ):
                 yield TurnFailed("這個提問已經結束或過期了，請重新提問。")
                 return
+            self._running.add(session_id)
             # 自由輸入的回答和一般輸入一樣要審查。被擋或審查失敗時這個提問就結束了
             # （等待紀錄已經取走），所以審查失敗時請使用者重新提問
             typed = "\n".join(a for a in answers.values() if isinstance(a, str))
@@ -1185,7 +1190,6 @@ class AgentLoop:
                 self._planner.restore(session_id, turn.plan)
             turn.step += 1
             turn.ask_call_id, turn.questions, turn.plan = None, (), ()
-            self._running.add(session_id)
             await self._checkpoint(turn, session_id)
             async for event in self._steps(turn, session_id):
                 yield event
