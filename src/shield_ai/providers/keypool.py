@@ -33,7 +33,10 @@ KEY_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*_API_KEYS?")
 """
 
 COOLDOWN_S = 60.0
-"""429（限流）、402（餘額不足）之後這把金鑰暫停使用的秒數。"""
+"""402（餘額不足）之後這把金鑰暫停使用的秒數。"""
+
+LIMITED_S = 5.0
+"""429（限流）之後這把金鑰暫停使用的秒數；沒有別把可用時等它結束再試（#581）。"""
 
 KEY_STATUSES = (401, 402, 429)
 """換一把金鑰就可能成功的狀態碼。"""
@@ -45,7 +48,7 @@ REVIEW_COOLDOWN_S = 2.0
 """審查碰到 429 後等幾秒再試一次（`KeyPool.for_review`，#575）。"""
 
 MAX_WAIT_S = 15.0
-"""所有金鑰都滿額時最多等多久；再久就當成沒有金鑰，讓 Router 換備援（#116）。"""
+"""一次請求最多等多久（滿額或限流）；再久就當成沒有金鑰，讓 Router 換備援（#116、#581）。"""
 
 
 def last4(key: str) -> str:
@@ -73,8 +76,7 @@ class KeyPool:
         self._cooling_until: dict[str, float] = {}
         self._disabled: set[str] = set()
         self._sent: dict[str, deque[float]] = {}
-        self._limited_s: float | None = None
-        """429 之後的冷卻秒數，而且 `take` 會等它結束；None 是用 `cooldown_s`、不等。"""
+        self._limited_s = LIMITED_S
 
     @classmethod
     def from_env(
@@ -94,7 +96,7 @@ class KeyPool:
     def for_review(self) -> "KeyPool":
         """審查用的同一組金鑰：冷卻分開算，429 只等 `REVIEW_COOLDOWN_S` 秒（#575）。
 
-        審查全部失敗時 bot 會拒絕回答，不能因為聊天碰到一次 429 就整整停 60 秒。
+        審查全部失敗時 bot 會拒絕回答，不能因為聊天碰到 429 就跟著停。
         每分鐘的用量與 401 停用是金鑰本身的狀態，照樣共用。
         """
         pool = KeyPool(
@@ -150,19 +152,15 @@ class KeyPool:
     def wait_s(self) -> float | None:
         """`acquire` 拿不到時，最快幾秒後有金鑰的名額空出來。
 
-        只有「滿額」才需要等；金鑰都在 429 冷卻或已停用時回傳 None，不等（審查用的會等冷卻）。
-        `acquire` 之後名額（或冷卻）剛好到期、已經有空位時是 0。
+        金鑰都已停用時是 None。`acquire` 之後名額（或冷卻）剛好到期、已經有空位時是 0。
         """
-        if self._rpm is None and self._limited_s is None:
-            return None
         now = self._clock()
         waits = []
         for key in self._keys:
             if key in self._disabled:
                 continue
             if (cooling := self._cooling_until.get(key, 0.0) - now) > 0:
-                if self._limited_s is not None:
-                    waits.append(cooling)
+                waits.append(cooling)
                 continue
             sent = self._recent(key, now)
             full = self._rpm is not None and len(sent) >= self._rpm
@@ -170,26 +168,38 @@ class KeyPool:
         return max(0.0, min(waits)) if waits else None
 
     async def take(
-        self, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+        self,
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        max_wait_s: float = MAX_WAIT_S,
     ) -> str | None:
-        """`acquire`，但這一分鐘滿額時等名額空出來，最多等 `MAX_WAIT_S` 秒（#116）。
+        """`acquire`，但全部滿額（#116）或被限流（#581）時等到有金鑰可用，最多等 `max_wait_s` 秒。
 
-        比直接送出去吃 429、讓金鑰冷卻整整 60 秒好。冷卻中或已停用不等，回傳 None。
+        要等更久（例如餘額不足）或金鑰都已停用時回傳 None。
         """
         waited = 0.0
         while (key := self.acquire()) is None:
             wait = self.wait_s()
-            if wait is None or waited + wait > MAX_WAIT_S:
+            if wait is None or waited + wait > max_wait_s:
                 return None
             await sleep(wait)
             waited += wait
         return key
 
+    async def keys(
+        self, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    ) -> AsyncIterator[str]:
+        """一次請求依序要試的金鑰；超過 `MAX_WAIT_S` 秒就不再試，不會一直重試。"""
+        deadline = self._clock() + MAX_WAIT_S
+        while (left := deadline - self._clock()) >= 0:
+            if (key := await self.take(sleep=sleep, max_wait_s=left)) is None:
+                return
+            yield key
+
     def report(self, key: str, status: int | None) -> None:
         """請求失敗時回報：429、402 冷卻、401 停用，其他狀態不影響這把金鑰。"""
         if status == 429:
-            seconds = self._cooldown_s if self._limited_s is None else self._limited_s
-            self._cooling_until[key] = self._clock() + seconds
+            self._cooling_until[key] = self._clock() + self._limited_s
             log.warning("金鑰被限流，暫停使用", provider=self._name, last4=last4(key))
         elif status == 402:
             # 儲值後就能再用，所以是冷卻不是停用
@@ -203,7 +213,8 @@ class KeyPool:
 class PooledProvider:
     """`ChatProvider`：每次請求從 `KeyPool` 取一把金鑰。
 
-    429 / 402 / 401 且還沒收到任何內容時，換下一把重試；已經開始串流就不重試（內容會重複）。
+    429 / 402 / 401 且還沒收到任何內容時，換下一把重試；全部被限流時等一下再試
+    （#581）。已經開始串流就不重試（內容會重複）。
     金鑰都用完時丟可重試的 `ProviderError`，讓 Router 換備援模型（#89）。
     """
 
@@ -223,7 +234,7 @@ class PooledProvider:
         return f"PooledProvider({self._pool!r})"
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
-        while (key := await self._pool.take(sleep=self._sleep)) is not None:
+        async for key in self._pool.keys(sleep=self._sleep):
             if key not in self._by_key:
                 self._by_key[key] = self._make(key)
             started = False
@@ -259,7 +270,7 @@ class PooledImageProvider:
         return f"PooledImageProvider({self._pool!r})"
 
     async def generate(self, prompt: str, *, image: str | None = None) -> str:
-        while (key := await self._pool.take(sleep=self._sleep)) is not None:
+        async for key in self._pool.keys(sleep=self._sleep):
             try:
                 return await self._make(key).generate(prompt, image=image)
             except ProviderError as exc:
