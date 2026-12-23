@@ -184,7 +184,7 @@ async def test_reset_one_user(billing: Billing, view: BillingView, db_sessions: 
     assert "⛔ 現在是試用期" in text(one) and button(view, "reset").disabled
     await billing.switch(BillingMode.PAID, actor_id=DEV, reason=None)
     await submit(ResetModal(one), reason="補償")
-    assert "✅ 已重置使用者 `123` 今天的用量" in text(one)
+    assert "✅ 已重置使用者 `123` 的用量" in text(one)
     [row] = await AuditRepo(db_sessions).recent(1)
     assert (row.action, row.target, row.reason) == ("usage.reset", "user:123", "補償")
 
@@ -201,7 +201,7 @@ async def test_reset_everyone_needs_confirmation(view: BillingView, db_sessions:
     confirm = button(view, "confirm")
     for _ in range(2):  # 連按兩次
         await confirm.callback(click())
-    assert (await actions(db_sessions)).count("usage.reset") == 1 and "所有人今天" in text(view)
+    assert (await actions(db_sessions)).count("usage.reset") == 1 and "所有人的用量" in text(view)
 
 
 async def test_give_cards(billing: Billing, view: BillingView) -> None:
@@ -238,7 +238,7 @@ async def test_add_edit_and_delete_tier(view: BillingView, billing: Billing) -> 
     assert (modal.points.default, modal.rank.default) == ("500", "20")
     await submit(modal, name="專業", points="0", rank="20", default="yes")
     tiers = {t.id: t for t in await billing.tiers()}
-    assert tiers["pro"].daily_points == 0 and tiers["pro"].is_default
+    assert tiers["pro"].points == 0 and tiers["pro"].is_default
     assert not tiers["free"].is_default
 
     await button(view, "tier_del").callback(click())
@@ -255,7 +255,7 @@ async def test_add_edit_and_delete_tier(view: BillingView, billing: Billing) -> 
         ({"key": "Pro!"}, "「代號」"),
         ({"key": "free"}, "已經有代號是 `free`"),
         ({"name": "  "}, "請填等級的名稱"),
-        ({"points": "-1"}, "「每天的點數」"),
+        ({"points": "-1"}, "「點數」"),
         ({"rank": "1.5"}, "「高低順序」"),
     ],
 )

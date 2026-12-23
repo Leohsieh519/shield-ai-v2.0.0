@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from shield_ai.storage.models import UsageEvent, UsageReset
+from shield_ai.storage.models import PointWindow, UsageEvent, UsageReset
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,11 +63,22 @@ class UsageRepo:
                 )
             )
 
-    async def counted_from(self, user_id: int, day: datetime) -> datetime:
-        """今天的點數從什麼時候開始算：`day`（今天午夜）或之後最後一次重置（#318）。"""
+    async def counted_from(self, user_id: int, start: datetime) -> datetime:
+        """點數從什麼時候開始算：`start`（週期或視窗的開始）或之後最後一次重置（#318）。"""
         async with self._sessions() as session:
             last = await session.scalar(last_reset(user_id))
-        return day if last is None else max(day, last)
+        return start if last is None else max(start, last)
+
+    async def window_start(self, user_id: int) -> datetime | None:
+        """最近一個短時間視窗的開始（可能已經過期）；還沒有過是 None（#464）。"""
+        async with self._sessions() as session:
+            return await session.scalar(
+                select(PointWindow.started_at).where(PointWindow.user_id == user_id)
+            )
+
+    async def open_window(self, user_id: int, at: datetime) -> None:
+        async with self._sessions.begin() as session:
+            await session.merge(PointWindow(user_id=user_id, started_at=at))
 
     async def first_use(self, user_id: int) -> datetime | None:
         """這位使用者第一次使用的時間；還沒用過是 None（試用活動判斷新使用者，#318）。"""

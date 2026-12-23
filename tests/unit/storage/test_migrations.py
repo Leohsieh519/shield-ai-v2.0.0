@@ -271,3 +271,22 @@ def test_skill_shares_upgrade_and_downgrade(tmp_path: Path) -> None:
     assert "AUTOINCREMENT" in sql  # 編號不重複使用：舊的核准按鈕不會對到新內容
     command.downgrade(config, "0016")
     assert tables() == {"skills"}
+
+
+def test_tier_periods_keep_existing_tiers(tmp_path: Path) -> None:
+    """0021：已經有的等級照舊每天重新計算、沒有短時間上限；退回時點數還在（#464）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+    command.upgrade(config, "0020")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO tiers (id, name, rank, daily_points, is_default) "
+            "VALUES ('free', '免費', 0, 20, 1)"
+        )
+    command.upgrade(config, "0021")
+    with sqlite3.connect(db_path) as conn:
+        columns = "points, is_default, period, window_points, window_hours"
+        assert conn.execute(f"SELECT {columns} FROM tiers").fetchall() == [(20, 1, "day", 0, 0)]
+    command.downgrade(config, "0020")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT id, daily_points FROM tiers").fetchall() == [("free", 20)]
