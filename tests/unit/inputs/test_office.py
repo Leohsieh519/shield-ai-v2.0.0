@@ -635,6 +635,37 @@ def test_docx_ruby_keeps_only_the_base_text() -> None:
     assert _docx_body(f"<w:p>{_run(ruby)}{_run('<w:t>字</w:t>')}</w:p>") == "漢字\n\n"
 
 
+def test_docx_cells_merged_down_repeat_their_text() -> None:
+    def cell(text: str, merge: str = "") -> str:
+        return f"<w:tc><w:tcPr>{merge}</w:tcPr>{_p(text)}</w:tc>"
+
+    start, more = '<w:vMerge w:val="restart"/>', "<w:vMerge/>"
+    wide = '<w:gridSpan w:val="2"/>'
+    rows = [
+        cell("業務部", wide + start) + cell("甲"),
+        cell("", wide + more) + cell("乙"),
+        cell("說明" * 60, start) + cell("一") + cell("丙"),
+        cell("", more) + cell("二") + cell(""),
+    ]
+    text = _docx_body(f"<w:tbl>{''.join(f'<w:tr>{r}</w:tr>' for r in rows)}</w:tbl>")
+    lines = text.strip("\n").split("\n")
+    assert lines == ["業務部 |  | 甲", "業務部 |  | 乙", f"{'說明' * 60} | 一 | 丙", " | 二 | "]
+
+
+def test_pptx_cells_merged_down_repeat_their_text() -> None:
+    def cell(text: str, merge: str = "") -> str:
+        return f"<a:tc{merge}><a:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></a:txBody></a:tc>"
+
+    rows = [
+        cell("部門") + cell("姓名"),
+        cell("業務部", ' rowSpan="2"') + cell("甲"),
+        cell("", ' vMerge="1"') + cell("乙"),
+    ]
+    table = "".join(f"<a:tr>{row}</a:tr>" for row in rows)
+    text = _slide(f"<p:graphicFrame><a:tbl>{table}</a:tbl></p:graphicFrame>")
+    assert "部門 | 姓名\n業務部 | 甲\n業務部 | 乙\n" in text
+
+
 def test_docx_merged_cells_keep_columns_aligned() -> None:
     def cell(text: str, span: str = "") -> str:
         return f"<w:tc><w:tcPr>{span}</w:tcPr>{_p(text)}</w:tc>"
