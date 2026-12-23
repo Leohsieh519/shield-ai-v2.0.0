@@ -152,6 +152,18 @@ def _row(cells: Iterable[str]) -> str:
     return " | ".join(_one_line(cell) for cell in cells)
 
 
+MAX_REPEATED_CHARS = 100
+"""往下合併的儲存格，內容不超過這個字數才在每一列重複（和網頁的表格一樣）。"""
+
+
+def _repeated(above: dict[int, str], column: int, text: str, continued: bool) -> str:
+    """往下合併的儲存格（`continued`）補上面那一格的內容；`above` 記著每一欄最近的內容。"""
+    if continued:
+        return above.get(column, "")
+    above[column] = text if len(text) <= MAX_REPEATED_CHARS else ""
+    return text
+
+
 # ── Word ────────────────────────────────────────────────────────────────────
 
 
@@ -322,10 +334,11 @@ def _span(element: Element | None, default: int) -> int:
 def _docx_table(table: Element, numbering: Numbering) -> str:
     """每列一行；儲存格裡的表格併進那一格，不另外成列。
 
-    橫向合併的儲存格後面還有其他格時補上空格，欄位才對得到標題。
+    橫向合併的儲存格後面還有其他格時補上空格，欄位才對得到標題；往下合併的每一列都補上內容。
     """
     tr, tc, p = f"{_W}tr", f"{_W}tc", f"{_W}p"
     rows = []
+    above: dict[int, str] = {}
     for row in _walk(table, tr):
         if row.tag != tr:
             continue
@@ -335,7 +348,10 @@ def _docx_table(table: Element, numbering: Numbering) -> str:
             if cell.tag != tc:
                 continue
             cells += [""] * skipped
-            cells.append(" ".join(_docx_text(e, numbering) for e in _walk(cell, p) if e.tag == p))
+            text = " ".join(_docx_text(e, numbering) for e in _walk(cell, p) if e.tag == p)
+            merge = cell.find(f"{_W}tcPr/{_W}vMerge")
+            continued = merge is not None and merge.get(f"{_W}val") != "restart"
+            cells.append(_repeated(above, len(cells), text, continued))
             skipped = _span(cell.find(f"{_W}tcPr/{_W}gridSpan"), 1) - 1
         rows.append(_row(cells))
     return "\n".join(rows)
@@ -635,13 +651,26 @@ def _paragraphs(body: Element) -> list[str]:
     return lines
 
 
+def _pptx_table(shape: Element) -> list[str]:
+    """每列一行；往下合併的儲存格每一列都補上內容。"""
+    above: dict[int, str] = {}
+    return [
+        _row(
+            _repeated(
+                above, column, " ".join(_paragraphs(cell)), cell.get("vMerge") in ("1", "true")
+            )
+            for column, cell in enumerate(row.iter(f"{_A}tc"))
+        )
+        for row in shape.iter(f"{_A}tr")
+    ]
+
+
 def _shape_lines(shapes: Iterable[Element], *, body_only: bool = False) -> list[str]:
     lines: list[str] = []
     for shape in shapes:
         if shape.tag == f"{_P}graphicFrame":
             if not body_only:
-                for row in shape.iter(f"{_A}tr"):
-                    lines.append(_row(" ".join(_paragraphs(c)) for c in row.iter(f"{_A}tc")))
+                lines += _pptx_table(shape)
             continue
         body = shape.find(f"{_P}txBody")
         if body is not None and (not body_only or _placeholder(shape) == "body"):
