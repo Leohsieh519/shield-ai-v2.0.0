@@ -25,6 +25,8 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S
 from shield_ai.control.billing import (
     MAX_CARDS,
+    MAX_WINDOW_HOURS,
+    Allowance,
     Billing,
     BillingMode,
     BillingStatus,
@@ -44,6 +46,7 @@ Check = Callable[[discord.Interaction], Awaitable[bool]]
 
 MODES = {BillingMode.TRIAL: "試用期", BillingMode.PAID: "正式計費"}
 TARGETS: dict[TargetType, str] = {"user": "使用者", "role": "角色", "guild": "伺服器"}
+PERIOD_CHOICES = {"day": "每天", "week": "每週（週一）", "month": "每月（1 日）"}
 TIER_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MAX_NUMBER = 1_000_000
 """點數與高低順序的上限。"""
@@ -129,6 +132,7 @@ def target_billing_text(
     tiers: Sequence[TierInfo],
     grants: Sequence[Grant],
     cards: Sequence[Card],
+    allowance: Allowance | None = None,
     note: str = "",
 ) -> str:
     names = {t.id: t.name for t in tiers}
@@ -143,6 +147,9 @@ def target_billing_text(
         first = cards[0].expires_at if cards else None
         until = "" if first is None else f"，最近一張 {when(first)} 到期"
         lines.append(f"**重置卡**：{len(cards)} 張{until}")
+        if allowance is not None:
+            lines.append(f"**點數**（{allowance.tier.name}；不含角色與伺服器的授予）")
+            lines += [f"- {x}" for x in allowance.left_lines() or ["點數不限"]]
     lines.append(
         "-# 只列直接給這個對象的授予；同時有角色或伺服器的授予時用順序最高的。"
         "每個變更都寫進稽核日誌。"
@@ -335,6 +342,7 @@ class BillingView(_BillingBase):
             ui.ActionRow(
                 self._button("tier_add", "➕ 新增等級", style.secondary, self._add_tier),
                 self._button("tier_edit", "✏️ 修改", style.secondary, self._edit_tier, no_tier),
+                self._button("limits", "⏱️ 週期與上限…", style.secondary, self._limits, no_tier),
                 self._button("tier_del", "🗑️ 刪除", style.danger, self._delete_tier, no_tier),
             )
         )
@@ -453,6 +461,11 @@ class BillingView(_BillingBase):
     async def _edit_tier(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(TierModal(self, self.tier()))
 
+    async def _limits(self, interaction: discord.Interaction) -> None:
+        tier = self.tier()
+        assert tier is not None  # 沒選等級時按鈕停用
+        await interaction.response.send_modal(LimitModal(self, tier))
+
     async def _delete_tier(self, interaction: discord.Interaction) -> None:
         assert self.tier_id is not None
         await self.write(
@@ -484,6 +497,8 @@ class TargetBilling(_BillingBase):
         super().__init__(*args, **kwargs)
         self.kind, self.target_id = kind, target_id
         self.cards: Sequence[Card] = ()
+        self.allowance: Allowance | None = None
+        """這個使用者現在的點數；試用期、伺服器與還沒有等級時是 None。"""
 
     async def load(self) -> Self:
         self.tiers = await self.billing.tiers()
@@ -493,6 +508,9 @@ class TargetBilling(_BillingBase):
         ]
         if self.kind == "user":
             self.cards = await self.billing.cards(self.target_id)
+            # 沒有預設等級讀不到點數；只看不領活動
+            if self.tiers:
+                self.allowance = await self.billing.allowance(self.target_id, None, (), claim=False)
         return self.render()
 
     def render(self) -> Self:
@@ -501,7 +519,13 @@ class TargetBilling(_BillingBase):
         items = [
             ui.TextDisplay[Any](
                 target_billing_text(
-                    self.kind, self.target_id, self.tiers, self.grants, self.cards, self.note
+                    self.kind,
+                    self.target_id,
+                    self.tiers,
+                    self.grants,
+                    self.cards,
+                    self.allowance,
+                    self.note,
                 )
             ),
             *self.grant_items("🎁 授予等級…"),
@@ -639,6 +663,55 @@ class TierModal(Checked, ui.Modal):
         if any(t.id == key for t in await self._view.billing.tiers()):
             raise ValueError(f"已經有代號是 `{key}` 的等級，要修改請從選單選")
         return key
+
+
+class LimitModal(Checked, ui.Modal):
+    """等級多久重新計算一次、每個週期幾點，以及短時間上限（#464）。"""
+
+    def __init__(self, view: BillingView, tier: TierInfo) -> None:
+        super().__init__(title=f"週期與上限：{tier.name}"[:45])
+        self._view, self._check, self._tier = view, view._check, tier
+        self.period = ui.Select[LimitModal](
+            custom_id="admin:billing:period",
+            options=[
+                discord.SelectOption(label=label, value=key, default=key == tier.period)
+                for key, label in PERIOD_CHOICES.items()
+            ],
+        )
+        self.points: ui.TextInput[LimitModal] = ui.TextInput(
+            label="每個週期的點數（0 = 不限）", default=str(tier.points), max_length=9
+        )
+        self.window_points: ui.TextInput[LimitModal] = ui.TextInput(
+            label="短時間上限：最多幾點（0 = 沒有）", default=str(tier.window_points), max_length=9
+        )
+        self.window_hours: ui.TextInput[LimitModal] = ui.TextInput(
+            label=f"短時間上限：每幾小時（1 到 {MAX_WINDOW_HOURS}，沒有就填 0）",
+            default=str(tier.window_hours),
+            max_length=3,
+        )
+        self.add_item(ui.Label(text="多久重新計算一次（台灣時間午夜）", component=self.period))
+        for item in (self.points, self.window_points, self.window_hours):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        view = self._view
+        try:
+            tier = replace(
+                self._tier,
+                period=self.period.values[0],
+                points=parse_number(self.points.value, "每個週期的點數"),
+                window_points=parse_number(self.window_points.value, "最多幾點"),
+                window_hours=parse_number(self.window_hours.value, "每幾小時", MAX_WINDOW_HOURS),
+            )
+        except ValueError as exc:
+            await view.show(interaction, f"⛔ {exc}")
+            return
+        await view.write(
+            interaction,
+            "tier_limits",
+            view.billing.save_tier(tier, actor_id=interaction.user.id),
+            f"「{tier.name}」改成{limits_text(tier)}。",
+        )
 
 
 class GrantModal(Checked, ui.Modal, title="授予等級"):
