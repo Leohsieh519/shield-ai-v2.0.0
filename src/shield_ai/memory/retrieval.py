@@ -45,6 +45,8 @@ def terms(text: str) -> list[str]:
     更長的切成兩字一組（「明天台中天氣」→「明天」「天台」「台中」…），
     否則句子裡的「台中」對不到記憶裡的「住台中」。一個字的詞不用（太常見）。
     「台」與「臺」混用：有這個字的詞，兩種寫法都查（#490）。
+    詞太多時留前半與後半：貼了長文章、或回覆較舊的卡片時（前面會加上那張卡片的問答），
+    使用者自己的問題在最後面（#545）。
     """
     found: list[str] = []
     for run in _RUN_RE.findall(text.casefold()):
@@ -54,7 +56,11 @@ def terms(text: str) -> list[str]:
             found.extend(run[i : i + 2] for i in range(len(run) - 1))
         else:
             found.append(run)
-    words = list(dict.fromkeys(found))[:MAX_TERMS]
+    words = list(dict.fromkeys(found))
+    if len(words) > MAX_TERMS:
+        half = MAX_TERMS // 2
+        last = list(dict.fromkeys(reversed(found)))[:half]
+        words = [w for w in words if w not in last][:half] + last[::-1]
     others = [w.translate(_SWAP_TAI) for w in words if "台" in w or "臺" in w]
     return list(dict.fromkeys([*words, *others]))
 
