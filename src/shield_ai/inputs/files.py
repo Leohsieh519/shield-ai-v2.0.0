@@ -150,6 +150,26 @@ def _japanese(data: bytes) -> str | None:
     return text if kana > sum(not c.isascii() for c in text) * MIN_KANA else None
 
 
+_HIGH = re.compile(rb"[\x80-\xff]+")
+_WESTERN = frozenset("€…‘’“”•–—™£©«®°»½ÀÇÈÉÖÜßàáâãäåæçèéêëìíîïñòóôõöøùúûü".encode("cp1252"))
+"""西文檔案常見的標點與字母。"""
+MAX_WESTERN = 0.25
+"""西文檔案裡非 ASCII 位元組的比例上限；中文、日文檔案通常超過一半。"""
+
+
+def _western(data: bytes) -> str | None:
+    """Windows-1252：特殊字元單獨夾在英文字母之間，中文、日文的則大多兩個以上連在一起。
+
+    GBK 也能解開大部分的英文檔案，只是 `It’s` 會變成 `It抯`，所以要先試（#527）。
+    """
+    runs = _HIGH.findall(data)
+    high = b"".join(runs)
+    if not high or not _WESTERN.issuperset(high) or len(high) > len(data) * MAX_WESTERN:
+        return None
+    single = sum(len(run) == 1 for run in runs)
+    return data.decode("cp1252") if single >= len(runs) * 0.9 else None
+
+
 def _legacy_chinese(data: bytes) -> str | None:
     """Big5（cp950）或簡體的 GBK。GBK 的檔案多半也能用 Big5 解開，只是變成亂碼，
     所以兩種都解得開時選常用字比較多的；一樣多時當成台灣常見的 Big5。"""
@@ -163,8 +183,9 @@ def _legacy_chinese(data: bytes) -> str | None:
 
 
 def decode_legacy(data: bytes) -> str | None:
-    """沒有宣告編碼、也不是 UTF-8 的文字：Shift-JIS、Big5 或 GBK；都不是就回傳 None。"""
-    return _japanese(data) or _legacy_chinese(data)
+    """沒有宣告編碼、也不是 UTF-8 的文字：Windows-1252、Shift-JIS、Big5 或 GBK；
+    都不是就回傳 None。"""
+    return _western(data) or _japanese(data) or _legacy_chinese(data)
 
 
 def _decode(data: bytes) -> str | None:

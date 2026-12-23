@@ -77,6 +77,23 @@ def test_shift_jis_is_not_read_as_chinese(text: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "It’s the user’s report.",  # 用 GBK 也解得開，變成「It抯」
+        "café résumé naïve",
+        "Name;Größe\nMüller;12 €",
+    ],
+)
+def test_windows_1252_is_read(text: str) -> None:
+    assert to_input_file(1, "a.txt", text.encode("cp1252")).text == text
+
+
+def test_a_chinese_word_in_english_is_not_western() -> None:
+    text = "The meeting is at 台北 on Friday. See you there."
+    assert to_input_file(1, "a.txt", text.encode("cp950")).text == text
+
+
+@pytest.mark.parametrize(
     ("text", "encoding"),
     [
         ("简体中文说明文件，请阅读", "gbk"),
