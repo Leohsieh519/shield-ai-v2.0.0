@@ -12,6 +12,7 @@
 
 import re
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Self
 
@@ -22,7 +23,14 @@ from discord import ui
 from shield_ai.adapters.discord.system_admin import parse_id
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S
-from shield_ai.control.billing import MAX_CARDS, Billing, BillingMode, BillingStatus, TargetType
+from shield_ai.control.billing import (
+    MAX_CARDS,
+    Billing,
+    BillingMode,
+    BillingStatus,
+    TargetType,
+    limits_text,
+)
 from shield_ai.control.quotas import TAIPEI
 from shield_ai.providers.catalog import Catalog
 from shield_ai.storage.catalog import ModelRecord
@@ -38,7 +46,7 @@ MODES = {BillingMode.TRIAL: "試用期", BillingMode.PAID: "正式計費"}
 TARGETS: dict[TargetType, str] = {"user": "使用者", "role": "角色", "guild": "伺服器"}
 TIER_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 MAX_NUMBER = 1_000_000
-"""每天點數與高低順序的上限。"""
+"""點數與高低順序的上限。"""
 MAX_DAYS = 3650
 MAX_MULTIPLIER = 100
 MAX_OPTIONS = 25
@@ -78,10 +86,6 @@ def when(at: datetime) -> str:
     return at.astimezone(TAIPEI).strftime(TIME_FORMAT)
 
 
-def _points(tier: TierInfo) -> str:
-    return f"每天 {tier.daily_points} 點" if tier.daily_points else "點數不限"
-
-
 def _target(grant: Grant) -> str:
     mention = {"user": f"<@{grant.target_id}> ", "role": f"<@&{grant.target_id}> "}
     label = TARGETS[grant.target_type]  # type: ignore[index]
@@ -101,7 +105,8 @@ def billing_text(
         lines.append(f"⏰ {when(status.next.at)} 切換成{MODES[status.next.mode]}")
     lines.append(f"**等級**（{len(tiers)}，由低到高）")
     lines += [
-        f"- {t.name} `{t.id}`：{_points(t)} ・ 順序 {t.rank}{' ・ 預設' if t.is_default else ''}"
+        f"- {t.name} `{t.id}`：{limits_text(t)} ・ 順序 {t.rank}"
+        f"{' ・ 預設' if t.is_default else ''}"
         for t in tiers
     ] or ["- 沒有；要先建立等級，才能切換到正式計費"]
     lines.append(f"**授予**（{len(grants)}）")
@@ -274,7 +279,7 @@ class _BillingBase(Checked, ui.LayoutView):
             interaction,
             "usage_reset",
             self.billing.reset(user_id, actor_id=interaction.user.id, reason=reason),
-            f"已重置{'所有人' if user_id is None else f'使用者 `{user_id}` '}今天的用量。",
+            f"已重置{'所有人' if user_id is None else f'使用者 `{user_id}` '}的用量。",
         )
 
 
@@ -317,7 +322,7 @@ class BillingView(_BillingBase):
                     "選等級來修改或刪除…",
                     [
                         discord.SelectOption(
-                            label=t.name, value=t.id, description=_points(t), default=t == tier
+                            label=t.name, value=t.id, description=limits_text(t), default=t == tier
                         )
                         for tier in [self.tier()]
                         for t in self.tiers[:MAX_OPTIONS]
@@ -354,7 +359,7 @@ class BillingView(_BillingBase):
             default = next((t for t in self.tiers if t.is_default), None)
             text += "所有人從下一次提問開始扣點，並照等級限制能用的模型。"
             if default is not None:
-                text += f"沒有授予的人是「{default.name}」（{_points(default)}）。"
+                text += f"沒有授予的人是「{default.name}」（{limits_text(default)}）。"
         else:
             text += "所有人從下一次提問開始不再扣點，也不限制等級。"
         if self.status.next is not None:
@@ -364,8 +369,8 @@ class BillingView(_BillingBase):
 
     def _reset_box(self) -> ui.Container["BillingView"]:
         return self._ask(
-            "### ♻️ 確定要重置所有人今天的用量嗎？\n"
-            "每個人今天的點數都會重新計算，不能復原。\n"
+            "### ♻️ 確定要重置所有人的用量嗎？\n"
+            "每個人的點數都會重新計算，不能復原。\n"
             "-# 預算、速率限制與工具次數不受影響。",
             "確定重置所有人",
         )
@@ -574,9 +579,9 @@ class TierModal(Checked, ui.Modal):
             label="名稱（使用者看得到）", max_length=32, default=tier.name if tier else None
         )
         self.points: ui.TextInput[TierModal] = ui.TextInput(
-            label="每天的點數（0 = 不限）",
+            label="每個週期的點數（0 = 不限）",
             max_length=9,
-            default=str(tier.daily_points) if tier else None,
+            default=str(tier.points) if tier else None,
         )
         self.rank: ui.TextInput[TierModal] = ui.TextInput(
             label="高低順序（數字越大等級越高）",
@@ -603,12 +608,14 @@ class TierModal(Checked, ui.Modal):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         view = self._view
         try:
-            tier = TierInfo(
-                await self._id(),
-                " ".join(self.name.value.split()),
-                parse_number(self.rank.value, "高低順序"),
-                parse_number(self.points.value, "每天的點數"),
-                self.default.values == ["yes"],
+            old = self._tier or TierInfo("", "", 0, 0, False)
+            tier = replace(  # 週期與短時間上限不在這個視窗裡，保留原本的
+                old,
+                id=await self._id(),
+                name=" ".join(self.name.value.split()),
+                rank=parse_number(self.rank.value, "高低順序"),
+                points=parse_number(self.points.value, "點數"),
+                is_default=self.default.values == ["yes"],
             )
             if not tier.name:
                 raise ValueError("請填等級的名稱")
@@ -646,7 +653,7 @@ class GrantModal(Checked, ui.Modal, title="授予等級"):
         self.tier = ui.Select[GrantModal](
             custom_id="admin:billing:grant_tier",
             options=[
-                discord.SelectOption(label=t.name, value=t.id, description=_points(t))
+                discord.SelectOption(label=t.name, value=t.id, description=limits_text(t))
                 for t in view.tiers[:MAX_OPTIONS]
             ],
         )
@@ -699,7 +706,7 @@ def _reason() -> ui.TextInput[Any]:
     )
 
 
-class ResetModal(Checked, ui.Modal, title="重置今天的用量"):
+class ResetModal(Checked, ui.Modal, title="重置用量"):
     """`TargetBilling` 重置那個人；`BillingView` 是所有人，會再確認一次。"""
 
     def __init__(self, view: BillingView | TargetBilling) -> None:

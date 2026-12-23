@@ -118,6 +118,8 @@ def _size(size: int) -> str:
     return f"{max(1, round(size / 1024))} KB"
 
 
+MAX_DAMAGED = 0.02
+"""UTF-8 文字最多容許多少比例的字解不開；再多就不是文字檔。"""
 _COMMON = frozenset("的一是不了在有我他你和就也人大中上下到地出，。、：！？")
 """繁簡寫法一樣的常用字與標點：分辨 Big5 與 GBK 用。"""
 
@@ -135,7 +137,10 @@ def _legacy_chinese(data: bytes) -> str | None:
 
 
 def _decode(data: bytes) -> str | None:
-    """UTF-8（可以有 BOM）、有 BOM 的 UTF-16，或 Big5、GBK；都不是就回傳 None。"""
+    """UTF-8（可以有 BOM）、有 BOM 的 UTF-16，或 Big5、GBK；都不是就回傳 None。
+
+    只壞了幾個字的 UTF-8（例如被切在中文字中間的日誌）照樣讀，壞掉的字變成 `�`。
+    """
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
             return data.decode("utf-16")
@@ -146,7 +151,11 @@ def _decode(data: bytes) -> str | None:
     try:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return _legacy_chinese(data)
+        pass
+    if (text := _legacy_chinese(data)) is not None:
+        return text
+    text = data.decode("utf-8-sig", errors="replace")
+    return text if text.count("\ufffd") <= len(text) * MAX_DAMAGED else None
 
 
 def _unsupported(data: bytes) -> str:
