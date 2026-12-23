@@ -437,7 +437,8 @@ def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
         inline = cell.find(f"{_S}is")
         return "" if inline is None else _rich_text(inline)
     value = cell.findtext(f"{_S}v")
-    if value is None:  # 沒有快取計算結果的公式（不是 Excel 存的檔）也讀不到值
+    # 沒有快取計算結果的公式（不是 Excel 存的檔）讀不到值：沒有 `<v>`，或 openpyxl 寫的空 `<v/>`
+    if not value:
         return ""
     if kind == "s":
         return strings[int(value)]
