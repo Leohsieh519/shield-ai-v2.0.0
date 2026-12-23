@@ -113,6 +113,12 @@ _FUNCS: dict[str, Callable[..., Any]] = {
 _REPLACEMENTS = {"×": "*", "÷": "/", "^": "**", "−": "-"}
 _SUPERSCRIPT = re.compile("[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+")
 
+_AFTER_PERCENT = r"%(?=\s*(?:[-+*/),]|$))"
+_PERCENT = re.compile(r"(?<![\w.])((?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)" + _AFTER_PERCENT)
+"""百分比：緊接在數字後面，而且後面沒有另一個數字。不換掉的話，`1000*5%+20` 會變成
+除以 `+20` 的餘數（#539）；取餘數的 `7%3`、`7 % -3` 不變。"""
+_GROUP_PERCENT = re.compile(r"\)" + _AFTER_PERCENT)
+
 
 class CalcError(Exception):
     """算式不被允許或算不出來；訊息會直接給模型看。"""
@@ -122,19 +128,20 @@ class CalculateArgs(BaseModel):
     expression: str = Field(
         description=(
             "Math expression, e.g. `(3 + 4) * 2`, `2 ** 10`, `sqrt(2)`, `log(100, 10)`. "
-            "Supports + - * / // % **, parentheses, common math functions, pi and e"
+            "Supports + - * / // % ** (`5%` is a percentage, `7 % 3` a remainder), parentheses, "
+            "common math functions, pi and e"
         )
     )
 
 
 def normalize(expression: str) -> str:
-    """全形轉半形（NFKC），並把 `×` `÷` `^` `−` 和上標次方換成 Python 寫法。"""
+    """全形轉半形（NFKC），並把 `×` `÷` `^` `−`、上標次方和百分比換成 Python 寫法。"""
     # 上標要先換：NFKC 會把 `5²` 變成 `52`，算出錯的答案
     text = _SUPERSCRIPT.sub(lambda m: f"**({m[0]})", expression)
     text = unicodedata.normalize("NFKC", text)
     for old, new in _REPLACEMENTS.items():
         text = text.replace(old, new)
-    return text.strip()
+    return _PERCENT.sub(r"(\1/100)", text).strip()
 
 
 def evaluate(expression: str) -> Number:
@@ -144,6 +151,8 @@ def evaluate(expression: str) -> Number:
         raise CalcError("算式是空的")
     if len(text) > MAX_EXPRESSION_CHARS:
         raise CalcError(f"算式太長（上限 {MAX_EXPRESSION_CHARS} 字）")
+    if _GROUP_PERCENT.search(text):
+        raise CalcError("括號後面的百分比請寫成 `/ 100`")
     try:
         tree = ast.parse(text, mode="eval")
     except (SyntaxError, ValueError, RecursionError) as e:
