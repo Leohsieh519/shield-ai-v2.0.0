@@ -30,8 +30,10 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import (
+    LAST_STEP,
     MAX_INPUT_CHARS,
     NEXT_STEP,
+    NO_ANSWER,
     NO_VISION,
     UNTRUSTED_NOTICE,
     AgentLoop,
@@ -337,6 +339,45 @@ async def test_last_step_forces_no_tools() -> None:
     assert log.count("start a") == 2  # 最後一步要求的工具不執行
     assert events[-1] == TurnCompleted("總結", model="Fake", usage=Usage(30, 15))
     assert StateChanged("limit") in events  # 卡片標「⚠️ 已達上限」（#259）
+
+
+async def test_last_step_tells_model_to_wrap_up() -> None:
+    provider = FakeProvider(calls(("c0", "a", {"value": "1"})), text("總結"))
+    await run(provider, [make_tool("a")], max_steps=2)
+    first, last = provider.requests
+    assert LAST_STEP not in first.messages and last.messages[-1] == LAST_STEP
+
+
+@pytest.mark.parametrize("empty", [text(" "), calls(("c1", "a", {"value": "2"}))])
+async def test_blank_last_step_asks_again_without_tools(empty: list[ChatChunk]) -> None:
+    """用完步數又沒有寫出文字時，以前會顯示空的回答卡（#581）。"""
+    provider = FakeProvider(
+        [ChatChunk(text_delta="我先查一下"), *calls(("c0", "a", {"value": "1"}))],
+        empty,
+        text("總結"),
+    )
+    log: list[str] = []
+    events = await run(provider, [make_tool("a", log=log)], max_steps=2)
+    assert log.count("start a") == 1
+    assert [len(r.tools) for r in provider.requests] == [1, 1, 0]
+    assert provider.requests[-1].messages[-1] == LAST_STEP
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text.endswith("總結")
+    assert events.count(StateChanged("limit")) == 1
+
+
+async def test_blank_twice_fails_with_reason() -> None:
+    provider = FakeProvider(calls(("c0", "a", {"value": "1"})), text(""), text(""))
+    events = await run(provider, [make_tool("a")], max_steps=2)
+    assert events[-1] == TurnFailed(NO_ANSWER, retryable=True)
+
+
+async def test_blank_answer_before_last_step_asks_again() -> None:
+    # 思考用完輸出上限時，還沒到最後一步也會回空白（#581）
+    provider = FakeProvider(text(""), text("好"))
+    events = await run(provider, [make_tool("a")])
+    assert provider.requests[1].tool_choice == "none" and not provider.requests[1].tools
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == "好"
+    assert not any(isinstance(e, StateChanged) for e in events)
 
 
 async def test_single_step_answer_is_not_limit() -> None:
@@ -1441,9 +1482,9 @@ async def test_plan_only_new_items_are_moderated() -> None:
 
 async def test_empty_answer_is_not_moderated() -> None:
     guard = GuardStub()
-    events = await run(FakeProvider(text(" ")), moderator=Moderator([guard]))
+    events = await run(FakeProvider(text(" "), text("")), moderator=Moderator([guard]))
     assert guard.answers == []  # 輸入照常審查，空白回答不送審
-    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1] == TurnFailed(NO_ANSWER, retryable=True)
 
 
 def file_tool(*files: FileProduced) -> ToolSpec:
@@ -2207,12 +2248,12 @@ async def test_parallel_delegates(limit: int) -> None:
 
 async def test_delegate_errors() -> None:
     for step, reason in [
-        (calls(("x", "search", {"value": "x"})), "步數上限"),
+        (calls(("x", "search", {"value": "x"})), "沒有整理出結論"),
         (ProviderError("機密", retryable=False), "失敗"),
         (TimeoutError(), "逾時"),
-        (text(""), "失敗"),
+        (text(""), "沒有整理出結論"),
     ]:
-        child = FakeProvider(step)
+        child = FakeProvider(step, step)
         parent = FakeProvider(calls(delegation()), text("改用其他方式"))
         await run(
             parent,
@@ -2221,6 +2262,23 @@ async def test_delegate_errors() -> None:
         )
         result = tool_messages(parent.requests[1])["0"]
         assert reason in result and "機密" not in result
+
+
+async def test_delegate_concludes_on_last_step() -> None:
+    """用完步數時要用查到的資料寫結論，不能整份丟掉（#581）。"""
+    child = FakeProvider(
+        calls(("a", "search", {"value": "1"})), calls(("b", "search", {"value": "2"})), text("結論")
+    )
+    parent = FakeProvider(calls(delegation()), text("完成"))
+    await run(
+        parent,
+        [make_tool("search")],
+        agents=[RESEARCHER],
+        agent_router=lambda role: Router.fixed(child, role, role),
+    )
+    assert [r.tool_choice for r in child.requests] == ["auto", "auto", "none"]
+    assert child.requests[-1].messages[-1] == LAST_STEP
+    assert "結論" in tool_messages(parent.requests[1])["0"]
 
 
 async def test_cancel_delegates() -> None:
@@ -2298,8 +2356,9 @@ async def test_delegate_approval_unavailable_fails_closed() -> None:
 
 
 async def test_delegate_fallback_and_last_step() -> None:
-    primary = FakeProvider(ProviderError("忙碌", retryable=True))
-    backup = FakeProvider(calls(("s", "search", {"value": "x"})))
+    busy = ProviderError("忙碌", retryable=True)
+    primary = FakeProvider(busy, busy)
+    backup = FakeProvider(calls(("s", "search", {"value": "x"})), text("結論"))
     log: list[str] = []
 
     async def choices(user_id: int) -> list[Choice]:
@@ -2312,9 +2371,9 @@ async def test_delegate_fallback_and_last_step() -> None:
         agents=[RESEARCHER.model_copy(update={"max_steps": 1})],
         agent_router=lambda role: Router(choices),
     )
-    assert len(primary.requests) == len(backup.requests) == 1
-    assert not log
-    assert "步數上限" in tool_messages(parent.requests[1])["0"]
+    assert len(backup.requests) == 2
+    assert not log  # 最後一步要求的工具不執行
+    assert "結論" in tool_messages(parent.requests[1])["0"]
 
 
 # ── use_skill：Skill 漸進式載入（#280）──
