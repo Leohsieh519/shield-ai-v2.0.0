@@ -473,3 +473,55 @@ def test_xlsx_superscript_phonetic_and_long_decimals() -> None:
     assert "列 1：10³ 元 | 東京 | 5³ | 0.3 | 1234.5 | 1234567890123456" in (
         to_input_file(1, "a.xlsx", data).text
     )
+
+
+def _run(inner: str) -> str:
+    return f"<w:r>{inner}</w:r>"
+
+
+def _form_box(state: str) -> str:
+    box = f"<w:ffData><w:checkBox>{state}</w:checkBox></w:ffData>"
+    return f'<w:fldChar w:fldCharType="begin">{box}</w:fldChar>'
+
+
+@pytest.mark.parametrize(
+    ("mark", "expected"),
+    [
+        ('<w:sym w:font="Wingdings" w:char="F0FE"/>', "☑"),
+        ('<w:sym w:font="Wingdings" w:char="00A8"/>', "☐"),
+        ('<w:sym w:font="Wingdings 2" w:char="F052"/>', "☑"),
+        ('<w:sym w:font="Wingdings" w:char="F0E0"/>', ""),  # 箭頭等裝飾照舊不讀
+        (_form_box('<w:default w:val="0"/><w:checked/>'), "☑"),
+        (_form_box('<w:default w:val="1"/><w:checked w:val="0"/>'), "☐"),
+        (_form_box('<w:default w:val="1"/>'), "☑"),
+    ],
+)
+def test_docx_form_marks(mark: str, expected: str) -> None:
+    text = _docx_body(f"<w:p>{_run(mark)}{_run('<w:t>同意</w:t>')}</w:p>")
+    assert text == f"{expected}同意\n\n"
+
+
+def test_docx_ruby_keeps_only_the_base_text() -> None:
+    ruby = (
+        f"<w:ruby><w:rt>{_run('<w:t>ㄏㄢˋ</w:t>')}</w:rt>"
+        f"<w:rubyBase>{_run('<w:t>漢</w:t>')}</w:rubyBase></w:ruby>"
+    )
+    assert _docx_body(f"<w:p>{_run(ruby)}{_run('<w:t>字</w:t>')}</w:p>") == "漢字\n\n"
+
+
+def test_docx_merged_cells_keep_columns_aligned() -> None:
+    def cell(text: str, span: str = "") -> str:
+        return f"<w:tc><w:tcPr>{span}</w:tcPr>{_p(text)}</w:tc>"
+
+    wide = '<w:gridSpan w:val="2"/>'
+    rows = [
+        cell("標題", '<w:gridSpan w:val="3"/>'),  # 後面沒有其他格就不補
+        cell("成績", wide) + cell("備註"),
+        cell("國文") + cell("數學") + cell("全勤"),
+        '<w:trPr><w:gridBefore w:val="2"/></w:trPr>' + cell("無"),
+        cell("壞檔", '<w:gridSpan w:val="999999999"/>') + cell("尾"),
+    ]
+    text = _docx_body(f"<w:tbl>{''.join(f'<w:tr>{r}</w:tr>' for r in rows)}</w:tbl>")
+    lines = text.strip("\n").split("\n")
+    assert lines[:4] == ["標題", "成績 |  | 備註", "國文 | 數學 | 全勤", " |  | 無"]
+    assert lines[4].count("|") == 63
