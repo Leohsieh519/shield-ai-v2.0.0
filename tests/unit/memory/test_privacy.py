@@ -24,6 +24,7 @@ from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, 
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.models import Base, ModerationEvent, UserGuildProfile
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent
+from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.storage.sessions import WAITING, SessionRepo
 from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
@@ -89,6 +90,9 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     )
     [skill] = await SkillRepo(sessions).owned(user_id)
     assert await SkillShareRepo(sessions).request(user_id, skill.id, 7, now=NOW)
+    await ScheduledTaskRepo(sessions).add(
+        user_id, "remind", f"提醒{user_id}", {"time": "08:00:00"}, "Asia/Taipei", NOW, NOW
+    )
     await ModerationRepo(sessions, master_key=KEY).add(
         NewModerationEvent(
             user_id=user_id,
@@ -161,7 +165,9 @@ async def test_export_has_my_data_only(
     assert (
         "名字2" not in text and "摘要2" not in text and "問題2" not in text and "記憶2" not in text
     )
-    assert "回顧2" not in text and "技能2" not in text
+    assert "回顧2" not in text and "技能2" not in text and "提醒2" not in text
+    [task] = exported["scheduled_tasks"]  # 提醒等自動執行的任務（#586）
+    assert task["prompt"] == f"提醒{ME}" and task["rule_json"] == {"time": "08:00:00"}
     [skill] = exported["skills"]  # 自建的 Skill 與分享的副本（#322）
     assert skill["name"] == "技能1"
     assert [(s["guild_id"], s["status"]) for s in skill["shares"]] == [(7, "pending")]

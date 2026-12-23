@@ -92,6 +92,7 @@ from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.resets import ResetRepo
+from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
@@ -197,6 +198,8 @@ class AgentServices:
     """計費模式與等級（#318）：`/模型` 顯示等級與點數。"""
     review_chain: Callable[[], Sequence[ModerationProvider]]
     """`/admin` 測試文字審查：目前的主要模型與備援（#575）。"""
+    scheduled_tasks: ScheduledTaskRepo
+    """時間到自動執行的任務（#586）：`scheduler` 的背景迴圈用。"""
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -603,6 +606,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 user_skills,
                 billing,
                 lambda: _guards(catalog, http, review_limits),
+                ScheduledTaskRepo(sessions),
                 skills=skills,
             )
     finally:

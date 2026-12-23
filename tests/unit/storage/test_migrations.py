@@ -290,3 +290,17 @@ def test_tier_periods_keep_existing_tiers(tmp_path: Path) -> None:
     command.downgrade(config, "0020")
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT id, daily_points FROM tiers").fetchall() == [("free", 20)]
+
+
+def test_scheduled_tasks_upgrade_and_downgrade(tmp_path: Path) -> None:
+    """0022 只加 `scheduled_tasks`；編號不重複使用，舊面板的按鈕不會對到新任務（#586）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+    query = "SELECT sql FROM sqlite_master WHERE name = 'scheduled_tasks'"
+    command.upgrade(config, "0022")
+    with sqlite3.connect(db_path) as conn:
+        [(sql,)] = conn.execute(query)
+    assert "AUTOINCREMENT" in sql
+    command.downgrade(config, "0021")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(query).fetchall() == []

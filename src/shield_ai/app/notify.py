@@ -5,10 +5,11 @@
   改成只更新卡片）。
 - 不允許 bot 私訊（`allow_dm = False`）時，D6 的轉私訊也不做：卡片改成提示並停止
   （`InteractionSink`）。
-- 主動通知的類型與時段是 P4。
+- 提醒（#586）一律私訊；不允許私訊或傳不進去時回報，由 `scheduler` 暫停那個任務。
 """
 
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
 
 import discord
@@ -16,6 +17,7 @@ import structlog
 
 from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.memory.profile import DEFAULT_NOTIFY, ProfileStore
+from shield_ai.scheduler import Delivery
 
 log = structlog.get_logger(__name__)
 
@@ -58,3 +60,23 @@ class Notifier:
                 await (await self._dm(user_id)).send(_done_text(card))
         except DISCORD_ERRORS as exc:
             log.warning("任務完成通知失敗", mode=mode, status=reason(exc))
+
+    async def remind(self, user_id: int, text: str, planned: datetime | None) -> Delivery:
+        """傳提醒；`planned` 是晚了的時候原本的時間。"""
+        if not await self.allows_dm(user_id):
+            return Delivery.REFUSED
+        late = (
+            f"\n-# 原本是 {discord.utils.format_dt(planned, 'f')}，晚了一些才送到。"
+            if planned
+            else ""
+        )
+        try:
+            await (await self._dm(user_id)).send(
+                f"⏰ {text}{late}", allowed_mentions=discord.AllowedMentions.none()
+            )
+        except (discord.Forbidden, discord.NotFound):
+            return Delivery.REFUSED
+        except DISCORD_ERRORS as exc:
+            log.warning("提醒傳送失敗", status=reason(exc))
+            return Delivery.FAILED
+        return Delivery.SENT
