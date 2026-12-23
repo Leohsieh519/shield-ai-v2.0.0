@@ -1,10 +1,17 @@
+import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
 from structlog.testing import capture_logs
 
 from shield_ai.providers.base import ChatChunk, ChatRequest, Message, ProviderError
-from shield_ai.providers.keypool import REVIEW_COOLDOWN_S, KeyPool, PooledProvider
+from shield_ai.providers.keypool import (
+    LIMITED_S,
+    MAX_WAIT_S,
+    REVIEW_COOLDOWN_S,
+    KeyPool,
+    PooledProvider,
+)
 
 KEYS = ["sk-aaaa1111", "sk-bbbb2222", "sk-cccc3333"]
 REQUEST = ChatRequest(model="m", messages=(Message("user", "hi"),))
@@ -125,10 +132,64 @@ async def test_no_retry_after_streaming_started() -> None:
 
 
 async def test_all_keys_exhausted_is_retryable() -> None:
-    provider, _ = pooled(dict.fromkeys(KEYS, 429))
+    # 一直被限流：等到上限就放棄，不會無限重試（#581）
+    clock = Clock()
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        clock.now += seconds
+
+    errors = dict.fromkeys(KEYS, 429)
+    pool = KeyPool(KEYS, clock=clock)
+    provider = PooledProvider(pool, lambda key: KeyedProvider(key, errors), sleep=sleep)
     with pytest.raises(ProviderError) as exc:
         await texts(provider)
     assert exc.value.retryable  # Router 可以換備援模型
+    assert sum(waits) == MAX_WAIT_S
+
+
+async def test_slow_limited_keys_do_not_retry_forever() -> None:
+    # 每次 429 都很慢時，輪完一圈前面的金鑰已經解除冷卻：不用等待，但也不能一直輪下去
+    clock = Clock()
+    tried: list[str] = []
+
+    class Slow:
+        def __init__(self, key: str) -> None:
+            self.key = key
+
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            tried.append(self.key)
+            clock.now += 4
+            raise ProviderError("x", status=429, retryable=True)
+            yield
+
+    with pytest.raises(ProviderError):
+        await texts(PooledProvider(KeyPool(KEYS, clock=clock), Slow))
+    assert len(tried) == 4
+
+
+async def test_single_limited_key_waits_and_retries() -> None:
+    # 只有一把金鑰時，一次 429 不能讓整個任務中斷（#581）
+    clock = Clock()
+    errors = {KEYS[0]: 429}
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        clock.now += seconds
+        errors.clear()
+
+    pool = KeyPool(KEYS[:1], clock=clock)
+    provider = PooledProvider(pool, lambda key: KeyedProvider(key, errors), sleep=sleep)
+    assert await texts(provider) == [KEYS[0], KEYS[0]]
+    assert waits == [LIMITED_S]
+
+
+async def test_does_not_wait_when_out_of_balance() -> None:
+    provider, _ = pooled(dict.fromkeys(KEYS, 402))
+    with pytest.raises(ProviderError):
+        await asyncio.wait_for(texts(provider), 1)
 
 
 async def test_reuses_provider_per_key() -> None:
@@ -173,12 +234,11 @@ def test_no_wait_when_a_slot_opens_after_acquire() -> None:
     assert pool.wait_s() == 0.0 and pool.acquire() == KEYS[0]
 
 
-def test_no_wait_when_keys_are_cooling_not_full() -> None:
-    # 429 冷卻或停用不是「滿額」，等也沒用，交給 Router 換備援
+def test_no_wait_when_keys_are_disabled() -> None:
+    # 停用的金鑰等也沒用，交給 Router 換備援
     pool = KeyPool(KEYS[:1], rpm=40)
-    pool.report(KEYS[0], 429)
+    pool.report(KEYS[0], 401)
     assert pool.acquire() is None and pool.wait_s() is None
-    assert KeyPool(KEYS[:1]).wait_s() is None  # 沒設定 rpm 不等
 
 
 async def test_waits_for_a_slot_instead_of_sending() -> None:
@@ -235,7 +295,7 @@ async def test_review_cooldown_is_separate_and_short() -> None:
         clock.now += seconds
 
     assert await review.take(sleep=sleep) == KEYS[0] and waits == [REVIEW_COOLDOWN_S]
-    assert chat.acquire() is None  # 聊天照舊停 60 秒
+    assert chat.acquire() is None  # 聊天的冷卻比較久，還沒結束
 
 
 async def test_review_shares_disabled_keys_and_rpm() -> None:
