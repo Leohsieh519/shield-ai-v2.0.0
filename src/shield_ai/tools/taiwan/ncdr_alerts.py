@@ -139,7 +139,8 @@ def _affects(area: str, target: str) -> bool:
     return area.startswith(target) or target.startswith(area)
 
 
-def _in_a_county(target: str) -> bool:
+def _in_a_county(name: str) -> bool:
+    target = normalize_region(name)
     return target.startswith(ALL_REGIONS) or any(c.startswith(target) for c in ALL_REGIONS)
 
 
@@ -235,7 +236,11 @@ def _clip(text: str, limit: int) -> str:
 
 
 def format_alerts(alerts: list[Alert], region: str | None, now: str) -> str | None:
-    """沒有符合的警報時回傳 None。`region` 比對 CAP 地區名稱（台 / 臺視為相同，`_affects`）。"""
+    """沒有符合的警報時回傳 None。`region` 比對 CAP 地區名稱（台 / 臺視為相同，`_affects`）。
+
+    警戒區不一定是縣市（「恆春半島」、海域）：對不上縣市的另外列出，讓模型判斷和 `region`
+    有沒有關係，不能當成沒有影響（#541）。
+    """
     target = normalize_region(region) if region else None
     parts = [f"天氣警特報（查詢時間：{now}）", ""]
     shown = 0
@@ -244,7 +249,13 @@ def format_alerts(alerts: list[Alert], region: str | None, now: str) -> str | No
             level: [a for a in areas if target is None or _affects(a, target)]
             for level, areas in alert.areas.items()
         }
-        if target is not None and not any(groups.values()):
+        unplaced = [
+            a
+            for areas in alert.areas.values()
+            for a in areas
+            if target is not None and not _affects(a, target) and not _in_a_county(a)
+        ]
+        if target is not None and not any(groups.values()) and not unplaced:
             continue
         shown += 1
         parts.append(
@@ -263,6 +274,11 @@ def format_alerts(alerts: list[Alert], region: str | None, now: str) -> str | No
                 text += f"...等共 {len(areas)} 個區域"
             label = level if alert.category == "降雨" or level == "解除" else f"{level}燈號"
             parts.append(f"{label}影響地區：{_clip(text, 1000)}")
+        if unplaced:
+            names = "、".join(dict.fromkeys(unplaced))
+            parts.append(
+                f"沒有寫明縣市的警戒區：{_clip(names, 1000)}（請判斷是否包含「{region}」）"
+            )
         parts += [f"來源：{alert.web_url}", "---"]
     return "\n".join(parts) if shown else None
 
@@ -301,7 +317,7 @@ async def _ncdr_alerts(feed: NcdrFeed, args: NcdrAlertsArgs) -> ToolResult:
     text = format_alerts(alerts, args.region, datetime.now(TAIWAN).strftime("%m/%d %H:%M"))
     if text is None:
         if args.region and alerts:
-            if not _in_a_county(normalize_region(args.region)):
+            if not _in_a_county(args.region):
                 # 只有行政區（「淡水區」）對不上「新北市淡水區」：不能回答「沒有警報」
                 return ToolResult(
                     f"看不出「{args.region}」在哪個縣市，無法確認有沒有警報。"
