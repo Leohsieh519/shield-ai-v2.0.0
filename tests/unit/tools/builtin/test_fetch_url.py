@@ -177,6 +177,8 @@ async def test_big5_page_decoded(session: aiohttp.ClientSession, server: Any) ->
         ("宏碁電腦", '<meta charset="big5">', "cp950"),  # Python 的 big5 沒有「碁」
         ("朱镕基", '<meta charset="GB2312">', "gbk"),
         ("台灣的舊網站", "", "cp950"),  # 沒有在網頁裡宣告編碼
+        ("简体中文的网页，请大家阅读，这是我们的公告。", "", "gbk"),
+        ("これは日本語のページです。お知らせをご覧ください。", "", "cp932"),
         ("一般網頁", "", "utf-8"),
     ],
 )
@@ -319,6 +321,16 @@ def test_list_numbers_ruby_and_options(html: str, expected: str) -> None:
     assert text.replace("\n\n", "\n") == expected.replace("\n\n", "\n")
 
 
+def test_task_lists_show_what_is_done() -> None:
+    html = (
+        '<ol><li><input type="checkbox" disabled checked> 訂餐廳</li>'
+        '<li><input type="checkbox" disabled=""> 買票</li></ul>'
+        '<p><input type="checkbox" checked> 記住我<input disabled></p>'
+    )
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["1. ☑ 訂餐廳", "2. ☐ 買票", "記住我"]
+
+
 def test_struck_text_is_marked() -> None:
     html = (
         "<p>原價<del>NT$1,000</del><ins>NT$800</ins>、<s> 已\n取消 </s>的活動</p>"
@@ -340,6 +352,22 @@ def test_line_breaks_in_short_cells_keep_the_row() -> None:
         "",
         "下午 | | 門診 李醫師",
     ]
+
+
+def test_paragraphs_in_short_cells_keep_the_row() -> None:
+    html = (
+        "<table><tr><td><p>時段</p></td><td><p>週一</p></td><td><p>週二</p></td></tr>"
+        "<tr><td><p>下午</p></td><td></td>"
+        "<td><div>門診</div><div>李醫師</div><p>205 診</p></td></tr></table>"
+    )
+    lines = [line for line in html_to_text(html)[1].split("\n") if line]
+    assert lines == ["時段 | 週一 | 週二", "下午 | | 門診 李醫師 205 診"]
+
+
+def test_line_breaks_in_a_single_cell_stay() -> None:
+    html = "<table><tr><td><p>第一段</p><p>第二段</p>第三段<br>第四段</td></tr></table>"
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["第一段", "第二段", "第三段", "第四段"]
 
 
 def test_line_breaks_in_long_cells_stay() -> None:

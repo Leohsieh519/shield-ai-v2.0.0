@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
 
-from shield_ai.inputs import notebook
+from shield_ai.inputs import mail, notebook
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE
 
 if TYPE_CHECKING:
@@ -162,6 +162,11 @@ def _legacy_chinese(data: bytes) -> str | None:
     return max(found, key=lambda text: sum(c in _COMMON for c in text), default=None)
 
 
+def decode_legacy(data: bytes) -> str | None:
+    """沒有宣告編碼、也不是 UTF-8 的文字：Shift-JIS、Big5 或 GBK；都不是就回傳 None。"""
+    return _japanese(data) or _legacy_chinese(data)
+
+
 def _decode(data: bytes) -> str | None:
     """UTF-8（可以有 BOM）、有 BOM 的 UTF-16，或 Shift-JIS、Big5、GBK；都不是就回傳 None。
 
@@ -178,7 +183,7 @@ def _decode(data: bytes) -> str | None:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
-    if (text := _japanese(data) or _legacy_chinese(data)) is not None:
+    if (text := decode_legacy(data)) is not None:
         return text
     text = data.decode("utf-8-sig", errors="replace")
     return text if text.count("\ufffd") <= len(text) * MAX_DAMAGED else None
@@ -359,11 +364,12 @@ def to_input_file(index: int, name: str, data: bytes) -> InputFile:
     if data.startswith(b"{\\rtf"):
         # 整份是 ASCII，會被當成文字；但中文都寫成代碼，讀到的不是內容
         return InputFile(index, name, "unsupported", size, note=RTF)
-    text = _decode(data)
-    if text is None:
-        return InputFile(index, name, "unsupported", size, note=_unsupported(data))
     note = label = ""
-    if (cells := notebook.extract(text)) is not None:
+    if (text := mail.extract(data, _decode)) is not None:
+        label = "電子郵件"
+    elif (text := _decode(data)) is None:
+        return InputFile(index, name, "unsupported", size, note=_unsupported(data))
+    elif (cells := notebook.extract(text)) is not None:
         text, label = cells, "Jupyter 筆記本"
     if len(text) > MAX_TEXT_CHARS:
         text, note = text[:MAX_TEXT_CHARS], TRUNCATED

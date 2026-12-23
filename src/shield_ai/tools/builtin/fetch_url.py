@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 from pydantic import BaseModel, Field
 
+from shield_ai.inputs.files import decode_legacy
 from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
@@ -50,7 +51,8 @@ MAX_FILLED_CHARS = 100_000
 _KEEP_SPACE = "\0"
 """`<pre>` 裡的空白先換成這個字元，收合連續空白時才不會被拿掉。"""
 _CELL_BREAK = "\1"
-"""儲存格裡的 `<br>` 先換成這個字元，一列結束時才決定是空格還是換行。"""
+"""儲存格裡 `_CELL_BREAK_TAGS` 的換行先換成這個字元，一列結束時才決定。"""
+_CELL_BREAK_TAGS = {"br", "div", "p"}
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
 _CHARSET_ALIASES = {"big5": "cp950", "gb2312": "gb18030", "gbk": "gb18030"}
 """網頁宣告的編碼和瀏覽器一樣用擴充的版本解讀：Python 的 `big5` 沒有「碁」，`gb2312` 沒有「镕」。"""
@@ -130,19 +132,23 @@ class _TextExtractor(HTMLParser):
 
     def _break(self, tag: str) -> None:
         in_cell = any(table.row for table in self._tables)
-        self._emit(_CELL_BREAK if tag == "br" and in_cell and not self._pre else "\n")
+        self._emit(_CELL_BREAK if tag in _CELL_BREAK_TAGS and in_cell and not self._pre else "\n")
 
     def _end_row(self) -> None:
         """一列結束：單行的儲存格排成一行；格子裡有段落的（排版用的表格）照樣分行。
 
-        格子都很短、只用 `<br>` 換行的（課表、門診表）也排成一行，欄位才對得到標題（#513）。
+        格子都很短、只用 `_CELL_BREAK_TAGS` 換行的（課表、門診表）也排成一行，
+        欄位才對得到標題（#513、#516）。
         """
         if not self._tables or not self._tables[-1].row:
             return
         table = self._tables[-1]
         row, table.row = table.row, []
         texts = ["".join(cell.parts).strip() for cell in row]
-        short = all(len(text) <= MAX_REPEATED_CHARS and "\n" not in text for text in texts)
+        # 整列只有一格時沒有欄位要對，保留原本的換行
+        short = (len(row) > 1 or bool(table.above)) and all(
+            len(text) <= MAX_REPEATED_CHARS and "\n" not in text for text in texts
+        )
         texts = [text.replace(_CELL_BREAK, " " if short else "\n").strip() for text in texts]
         aligned = self._align(table, row, texts)
         if any("\n" in text for text in texts):
@@ -215,6 +221,11 @@ class _TextExtractor(HTMLParser):
             self._ruby = True
         elif tag == "rb":
             self._ruby = False
+        elif tag == "input":
+            box = dict(attrs)
+            if (box.get("type") or "").lower() == "checkbox" and "disabled" in box:
+                # 不能點的是待辦清單（GitHub、HackMD）；能點的是表單，不讀
+                self.handle_data("☑ " if "checked" in box else "☐ ")
         elif tag in ("td", "th"):
             if self._tables:
                 # 超過補字上限之後照原本的格子排
@@ -333,11 +344,9 @@ def decode_text(body: bytes) -> str:
             return body.decode(_CHARSET_ALIASES.get(charset, charset), errors="replace")
         except LookupError:
             pass
-    try:
-        return body.decode("cp950")  # 沒有宣告編碼的台灣舊網站，和附件一樣試 Big5
-    except UnicodeDecodeError:
-        pass
-    return body.decode("utf-8", errors="replace")
+    # 沒有宣告編碼的舊網站，和附件一樣從內容分辨 Shift-JIS、Big5、GBK
+    text = decode_legacy(body)
+    return body.decode("utf-8", errors="replace") if text is None else text
 
 
 def read_page(body: bytes) -> tuple[str, str]:
