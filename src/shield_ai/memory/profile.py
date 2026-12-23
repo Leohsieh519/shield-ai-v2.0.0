@@ -41,6 +41,8 @@ GUILD = ("display_name", "tone", "length", "emoji", "cite_sources", "custom_styl
 """可以「只套用在這個伺服器」的欄位（10 §3 套用範圍）。"""
 NOTIFY = ("notify_mode", "allow_dm")
 """🔔 通知分頁的欄位。"""
+DEFAULT_NOTIFY = "dm"
+"""長任務完成時，沒有設定過的人用私訊通知（#579）：編輯卡片不會跳 Discord 通知。"""
 EFFORTS = {"off": "關", "low": "低", "medium": "中", "high": "高"}
 """思考強度（#115）：上限 high，不開放 xhigh / max。"""
 DEFAULT_EFFORT = "high"

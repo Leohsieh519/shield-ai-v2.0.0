@@ -485,9 +485,11 @@ async def test_privacy_switches(profile_store: ProfileStore) -> None:
 
 async def test_notify_page(profile_store: ProfileStore) -> None:
     view = await panel(profile_store, "notify")
-    await item(view, "notify.mode").callback(FakeInteraction(values=["dm"]))
-    assert (await profile_store.get(1)).notify_mode == "dm"
+    assert "・長任務完成時：私訊我" in dumped(view)  # 預設（#579）
     await item(view, "notify.mode").callback(FakeInteraction(values=["card"]))
+    assert (await profile_store.get(1)).notify_mode == "card"  # 要存下來，不能當成沒設定
+    assert "・長任務完成時：只更新卡片" in dumped(view)
+    await item(view, "notify.mode").callback(FakeInteraction(values=["dm"]))
     assert (await profile_store.get(1)).notify_mode is None
     await item(view, "notify.allow_dm").callback(FakeInteraction())
     assert (await profile_store.get(1)).allow_dm is False
