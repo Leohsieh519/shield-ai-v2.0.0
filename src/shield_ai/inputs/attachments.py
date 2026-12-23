@@ -101,13 +101,21 @@ class Inputs:
         return await load_link(self._session, index, url)
 
     async def prepare(
-        self, session_id: str, inbound: InboundMessage, *, incognito: bool = False
+        self,
+        session_id: str,
+        inbound: InboundMessage,
+        *,
+        incognito: bool = False,
+        link_text: str | None = None,
     ) -> InboundMessage:
         """下載這回合的附件與訊息裡的連結，回傳內容後面接上附件清單的 `InboundMessage`。
 
         沒有附件也沒有連結時原樣回傳。`incognito` 的回合不讀對話紀錄，從 1 編號。
+        `link_text` 是要找連結的文字，None 時是 `inbound.text`：前面接了引用或回答卡時，
+        使用者自己的連結要排在前面，回答卡列出的來源不用重新下載（#550）。
         """
-        sources: list[AttachmentRef | str] = [*inbound.attachments, *find_links(inbound.text)]
+        links = find_links(inbound.text if link_text is None else link_text)
+        sources: list[AttachmentRef | str] = [*inbound.attachments, *links]
         if not sources:
             return inbound
         # 等待提問回答時上傳的檔案（`ask_user` 的 `file`，#265）：接在這回合已有的附件後面
