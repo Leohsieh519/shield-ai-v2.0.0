@@ -36,6 +36,7 @@ _BLOCK_TAGS = {
     "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "legend", "li", "main",
     "nav", "ol", "option", "p", "pre", "section", "summary", "table", "tr", "ul",
 }  # fmt: skip
+_STRUCK_TAGS = {"del", "s", "strike"}
 _RUBY_TAGS = {"rt", "rp"}
 """注音、振假名與它的括號：和 Word 一樣不讀，不然會和本文黏在一起。"""
 MAX_TABLE_DEPTH = 10
@@ -101,6 +102,7 @@ class _TextExtractor(HTMLParser):
         self._in_title = False
         self._pre = 0
         self._sup = 0
+        self._struck = 0
         self._ruby = False
         """在注音裡；`</rt>` 可以省略。"""
         self._lists: list[int | None] = []
@@ -173,6 +175,8 @@ class _TextExtractor(HTMLParser):
             self._skip += 1
         elif tag == "sup":
             self._sup += 1
+        elif tag in _STRUCK_TAGS:
+            self._struck += 1
         elif tag in _RUBY_TAGS:
             self._ruby = True
         elif tag == "rb":
@@ -210,6 +214,8 @@ class _TextExtractor(HTMLParser):
             self._skip = max(0, self._skip - 1)
         elif tag == "sup":
             self._sup = max(0, self._sup - 1)
+        elif tag in _STRUCK_TAGS:
+            self._struck = max(0, self._struck - 1)
         elif tag in _RUBY_TAGS or tag == "ruby":
             self._ruby = False
         elif tag in _BLOCK_TAGS:
@@ -236,6 +242,12 @@ class _TextExtractor(HTMLParser):
         if self._marker and data.strip():
             self._emit(self._marker)
             self._marker = ""
+        if self._struck and not self._pre and data.strip():
+            # 原價、作廢的內容：和 Word 一樣標示出來（#503），前後的空白留在外面
+            text = " ".join(data.split())
+            before = data[: len(data) - len(data.lstrip())]
+            after = data[len(data.rstrip()) :]
+            data = f"{before}~~{text}~~{after}"
         if self._sup:
             self._emit(superscript(data))
         elif self._pre:
