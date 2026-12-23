@@ -449,6 +449,20 @@ def test_docx_superscript_numbers_do_not_join_the_base() -> None:
     assert _docx_body(f"<w:p>{body}</w:p>").strip() == "10³ H2O"
 
 
+def test_docx_struck_text_is_marked() -> None:
+    def run(text: str, style: str = "") -> str:
+        return f"<w:r><w:rPr>{style}</w:rPr><w:t>{text}</w:t></w:r>"
+
+    body = (
+        run("原價 ")
+        + run("1,0", "<w:strike/>")
+        + run("00", "<w:dstrike w:val='true'/>")
+        + run(" ", "<w:strike/>")
+        + run(" 特價 800", "<w:strike w:val='0'/>")
+    )
+    assert _docx_body(f"<w:p>{body}</w:p>").strip() == "原價 ~~1,000~~  特價 800"
+
+
 _M_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
 
 
