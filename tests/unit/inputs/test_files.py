@@ -64,6 +64,19 @@ def test_text_is_decoded(data: bytes) -> None:
 
 
 @pytest.mark.parametrize(
+    "text",
+    [
+        "こんにちは世界、日本語のファイルです。",
+        "1\r\n00:01 --> 00:02\r\nありがとう！",
+        "会議は①東京で行う",
+    ],
+)
+def test_shift_jis_is_not_read_as_chinese(text: str) -> None:
+    file = to_input_file(1, "字幕.srt", text.encode("cp932"))
+    assert (file.kind, file.text) == ("text", text)
+
+
+@pytest.mark.parametrize(
     ("text", "encoding"),
     [
         ("简体中文说明文件，请阅读", "gbk"),
