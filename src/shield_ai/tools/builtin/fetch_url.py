@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 from pydantic import BaseModel, Field
 
+from shield_ai.inputs.files import decode_legacy
 from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
@@ -297,11 +298,9 @@ def decode_text(body: bytes) -> str:
             return body.decode(_CHARSET_ALIASES.get(charset, charset), errors="replace")
         except LookupError:
             pass
-    try:
-        return body.decode("cp950")  # 沒有宣告編碼的台灣舊網站，和附件一樣試 Big5
-    except UnicodeDecodeError:
-        pass
-    return body.decode("utf-8", errors="replace")
+    # 沒有宣告編碼的舊網站，和附件一樣從內容分辨 Shift-JIS、Big5、GBK
+    text = decode_legacy(body)
+    return body.decode("utf-8", errors="replace") if text is None else text
 
 
 def read_page(body: bytes) -> tuple[str, str]:

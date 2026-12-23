@@ -177,6 +177,8 @@ async def test_big5_page_decoded(session: aiohttp.ClientSession, server: Any) ->
         ("宏碁電腦", '<meta charset="big5">', "cp950"),  # Python 的 big5 沒有「碁」
         ("朱镕基", '<meta charset="GB2312">', "gbk"),
         ("台灣的舊網站", "", "cp950"),  # 沒有在網頁裡宣告編碼
+        ("简体中文的网页，请大家阅读，这是我们的公告。", "", "gbk"),
+        ("これは日本語のページです。お知らせをご覧ください。", "", "cp932"),
         ("一般網頁", "", "utf-8"),
     ],
 )
