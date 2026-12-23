@@ -122,19 +122,13 @@ def interaction(values: list[str] | None = None) -> Any:
 
 
 def test_page_text_default(catalog: Catalog) -> None:
-    text = page_text(catalog, None, (3, 20))
+    text = page_text(catalog, None)
     assert "目前使用：**DeepSeek Flash**（預設）" in text
-    assert "今天已經問了 3 / 20 次" in text
-
-
-def test_page_text_unlimited(catalog: Catalog) -> None:
-    # 每日回合數上限是 0 = 不限制
-    text = page_text(catalog, None, (3, 0))
-    assert "今天已經問了 3 次（不限次數）" in text and "/ 0" not in text
+    assert "現在是試用期，不扣點數。" in text
 
 
 def test_page_text_chosen(catalog: Catalog) -> None:
-    text = page_text(catalog, ids(catalog)["pro"], (0, 20))
+    text = page_text(catalog, ids(catalog)["pro"])
     assert "**DeepSeek Pro**（你選的）" in text
 
 
@@ -142,7 +136,7 @@ async def test_disabled_pref_falls_back(catalog: Catalog) -> None:
     pro = ids(catalog)["pro"]
     await catalog.set_user_pref(USER, pro)
     await catalog.set_model_enabled(pro, False, actor_id=1)
-    text = page_text(catalog, pro, (0, 20))
+    text = page_text(catalog, pro)
     assert "**DeepSeek Flash**（預設）" in text and "DeepSeek Pro 目前停用" in text
     # Router 也一樣改用 default 角色
     choices = await Router(catalog_source(catalog, preference=catalog.user_pref)).choices(USER)
@@ -160,7 +154,7 @@ def test_options_only_chat_models(catalog: Catalog) -> None:
 
 
 def test_snapshot(catalog: Catalog) -> None:
-    view = ModelPicker(catalog, None, (3, 20))
+    view = ModelPicker(catalog, None)
     actual = json.dumps(view.to_components(), ensure_ascii=False, indent=2) + "\n"  # type: ignore[no-untyped-call]
     path = SNAPSHOTS / "model_picker.json"
     if os.environ.get("UPDATE_SNAPSHOTS"):
@@ -169,7 +163,7 @@ def test_snapshot(catalog: Catalog) -> None:
 
 
 async def test_pick_then_router_uses_it(catalog: Catalog) -> None:
-    picker = ModelPicker(catalog, None, (0, 20))
+    picker = ModelPicker(catalog, None)
     pro = ids(catalog)["pro"]
     i = interaction([str(pro)])
     await picker._picked(i)
@@ -183,7 +177,7 @@ async def test_pick_then_router_uses_it(catalog: Catalog) -> None:
 
 
 async def test_pick_disabled_model_is_rejected(catalog: Catalog) -> None:
-    picker = ModelPicker(catalog, None, (0, 20))
+    picker = ModelPicker(catalog, None)
     pro = ids(catalog)["pro"]
     await catalog.set_model_enabled(pro, False, actor_id=1)  # 面板開著的時候被停用
     i = interaction([str(pro)])
@@ -193,23 +187,17 @@ async def test_pick_disabled_model_is_rejected(catalog: Catalog) -> None:
 
 
 async def test_command_is_ephemeral(catalog: Catalog) -> None:
-    async def turns(user_id: int) -> tuple[int, int]:
-        return 1, 20
-
     i = interaction()
-    await make_model_command(catalog, turns, FakeAccount()).callback(i)  # type: ignore[call-arg]
+    await make_model_command(catalog, FakeAccount()).callback(i)  # type: ignore[call-arg]
     _, kwargs = i.response.sent[0]
     assert kwargs["ephemeral"] is True and isinstance(kwargs["view"], ModelPicker)
 
 
 async def test_registered_globally(catalog: Catalog, tmp_path: Path) -> None:
-    async def turns(user_id: int) -> tuple[int, int]:
-        return 0, 20
-
     bot = ShieldBot(
         dev_guild_id=None,
         sync_state_path=tmp_path / "s",
-        model=make_model_command(catalog, turns, FakeAccount()),
+        model=make_model_command(catalog, FakeAccount()),
     )
     bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
     await bot.setup_hook()
@@ -239,21 +227,21 @@ async def test_paid_shows_tier_and_points(
     catalog: Catalog, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     pro = await _lock_pro(catalog, db_sessions)
-    text = page_text(catalog, pro, (1, 20), allowance(used=15))
+    text = page_text(catalog, pro, allowance(used=15))
     assert "**DeepSeek Flash**（預設）" in text and "DeepSeek Pro 需要更高的等級" in text
-    assert "等級：**免費**，今天剩下 18.5 / 20 點" in text and "點數不夠" not in text
-    assert "點數不夠用這個模型" in page_text(catalog, None, (1, 20), allowance(used=195))
-    assert "點數不限" in page_text(catalog, None, (1, 20), allowance(points=0, used=999))
-    assert "**DeepSeek Pro**（你選的）" in page_text(catalog, pro, (1, 20), allowance("plus"))
+    assert "等級：**免費**，今天剩下 18.5 / 20 點" in text and "大約還能問 18 次" in text
+    assert "點數不夠用目前的模型" in page_text(catalog, None, allowance(used=195))
+    assert "點數不限" in page_text(catalog, None, allowance(points=0, used=999))
+    assert "**DeepSeek Pro**（你選的）" in page_text(catalog, pro, allowance("plus"))
 
 
 async def test_paid_shows_campaign_offers(catalog: Catalog) -> None:
     tier = TierInfo("free", "免費", 0, 20, True)
     offer = Allowance(tier, ("free",), 295, bonus=10, discount=50)
-    text = page_text(catalog, None, (1, 20), offer)
-    assert "今天剩下 0.5 / 30 點" in text and "點數不夠" not in text  # ×1 打折後扣 0.5 點
+    text = page_text(catalog, None, offer)
+    assert "今天剩下 0.5 / 30 點" in text and "大約還能問 1 次" in text  # ×1 打折後扣 0.5 點
     assert "試用活動：每天多 10 點、每次少扣 50%。" in text
-    assert "試用活動" not in page_text(catalog, None, (1, 20), allowance())
+    assert "試用活動" not in page_text(catalog, None, allowance())
 
 
 async def test_locked_model_is_marked_and_rejected(
@@ -263,10 +251,10 @@ async def test_locked_model_is_marked_and_rejected(
     options = {o.value: o.description for o in model_options(catalog, None, allowance())}
     assert options[str(pro)] == "🔒 需要更高的等級 ・ 倍率 ×2"
     i = interaction([str(pro)])
-    await ModelPicker(catalog, None, (0, 20), allowance())._picked(i)
+    await ModelPicker(catalog, None, allowance())._picked(i)
     assert i.response.sent == [(LOCKED, {"ephemeral": True})]
     assert await catalog.user_pref(USER) is None
-    await ModelPicker(catalog, None, (0, 20), allowance("plus"))._picked(interaction([str(pro)]))
+    await ModelPicker(catalog, None, allowance("plus"))._picked(interaction([str(pro)]))
     assert await catalog.user_pref(USER) == pro
 
 
@@ -280,11 +268,8 @@ def _card_button(view: Any) -> Any:
 
 
 async def _open(catalog: Catalog, account: FakeAccount) -> Any:
-    async def turns(user_id: int) -> tuple[int, int]:
-        return (0 if account.used else 5), 20
-
     i = interaction()
-    await make_model_command(catalog, turns, account).callback(i)  # type: ignore[call-arg]
+    await make_model_command(catalog, account).callback(i)  # type: ignore[call-arg]
     return i.response.sent[0][1]["view"]
 
 
@@ -298,14 +283,14 @@ async def test_reset_card_needs_second_click(catalog: Catalog) -> None:
     i = interaction()
     await _card_button(view).callback(i)
     assert account.used == [1] and i.response.edited == [view]  # 先用快到期的
-    assert "剩下 20 / 20 點" in _shown(view) and "今天已經問了 0 / 20 次" in _shown(view)
+    assert "剩下 20 / 20 點" in _shown(view) and "大約還能問 20 次" in _shown(view)
     assert "重置卡 1 張：" in _shown(view) and _card_button(view).label == "使用重置卡"
 
 
 async def test_reset_card_error_is_shown(catalog: Catalog) -> None:
     account = FakeAccount(allowance(), [Card(1, None)])
     view = await _open(catalog, account)
-    account.error = "你今天還沒用過額度，先把重置卡留著。"
+    account.error = "你今天還沒扣過點數，先把重置卡留著。"
     await _card_button(view).callback(interaction())
     i = interaction()
     await _card_button(view).callback(i)
@@ -326,7 +311,7 @@ async def test_more_than_24_models_are_paged(catalog: Catalog) -> None:
     models = catalog.chat_models()
     assert len(models) == 26
 
-    view = ModelPicker(catalog, None, (0, 20))
+    view = ModelPicker(catalog, None)
     pages = []
     for _ in range(2):
         components = json.dumps(view.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
@@ -334,6 +319,6 @@ async def test_more_than_24_models_are_paged(catalog: Catalog) -> None:
         await view._turn(1, interaction())
     assert pages[0] | pages[1] == {m.id for m in models} and len(pages[0]) == 24
 
-    last = ModelPicker(catalog, models[-1].id, (0, 20))  # 停在目前選的模型那一頁
+    last = ModelPicker(catalog, models[-1].id)  # 停在目前選的模型那一頁
     options = model_options(catalog, models[-1].id, page=last._page)
     assert [o.value for o in options if o.default] == [str(models[-1].id)]

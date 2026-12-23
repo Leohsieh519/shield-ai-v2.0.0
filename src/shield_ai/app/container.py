@@ -30,7 +30,6 @@ from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import StrikeRules, ViolationRecorder, hash_key
 from shield_ai.control.quotas import (
     DAILY_BUDGET,
-    DAILY_TURNS,
     MONTHLY_BUDGET,
     RATE_KEYS,
     TOOL_KEYS,
@@ -201,7 +200,6 @@ class AgentServices:
 def quota_defaults(settings: Settings) -> dict[str, float]:
     """每個配額 key 的預設（`config/default.yaml`）：`/admin` 方案與額度頁顯示用（#132）。"""
     return {
-        DAILY_TURNS: settings.quota_daily_turns_per_user,
         DAILY_BUDGET: settings.quota_daily_budget_usd,
         MONTHLY_BUDGET: settings.quota_monthly_budget_usd,
         RATE_KEYS["user"]: settings.quota_user_rate_per_minute,
@@ -431,7 +429,6 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             quota = TrialQuota(
                 usage,
                 quota_repo,
-                daily_turns_per_user=settings.quota_daily_turns_per_user,
                 daily_budget_usd=settings.quota_daily_budget_usd,
                 monthly_budget_usd=settings.quota_monthly_budget_usd,
                 rate_per_minute={
