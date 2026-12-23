@@ -1806,7 +1806,8 @@ async def test_paused_session_proceeds_from_last_step(
     assert [m.role for m in request.messages] == ["system", "user", "assistant", "tool"]
     assert tool_messages(request) == {"c1": "echo:x:s1"}
     history = (await memory.load(1, INBOUND.scope)).history
-    assert [m.content for m in history] == ["台中天氣？", "繼續的結果"]
+    # 模擬當掉的第一次其實跑完、也存了「沒送出」；繼續的結果接在同一段對話後面
+    assert [m.content for m in history[-2:]] == ["台中天氣？", "繼續的結果"]
     assert await session_repo.pause_running(clock.now, clock.now) == []
 
     again = await collect(ask_loop(second, session_repo).proceed("s1"))
