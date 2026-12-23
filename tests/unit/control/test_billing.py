@@ -1,6 +1,7 @@
 """計費模式與等級（05 §4、P3-7 PR A、#318）。"""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from shield_ai.control.billing import (
     BILLING_MODE,
     CARDS_NEED_PAID,
+    MAX_BANNER,
     NO_CARD,
     NOTHING_TO_RESET,
     Allowance,
@@ -23,7 +25,7 @@ from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
-from shield_ai.storage.campaigns import CampaignRepo
+from shield_ai.storage.campaigns import CampaignInfo, CampaignRepo
 from shield_ai.storage.models import Campaign, CampaignClaim, Model, Provider, RuntimeSetting
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.resets import ResetRepo
@@ -483,7 +485,7 @@ async def test_campaign_end_is_silent_when_nothing_is_lost(
     billing: Billing, db_sessions: Sessions, clock: Clock
 ) -> None:
     await campaign(db_sessions, "points_bonus", 10)
-    await campaign(db_sessions, "points_bonus", 10, ends_at=ENDS + timedelta(days=1))
+    await campaign(db_sessions, "points_bonus", 10, ends_at=ENDS + timedelta(days=10))
     await _explain(billing)
     clock.now = ENDS
     assert await _explain(billing) is None
@@ -627,3 +629,100 @@ async def test_campaign_gives_cards_once(
     await _explain(billing)
     clock.now = ENDS
     assert await _explain(billing) is None and len(await billing.cards(USER)) == 2
+
+
+# ── 活動管理 ──
+
+INFO = CampaignInfo("歲末", NOW, ENDS, benefit="points_bonus", amount=10)
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"name": ""},
+        {"ends_at": NOW},
+        {"starts_at": NOW + timedelta(days=9)},
+        {"banner_text": "字" * (MAX_BANNER + 1)},
+        {"banner_text": "兩\n行"},
+        {"max_users": -1},
+        {"scope": "guild"},
+        {"scope": "new_users", "new_user_days": 0},
+        {"scope": "別的"},
+        {"benefit": ""},
+        {"benefit": "tier"},
+        {"benefit": "tier", "tier_id": "沒有"},
+        {"amount": 0},
+        {"benefit": "multiplier_discount", "amount": 100},
+        {"benefit": "reset_card", "amount": 101},
+        {"benefit": "reset_card", "amount": 1, "card_days": 0},
+    ],
+)
+async def test_rules_are_checked_on_the_server(billing: Billing, changed: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        await billing.save_campaign(replace(INFO, **changed), actor_id=DEV)
+    assert await billing.campaigns(9) == []
+
+
+@pytest.mark.usefixtures("paid")
+async def test_claimed_offer_cannot_change(billing: Billing, db_sessions: Sessions) -> None:
+    key = await billing.save_campaign(INFO, actor_id=DEV)
+    saved = replace(INFO, id=key)
+    await billing.save_campaign(replace(saved, amount=20), actor_id=DEV)
+    assert (await allowed(billing)).bonus == 20
+    for changed in ({"amount": 30}, {"benefit": "reset_card"}, {"benefit": "tier"}):
+        info = replace(saved, tier_id="plus", **changed)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match="已經有人領取"):
+            await billing.save_campaign(info, actor_id=DEV)
+    # 延長活動只影響之後領的人
+    later = ENDS + timedelta(days=5)
+    await billing.save_campaign(replace(saved, amount=20, ends_at=later), actor_id=DEV)
+    await allowed(billing, user=USER + 1)
+    async with db_sessions() as session:
+        ends = await session.scalars(select(CampaignClaim.expires_at).order_by("user_id"))
+        assert list(ends) == [ENDS, later]
+    # 沒有變更時不寫稽核
+    before = len(await _actions(db_sessions))
+    await billing.save_campaign(replace(saved, amount=20, ends_at=later), actor_id=DEV)
+    assert len(await _actions(db_sessions)) == before
+
+
+@pytest.mark.usefixtures("paid")
+async def test_disabled_campaign_stays_disabled_after_edit(
+    billing: Billing, db_sessions: Sessions
+) -> None:
+    key = await billing.save_campaign(INFO, actor_id=DEV)
+    for _ in range(2):
+        await billing.enable_campaign(key, False, actor_id=DEV)
+    await billing.save_campaign(replace(INFO, id=key, name="改名"), actor_id=DEV)
+    [info] = await billing.campaigns(5)
+    assert (info.name, info.enabled) == ("改名", False) and (await allowed(billing)).bonus == 0
+    assert (await _actions(db_sessions))[-3:] == ["campaign.set", "campaign.enable", "campaign.set"]
+
+
+@pytest.mark.usefixtures("paid")
+async def test_banners_of_claimed_campaigns(billing: Billing, clock: Clock) -> None:
+    later = ENDS + timedelta(days=1)
+    for info in (
+        replace(INFO, ends_at=later, banner_text="晚結束"),
+        replace(INFO, banner_text="早結束"),
+        INFO,
+        replace(INFO, scope="guild", scope_id=GUILD + 1, banner_text="別的伺服器"),
+    ):
+        await billing.save_campaign(info, actor_id=DEV)
+    assert (await allowed(billing)).banners == ["早結束", "晚結束"]
+    clock.now = later
+    assert (await allowed(billing)).banners == []
+
+
+@pytest.mark.usefixtures("paid")
+async def test_ending_is_reminded_once(billing: Billing, clock: Clock) -> None:
+    await billing.save_campaign(INFO, actor_id=DEV)
+    await billing.save_campaign(replace(INFO, name="送卡", benefit="reset_card"), actor_id=DEV)
+    await _explain(billing)
+    clock.now = ENDS - timedelta(days=3, seconds=1)
+    assert await _explain(billing) is None
+    clock.now = ENDS - timedelta(days=3)
+    assert await _explain(billing) == "「歲末」活動到 12/29 12:00 結束"
+    assert await _explain(billing) is None
+    clock.now = ENDS
+    assert "「歲末」活動已結束" in (await _explain(billing) or "")

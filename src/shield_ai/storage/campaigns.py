@@ -4,7 +4,7 @@
 """
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -12,8 +12,9 @@ from sqlalchemy import and_, exists, func, literal, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.storage.audit import Change, add_audit
 from shield_ai.storage.models import Campaign, CampaignClaim, ResetCard, Tier
-from shield_ai.storage.tiers import TierInfo, tier_info
+from shield_ai.storage.tiers import TierInfo, tier_info, write_lock
 from shield_ai.storage.types import UTCDateTime
 
 
@@ -34,11 +35,105 @@ class Claim:
     benefit: str
     amount: int
     tier: TierInfo | None
+    expires_at: datetime
+    banner: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignInfo:
+    """一個活動的設定（`/admin` 用）；欄位的意思見 `models.Campaign`。"""
+
+    name: str
+    starts_at: datetime
+    ends_at: datetime
+    scope: str = "all"
+    scope_id: int | None = None
+    new_user_days: int | None = None
+    benefit: str = ""
+    """空的是還沒設定（草稿）。"""
+    tier_id: str | None = None
+    amount: int | None = None
+    card_days: int | None = None
+    banner_text: str | None = None
+    max_users: int = 0
+    enabled: bool = True
+    id: int | None = None
+    """None 是還沒建立。"""
+    claimed: int = 0
+    """幾個人領了。"""
+
+    @property
+    def offer(self) -> tuple[str, str | None, int | None, int | None]:
+        """優惠的種類與內容：有人領了之後不能改。"""
+        return self.benefit, self.tier_id, self.amount, self.card_days
+
+
+SETTINGS = (
+    "name",
+    "scope",
+    "scope_id",
+    "new_user_days",
+    "benefit",
+    "tier_id",
+    "amount",
+    "card_days",
+    "starts_at",
+    "ends_at",
+    "banner_text",
+    "max_users",
+)
+"""`save` 會寫入的欄位；`enabled` 另外用 `set_enabled`，修改活動時不會不小心重新啟用。"""
 
 
 class CampaignRepo:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = sessions
+
+    async def campaigns(self, limit: int) -> list[CampaignInfo]:
+        """新建立的在前。"""
+        async with self._sessions() as session:
+            rows = await session.execute(
+                select(Campaign, _taken()).order_by(Campaign.id.desc()).limit(limit)
+            )
+            return [_info(row, claimed) for row, claimed in rows]
+
+    async def save(self, info: CampaignInfo, *, actor_id: int, now: datetime) -> int:
+        """新增（`id` 是 None）或修改，回傳 id；有人領了之後不能改優惠，丟 `ValueError`。"""
+        async with self._sessions.begin() as session:
+            await write_lock(session)
+            if info.tier_id is not None and await session.get(Tier, info.tier_id) is None:
+                raise ValueError("這個等級已經不存在")
+            old = None
+            if info.id is None:
+                row = Campaign(enabled=True)
+                session.add(row)
+            else:
+                row = await session.get_one(Campaign, info.id)
+                claimed = await session.scalar(select(_taken()).where(Campaign.id == info.id)) or 0
+                old = _info(row, claimed)
+                if claimed and old.offer != info.offer:
+                    raise ValueError("已經有人領取，不能再改優惠；請停用這個活動、另外開一個")
+            for name in SETTINGS:
+                setattr(row, name, getattr(info, name))
+            await session.flush()
+            new = _info(row, 0)
+            if old is None or _json(old) != _json(new):
+                change = Change(actor_id, "campaign.set", f"campaign:{row.id}", None)
+                add_audit(session, change, old and _json(old), _json(new), now)
+            return row.id
+
+    async def set_enabled(
+        self, campaign_id: int, enabled: bool, *, actor_id: int, now: datetime
+    ) -> None:
+        """停用只停止新的領取，領了的人不受影響。"""
+        async with self._sessions.begin() as session:
+            await write_lock(session)
+            row = await session.get_one(Campaign, campaign_id)
+            if row.enabled == enabled:
+                return
+            row.enabled = enabled
+            change = Change(actor_id, "campaign.enable", f"campaign:{campaign_id}", None)
+            add_audit(session, change, {"enabled": not enabled}, {"enabled": enabled}, now)
 
     async def claimable(
         self, user_id: int, guild_id: int | None, role_ids: Collection[int], now: datetime
@@ -100,30 +195,53 @@ class CampaignRepo:
     async def _claims(self, user_id: int, when: Any) -> list[Claim]:
         async with self._sessions() as session:
             rows = await session.execute(
-                select(Campaign, Tier)
+                select(Campaign, Tier, CampaignClaim.expires_at)
                 .join(CampaignClaim, CampaignClaim.campaign_id == Campaign.id)
                 .outerjoin(Tier, Tier.id == Campaign.tier_id)
                 .where(CampaignClaim.user_id == user_id, when)
                 .order_by(CampaignClaim.expires_at.desc(), Campaign.id)
             )
             return [
-                Claim(c.name, c.benefit, c.amount or 0, None if t is None else tier_info(t))
-                for c, t in rows
+                Claim(
+                    c.name,
+                    c.benefit,
+                    c.amount or 0,
+                    None if t is None else tier_info(t),
+                    expires_at,
+                    c.banner_text,
+                )
+                for c, t, expires_at in rows
             ]
 
 
-def _open(now: datetime) -> Any:
-    """進行中、還有名額。"""
-    taken = (
+def _info(row: Campaign, claimed: int) -> CampaignInfo:
+    settings = {name: getattr(row, name) for name in SETTINGS}
+    return CampaignInfo(**settings, enabled=row.enabled, id=row.id, claimed=claimed)
+
+
+def _json(info: CampaignInfo) -> dict[str, Any]:
+    """稽核用；領取人數不是設定，不記。"""
+    data = asdict(info)
+    del data["claimed"], data["id"]
+    return data | {"starts_at": info.starts_at.isoformat(), "ends_at": info.ends_at.isoformat()}
+
+
+def _taken() -> Any:
+    """這個活動已經領了幾個人。"""
+    return (
         select(func.count())
         .select_from(CampaignClaim)
         .where(CampaignClaim.campaign_id == Campaign.id)
         .correlate(Campaign)
         .scalar_subquery()
     )
+
+
+def _open(now: datetime) -> Any:
+    """進行中、還有名額。"""
     return and_(
         Campaign.enabled,
         Campaign.starts_at <= now,
         Campaign.ends_at > now,
-        or_(Campaign.max_users == 0, taken < Campaign.max_users),
+        or_(Campaign.max_users == 0, _taken() < Campaign.max_users),
     )

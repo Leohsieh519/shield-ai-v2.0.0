@@ -33,6 +33,7 @@ from shield_ai.adapters.discord.commands import (
 )
 from shield_ai.adapters.discord.context_menu import make_context_menus
 from shield_ai.adapters.discord.help import (
+    Banners,
     make_help_button,
     make_help_command,
     make_help_opener,
@@ -121,6 +122,7 @@ class ShieldBot(commands.Bot):
         profiles: ProfileStore | None = None,
         settings: SettingsOpener | None = None,
         prefixes: PrefixLookup = default_prefixes,
+        banners: Banners | None = None,
         server: app_commands.Command[Any, ..., None] | None = None,
         skills: app_commands.Group | None = None,
         reply_channels: ReplyChannels = no_reply_channels,
@@ -141,6 +143,7 @@ class ShieldBot(commands.Bot):
         `tasks_panel` 開 `/任務` 面板（Slash 指令與 `&任務` 的「🔒 開啟」按鈕共用，#290）。
         `profiles` 是 `/設定`、`&設定` 的「🔒 開啟」與引導區塊的「⚙️ 快速設定」讀寫的設定；
         `settings` 開 `/設定` 面板（沒有給的話只用 `profiles` 組一個沒有審查與外部按鈕的）。
+        `banners` 是 `/說明` 顯示的試用活動公告（#318）。
         `prefixes` 是伺服器可用的前綴（自訂前綴，D10）；`server` 是 `/伺服器設定`。
         `skills` 是 `/技能`（和 `/問` 一樣只在啟用 Agent 時註冊，#280）。
         `reply_channels` 是開放 @ 回覆的頻道（11 §1.4）；`mention_hint` 是其他頻道要不要提示。
@@ -180,6 +183,7 @@ class ShieldBot(commands.Bot):
         self._profiles = profiles
         self._settings = settings
         self._prefixes = prefixes
+        self._banners = banners
         self._server = server
         self._reply_channels = reply_channels
         self._mention_hint = mention_hint
@@ -202,7 +206,7 @@ class ShieldBot(commands.Bot):
                 make_send_button(self._ask_message, lambda: self.user.id if self.user else None)
             )
             # 說明只在有 Agent 時註冊：沒有 Agent 時說明裡的指令都不能用
-            open_help = make_help_opener(self._prefixes)
+            open_help = make_help_opener(self._prefixes, self._banners)
             self.tree.add_command(make_help_command(open_help))
             self.add_dynamic_items(make_help_button(open_help), DismissButton)
         if self._on_new_chat is not None:

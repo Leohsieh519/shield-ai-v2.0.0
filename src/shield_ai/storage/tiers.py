@@ -54,7 +54,7 @@ def _grant(row: TierGrant) -> Grant:
     return Grant(row.id, row.target_type, row.target_id, row.guild_id, row.tier_id, row.expires_at)
 
 
-async def _lock(session: AsyncSession) -> None:
+async def write_lock(session: AsyncSession) -> None:
     """不改內容的 UPDATE：先取得寫入鎖，之後讀到的才是最新的（同 `AccessRepo.set_runtime`）。"""
     await session.execute(update(Tier).values(id=Tier.id))
 
@@ -77,7 +77,7 @@ class TierRepo:
         不能直接取消預設（要改設另一個等級為預設），丟 `ValueError`。
         """
         async with self._sessions.begin() as session:
-            await _lock(session)
+            await write_lock(session)
             row = await session.get(Tier, tier.id)
             old = None if row is None else tier_info(row)
             has_default = await session.scalar(select(Tier.id).where(Tier.is_default)) is not None
@@ -99,7 +99,7 @@ class TierRepo:
         """預設等級、還有人在用（沒過期的授予、沒結束的活動）或有模型要求的等級不能刪，
         丟 `ValueError`。"""
         async with self._sessions.begin() as session:
-            await _lock(session)
+            await write_lock(session)
             row = await session.get(Tier, tier_id)
             if row is None:
                 return
@@ -181,7 +181,7 @@ class TierRepo:
     ) -> None:
         """同一個對象已經有這個等級時，改成新的到期時間。沒有這個等級時丟 `ValueError`。"""
         async with self._sessions.begin() as session:
-            await _lock(session)
+            await write_lock(session)
             if await session.get(Tier, tier_id) is None:
                 raise ValueError("沒有這個等級")
             row = await session.scalar(
@@ -205,7 +205,7 @@ class TierRepo:
 
     async def remove_grant(self, grant_id: int, *, actor_id: int, now: datetime) -> None:
         async with self._sessions.begin() as session:
-            await _lock(session)
+            await write_lock(session)
             row = await session.get(TierGrant, grant_id)
             if row is None:
                 return

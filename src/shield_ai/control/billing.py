@@ -13,6 +13,7 @@
 為單位的整數。台灣時間午夜重新計算。回合怎麼套用見 `agent/billing.py`。
 
 **告知一次**：切到正式計費後第一次使用，或等級到期後第一次使用時，說明現在的等級與點數。
+試用活動結束時、結束前 3 天也各說明一次。
 `user_profiles.billing_notice` 記上次說明的時間，不記等級：角色與伺服器的授予只在那個伺服器有效，
 同一個人在不同地方的等級本來就可能不同，比較等級會把換地方誤認成到期。
 
@@ -25,7 +26,7 @@ Developer 可以立即重置（試用期也有效），或送重置卡讓使用�
 
 import math
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Literal
@@ -33,7 +34,7 @@ from typing import Any, Literal
 from shield_ai.control.quotas import TAIPEI
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import Change
-from shield_ai.storage.campaigns import CampaignRepo, Claim
+from shield_ai.storage.campaigns import CampaignInfo, CampaignRepo, Claim
 from shield_ai.storage.resets import Card, ResetRepo
 from shield_ai.storage.tiers import Grant, TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRepo
@@ -42,8 +43,16 @@ BILLING_MODE = "billing_mode"
 
 HOW_TO_GET_MORE = "用 `/模型` 看各模型扣幾點與今天剩下的點數，需要更多請聯絡開發者"
 
+REMIND = timedelta(days=3)
+"""活動結束前多久提醒一次。"""
 MAX_CARDS = 100
 """一次最多送幾張重置卡。"""
+MAX_ENDING = 2
+"""一次最多提醒幾個快結束的活動：頁尾的字數有限。"""
+MAX_BONUS = 1_000_000
+"""試用活動每天最多多給幾點。"""
+MAX_BANNER = 80
+"""公告的字數：回答卡頁尾一行放得下。"""
 NO_CARD = "這張重置卡已經用過或過期了。"
 NOTHING_TO_RESET = "你今天還沒用過額度，先把重置卡留著。"
 CARDS_NEED_PAID = "現在是試用期，不需要用重置卡。"
@@ -89,6 +98,13 @@ class Allowance:
     """試用活動每天多給的點數。"""
     discount: int = 0
     """試用活動少扣的百分比。"""
+    claims: tuple[Claim, ...] = ()
+    """領了、還沒到期的試用活動。"""
+
+    @property
+    def banners(self) -> list[str]:
+        """活動的公告，快結束的在前。"""
+        return [c.banner for c in sorted(self.claims, key=lambda c: c.expires_at) if c.banner]
 
     @property
     def daily_points(self) -> int:
@@ -136,6 +152,42 @@ def _was_better(claim: Claim, now: Allowance) -> bool:
     if claim.benefit == "reset_card":
         return False  # 卡片有自己的期限，活動結束不影響
     return now.daily_points != 0 and claim.amount > now.discount
+
+
+def _with_scope(info: CampaignInfo) -> CampaignInfo:
+    """檢查對象，清掉這種對象用不到的欄位。"""
+    if info.scope == "all":
+        return replace(info, scope_id=None, new_user_days=None)
+    if info.scope == "new_users":
+        if not info.new_user_days or info.new_user_days < 1:
+            raise ValueError("請填新使用者的天數（至少 1 天）")
+        return replace(info, scope_id=None)
+    if info.scope not in ("guild", "role") or not info.scope_id:
+        raise ValueError("請填伺服器或角色的 ID")
+    return replace(info, new_user_days=None)
+
+
+def _with_offer(info: CampaignInfo) -> CampaignInfo:
+    """檢查優惠，清掉這種優惠用不到的欄位。"""
+    if info.benefit == "tier":
+        if info.tier_id is None:
+            raise ValueError("請選要暫時升級成哪個等級")
+        return replace(info, amount=None, card_days=None)
+    limits = {
+        "points_bonus": (MAX_BONUS, "每天多給的點數"),
+        "multiplier_discount": (99, "少扣的百分比"),
+        "reset_card": (MAX_CARDS, "重置卡的張數"),
+    }
+    if info.benefit not in limits:
+        raise ValueError("請設定優惠")
+    maximum, label = limits[info.benefit]
+    if info.amount is None or not 1 <= info.amount <= maximum:
+        raise ValueError(f"{label}要在 1 到 {maximum} 之間")
+    if info.benefit != "reset_card":
+        return replace(info, tier_id=None, card_days=None)
+    if info.card_days is not None and info.card_days < 1:
+        raise ValueError("重置卡的有效天數至少要 1 天")
+    return replace(info, tier_id=None)
 
 
 class Billing:
@@ -222,6 +274,7 @@ class Billing:
             await self._usage.points_since(user_id, since),
             bonus=_best(claims, "points_bonus"),
             discount=_best(claims, "multiplier_discount"),
+            claims=tuple(claims),
         )
 
     async def _claim(self, user_id: int, guild_id: int | None, role_ids: Collection[int]) -> None:
@@ -249,6 +302,34 @@ class Billing:
     def _today(self) -> datetime:
         local = self._clock().astimezone(TAIPEI)
         return local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # ── 試用活動 ──
+
+    async def campaigns(self, limit: int) -> list[CampaignInfo]:
+        """新建立的在前。"""
+        return await self._campaigns.campaigns(limit)
+
+    async def save_campaign(self, info: CampaignInfo, *, actor_id: int) -> int:
+        """新增或修改，回傳 id；規則不符時丟 `ValueError`（訊息可以給使用者看）。
+
+        已經領的人不受影響：優惠不能再改，結束時間照領取當時的。
+        """
+        now = self._clock()
+        if not info.name:
+            raise ValueError("請填活動的名稱")
+        if info.ends_at <= max(info.starts_at, now):
+            raise ValueError("結束時間要在開始時間與現在之後")
+        if info.banner_text and (len(info.banner_text) > MAX_BANNER or "\n" in info.banner_text):
+            raise ValueError(f"公告要在一行、{MAX_BANNER} 字以內")
+        if info.max_users < 0:
+            raise ValueError("名額不能小於 0（0 = 不限）")
+        info = _with_offer(_with_scope(info))
+        return await self._campaigns.save(info, actor_id=actor_id, now=now)
+
+    async def enable_campaign(self, campaign_id: int, enabled: bool, *, actor_id: int) -> None:
+        await self._campaigns.set_enabled(
+            campaign_id, enabled, actor_id=actor_id, now=self._clock()
+        )
 
     # ── 重置 ──
 
@@ -302,6 +383,7 @@ class Billing:
         tier = allowance.tier
         now = self._clock()
         since = await self._tiers.explained_at(user_id)
+        head, ending = None, []
         if since is None:
             head = f"現在是正式計費：你的等級是「{tier.name}」"
         else:
@@ -314,11 +396,19 @@ class Billing:
                 head = f"你的「{expired[0].name}」等級已到期，現在是「{tier.name}」"
             elif lost:
                 head = f"「{lost[0].name}」活動已結束，現在是「{tier.name}」"
-            else:
-                return None
-        daily = allowance.daily_points
-        points = f"每天 {daily} 點" if daily else "點數不限"
-        return Explanation(f"{head}，{points}\n{HOW_TO_GET_MORE}", now)
+            # 上次說明之後才進入最後幾天的才提醒，所以只會提醒一次；重置卡有自己的期限
+            ending = [
+                f"「{c.name}」活動到 {c.expires_at.astimezone(TAIPEI):%m/%d %H:%M} 結束"
+                for c in allowance.claims
+                if since < c.expires_at - REMIND <= now and c.benefit != "reset_card"
+            ]
+        lines = []
+        if head is not None:
+            daily = allowance.daily_points
+            points = f"每天 {daily} 點" if daily else "點數不限"
+            lines = [f"{head}，{points}", HOW_TO_GET_MORE]
+        lines += ending[:MAX_ENDING]
+        return Explanation("\n".join(lines), now) if lines else None
 
     async def explained(self, user_id: int, at: datetime) -> None:
         """使用者看到說明了；`at` 是 `Explanation.at`，之後到期的才會再告知。"""

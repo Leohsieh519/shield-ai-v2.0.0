@@ -37,6 +37,8 @@ class Charge:
     """切換模式或等級到期後要告知一次的說明；回答完成時顯示。"""
     discount: int = 0
     """試用活動少扣的百分比。"""
+    banner: str | None = None
+    """試用活動的公告；回答完成時顯示。"""
 
     def take(self, used: Choice) -> int:
         """這次要扣的點數。改用倍率比較低的備援時扣備援的，不會扣得比原本的選擇多。"""
@@ -62,7 +64,14 @@ class TurnBilling:
         explanation = await self._billing.explanation(
             user.id, inbound.scope.guild_id, user.role_ids, allowance
         )
-        charge = Charge(allowance.tiers, None, 0, explanation, allowance.discount)
+        charge = Charge(
+            allowance.tiers,
+            None,
+            0,
+            explanation,
+            allowance.discount,
+            next(iter(allowance.banners), None),
+        )
         if not choices:
             return charge  # 沒有設定模型：讓 Router 照原本的方式回報
         if not (usable := self.choices(charge, choices)):
@@ -80,18 +89,20 @@ class TurnBilling:
         return charge
 
     async def notice(self, charge: Charge, user_id: int) -> str | None:
-        """回答完成時顯示的計費說明；告知一次的說明在這裡記成已經看過。
+        """回答完成時顯示的計費說明與活動公告；告知一次的說明在這裡記成已經看過。
 
         回合失敗時不會走到這裡，下次再說明。
         """
-        lines = [] if charge.downgrade is None else [charge.downgrade]
+        lines = [] if charge.downgrade is None else [f"🪙 {charge.downgrade}"]
         if charge.explanation is not None:
-            lines.append(charge.explanation.text)
+            lines += [f"🪙 {line}" for line in charge.explanation.text.splitlines()]
             try:
                 await self._billing.explained(user_id, charge.explanation.at)
             except Exception as exc:
                 # 記不進去只會多說明一次，不能讓做好的回答失敗
                 log.warning("billing_notice_not_saved", error=type(exc).__name__)
+        if charge.banner is not None:
+            lines.append(charge.banner)
         return "\n".join(lines) or None
 
     def choices(self, charge: Charge, choices: Sequence[Choice]) -> tuple[Choice, ...]:
