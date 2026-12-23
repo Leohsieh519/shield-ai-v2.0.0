@@ -128,7 +128,8 @@ class CalculateArgs(BaseModel):
     expression: str = Field(
         description=(
             "Math expression, e.g. `(3 + 4) * 2`, `2 ** 10`, `sqrt(2)`, `log(100, 10)`. "
-            "Supports + - * / // % (`7 % 3`; `5%` is a percentage) **, parentheses, common math functions, pi and e"
+            "Supports + - * / // % ** (`5%` is a percentage, `7 % 3` a remainder), parentheses, "
+            "common math functions, pi and e"
         )
     )
 
