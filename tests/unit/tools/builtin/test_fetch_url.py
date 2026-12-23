@@ -242,6 +242,35 @@ def test_table_rows_keep_empty_cells(html: str) -> None:
     assert lines == ["公司 | 去年 | 今年", "甲 | | 300 元"]
 
 
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        (
+            "<tr><th>日期<th>場次<th>地點<tr><td rowspan=2>12/25<td>上午<td>台北"
+            "<tr><td>下午<td>台中<tr><td>12/26<td>上午<td>高雄",
+            "日期 | 場次 | 地點\n12/25 | 上午 | 台北\n12/25 | 下午 | 台中\n12/26 | 上午 | 高雄",
+        ),
+        (
+            '<tr><th rowspan="2">品名<th colspan="2">價格<th rowspan="2">備註<tr><th>大<th>小'
+            "<tr><td>茶<td>40<td>30<td>無",
+            "品名 | 價格 | | 備註\n品名 | 大 | 小 | 備註\n茶 | 40 | 30 | 無",
+        ),
+        ("<tr><td colspan=2>標題<tr><td>甲<td>乙", "標題\n甲 | 乙"),
+        ("<tr><td rowspan=0>甲<td colspan=x>乙<tr><td>丙", "甲 | 乙\n丙"),  # 寫錯的當成沒有合併
+        (f"<tr><td rowspan=2>{'長' * 200}<td>甲<tr><td>乙", f"{'長' * 200} | 甲\n| 乙"),
+    ],
+)
+def test_merged_cells_keep_columns_aligned(rows: str, expected: str) -> None:
+    text = html_to_text(f"<table>{rows}</table>")[1]
+    assert [line for line in text.split("\n") if line] == expected.split("\n")
+
+
+def test_huge_spans_do_not_blow_up() -> None:
+    cells = "<td rowspan=65534 colspan=1000>x" * 5_000
+    text = html_to_text(f"<table><tr>{cells}{'<tr><td>a' * 1_000}</table>")[1]
+    assert len(text) < 1_000_000 and text.count("a") == 1_000
+
+
 def test_layout_tables_keep_paragraphs() -> None:
     html = (
         "<table><tr><td>選單</td><td><h1>標題</h1><p>內文</p>"

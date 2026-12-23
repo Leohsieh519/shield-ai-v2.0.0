@@ -5,7 +5,7 @@
 """
 
 from collections.abc import Collection
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -22,9 +22,14 @@ class TierInfo:
     id: str
     name: str
     rank: int
-    daily_points: int
-    """0 = 不限。"""
+    points: int
+    """每個週期的點數；0 = 不限。"""
     is_default: bool
+    period: str = "day"
+    """`day`、`week` 或 `month`。"""
+    window_points: int = 0
+    """短時間上限：每 `window_hours` 小時最多幾點；0 = 沒有。"""
+    window_hours: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +52,16 @@ class Grant:
 
 
 def tier_info(row: Tier) -> TierInfo:
-    return TierInfo(row.id, row.name, row.rank, row.daily_points, row.is_default)
+    return TierInfo(
+        row.id,
+        row.name,
+        row.rank,
+        row.points,
+        row.is_default,
+        row.period,
+        row.window_points,
+        row.window_hours,
+    )
 
 
 def _grant(row: TierGrant) -> Grant:
@@ -82,7 +96,7 @@ class TierRepo:
             old = None if row is None else tier_info(row)
             has_default = await session.scalar(select(Tier.id).where(Tier.is_default)) is not None
             if not has_default:
-                tier = TierInfo(tier.id, tier.name, tier.rank, tier.daily_points, True)
+                tier = replace(tier, is_default=True)
             elif old is not None and old.is_default and not tier.is_default:
                 raise ValueError("要取消預設，請把另一個等級設成預設")
             if tier == old:
