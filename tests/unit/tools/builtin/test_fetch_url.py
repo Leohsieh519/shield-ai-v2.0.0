@@ -292,3 +292,28 @@ def test_superscript_numbers_do_not_join_the_base() -> None:
         "1<sup>st</sup>、H<sub>2</sub>O<sup>[1]</sup></p>"
     )
     assert html_to_text(html)[1] == "3×10⁸ m/s、10⁻³、50 m²、1st、H2O[1]"
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<ol><li>甲</li><li><p>乙</p></li></ol>", "1. 甲\n\n2. 乙"),
+        ("<ol start=3><li>甲<li value=7>乙<li>丙</ol>", "3. 甲\n7. 乙\n8. 丙"),
+        # 巢狀清單各自編號；沒有文字的項目不留下單獨的編號
+        (
+            "<ol><li>甲<ul><li>子</ul><li><ol><li>乙</ol><li><img><li>丙</ol>",
+            "1. 甲\n子\n\n1. 乙\n\n4. 丙",
+        ),
+        ("<ol reversed><li>甲<li>乙</ol>", "甲\n乙"),
+        ("<ruby>漢<rp>(</rp><rt>ㄏㄢˋ</rt><rp>)</rp>字<rt>ㄗˋ</ruby>很難", "漢字很難"),
+        ("<ruby>漢<rt>ㄏㄢˋ<p>下一段</p>", "漢\n下一段"),
+        ("<select><option>臺北市<option>新北市</select>", "臺北市\n新北市"),
+        (
+            "<details><summary>可以退貨嗎？</summary>七天內可以</details>",
+            "可以退貨嗎？\n七天內可以",
+        ),
+    ],
+)
+def test_list_numbers_ruby_and_options(html: str, expected: str) -> None:
+    text = html_to_text(html)[1]
+    assert text.replace("\n\n", "\n") == expected.replace("\n\n", "\n")

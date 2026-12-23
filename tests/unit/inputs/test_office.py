@@ -164,6 +164,40 @@ def test_streamed_parts_have_no_xml_limit(
     assert to_input_file(1, "a", data).note == OFFICE_TOO_BIG
 
 
+def _strict(data: bytes) -> bytes:
+    """改成「Strict Open XML」存檔的命名空間。"""
+    names = [
+        (f"{family}/2006/{rest}", f"{family}/{rest}")
+        for family, rest in (
+            ("wordprocessingml", "main"),
+            ("spreadsheetml", "main"),
+            ("presentationml", "main"),
+            ("drawingml", "main"),
+            ("officeDocument", "relationships"),
+            ("officeDocument", "math"),
+        )
+    ]
+    files = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for part in archive.namelist():
+            content = archive.read(part)
+            for usual, strict in names:
+                content = content.replace(
+                    f"http://schemas.openxmlformats.org/{usual}".encode(),
+                    f"http://purl.oclc.org/ooxml/{strict}".encode(),
+                )
+            files[part] = content
+    return _zip(files)
+
+
+@pytest.mark.parametrize("make", [_docx, _xlsx, _pptx])
+def test_strict_open_xml_reads_the_same(make: Callable[[], bytes]) -> None:
+    usual = to_input_file(1, "檔案", make())
+    strict = to_input_file(1, "檔案", _strict(make()))
+    assert usual.text
+    assert (strict.text, strict.pages, strict.note) == (usual.text, usual.pages, usual.note)
+
+
 def test_xlsx_dates_and_booleans() -> None:
     workbook = Workbook()
     sheet = workbook.active

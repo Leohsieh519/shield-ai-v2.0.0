@@ -4,10 +4,17 @@ Word / Excel / PowerPoint 抽字（12 §2.2、§4）。"""
 import io
 import zipfile
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+import structlog
 
 from shield_ai.inputs import notebook
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE
+
+if TYPE_CHECKING:
+    from pypdf import PageObject
+
+log = structlog.get_logger(__name__)
 
 MAX_FILES = 5
 """每回合最多處理的附件數（12 §2.1）。"""
@@ -41,6 +48,10 @@ OFFICE_LEGACY = (
     "請另存成 .docx、.xlsx、.pptx"
 )
 RTF = "RTF 文件讀不到內容，請另存成 .docx"
+OTHER_DOCUMENT = (
+    "OpenDocument（.odt、.ods、.odp）、Apple 文件與電子書讀不到，"
+    "請另存成 .docx、.xlsx、.pptx 或 PDF"
+)
 OFFICE_BROKEN = "檔案損毀，讀不到內容"
 OFFICE_TOO_BIG = "檔案內容太大（解壓後），主機上讀不了"
 ARCHIVE = "壓縮檔與執行檔不支援，不會解壓或執行"
@@ -170,8 +181,8 @@ def _unsupported(data: bytes) -> str:
 
 
 def _zip(index: int, name: str, data: bytes) -> InputFile | None:
-    """docx / xlsx / pptx 也是 zip，用目錄裡的 `[Content_Types].xml` 分辨；不是 Office 就回傳
-    None（當成一般壓縮檔，不解壓）。抽出的投影片、工作表各標上編號，`pages` 記下開始位置。"""
+    """docx / xlsx / pptx 也是 zip，用目錄裡的 `[Content_Types].xml` 分辨；不是文件就
+    回傳 None（當成一般壓縮檔，不解壓）。抽出的投影片、工作表各標上編號，`pages` 記下開始位置。"""
     from shield_ai.inputs import office  # 延遲載入：只有收到 zip 才載入 XML 解析器（12 §4）
 
     size = len(data)
@@ -182,6 +193,9 @@ def _zip(index: int, name: str, data: bytes) -> InputFile | None:
         return None
     names = {entry.filename for entry in entries}
     if "[Content_Types].xml" not in names:
+        # OpenDocument 與 EPUB 規定要有 `mimetype`；Apple 的文件內容是 `.iwa`
+        if "mimetype" in names or any(entry.endswith(".iwa") for entry in names):
+            return InputFile(index, name, "unsupported", size, note=OTHER_DOCUMENT)
         return None
     fmt = office.format_of(names)
     if fmt is None:
@@ -220,6 +234,45 @@ def _zip(index: int, name: str, data: bytes) -> InputFile | None:
     return InputFile(index, name, "text", size, text=text, note=note, label=label, pages=pages)
 
 
+MAX_FIELD_DEPTH = 10
+"""表單欄位往上找幾層；壞掉的 PDF 會互相指成一圈。"""
+_PASSWORD = 1 << 13
+"""表單欄位旗標的「密碼」（ISO 32000-1 表 228）。"""
+
+
+def _field_value(field: Any, *keys: str) -> Any:
+    """表單欄位的設定；自己沒有寫的，用上層欄位的。`get` 不會讀出間接參照的內容，要用 `[]`。"""
+    for _ in range(MAX_FIELD_DEPTH):
+        for key in keys:
+            if key in field:
+                return field[key]
+        if "/Parent" not in field:
+            break
+        field = field["/Parent"]
+    return None
+
+
+def _form_fields(page: "PageObject") -> str:
+    """這一頁填好的表單欄位，一行一個；填的內容不在頁面的文字層裡（#489）。"""
+    lines = []
+    annotations = _field_value(page, "/Annots")
+    for reference in annotations if isinstance(annotations, list) else ():
+        widget = reference.get_object()
+        if widget.get("/Subtype") != "/Widget":
+            continue
+        kind, value = _field_value(widget, "/FT"), _field_value(widget, "/V")
+        if kind == "/Btn" and value is not None:
+            text = "☐" if widget.get("/AS", value) == "/Off" else "☑"
+        elif kind in ("/Tx", "/Ch") and not (_field_value(widget, "/Ff") or 0) & _PASSWORD:
+            text = "、".join(value) if isinstance(value, list) else str(value or "")
+        else:
+            continue
+        if text.strip():
+            name = " ".join(str(_field_value(widget, "/TU", "/T") or "").split())
+            lines.append(f"{name}：{text.strip()}")
+    return "\n".join(["〔表單欄位〕", *lines]) if lines else ""
+
+
 def _pdf(index: int, name: str, data: bytes) -> InputFile:
     """逐頁抽字，每頁前面標上頁碼；累積超過 `MAX_TEXT_CHARS` 就停在那一頁。"""
     from pypdf import PdfReader  # 延遲載入：只有收到 PDF 才占記憶體（12 §4）
@@ -243,6 +296,10 @@ def _pdf(index: int, name: str, data: bytes) -> InputFile:
             except Exception:  # 一頁壞掉不影響其他頁
                 page_text, broken = PDF_PAGE_BROKEN, [*broken, number]
             else:
+                try:
+                    page_text = f"{page_text}\n{_form_fields(page)}".strip()
+                except Exception:  # 表單壞掉不影響頁面上的文字
+                    log.warning("pdf_form_failed")
                 found = found or bool(page_text)
             starts.append(length)
             chunks.append(f"〔第 {number} 頁〕\n{page_text}\n\n")
