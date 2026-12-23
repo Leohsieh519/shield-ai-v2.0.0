@@ -19,8 +19,8 @@
 
 工具依功能旗標（`Flags`，02 §2）過濾：每回合（含 `resume`）依使用者與地方重新判斷，
 被關閉的工具不放進送給模型的工具清單；模型仍然呼叫時當成沒有這個工具。
-每日工具使用次數（`TrialQuota`，02 §3.4）在工具執行前檢查：超過的不執行，原因交回模型，
-回合繼續；實際執行的工具各記一筆（`cost_weight` 是 0 的不檢查也不記）。
+正式計費時，搜尋與生圖執行前先看點數夠不夠（#584）：不夠的不執行，原因交回模型，回合繼續。
+執行的工具各記一筆。
 
 使用者附上的圖片（`Inputs` 已經審查過）：這回合的第一個模型有 vision 就直接放進 user 訊息；
 沒有就用 `vision` 角色的模型轉成文字描述（包成不可信內容）接在附件清單後面。Router 中途換到
@@ -49,7 +49,7 @@ from shield_ai.agent.ask_user import (
     format_answers,
     to_event,
 )
-from shield_ai.agent.billing import Charge, TurnBilling
+from shield_ai.agent.billing import NO_POINTS_FOR_TOOL, Charge, TurnBilling
 from shield_ai.agent.compaction import compact, needs_compaction
 from shield_ai.agent.delegate import DELEGATE, AgentSpec, DelegateArgs, delegate_tool
 from shield_ai.agent.events import (
@@ -82,7 +82,7 @@ from shield_ai.agent.use_skill import UseSkillArgs, use_skill_tool, wrap_skill
 from shield_ai.control.approval import ApprovalPolicy
 from shield_ai.control.audit import Audit
 from shield_ai.control.flags import Flags
-from shield_ai.control.quotas import TrialQuota
+from shield_ai.control.quotas import TOOL_POINTS, TrialQuota
 from shield_ai.memory.episodes import EpisodeWriter, Finished
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import (
@@ -396,12 +396,11 @@ class AgentLoop:
         self._agent_router = agent_router
         self._max_delegates = max_delegates
         self._writes = writes
-        self._child_quota_lock = asyncio.Lock()
+        self._tool_lock = asyncio.Lock()
         self._children: dict[str, set[asyncio.Task[ToolResult]]] = {}
         if agents and agent_router is not None:
             tools = [*tools, delegate_tool(self._agents, self._delegate)]
         self._tools = {t.name: t for t in tools}
-        self._weights = {t.name: t.cost_weight for t in tools}
         self._schemas = {t.name: _schema(t) for t in tools}
         self._system = f"{system_prompt}\n\n{UNTRUSTED_NOTICE}"
         self._max_steps = max_steps
@@ -872,13 +871,10 @@ class AgentLoop:
                 return
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask and p is not approval]
-            if parent is None:
-                await self._limit_tools(runnable, inbound)
-            else:
-                await parent._charge_children(runnable, ctx, inbound)
+            await (parent or self)._charge_tools(runnable, turn.charge, ctx, inbound)
             plan_before = self._planner.get(session_id) if self._planner is not None else ()
             durations: dict[str, float] = {}
-            async for event in self._execute(runnable, ctx, results, durations, tools):
+            async for event in self._execute(runnable, ctx, results, durations, tools, turn.charge):
                 yield event
             # 一步一行：哪裡慢（第一個字、整步、各工具）直接看主控台就知道（提案第 7 節）
             log.info(
@@ -1058,10 +1054,10 @@ class AgentLoop:
             if self._planner is not None:
                 self._planner.restore(session_id, turn.plan)
             self._running.add(session_id)
-            await self._limit_tools([p], inbound)
             ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
+            await self._charge_tools([p], turn.charge, ctx, inbound)
             results: dict[str, ToolResult] = {}
-            async for event in self._execute([p], ctx, results, {}, tools):
+            async for event in self._execute([p], ctx, results, {}, tools, turn.charge):
                 yield event
             result = results[call.id]
             turn.messages.append(Message("tool", result.content, tool_call_id=call.id))
@@ -1425,6 +1421,7 @@ class AgentLoop:
         allowed: frozenset[str] = frozenset(),
         call_id: str = "",
         activity: asyncio.Queue[_Activity | None] | None = None,
+        charge: Charge | None = None,
     ) -> ToolResult:
         spec = self._agents.get(args.agent)
         if spec is None or self._agent_router is None:
@@ -1447,7 +1444,7 @@ class AgentLoop:
                 active.pop(key, None)
                 activity.put_nowait(ToolCallFinished(key, name, ok=event.ok))
 
-        task = asyncio.create_task(self._subtask(spec, args.task, ctx, allowed, report))
+        task = asyncio.create_task(self._subtask(spec, args.task, ctx, allowed, report, charge))
         running = self._children.setdefault(ctx.session_id, set())
         running.add(task)
         try:
@@ -1472,6 +1469,7 @@ class AgentLoop:
         ctx: ToolContext,
         allowed: frozenset[str],
         report: Callable[[_Activity], None],
+        charge: Charge | None,
     ) -> ToolResult:
         # 不複製主回合的訊息、附件、模型偏好、核准紀錄或 session 存檔。
         if len(task) > self._max_input_chars:
@@ -1497,9 +1495,11 @@ class AgentLoop:
             moderator=self._moderator,
             violations=self._violations,
         )
-        # 共用同一個回合，不能再扣一次點數或每分鐘請求數。
+        # 共用同一個回合，不能再扣一次每分鐘請求數。提問的點數主任務已經扣了，`charge` 只用來
+        # 扣搜尋與生圖（#584）。
         messages = [Message("system", child._system), Message("user", task)]
-        async for event in child._steps(Turn(inbound, messages, None), ctx.session_id, parent=self):
+        turn = Turn(inbound, messages, None, charge=charge)
+        async for event in child._steps(turn, ctx.session_id, parent=self):
             if isinstance(event, ToolCallStarted | ToolCallFinished) and event.name in child._tools:
                 report(event)
             if isinstance(event, TurnCompleted) and event.text.strip():
@@ -1509,20 +1509,6 @@ class AgentLoop:
             if isinstance(event, StateChanged) and event.state == "limit":
                 return ToolResult("子 Agent 已達步數上限", is_error=True)
         return ToolResult("子 Agent 執行失敗", is_error=True)
-
-    async def _charge_children(
-        self, prepared: list[_Prepared], ctx: ToolContext, inbound: InboundMessage
-    ) -> None:
-        if self._quota is None:
-            return
-        # 同時派出的子 Agent 不能重複花掉最後一次額度。只序列化查詢與記帳。
-        async with self._child_quota_lock:
-            await self._limit_tools(prepared, inbound)
-            for p in prepared:
-                if p.error is None and p.spec is not None and p.spec.cost_weight > 0:
-                    await self._quota.record_tool(
-                        ctx.user.id, ctx.scope.guild_id, ctx.session_id, p.spec.name
-                    )
 
     async def _available_skills(self, inbound: InboundMessage) -> dict[str, Skill]:
         """這位使用者能用的 Skill：內建的、這個伺服器核准的、自己建立的
@@ -1617,27 +1603,47 @@ class AgentLoop:
             return _Prepared(call, spec, None, raw, _validation_message(exc))
         return _Prepared(call, spec, args, raw, None)
 
-    async def _limit_tools(self, prepared: list[_Prepared], inbound: InboundMessage) -> None:
-        """超過每日工具使用次數的呼叫不執行，原因交回模型（02 §3.4）。"""
-        counted = [
-            p for p in prepared if p.error is None and p.spec is not None and p.spec.cost_weight > 0
-        ]
-        if self._quota is None or not counted:
+    async def _charge_tools(
+        self,
+        prepared: list[_Prepared],
+        charge: Charge | None,
+        ctx: ToolContext,
+        inbound: InboundMessage,
+    ) -> None:
+        """搜尋與生圖先看點數夠不夠（#584），不夠的不執行、原因交回模型；要執行的各記一筆。
+
+        子 Agent 用主任務的這個方法：同時派出的共用一把鎖，剩下的點數不會被重複花掉。
+        """
+        if self._quota is None:
             return
-        try:
-            reasons = await self._quota.allow_tools(
-                inbound.user.id,
-                inbound.scope.guild_id,
-                self._weights,
-                [p.call.name for p in counted],
-            )
-        except Exception as exc:
-            # 讀不到用量時不執行（fail-closed）；回合不中斷，讓模型用文字回覆
-            log.error("tool_quota_check_failed", error=type(exc).__name__)
-            reasons = ["暫時無法確認工具使用次數，這次沒有執行"] * len(counted)
-        for p, reason in zip(counted, reasons, strict=True):
-            if reason is not None:
-                p.error = reason
+        async with self._tool_lock:
+            costs: dict[str, int | None] = {}
+            paid = [p for p in prepared if p.error is None and p.call.name in TOOL_POINTS]
+            if paid and charge is not None and self._billing is not None:
+                try:
+                    prices = await self._quota.tool_points()
+                    found = await self._billing.tool_costs(
+                        charge, inbound, [prices[p.call.name] for p in paid]
+                    )
+                except Exception as exc:
+                    # 讀不到點數時不執行（fail-closed）；回合不中斷，讓模型用文字回覆
+                    log.error("tool_points_check_failed", error=type(exc).__name__)
+                    for p in paid:
+                        p.error = "暫時無法確認點數，這次沒有執行"
+                else:
+                    for p, cost in zip(paid, found, strict=True):
+                        costs[p.call.id] = cost
+                        if cost is None:
+                            p.error = NO_POINTS_FOR_TOOL
+            for p in prepared:
+                if p.error is None:
+                    await self._quota.record_tool(
+                        ctx.user.id,
+                        ctx.scope.guild_id,
+                        ctx.session_id,
+                        p.call.name,
+                        costs.get(p.call.id),
+                    )
 
     async def _execute(
         self,
@@ -1646,6 +1652,7 @@ class AgentLoop:
         results: dict[str, ToolResult],
         durations: dict[str, float],
         tools: dict[str, ToolSpec],
+        charge: Charge | None,
     ) -> AsyncIterator[AgentEvent]:
         """`parallel_safe` 的工具一起並行，其餘依序執行。
 
@@ -1659,7 +1666,11 @@ class AgentLoop:
                 if activity is None:
                     activity = asyncio.Queue()
                 run = partial(
-                    self._delegate, allowed=frozenset(tools), call_id=p.call.id, activity=activity
+                    self._delegate,
+                    allowed=frozenset(tools),
+                    call_id=p.call.id,
+                    activity=activity,
+                    charge=charge,
                 )
                 p.spec = replace(p.spec, func=run)
             yield ToolCallStarted(p.call.id, p.call.name, p.shown_args)
@@ -1693,9 +1704,6 @@ class AgentLoop:
     async def _call(self, p: _Prepared, ctx: ToolContext) -> ToolResult:
         if p.error is not None or p.spec is None or p.args is None:
             return ToolResult(p.error or "", is_error=True)
-        if self._quota is not None and p.spec.cost_weight > 0:
-            scope = ctx.scope
-            await self._quota.record_tool(ctx.user.id, scope.guild_id, ctx.session_id, p.spec.name)
         try:
             async with asyncio.timeout(p.spec.timeout_s):
                 return await p.spec.func(p.args, ctx)

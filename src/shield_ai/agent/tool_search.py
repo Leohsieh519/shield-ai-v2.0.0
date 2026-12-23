@@ -119,6 +119,5 @@ def tool_search_tool(deferred: Sequence[ToolSpec], run: ToolFunc) -> ToolSpec:
         args_model=ToolSearchArgs,
         func=run,
         risk=Risk.NONE,
-        cost_weight=0,  # 找工具不算工具使用次數
         timeout_s=5,
     )

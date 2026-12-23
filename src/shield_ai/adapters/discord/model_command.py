@@ -85,7 +85,8 @@ def points_text(allowance: Allowance, model: ModelRecord | None) -> str:
     left = allowance.left_lines()
     if not left:
         return f"等級：**{allowance.tier.name}**，點數不限。"
-    lines = [f"等級：**{allowance.tier.name}**（每次回答扣模型的倍率）", *(f"- {x}" for x in left)]
+    head = f"等級：**{allowance.tier.name}**（每次回答扣模型的倍率，搜尋與生圖另外扣）"
+    lines = [head, *(f"- {x}" for x in left)]
     if model is not None:
         answers = allowance.answers(model.multiplier)
         if answers is None:

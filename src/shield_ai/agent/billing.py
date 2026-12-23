@@ -4,6 +4,7 @@
 中途切換計費模式或等級到期不影響進行中的任務。試用期的回合沒有 `Charge`，流程和以前一樣。
 
 子 Agent、圖片描述、審查與記憶用系統設定的角色，不另外扣點，也不受使用者的等級限制。
+搜尋與生圖每次執行另外扣點，子 Agent 用的也扣在原使用者身上（#584）。
 """
 
 from collections.abc import Callable, Sequence
@@ -21,6 +22,10 @@ NO_ALLOWED_MODEL = "你的等級目前沒有可以使用的模型。用 `/模型
 LOCKED_OUT = "你的等級不能用原本的模型，已改用倍率最低的模型"
 CHEAPEST = "剩下的點數不夠，已改用倍率最低的模型"
 OUT_OF_POINTS = "剩下的點數不夠再回答一次"
+NO_POINTS_FOR_TOOL = (
+    "剩下的點數不夠使用這個工具，這次沒有執行。不要再呼叫它，"
+    "用已經有的資料完成回答，並告訴使用者點數不夠。"
+)
 RECOVERS = "，{}（台灣時間）重新計算"
 HAS_CARDS = "。你有 {} 張重置卡，可以在 `/模型` 使用"
 
@@ -97,6 +102,31 @@ class TurnBilling:
             await self._billing.use(user.id, allowance)
         charge.points = points
         return charge
+
+    async def tool_costs(
+        self, charge: Charge, inbound: InboundMessage, prices: Sequence[float]
+    ) -> list[int | None]:
+        """每次工具呼叫要扣的點數（單位 0.1 點），依序扣；None 是點數不夠。讀不到時丟例外。"""
+        user = inbound.user
+        costs = [points_for(price, charge.discount) for price in prices]
+        if not any(costs):
+            return list(costs)
+        allowance = await self._billing.allowance(
+            user.id, inbound.scope.guild_id, user.role_ids, claim=False
+        )
+        if allowance is None:  # 任務進行中切回試用期：照原本的規則扣完，不擋
+            return list(costs)
+        spent = 0
+        result: list[int | None] = []
+        for cost in costs:
+            if allowance.affords(spent + cost):
+                spent += cost
+                result.append(cost)
+            else:
+                result.append(None)
+        if spent:
+            await self._billing.use(user.id, allowance)
+        return result
 
     async def notice(self, charge: Charge, user_id: int) -> str | None:
         """回答完成時顯示的計費說明與活動公告；告知一次的說明在這裡記成已經看過。

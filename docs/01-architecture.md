@@ -223,7 +223,6 @@ def make_web_search(http: aiohttp.ClientSession, api_key: str) -> ToolSpec:
         args_model=WebSearchArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,      # NONE / READ_EXTERNAL / WRITE / DANGEROUS
-        cost_weight=1,                # 計入配額
         flag="tools.web_search",      # 對應功能旗標
         timeout_s=20,
         parallel_safe=True,

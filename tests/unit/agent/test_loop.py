@@ -11,6 +11,8 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
 from shield_ai.agent.delegate import AgentSpec, load_agents
@@ -63,6 +65,7 @@ from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator, Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
+from shield_ai.storage.models import UsageEvent
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.sessions import RUNNING, SessionRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
@@ -579,14 +582,14 @@ async def test_records_usage_for_every_model_call(usage_repo: UsageRepo) -> None
     assert await usage_repo.cost_since(since) == pytest.approx(15 / 1e6)  # Usage(10, 5)
 
 
-def trial(usage: UsageRepo, overrides: QuotaRepo, *, tools: int = 100) -> TrialQuota:
+def trial(usage: UsageRepo, overrides: QuotaRepo) -> TrialQuota:
     return TrialQuota(
         usage,
         overrides,
         daily_budget_usd=1,
         monthly_budget_usd=1,
         rate_per_minute={"user": 100, "channel": 100, "guild": 100},
-        daily_tool_uses={"user": tools, "guild": 100},
+        tool_points={},
     )
 
 
@@ -610,7 +613,7 @@ async def test_quota_check_failure_refuses(usage_repo: UsageRepo, quota_repo: Qu
         daily_budget_usd=1,
         monthly_budget_usd=1,
         rate_per_minute={},
-        daily_tool_uses={},
+        tool_points={},
     )
     provider = FakeProvider(text("不該呼叫"))
     events = await run(provider, quota=quota)
@@ -705,73 +708,32 @@ async def test_flags_check_failure_refuses() -> None:
     assert provider.requests == []
 
 
-# ── 每日工具使用次數（02 §3.4）──
+# ── 工具的使用紀錄（02 §3.4）──
 
 SINCE = datetime(2000, 1, 1, tzinfo=UTC)
 
 
-async def test_tool_over_daily_limit_is_not_run(
-    usage_repo: UsageRepo, quota_repo: QuotaRepo
-) -> None:
-    # 超過的那個呼叫不執行、原因交回模型，回合照常結束
-    log: list[str] = []
-    provider = FakeProvider(
-        calls(("c1", "a", {"value": "1"}), ("c2", "a", {"value": "2"})), text("今天用完了")
-    )
-    quota = trial(usage_repo, quota_repo, tools=1)
-    events = await run(provider, [make_tool("a", log=log)], quota=quota)
-    assert log == ["start a", "end a"]
-    results = tool_messages(provider.requests[1])
-    assert results["c1"] == "a:1:s1"
-    assert "工具使用次數已達上限（每日 1 次）" in results["c2"]
-    assert isinstance(events[-1], TurnCompleted)
-    assert await usage_repo.tool_uses_since(SINCE, user_id=1) == {"a": 1}
+async def tool_records(sessions: async_sessionmaker[AsyncSession]) -> list[str]:
+    async with sessions() as session:
+        stmt = select(UsageEvent.model).where(UsageEvent.purpose == "tool")
+        return sorted(await session.scalars(stmt))
 
 
-async def test_only_executed_tools_are_counted(
-    usage_repo: UsageRepo, quota_repo: QuotaRepo
+async def test_only_executed_tools_are_recorded(
+    db_sessions: async_sessionmaker[AsyncSession], usage_repo: UsageRepo, quota_repo: QuotaRepo
 ) -> None:
-    # 找不到的、被旗標關閉的、cost_weight 是 0 的都不算
-    free = dataclasses.replace(make_tool("free"), cost_weight=0)
+    # 沒有次數上限（#584）；找不到的、被旗標關閉的不記
     provider = FakeProvider(
         calls(
             ("c1", "missing", {"value": "1"}),
-            ("c2", "a", {"value": "1"}),
-            ("c3", "free", {"value": "1"}),
+            ("c2", "off", {"value": "1"}),
+            *((f"a{i}", "a", {"value": "1"}) for i in range(3)),
         ),
         text("ok"),
     )
-    quota = trial(usage_repo, quota_repo, tools=0)
-    await run(provider, [flagged("a"), free], quota=quota, flags=FakeFlags("tools.a"))
-    assert tool_messages(provider.requests[1])["c3"] == "free:1:s1"
-    assert await usage_repo.tool_uses_since(SINCE, user_id=1) == {}
-
-
-class UnreadableToolQuota(TrialQuota):
-    async def allow_tools(
-        self, user_id: int, guild_id: int | None, weights: Any, calls: list[str]
-    ) -> list[str | None]:
-        raise OSError("database is locked")
-
-
-async def test_tool_quota_failure_does_not_run_tool(
-    usage_repo: UsageRepo, quota_repo: QuotaRepo
-) -> None:
-    # 讀不到工具使用次數時不執行（fail-closed），回合不中斷
-    log: list[str] = []
-    quota = UnreadableToolQuota(
-        usage_repo,
-        quota_repo,
-        daily_budget_usd=1,
-        monthly_budget_usd=1,
-        rate_per_minute={"user": 100, "channel": 100},
-        daily_tool_uses={},
-    )
-    provider = FakeProvider(calls(("c1", "a", {"value": "1"})), text("ok"))
-    events = await run(provider, [make_tool("a", log=log)], quota=quota)
-    assert log == []
-    assert "暫時無法確認工具使用次數" in tool_messages(provider.requests[1])["c1"]
-    assert isinstance(events[-1], TurnCompleted)
+    quota = trial(usage_repo, quota_repo)
+    await run(provider, [flagged("off"), make_tool("a")], quota=quota, flags=FakeFlags("tools.off"))
+    assert await tool_records(db_sessions) == ["a", "a", "a"]
 
 
 # ── plan 工具（01 §5.5）──
@@ -2109,7 +2071,9 @@ def test_load_agents(tmp_path: Path) -> None:
     assert len(logs) == 4 and all(e["log_level"] == "warning" for e in logs)
 
 
-async def test_delegate_context_and_usage(usage_repo: UsageRepo, quota_repo: QuotaRepo) -> None:
+async def test_delegate_context_and_usage(
+    db_sessions: async_sessionmaker[AsyncSession], usage_repo: UsageRepo, quota_repo: QuotaRepo
+) -> None:
     parent = FakeProvider(calls(delegation()), text("主答案"))
     child = FakeProvider(
         [ChatChunk(text_delta="中間資料"), *calls(("s", "search", {"value": "查詢"}))],
@@ -2139,7 +2103,7 @@ async def test_delegate_context_and_usage(usage_repo: UsageRepo, quota_repo: Quo
     assert "中間資料" not in result and "尾端" not in result and 3900 < len(result) < 4100
     assert writes.external("s1")
     assert [e for e in events if isinstance(e, TextDelta)] == [TextDelta("主答案")]
-    assert await usage_repo.tool_uses_since(SINCE, user_id=1) == {"delegate": 1, "search": 1}
+    assert await tool_records(db_sessions) == ["delegate", "search"]
     assert (await usage_repo.cost_by_model_since(SINCE))["fast"] == pytest.approx(30 / 1e6)
 
 
@@ -2253,28 +2217,6 @@ async def test_cancel_delegates() -> None:
         await loop.cancel("s")
         assert (await pending)[-1] == TurnFailed("已停止")
         assert stopped.is_set()
-
-
-async def test_parallel_children_share_last_tool_use(
-    usage_repo: UsageRepo, quota_repo: QuotaRepo
-) -> None:
-    parent = FakeProvider(calls(delegation(), delegation(1)), text("完成"))
-    log: list[str] = []
-
-    def router(role: str) -> Router:
-        child = FakeProvider(calls(("s", "search", {"value": "x"})), text("結論"))
-        return Router.fixed(child, role, role)
-
-    await run(
-        parent,
-        [make_tool("search", log=log)],
-        agents=[RESEARCHER],
-        agent_router=router,
-        quota=trial(usage_repo, quota_repo, tools=3),
-    )
-    assert log == ["start search", "end search"]
-    assert await usage_repo.tool_uses_since(SINCE, user_id=1) == {"delegate": 2, "search": 1}
-    assert all("結論" in v for v in tool_messages(parent.requests[1]).values())
 
 
 async def test_delegate_approval_unavailable_fails_closed() -> None:

@@ -92,7 +92,7 @@ class Settings(BaseSettings):
     ncdr_proxy_url: SecretStr | None = None
     # 讀 Google 雲端公開檔案的 API key（只開啟 Drive API，12 §3）；沒填 = 雲端連結當一般連結抓
     google_api_key: SecretStr | None = None
-    # 次數類的上限（速率限制、每日工具使用次數）設成 0 = 不限制；預算 0 = 停止服務
+    # 速率限制設成 0 = 不限制；預算 0 = 停止服務
     # 速率限制：每分鐘最多幾個請求（02 §3.4）；可以在 /admin 針對個別對象覆寫
     quota_user_rate_per_minute: int = 5
     quota_channel_rate_per_minute: int = 20
@@ -100,9 +100,9 @@ class Settings(BaseSettings):
     # 總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
     quota_daily_budget_usd: float = 3.0
     quota_monthly_budget_usd: float = 50.0
-    # 每日工具使用次數（依各工具的 cost_weight 加權，02 §3.4）
-    quota_daily_tool_uses_per_user: int = 100
-    quota_daily_tool_uses_per_guild: int = 1000
+    # 正式計費時，搜尋與生圖（含改圖）每次另外扣幾點（05 §4、#584）；0 = 不扣
+    tool_points_search: float = 0.1
+    tool_points_image: float = 1.0
     # 功能旗標與工具開關的預設（02 §2 最上層）：`tools.image_gen: false` 這種格式；
     # 沒列出的 key 預設開啟。執行期的全域 / 伺服器 / 頻道 / 使用者設定存在 DB 的 `flags`
     flags: dict[str, bool] = {}
