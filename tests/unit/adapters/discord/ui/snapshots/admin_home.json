@@ -79,6 +79,15 @@
                 }
               },
               {
+                "label": "方案與額度",
+                "value": "plans",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "💳"
+                }
+              },
+              {
                 "label": "模型",
                 "value": "models",
                 "default": false,
@@ -88,21 +97,21 @@
                 }
               },
               {
+                "label": "功能與工具",
+                "value": "controls",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🧰"
+                }
+              },
+              {
                 "label": "審查",
                 "value": "moderation",
                 "default": false,
                 "emoji": {
                   "id": null,
                   "name": "🛡️"
-                }
-              },
-              {
-                "label": "功能與配額",
-                "value": "controls",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "🎛️"
                 }
               },
               {

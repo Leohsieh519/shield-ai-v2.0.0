@@ -1,0 +1,148 @@
+[
+  {
+    "type": 17,
+    "accent_color": 6583435,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "## 💳 方案與額度"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "💳 計費…",
+            "custom_id": "sa:1:panel:admin:plans.billing"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🎉 試用活動…",
+            "custom_id": "sa:1:panel:admin:plans.campaigns"
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "### 💰 配額與預算\n**全域**（對所有人的預設；個別對象可以另外覆寫）\n- 每人每日回合數：**20** · 預設\n- 每日預算：今天已用 $1.2500 / **$5**（25%） · 預設\n- 每月預算：本月已用 $1.2500 / **$200**（1%） · 全域覆寫（預設 $100）\n- 使用者每分鐘請求數：**3** · 全域覆寫（預設 不限制）\n- 頻道每分鐘請求數：**不限制** · 預設\n- 伺服器每分鐘請求數：**不限制** · 預設\n- 使用者每日工具使用次數：**不限制** · 預設\n- 伺服器每日工具使用次數：**不限制** · 預設\n**個別對象的覆寫**（2）\n- 伺服器 `77` · 每日預算：$0（停止服務）\n- 使用者 <@5> `5` · 每人每日回合數：不限制\n-# 次數類 0 = 不限制，預算 0 = 停止服務；覆寫優先於全域，全域優先於預設（`config/default.yaml`）。伺服器預算沒有預設（不限）。即時生效，每個變更都寫進稽核日誌。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 1,
+            "disabled": false,
+            "label": "✏️ 設定配額…",
+            "custom_id": "sa:1:panel:admin:plans.quota_edit"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🔄 重新整理",
+            "custom_id": "sa:1:panel:admin:plans.quota_reload"
+          }
+        ]
+      },
+      {
+        "type": 14,
+        "divider": true,
+        "spacing": 1
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:plans.page",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "切換頁面…",
+            "options": [
+              {
+                "label": "首頁",
+                "value": "home",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🏠"
+                }
+              },
+              {
+                "label": "狀態",
+                "value": "status",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "📊"
+                }
+              },
+              {
+                "label": "存取",
+                "value": "access",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🔑"
+                }
+              },
+              {
+                "label": "方案與額度",
+                "value": "plans",
+                "default": true,
+                "emoji": {
+                  "id": null,
+                  "name": "💳"
+                }
+              },
+              {
+                "label": "模型",
+                "value": "models",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🤖"
+                }
+              },
+              {
+                "label": "功能與工具",
+                "value": "controls",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🧰"
+                }
+              },
+              {
+                "label": "審查",
+                "value": "moderation",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🛡️"
+                }
+              },
+              {
+                "label": "系統",
+                "value": "system",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "⚙️"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

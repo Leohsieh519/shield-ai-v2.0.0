@@ -140,7 +140,7 @@ class AgentServices:
     discover: Callable[[ProviderRecord], Awaitable[list[Discovered]]]
     """🔍 探索：列出供應商 `/models` 的模型。"""
     quota: TrialQuota
-    """`/模型` 顯示今天的用量；配額覆寫的寫入（`/admin`「功能與配額」頁）。"""
+    """`/模型` 顯示今天的用量；配額覆寫的寫入（`/admin`「方案與額度」頁）。"""
     access: AccessControl
     """存取控制（handler 入口）與名單、模式的寫入（`/admin`「存取」頁）。"""
     incognito: Incognito
@@ -148,7 +148,7 @@ class AgentServices:
     inputs: Inputs
     """收到訊息時下載附件與連結（12 §2）；`read_attachment` 從這裡讀。"""
     flags: LayeredFlags
-    """分層功能旗標的寫入（`/admin`「功能與配額」頁、`/設定`「功能」頁）。"""
+    """分層功能旗標的寫入（`/admin`「功能與工具」頁、`/設定`「功能」頁）。"""
     store: MemoryStore
     """長期記憶（回答卡的「復原」用）。"""
     writes: TurnWrites
@@ -174,9 +174,9 @@ class AgentServices:
     moderation: ModerationRepo
     """`/admin` 審查頁的事件佇列（#138）。"""
     flag_repo: FlagRepo
-    """`/admin` 功能與配額頁讀某一層自己的旗標設定（#132）。"""
+    """`/admin` 功能與工具頁讀某一層自己的旗標設定（#132）。"""
     quota_repo: QuotaRepo
-    """`/admin` 功能與配額頁列出配額覆寫（#132）。"""
+    """`/admin` 方案與額度頁列出配額覆寫（#132）。"""
     fail_open: ModerationFailOpen
     """`/admin` 系統頁的審查 fail-open 開關與首頁狀態（#132）。"""
     debug_mode: DebugMode
@@ -192,7 +192,7 @@ class AgentServices:
 
 
 def quota_defaults(settings: Settings) -> dict[str, float]:
-    """每個配額 key 的預設（`config/default.yaml`）：`/admin` 功能與配額頁顯示用（#132）。"""
+    """每個配額 key 的預設（`config/default.yaml`）：`/admin` 方案與額度頁顯示用（#132）。"""
     return {
         DAILY_TURNS: settings.quota_daily_turns_per_user,
         DAILY_BUDGET: settings.quota_daily_budget_usd,
