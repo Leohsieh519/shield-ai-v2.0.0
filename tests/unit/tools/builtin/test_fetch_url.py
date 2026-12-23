@@ -325,3 +325,25 @@ def test_struck_text_is_marked() -> None:
         "<pre><s>a  b</s></pre>"
     )
     assert html_to_text(html)[1] == "原價~~NT$1,000~~NT$800、 ~~已 取消~~ 的活動\n\na  b"
+
+
+def test_line_breaks_in_short_cells_keep_the_row() -> None:
+    html = (
+        "<table><tr><th>時段</th><th>週一</th><th>週二</th></tr>"
+        "<tr><td>上午</td><td>門診<br>王醫師<br></td><td></td></tr>"
+        "<tr><td>下午</td><td><br></td><td>門診<br/>李醫師</td></tr></table>"
+    )
+    assert html_to_text(html)[1].split("\n") == [
+        "時段 | 週一 | 週二",
+        "",
+        "上午 | 門診 王醫師 |",
+        "",
+        "下午 | | 門診 李醫師",
+    ]
+
+
+def test_line_breaks_in_long_cells_stay() -> None:
+    article = "內文" * 60
+    html = f"<table><tr><td>首頁<br>關於</td><td>{article}<br>第二段</td></tr></table>"
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["首頁", "關於", article, "第二段"]
