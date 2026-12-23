@@ -398,6 +398,21 @@ async def test_tasks_stop_running_goes_through_running_answers(session_repo: Ses
     assert agent.cancelled == ["s1"]
 
 
+async def test_stop_running_waits_for_own_answers_only(session_repo: SessionRepo) -> None:
+    agent = FakeAgent(session_repo, [])
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    paused = PausedTasks(agent, session_repo, running, {}.__getitem__)  # type: ignore[arg-type]
+    await save_running(session_repo, "mine")
+    await save_running(session_repo, "others", user_id=2)
+    await save_status(session_repo, "halted", PAUSED)
+    with running.track("others"):
+        with running.track("mine"):
+            stopping = asyncio.create_task(paused.stop_running(1))
+            await asyncio.wait({stopping}, timeout=0.2)
+            assert agent.cancelled == ["mine"] and not stopping.done()
+        await stopping
+
+
 async def test_continue_keeps_plan_and_files_then_notifies(session_repo: SessionRepo) -> None:
     # 暫停前的計畫與產生的圖片要還在；做完後通知、丟掉附件（#357）
     channel = FakeChannel()
