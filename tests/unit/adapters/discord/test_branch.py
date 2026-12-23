@@ -3,7 +3,9 @@
 from typing import Any
 from unittest.mock import MagicMock
 
+import aiohttp
 import discord
+import pytest
 from discord.components import _component_factory
 
 from shield_ai.adapters.discord.branch import (
@@ -116,3 +118,20 @@ async def test_replied_card_fetches_the_card() -> None:
     gone = FakeMessage(8, reply_to=4)
     assert await replied_card(gone, BOT) is None  # type: ignore[arg-type]
     assert await replied_card(FakeMessage(8), BOT) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [discord.DiscordServerError(MagicMock(status=503), "x"), aiohttp.ServerDisconnectedError()],
+)
+async def test_discord_errors_do_not_drop_the_question(error: Exception) -> None:
+    """Discord 出錯或斷線時照樣回答，只是少了卡片或卡片上的問題（#454）。"""
+
+    class BrokenChannel(FakeChannel):
+        async def fetch_message(self, message_id: int) -> Any:
+            raise error
+
+    reply = FakeMessage(8, reply_to=3, channel=BrokenChannel({}))
+    assert await replied_card(reply, BOT) is None  # type: ignore[arg-type]
+    branch = await read_card(card(DONE, reply_to=3, channel=BrokenChannel({})), BOT)  # type: ignore[arg-type]
+    assert branch is not None and branch.question == UNKNOWN_QUESTION

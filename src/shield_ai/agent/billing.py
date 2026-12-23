@@ -9,13 +9,18 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+import structlog
+
 from shield_ai.agent.inbound import InboundMessage
-from shield_ai.control.billing import Billing, points_for
+from shield_ai.control.billing import Billing, Explanation, points_for
 from shield_ai.providers.router import Choice
+
+log = structlog.get_logger(__name__)
 
 NO_ALLOWED_MODEL = "你的等級目前沒有可以使用的模型。用 `/模型` 看可以選哪些。"
 LOCKED_OUT = "你的等級不能用原本的模型，已改用倍率最低的模型"
 CHEAPEST = "今天的點數不夠，已改用倍率最低的模型（台灣時間午夜重新計算）"
+HAS_CARDS = "。你有 {} 張重置卡，可以在 `/模型` 使用"
 
 
 @dataclass(slots=True)
@@ -28,10 +33,16 @@ class Charge:
     """只用倍率最低的模型的原因（顯示在頁尾）；None 是照原本的選擇。"""
     points: int
     """還沒扣的點數（單位 0.1 點）；第一次呼叫模型成功時扣，扣完是 0。"""
+    explanation: Explanation | None = None
+    """切換模式或等級到期後要告知一次的說明；回答完成時顯示。"""
+    discount: int = 0
+    """試用活動少扣的百分比。"""
+    banner: str | None = None
+    """試用活動的公告；回答完成時顯示。"""
 
     def take(self, used: Choice) -> int:
         """這次要扣的點數。改用倍率比較低的備援時扣備援的，不會扣得比原本的選擇多。"""
-        points, self.points = min(self.points, points_for(used.multiplier)), 0
+        points, self.points = min(self.points, points_for(used.multiplier, self.discount)), 0
         return points
 
 
@@ -48,21 +59,51 @@ class TurnBilling:
         user = inbound.user
         allowance = await self._billing.allowance(user.id, inbound.scope.guild_id, user.role_ids)
         if allowance is None:
+            await self._billing.forget_explained(user.id)
             return None
-        charge = Charge(allowance.tiers, None, 0)
+        explanation = await self._billing.explanation(
+            user.id, inbound.scope.guild_id, user.role_ids, allowance
+        )
+        charge = Charge(
+            allowance.tiers,
+            None,
+            0,
+            explanation,
+            allowance.discount,
+            next(iter(allowance.banners), None),
+        )
         if not choices:
             return charge  # 沒有設定模型：讓 Router 照原本的方式回報
         if not (usable := self.choices(charge, choices)):
             charge.downgrade = LOCKED_OUT
             if not (usable := self.choices(charge, choices)):
                 return NO_ALLOWED_MODEL
-        points = points_for(usable[0].multiplier)
+        points = allowance.cost(usable[0].multiplier)
         if not allowance.affords(points):
             charge.downgrade = CHEAPEST
-            points = points_for(self.choices(charge, choices)[0].multiplier)
+            if cards := await self._billing.cards(user.id):
+                charge.downgrade += HAS_CARDS.format(len(cards))
+            points = allowance.cost(self.choices(charge, choices)[0].multiplier)
         # 連最便宜的都不夠時不扣；次數由每日回合數限制
         charge.points = points if allowance.affords(points) else 0
         return charge
+
+    async def notice(self, charge: Charge, user_id: int) -> str | None:
+        """回答完成時顯示的計費說明與活動公告；告知一次的說明在這裡記成已經看過。
+
+        回合失敗時不會走到這裡，下次再說明。
+        """
+        lines = [] if charge.downgrade is None else [f"🪙 {charge.downgrade}"]
+        if charge.explanation is not None:
+            lines += [f"🪙 {line}" for line in charge.explanation.text.splitlines()]
+            try:
+                await self._billing.explained(user_id, charge.explanation.at)
+            except Exception as exc:
+                # 記不進去只會多說明一次，不能讓做好的回答失敗
+                log.warning("billing_notice_not_saved", error=type(exc).__name__)
+        if charge.banner is not None:
+            lines.append(charge.banner)
+        return "\n".join(lines) or None
 
     def choices(self, charge: Charge, choices: Sequence[Choice]) -> tuple[Choice, ...]:
         """依這個回合的決定，`choices` 裡真的可以用的模型。"""

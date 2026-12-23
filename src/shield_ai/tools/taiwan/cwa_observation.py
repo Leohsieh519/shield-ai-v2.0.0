@@ -98,6 +98,7 @@ def _format_station(s: dict[str, Any]) -> str:
     we = s.get("WeatherElement", {})
     temp = _number(we.get("AirTemperature"))
     humidity = _number(we.get("RelativeHumidity"))
+    # 日累積雨量，不是現在的雨量（#425）
     rain = _number(we.get("Now", {}).get("Precipitation"))
     speed = _number(we.get("WindSpeed"))
     direction = _number(we.get("WindDirection"))
@@ -110,7 +111,7 @@ def _format_station(s: dict[str, Any]) -> str:
     parts = [
         "--" if weather in ("", "-99") else weather,
         "--" if temp is None else f"{temp:g}°C",
-        "降雨 --" if rain is None else f"降雨 {rain:g} mm",
+        "今日累積雨量 --" if rain is None else f"今日累積雨量 {rain:g} mm",
         "濕度 --" if humidity is None else f"濕度 {humidity:g}%",
         wind,
     ]
@@ -165,7 +166,7 @@ def make_cwa_observation(
         name="cwa_observation",
         description=(
             "Current observations from Central Weather Administration stations in Taiwan "
-            "(temperature, weather, rainfall, humidity, wind)."
+            "(temperature, weather, rainfall since midnight, humidity, wind)."
         ),
         when_to_use=(
             "conditions right now. A district name shared by several cities (中山區, 信義區) is "

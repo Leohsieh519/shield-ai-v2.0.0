@@ -12,11 +12,15 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import discord
+import structlog
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
-from shield_ai.adapters.discord.inbound import PrefixLookup
+from shield_ai.adapters.discord.inbound import PrefixLookup, user_ref
 from shield_ai.adapters.discord.ui import ids, panel, theme
+from shield_ai.control.billing import Billing
+
+log = structlog.get_logger(__name__)
 
 PANEL = "help"
 OPEN = "help"
@@ -26,6 +30,8 @@ OPEN_EMOJI = "📖"
 
 HelpOpener = Callable[[discord.Interaction, str], Awaitable[None]]
 """`(interaction, 頁面)` → 開啟按的人自己的說明面板，停在那一頁（不存在的頁停在第一頁）。"""
+Banners = Callable[[discord.Interaction], Awaitable[Sequence[str]]]
+"""這位使用者正在參加的試用活動的公告（#318）。"""
 START = "start"
 MEMORY_PAGE = "memory"
 
@@ -129,9 +135,11 @@ def _everyone(role: panel.Role) -> bool:
     return True
 
 
-def help_panel(prefixes: Sequence[str]) -> panel.Panel[panel.PanelView]:
+def help_panel(
+    prefixes: Sequence[str], banners: Sequence[str] = ()
+) -> panel.Panel[panel.PanelView]:
     pages = (
-        (START, "開始使用", "📖", start_text(prefixes)),
+        (START, "開始使用", "📖", "\n".join([start_text(prefixes), *banners])),
         ("commands", "指令", "🧾", COMMANDS_TEXT),
         ("conversation", "對話", "💬", CONVERSATION_TEXT),
         ("attachments", "附件與連結", "📎", ATTACHMENTS_TEXT),
@@ -146,11 +154,27 @@ def help_panel(prefixes: Sequence[str]) -> panel.Panel[panel.PanelView]:
     )
 
 
-def make_help_opener(prefixes: PrefixLookup) -> HelpOpener:
+def make_banners(billing: Billing) -> Banners:
+    """讀不到計費資料時不顯示公告：說明照樣打得開，計費的 fail-closed 在提問時擋。"""
+
+    async def banners(interaction: discord.Interaction) -> Sequence[str]:
+        user = user_ref(interaction.user)
+        try:
+            allowance = await billing.allowance(user.id, interaction.guild_id, user.role_ids)
+        except Exception as exc:
+            log.warning("help_banners_failed", error=type(exc).__name__)
+            return ()
+        return () if allowance is None else allowance.banners
+
+    return banners
+
+
+def make_help_opener(prefixes: PrefixLookup, banners: Banners | None = None) -> HelpOpener:
     """開啟按的人自己的說明面板（ephemeral）；Slash 指令與「📖 完整說明」按鈕共用。"""
 
     async def open_help(interaction: discord.Interaction, page: str = START) -> None:
-        help_ = help_panel(await prefixes(interaction.guild_id))
+        notes = () if banners is None else await banners(interaction)
+        help_ = help_panel(await prefixes(interaction.guild_id), notes)
         view = panel.PanelView(help_, "user")
         view.page = help_.page(page, "user") or view.page
         view.origin = interaction

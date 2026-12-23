@@ -30,7 +30,7 @@ class QuotaRepo:
             return {(r.scope, r.scope_id, r.key): r.value for r in rows}
 
     async def overrides(self) -> dict[tuple[str, int, str], float]:
-        """所有覆寫（`/admin` 功能與配額頁列出用）；key 是 `(scope, scope_id, key)`。"""
+        """所有覆寫（`/admin` 方案與額度頁列出用）；key 是 `(scope, scope_id, key)`。"""
         async with self._sessions() as session:
             rows = await session.scalars(select(Quota))
             return {(r.scope, r.scope_id, r.key): r.value for r in rows}

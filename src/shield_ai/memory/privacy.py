@@ -4,7 +4,7 @@
 選的模型、自己關掉的功能、自己建立的 Skill，以及分享到
 伺服器的副本（#322）。
 下列是營運紀錄，不算使用者資料，**不刪也不匯出**：用量（`usage_events`，計費與配額）、
-等級授予（`tier_grants`，#318）、稽核日誌、黑名單與內測名單、角色、配額覆寫。
+等級授予、活動領取與重置（`tier_grants`、`campaign_claims`、`reset_cards`、`usage_resets`，#318）、稽核日誌、黑名單與內測名單、角色、配額覆寫。
 審查事件（`moderation_events`，濫用處理）的事件保留，但**原文片段刪除**；匯出只有中繼資料
 （時間、對象、分類、狀態，#138、02 §4.1）。瀏覽器 profile、鑰匙圈、連接器授權還沒有實作（P3 之後），
 有了再加進 `delete`。
@@ -66,6 +66,9 @@ KEPT_TABLES = frozenset(
         "users",
         "quotas",
         "tier_grants",
+        "campaign_claims",
+        "reset_cards",
+        "usage_resets",
     }
 )
 """有使用者 id、但屬於營運紀錄而不刪的資料表。新增有使用者 id 的資料表時，要放進其中一邊。

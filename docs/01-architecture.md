@@ -330,7 +330,7 @@ max_steps: 8
 
 - 分三層：**協定適配器**（程式）→ **供應商**（DB）→ **模型**（DB）。新增 DeepSeek、Qwen、OpenRouter 這類 OpenAI 相容服務**不需要改程式**，開發者在 `/admin` 面板的「模型」頁新增即可（D19）。
 - 使用者用 `/模型` 選模型；優先順序是：本次指令參數 > 目前對話 > 使用者 > 頻道 > 伺服器 > 全域。
-- 費用控管：試用期只限總量、正式計費用「等級」與「點數倍率」，兩者在 `/admin` 切換；試用活動沿用 `tier_grants`（M7）。
+- 費用控管：試用期只限總量、正式計費用「等級」與「點數倍率」，兩者在 `/admin` 切換；試用活動的領取記在 `campaign_claims`（M7、#318）。
 - 失敗時依序換金鑰 → 換備援模型；熔斷；400 / 401 不重試。
 - 思考簽章、加密推理這類供應商要原樣送回的資料放在 `Message` / `ToolCall` 的 `provider_meta`：只有產生它的適配器讀寫，只在同一回合的工具迴圈內送回，不存進對話記憶、不寫進日誌（05 §1.2，#149）。
 - 每個供應商只建一個長駐 client（共用連線池）。
@@ -419,7 +419,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 ## 7. 資料與儲存
 
 - **SQLAlchemy 2.0 async + Alembic**：預設 SQLite（aiosqlite，WAL），需要時切換到託管 PostgreSQL，只改 `DATABASE_URL`（判斷方式見 [`09-deployment.md`](09-deployment.md) §4）。
-- 主要資料表：`users`、`user_profiles`、`guild_settings`、`runtime_settings`（全域執行期設定：緊急停止、維護模式、內測模式、計費模式）、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`conversation_attachments`（附件抽出的文字，跟著對話保存，12 文件 §3.1）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`tiers` 與 `tier_grants`（等級與授予）、`campaigns`（試用活動）、`code_exec_allowlist`、`blacklist`、`skills` 與 `skill_shares`（使用者自建的 Skill 與分享到伺服器的副本，06 文件 §3.4）、`browser_profiles`、`credentials`（鑰匙圈，加密）。
+- 主要資料表：`users`、`user_profiles`、`guild_settings`、`runtime_settings`（全域執行期設定：緊急停止、維護模式、內測模式、計費模式）、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`conversation_attachments`（附件抽出的文字，跟著對話保存，12 文件 §3.1）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`tiers` 與 `tier_grants`（等級與授予）、`campaigns` 與 `campaign_claims`（試用活動與領取）、`reset_cards` 與 `usage_resets`（重置卡與重置紀錄）、`code_exec_allowlist`、`blacklist`、`skills` 與 `skill_shares`（使用者自建的 Skill 與分享到伺服器的副本，06 文件 §3.4）、`browser_profiles`、`credentials`（鑰匙圈，加密）。
 - 各領域的資料表另見：模型與費用（05 文件 §8）、Skills / 擴充 / 連接器（06 文件 §7）、記憶（10 文件 §9）。
 - 不使用 Redis：單一行程部署，速率限制與設定快取都放在記憶體中（介面保留，之後多行程時再換）。
 - 資料保留政策可設定（例如對話內容 30 天後刪除，統計數字保留）。

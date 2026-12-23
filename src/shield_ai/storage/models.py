@@ -331,6 +331,78 @@ class TierGrant(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class Campaign(Base):
+    """試用活動（05 §4、#318）。"""
+
+    __tablename__ = "campaigns"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(Text)
+    scope: Mapped[str] = mapped_column(Text)
+    """`all`、`new_users`、`guild` 或 `role`。"""
+    scope_id: Mapped[int | None] = mapped_column(BigInteger)
+    """`guild`、`role` 的 id。"""
+    new_user_days: Mapped[int | None] = mapped_column(Integer)
+    """`new_users`：第一次使用在幾天內。"""
+    benefit: Mapped[str] = mapped_column(Text)
+    """`tier`、`points_bonus`、`multiplier_discount` 或 `reset_card`。"""
+    tier_id: Mapped[str | None] = mapped_column(ForeignKey("tiers.id"))
+    """`tier` 才有；活動結束後等級被刪除時是 NULL。"""
+    amount: Mapped[int | None] = mapped_column(Integer)
+    """每天多幾點、少扣百分之幾（1–99）或幾張重置卡。"""
+    card_days: Mapped[int | None] = mapped_column(Integer)
+    """重置卡領取後幾天內有效；NULL 是不會過期。"""
+    starts_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    ends_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    banner_text: Mapped[str | None] = mapped_column(Text)
+    """領了的人在活動期間看到的公告。"""
+    max_users: Mapped[int] = mapped_column(Integer)
+    """名額；0 = 不限。"""
+    enabled: Mapped[bool] = mapped_column(Boolean)
+
+
+class CampaignClaim(Base):
+    """誰領了哪個活動，每個活動每人一筆。「刪除我的所有資料」時保留，不能靠刪除重複領。"""
+
+    __tablename__ = "campaign_claims"
+
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("campaigns.id"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, index=True)
+    claimed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    """領取當時的活動結束時間。"""
+
+
+class ResetCard(Base):
+    """重置卡：使用者自己決定什麼時候把今天的點數與回合數歸零（05 §4、#318）。"""
+
+    __tablename__ = "reset_cards"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    campaign_id: Mapped[int | None] = mapped_column(ForeignKey("campaigns.id"))
+    """哪個活動送的；Developer 直接送的是 NULL。"""
+    created_by: Mapped[int | None] = mapped_column(BigInteger)
+    """送卡的 Developer；活動送的是 NULL。"""
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """NULL 是不會過期。"""
+    used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class UsageReset(Base):
+    """重置的時間：今天的點數與回合數從最後一次重置重新計算（#318）。"""
+
+    __tablename__ = "usage_resets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
+    """NULL 是所有人。"""
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    """Developer；用重置卡時是使用者自己。"""
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
 class BetaAccess(Base):
     """內測名單（F10）。`kind` 是 `user` 或 `guild`。"""
 
@@ -426,6 +498,8 @@ class UserProfile(Base):
     incognito_default: Mapped[bool | None] = mapped_column(Boolean)
     allow_quote: Mapped[bool | None] = mapped_column(Boolean)
     """別人回覆我的訊息時可以帶入（預設開，D16）。"""
+    billing_notice: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """上次說明計費狀態的時間（#318），不是使用者的設定；NULL = 這次正式計費還沒說明過。"""
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 

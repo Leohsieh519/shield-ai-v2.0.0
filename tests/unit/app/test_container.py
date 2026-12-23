@@ -308,7 +308,7 @@ def test_vendors_are_consistent() -> None:
 
 
 def test_quota_defaults_cover_every_quota_key(tmp_path: Path) -> None:
-    # `/admin` 功能與配額頁顯示的預設：每個能設定的 key 都要有，值來自設定
+    # `/admin` 方案與額度頁顯示的預設：每個能設定的 key 都要有，值來自設定
     defaults = quota_defaults(_settings(tmp_path, quota_daily_turns_per_user=7))
     assert set(defaults) == {item.key for item in QUOTA_KEYS}
     assert defaults[DAILY_TURNS] == 7 and defaults[DAILY_BUDGET] == 3.0

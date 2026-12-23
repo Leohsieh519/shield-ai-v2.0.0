@@ -6,7 +6,7 @@
     "components": [
       {
         "type": 10,
-        "content": "## 🎛️ 功能與配額\n### 🚩 功能旗標\n正在設定：**全域**\n- 🔎 網路搜尋 · 🟢 開 · 這層：沿用預設\n- 🔗 讀取連結 · 🟢 開 · 這層：沿用預設\n- 🎨 生圖與修圖 · 🟢 開 · 這層：沿用預設\n- 📄 產生檔案 · ⛔ 關（全域） · 這層：沿用預設\n- 🌦️ 天氣與災害資訊 · 🟢 開 · 這層：沿用預設\n- 🧠 記憶工具 · 🟢 開 · 這層：沿用預設\n- ℹ️ Discord 資訊 · 🟢 開 · 這層：沿用預設\n- 🔀 派子 Agent · 🟢 開 · 這層：沿用預設\n- 🧩 使用者自建技能 · 🟢 開 · 這層：沿用預設\n-# 狀態是這個地方的實際結果。下層只能關閉上層開著的功能，不能打開上層關掉的；全域「開」可以蓋掉 `config/default.yaml` 預設的關。即時生效，每個變更都寫進稽核日誌。"
+        "content": "## 🧰 功能與工具\n### 🚩 功能旗標\n正在設定：**全域**\n- 🔎 網路搜尋 · 🟢 開 · 這層：沿用預設\n- 🔗 讀取連結 · 🟢 開 · 這層：沿用預設\n- 🎨 生圖與修圖 · 🟢 開 · 這層：沿用預設\n- 📄 產生檔案 · ⛔ 關（全域） · 這層：沿用預設\n- 🌦️ 天氣與災害資訊 · 🟢 開 · 這層：沿用預設\n- 🧠 記憶工具 · 🟢 開 · 這層：沿用預設\n- ℹ️ Discord 資訊 · 🟢 開 · 這層：沿用預設\n- 🔀 派子 Agent · 🟢 開 · 這層：沿用預設\n- 🧩 使用者自建技能 · 🟢 開 · 這層：沿用預設\n-# 狀態是這個地方的實際結果。下層只能關閉上層開著的功能，不能打開上層關掉的；全域「開」可以蓋掉 `config/default.yaml` 預設的關。即時生效，每個變更都寫進稽核日誌。"
       },
       {
         "type": 1,
@@ -185,29 +185,6 @@
             "disabled": false,
             "label": "🛡️ 要核准的工具…",
             "custom_id": "sa:1:panel:admin:controls.approvals"
-          },
-          {
-            "type": 2,
-            "style": 2,
-            "disabled": false,
-            "label": "💳 計費…",
-            "custom_id": "sa:1:panel:admin:controls.billing"
-          }
-        ]
-      },
-      {
-        "type": 10,
-        "content": "### 💰 配額與預算\n**全域**（對所有人的預設；個別對象可以另外覆寫）\n- 每人每日回合數：**20** · 預設\n- 每日預算：今天已用 $0.0000 / **$5**（0%） · 預設\n- 每月預算：本月已用 $0.0000 / **$100**（0%） · 預設\n- 使用者每分鐘請求數：**不限制** · 預設\n- 頻道每分鐘請求數：**不限制** · 預設\n- 伺服器每分鐘請求數：**不限制** · 預設\n- 使用者每日工具使用次數：**不限制** · 預設\n- 伺服器每日工具使用次數：**不限制** · 預設\n**個別對象的覆寫**（0）\n- 沒有\n-# 次數類 0 = 不限制，預算 0 = 停止服務；覆寫優先於全域，全域優先於預設（`config/default.yaml`）。伺服器預算沒有預設（不限）。即時生效，每個變更都寫進稽核日誌。"
-      },
-      {
-        "type": 1,
-        "components": [
-          {
-            "type": 2,
-            "style": 1,
-            "disabled": false,
-            "label": "✏️ 設定配額…",
-            "custom_id": "sa:1:panel:admin:controls.quota_edit"
           }
         ]
       },
@@ -229,7 +206,7 @@
             "placeholder": "切換頁面…",
             "options": [
               {
-                "label": "首頁",
+                "label": "總覽",
                 "value": "home",
                 "default": false,
                 "emoji": {
@@ -238,21 +215,21 @@
                 }
               },
               {
-                "label": "狀態",
-                "value": "status",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "📊"
-                }
-              },
-              {
-                "label": "存取",
+                "label": "使用者與伺服器",
                 "value": "access",
                 "default": false,
                 "emoji": {
                   "id": null,
-                  "name": "🔑"
+                  "name": "👤"
+                }
+              },
+              {
+                "label": "方案與額度",
+                "value": "plans",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "💳"
                 }
               },
               {
@@ -265,21 +242,21 @@
                 }
               },
               {
+                "label": "功能與工具",
+                "value": "controls",
+                "default": true,
+                "emoji": {
+                  "id": null,
+                  "name": "🧰"
+                }
+              },
+              {
                 "label": "審查",
                 "value": "moderation",
                 "default": false,
                 "emoji": {
                   "id": null,
                   "name": "🛡️"
-                }
-              },
-              {
-                "label": "功能與配額",
-                "value": "controls",
-                "default": true,
-                "emoji": {
-                  "id": null,
-                  "name": "🎛️"
                 }
               },
               {

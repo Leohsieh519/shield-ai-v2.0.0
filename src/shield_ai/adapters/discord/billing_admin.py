@@ -1,16 +1,19 @@
-"""`/admin` 的「💳 計費」：計費模式、等級與授予，以及模型的倍率與最低等級（05 §4、#318）。
+"""`/admin` 的「💳 計費」與「💳 等級與重置」，以及模型的倍率與最低等級（05 §4、#318、#464）。
 
-- 從「🎛️ 功能與配額」頁的按鈕打開，是另一則 ephemeral 訊息；結果顯示在畫面上方。
+- `BillingView`（「💳 方案與額度」頁）：計費模式、等級、全部的授予、授予角色、重置所有人。
+- `TargetBilling`（「👤 使用者與伺服器」頁選好對象之後）：這個使用者或伺服器的授予；
+  使用者另外可以重置與送重置卡。
+- 兩個都是另一則 ephemeral 訊息；結果顯示在畫面上方。
 - 每個按鈕、選單、Modal 都重新檢查是不是 Developer（`check` 是 `/admin` 面板的檢查）。
 - 規則（預設等級不能刪、沒有等級不能切到正式計費…）在 `control/billing.py` 與
   `storage/tiers.py`，寫入和稽核在同一個交易；這裡只驗證輸入格式。
-- **立即切換**模式會影響所有人，要再確認一次；排程可以取消，不用確認。
+- **立即切換**模式與**重置所有人**會影響所有人，要再確認一次；排程可以取消，不用確認。
 """
 
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, get_args
+from typing import Any, Literal, Self
 
 import discord
 import structlog
@@ -19,10 +22,11 @@ from discord import ui
 from shield_ai.adapters.discord.system_admin import parse_id
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.panel import TIMEOUT_S
-from shield_ai.control.billing import Billing, BillingMode, BillingStatus, TargetType
+from shield_ai.control.billing import MAX_CARDS, Billing, BillingMode, BillingStatus, TargetType
 from shield_ai.control.quotas import TAIPEI
 from shield_ai.providers.catalog import Catalog
 from shield_ai.storage.catalog import ModelRecord
+from shield_ai.storage.resets import Card
 from shield_ai.storage.tiers import Grant, TierInfo
 
 log = structlog.get_logger(__name__)
@@ -114,14 +118,43 @@ def billing_text(
     return "\n".join(lines)
 
 
-class _Checked:
+def target_billing_text(
+    kind: Literal["user", "guild"],
+    target_id: int,
+    tiers: Sequence[TierInfo],
+    grants: Sequence[Grant],
+    cards: Sequence[Card],
+    note: str = "",
+) -> str:
+    names = {t.id: t.name for t in tiers}
+    mention = f"<@{target_id}> " if kind == "user" else ""
+    lines = [f"### 💳 {TARGETS[kind]} {mention}`{target_id}`", *([note] if note else [])]
+    lines.append(f"**授予的等級**（{len(grants)}）")
+    lines += [f"- {names.get(g.tier_id, g.tier_id)}，{_until(g)}" for g in grants[:LIST_LIMIT]]
+    if not grants:
+        default = next((t.name for t in tiers if t.is_default), None)
+        lines.append("- 沒有" + (f"；預設是「{default}」" if default else "；還沒有建立等級"))
+    if kind == "user":
+        first = cards[0].expires_at if cards else None
+        until = "" if first is None else f"，最近一張 {when(first)} 到期"
+        lines.append(f"**重置卡**：{len(cards)} 張{until}")
+    lines.append(
+        "-# 只列直接給這個對象的授予；同時有角色或伺服器的授予時用順序最高的。"
+        "每個變更都寫進稽核日誌。"
+    )
+    return "\n".join(lines)
+
+
+class Checked:
     _check: Check
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await self._check(interaction)
 
 
-class BillingView(_Checked, ui.LayoutView):
+class _BillingBase(Checked, ui.LayoutView):
+    """兩個計費畫面共用的：讀寫、按鈕，以及授予的選單。"""
+
     def __init__(
         self,
         billing: Billing,
@@ -131,17 +164,130 @@ class BillingView(_Checked, ui.LayoutView):
     ) -> None:
         super().__init__(timeout=TIMEOUT_S)
         self.billing, self._check, self.clock = billing, check, clock
-        self.status = BillingStatus(BillingMode.TRIAL)
         self.tiers: list[TierInfo] = []
         self.grants: list[Grant] = []
-        self.tier_id: str | None = None
         self.grant_id: int | None = None
-        """選單選到的等級與授予。"""
-        self.pending: tuple[BillingMode, str | None] | None = None
-        """等待確認的立即切換：（模式, 原因）。"""
+        """選單選到的授予。"""
         self.note = ""
 
-    async def load(self) -> "BillingView":
+    async def load(self) -> Self:
+        raise NotImplementedError
+
+    def _button(
+        self,
+        action: str,
+        label: str,
+        style: discord.ButtonStyle,
+        callback: Callable[[discord.Interaction], Awaitable[None]],
+        disabled: bool = False,
+    ) -> ui.Button[Any]:
+        button = ui.Button[Any](
+            label=label, style=style, custom_id=f"admin:billing:{action}", disabled=disabled
+        )
+        button.callback = callback  # type: ignore[method-assign, assignment]
+        return button
+
+    def _select(
+        self,
+        action: str,
+        placeholder: str,
+        options: list[discord.SelectOption],
+        callback: Callable[[discord.Interaction], Awaitable[None]],
+    ) -> ui.ActionRow[Any]:
+        select = ui.Select[Any](
+            placeholder=placeholder, options=options, custom_id=f"admin:billing:{action}"
+        )
+        select.callback = callback  # type: ignore[method-assign, assignment]
+        return ui.ActionRow(select)
+
+    async def show(self, interaction: discord.Interaction, note: str = "") -> None:
+        """重新讀資料並更新畫面。"""
+        self.note = note
+        await self.load()
+        await interaction.response.edit_message(view=self)
+
+    async def write(
+        self, interaction: discord.Interaction, action: str, write: Awaitable[Any], done: str
+    ) -> None:
+        """執行一個寫入；不符合規則時（`ValueError`）把原因顯示在畫面上。"""
+        try:
+            await write
+        except ValueError as exc:
+            await self.show(interaction, f"⛔ {exc}")
+            return
+        log.info("admin_change", user_id=interaction.user.id, action=action)
+        await self.show(interaction, f"✅ {done}")
+
+    # ── 授予 ──
+
+    def grant_items(self, add: str) -> list[ui.Item[Any]]:
+        """選授予來移除，以及新增的按鈕。"""
+        items: list[ui.Item[Any]] = []
+        if self.grants:
+            names = {t.id: t.name for t in self.tiers}
+            items.append(
+                self._select(
+                    "grant",
+                    "選授予來移除…",
+                    [
+                        discord.SelectOption(
+                            label=f"{TARGETS[g.target_type]} {g.target_id}",  # type: ignore[index]
+                            value=str(g.id),
+                            description=f"{names.get(g.tier_id, g.tier_id)}，{_until(g)}"[:100],
+                            default=g.id == self.grant_id,
+                        )
+                        for g in self.grants[:MAX_OPTIONS]
+                    ],
+                    self._pick_grant,
+                )
+            )
+        style = discord.ButtonStyle
+        no_grant = all(g.id != self.grant_id for g in self.grants)
+        items.append(
+            ui.ActionRow(
+                self._button("grant_add", add, style.secondary, self._grant, not self.tiers),
+                self._button("grant_del", "🗑️ 移除授予", style.danger, self._revoke, no_grant),
+            )
+        )
+        return items
+
+    async def _grant(self, interaction: discord.Interaction) -> None:
+        raise NotImplementedError
+
+    async def _pick_grant(self, interaction: discord.Interaction) -> None:
+        self.grant_id = int(picked(interaction))
+        await self.show(interaction)
+
+    async def _revoke(self, interaction: discord.Interaction) -> None:
+        assert self.grant_id is not None
+        await self.write(
+            interaction,
+            "tier_revoke",
+            self.billing.revoke(self.grant_id, actor_id=interaction.user.id),
+            "已移除授予。",
+        )
+
+    async def reset_usage(
+        self, interaction: discord.Interaction, user_id: int | None, reason: str | None
+    ) -> None:
+        await self.write(
+            interaction,
+            "usage_reset",
+            self.billing.reset(user_id, actor_id=interaction.user.id, reason=reason),
+            f"已重置{'所有人' if user_id is None else f'使用者 `{user_id}` '}今天的用量。",
+        )
+
+
+class BillingView(_BillingBase):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.status = BillingStatus(BillingMode.TRIAL)
+        self.tier_id: str | None = None
+        """選單選到的等級。"""
+        self.pending: tuple[BillingMode | None, str | None] | None = None
+        """等待確認的立即切換：（模式, 原因）；模式是 None 時是重置所有人。"""
+
+    async def load(self) -> Self:
         self.status = await self.billing.status()
         self.tiers = await self.billing.tiers()
         self.grants = await self.billing.grants()
@@ -150,19 +296,20 @@ class BillingView(_Checked, ui.LayoutView):
     def tier(self) -> TierInfo | None:
         return next((t for t in self.tiers if t.id == self.tier_id), None)
 
-    def render(self) -> "BillingView":
+    def render(self) -> Self:
         self.clear_items()
         if self.pending is not None:
-            self.add_item(self._confirm_box(self.pending[0]))
+            mode = self.pending[0]
+            self.add_item(self._reset_box() if mode is None else self._confirm_box(mode))
             return self
         style = discord.ButtonStyle
         items: list[ui.Item[BillingView]] = [
             ui.TextDisplay(billing_text(self.status, self.tiers, self.grants, self.note))
         ]
-        mode = [self._button("mode", "🔁 切換模式…", style.primary, self._mode)]
+        row = [self._button("mode", "🔁 切換模式…", style.primary, self._mode)]
         if self.status.next is not None:
-            mode.append(self._button("unschedule", "取消排程", style.secondary, self._unschedule))
-        items.append(ui.ActionRow(*mode))
+            row.append(self._button("unschedule", "取消排程", style.secondary, self._unschedule))
+        items.append(ui.ActionRow(*row))
         if self.tiers:
             items.append(
                 self._select(
@@ -186,30 +333,9 @@ class BillingView(_Checked, ui.LayoutView):
                 self._button("tier_del", "🗑️ 刪除", style.danger, self._delete_tier, no_tier),
             )
         )
-        if self.grants:
-            names = {t.id: t.name for t in self.tiers}
-            items.append(
-                self._select(
-                    "grant",
-                    "選授予來移除…",
-                    [
-                        discord.SelectOption(
-                            label=f"{TARGETS[g.target_type]} {g.target_id}",  # type: ignore[index]
-                            value=str(g.id),
-                            description=f"{names.get(g.tier_id, g.tier_id)}，{_until(g)}"[:100],
-                            default=g.id == self.grant_id,
-                        )
-                        for g in self.grants[:MAX_OPTIONS]
-                    ],
-                    self._pick_grant,
-                )
-            )
-        no_grant = all(g.id != self.grant_id for g in self.grants)
+        items += self.grant_items("🎁 授予角色…")
         items.append(
-            ui.ActionRow(
-                self._button("grant_add", "🎁 授予…", style.secondary, self._grant, not self.tiers),
-                self._button("grant_del", "🗑️ 移除授予", style.danger, self._revoke, no_grant),
-            )
+            ui.ActionRow(self._button("reset", "♻️ 重置所有人…", style.secondary, self._reset))
         )
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
@@ -226,60 +352,26 @@ class BillingView(_Checked, ui.LayoutView):
         if self.status.next is not None:
             text += "\n原本的排程會一起取消。"
         text += "\n-# 進行中的任務照原本的規則跑完。每日回合數、預算等上限不受影響。"
+        return self._ask(text, "確定切換")
+
+    def _reset_box(self) -> ui.Container["BillingView"]:
+        return self._ask(
+            "### ♻️ 確定要重置所有人今天的用量嗎？\n"
+            "每個人今天的點數與每日回合數都會重新計算，不能復原。\n"
+            "-# 預算、速率限制與工具次數不受影響。",
+            "確定重置所有人",
+        )
+
+    def _ask(self, text: str, yes: str) -> ui.Container["BillingView"]:
         style = discord.ButtonStyle
         return ui.Container(
             ui.TextDisplay(text),
             ui.ActionRow(
-                self._button("confirm", "確定切換", style.danger, self._confirm),
+                self._button("confirm", yes, style.danger, self._confirm),
                 self._button("cancel", "取消", style.secondary, self._cancel),
             ),
             accent_color=theme.RED,
         )
-
-    def _button(
-        self,
-        action: str,
-        label: str,
-        style: discord.ButtonStyle,
-        callback: Callable[[discord.Interaction], Awaitable[None]],
-        disabled: bool = False,
-    ) -> ui.Button["BillingView"]:
-        button = ui.Button[BillingView](
-            label=label, style=style, custom_id=f"admin:billing:{action}", disabled=disabled
-        )
-        button.callback = callback  # type: ignore[method-assign, assignment]
-        return button
-
-    def _select(
-        self,
-        action: str,
-        placeholder: str,
-        options: list[discord.SelectOption],
-        callback: Callable[[discord.Interaction], Awaitable[None]],
-    ) -> ui.ActionRow["BillingView"]:
-        select = ui.Select[BillingView](
-            placeholder=placeholder, options=options, custom_id=f"admin:billing:{action}"
-        )
-        select.callback = callback  # type: ignore[method-assign, assignment]
-        return ui.ActionRow(select)
-
-    async def show(self, interaction: discord.Interaction, note: str = "") -> None:
-        """重新讀資料並更新畫面。"""
-        self.note = note
-        await self.load()
-        await interaction.response.edit_message(view=self)
-
-    async def write(
-        self, interaction: discord.Interaction, action: str, write: Awaitable[Any], done: str
-    ) -> None:
-        """執行一個寫入；不符合規則時（`ValueError`）把原因顯示在畫面上。"""
-        try:
-            await write
-        except ValueError as exc:
-            await self.show(interaction, f"⛔ {exc}")
-            return
-        log.info("admin_change", user_id=interaction.user.id, action=action)
-        await self.show(interaction, f"✅ {done}")
 
     # ── 模式 ──
 
@@ -312,6 +404,9 @@ class BillingView(_Checked, ui.LayoutView):
             await self.show(interaction, self.note)
             return
         (mode, reason), self.pending = self.pending, None
+        if mode is None:
+            await self.reset_usage(interaction, None, reason)
+            return
         await self.write(
             interaction,
             "billing_switch",
@@ -336,7 +431,7 @@ class BillingView(_Checked, ui.LayoutView):
     # ── 等級 ──
 
     async def _pick_tier(self, interaction: discord.Interaction) -> None:
-        self.tier_id = _picked(interaction)
+        self.tier_id = picked(interaction)
         await self.show(interaction)
 
     async def _add_tier(self, interaction: discord.Interaction) -> None:
@@ -354,31 +449,76 @@ class BillingView(_Checked, ui.LayoutView):
             f"已刪除等級 `{self.tier_id}`。",
         )
 
-    # ── 授予 ──
-
-    async def _pick_grant(self, interaction: discord.Interaction) -> None:
-        self.grant_id = int(_picked(interaction))
-        await self.show(interaction)
+    # ── 授予角色、重置所有人 ──
 
     async def _grant(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(GrantModal(self))
+        await interaction.response.send_modal(GrantModal(self, "role", None))
 
-    async def _revoke(self, interaction: discord.Interaction) -> None:
-        assert self.grant_id is not None
-        await self.write(
-            interaction,
-            "tier_revoke",
-            self.billing.revoke(self.grant_id, actor_id=interaction.user.id),
-            "已移除授予。",
-        )
+    async def _reset(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(ResetModal(self))
+
+    async def ask_reset(self, interaction: discord.Interaction, reason: str | None) -> None:
+        self.pending = (None, reason)
+        await self.show(interaction)
 
 
-def _picked(interaction: discord.Interaction) -> str:
+class TargetBilling(_BillingBase):
+    """一個使用者或伺服器的等級授予；使用者另外可以重置與送重置卡。"""
+
+    def __init__(
+        self, kind: Literal["user", "guild"], target_id: int, *args: Any, **kwargs: Any
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self.kind, self.target_id = kind, target_id
+        self.cards: Sequence[Card] = ()
+
+    async def load(self) -> Self:
+        self.tiers = await self.billing.tiers()
+        mine = (self.kind, self.target_id)
+        self.grants = [
+            g for g in await self.billing.grants() if (g.target_type, g.target_id) == mine
+        ]
+        if self.kind == "user":
+            self.cards = await self.billing.cards(self.target_id)
+        return self.render()
+
+    def render(self) -> Self:
+        self.clear_items()
+        style = discord.ButtonStyle
+        items = [
+            ui.TextDisplay[Any](
+                target_billing_text(
+                    self.kind, self.target_id, self.tiers, self.grants, self.cards, self.note
+                )
+            ),
+            *self.grant_items("🎁 授予等級…"),
+        ]
+        if self.kind == "user":
+            items.append(
+                ui.ActionRow(
+                    self._button("reset", "♻️ 重置用量…", style.secondary, self._reset),
+                    self._button("cards", "🎫 送重置卡…", style.secondary, self._cards),
+                )
+            )
+        self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
+        return self
+
+    async def _grant(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(GrantModal(self, self.kind, self.target_id))
+
+    async def _reset(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(ResetModal(self))
+
+    async def _cards(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(CardModal(self))
+
+
+def picked(interaction: discord.Interaction) -> str:
     data: dict[str, Any] = dict(interaction.data or {})
     return str(data["values"][0])
 
 
-class ModeModal(_Checked, ui.Modal, title="切換計費模式"):
+class ModeModal(Checked, ui.Modal, title="切換計費模式"):
     def __init__(self, view: BillingView) -> None:
         super().__init__()
         self._view, self._check = view, view._check
@@ -413,7 +553,7 @@ class ModeModal(_Checked, ui.Modal, title="切換計費模式"):
         )
 
 
-class TierModal(_Checked, ui.Modal):
+class TierModal(Checked, ui.Modal):
     """新增或修改等級；代號建立後不能改（模型與授予用它對應）。"""
 
     def __init__(self, view: BillingView, tier: TierInfo | None) -> None:
@@ -486,16 +626,14 @@ class TierModal(_Checked, ui.Modal):
         return key
 
 
-class GrantModal(_Checked, ui.Modal, title="授予等級"):
-    def __init__(self, view: BillingView) -> None:
+class GrantModal(Checked, ui.Modal, title="授予等級"):
+    def __init__(self, view: _BillingBase, kind: TargetType, target_id: int | None) -> None:
+        """`target_id` 是 None 時要填 ID（授予角色）。"""
         super().__init__()
         self._view, self._check = view, view._check
-        self.kind = ui.Select[GrantModal](
-            custom_id="admin:billing:grant_kind",
-            options=[discord.SelectOption(label=v, value=k) for k, v in TARGETS.items()],
-        )
+        self._kind, self._target_id = kind, target_id
         self.target: ui.TextInput[GrantModal] = ui.TextInput(
-            label="對象 ID（也可以貼上 <@…>、<@&…>）", max_length=40
+            label=f"{TARGETS[kind]} ID（也可以貼上 <@&…>）", max_length=40
         )
         self.tier = ui.Select[GrantModal](
             custom_id="admin:billing:grant_tier",
@@ -507,16 +645,17 @@ class GrantModal(_Checked, ui.Modal, title="授予等級"):
         self.days: ui.TextInput[GrantModal] = ui.TextInput(
             label="幾天後到期（留空 = 永久）", required=False, max_length=4
         )
-        self.add_item(ui.Label(text="授予給誰", component=self.kind))
-        self.add_item(self.target)
+        if target_id is None:
+            self.add_item(self.target)
         self.add_item(ui.Label(text="等級", component=self.tier))
         self.add_item(self.days)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         view = self._view
-        kind = next(k for k in get_args(TargetType) if k == self.kind.values[0])
+        kind, target = self._kind, self._target_id
         try:
-            target = parse_id(self.target.value)
+            if target is None:
+                target = parse_id(self.target.value)
             if target is None:
                 raise ValueError("請填對象的 ID（數字）")
             guild = interaction.guild
@@ -546,13 +685,73 @@ class GrantModal(_Checked, ui.Modal, title="授予等級"):
         )
 
 
+def _reason() -> ui.TextInput[Any]:
+    return ui.TextInput(
+        label="原因（會寫進稽核日誌，可以不填）", required=False, max_length=REASON_CHARS
+    )
+
+
+class ResetModal(Checked, ui.Modal, title="重置今天的用量"):
+    """`TargetBilling` 重置那個人；`BillingView` 是所有人，會再確認一次。"""
+
+    def __init__(self, view: BillingView | TargetBilling) -> None:
+        super().__init__()
+        self._view, self._check = view, view._check
+        self.reason = _reason()
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        reason = self.reason.value.strip() or None
+        if isinstance(self._view, BillingView):
+            await self._view.ask_reset(interaction, reason)
+        else:
+            await self._view.reset_usage(interaction, self._view.target_id, reason)
+
+
+class CardModal(Checked, ui.Modal, title="送重置卡"):
+    def __init__(self, view: TargetBilling) -> None:
+        super().__init__()
+        self._view, self._check = view, view._check
+        self.count: ui.TextInput[CardModal] = ui.TextInput(
+            label=f"幾張（1 到 {MAX_CARDS}）", default="1", max_length=3
+        )
+        self.days: ui.TextInput[CardModal] = ui.TextInput(
+            label="幾天內有效（留空 = 不會過期）", required=False, max_length=4
+        )
+        self.reason = _reason()
+        for item in (self.count, self.days, self.reason):
+            self.add_item(item)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        view = self._view
+        try:
+            count = parse_number(self.count.value, "幾張", MAX_CARDS, 1)
+            text = self.days.value.strip()
+            days = parse_number(text, "幾天內有效", MAX_DAYS, 1) if text else None
+        except ValueError as exc:
+            await view.show(interaction, f"⛔ {exc}")
+            return
+        await view.write(
+            interaction,
+            "reset_card_give",
+            view.billing.give_cards(
+                view.target_id,
+                count,
+                days=days,
+                actor_id=interaction.user.id,
+                reason=self.reason.value.strip() or None,
+            ),
+            f"已送 {count} 張重置卡。",
+        )
+
+
 def price_text(model: ModelRecord, tiers: Sequence[TierInfo]) -> str:
     names = {t.id: t.name for t in tiers}
     lowest = "不限" if model.min_tier is None else names.get(model.min_tier, model.min_tier)
     return f"倍率 ×{model.multiplier:g} ・ 最低等級：{lowest}"
 
 
-class PriceModal(_Checked, ui.Modal, title="倍率與最低等級"):
+class PriceModal(Checked, ui.Modal, title="倍率與最低等級"):
     """模型的倍率與最低等級；只有正式計費時才有作用。"""
 
     def __init__(

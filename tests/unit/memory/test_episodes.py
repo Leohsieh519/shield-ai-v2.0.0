@@ -147,6 +147,16 @@ async def test_store_drops_oldest_over_limit(
     assert left == [(1, "t1"), (1, "t2"), (1, "t3"), (2, "別人的")]
 
 
+async def test_search_ranks_by_matching_terms(
+    migrated_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    store = EpisodeStore(migrated_sessions)
+    for i, title in enumerate(["旅遊預算報告", "讀書報告", "實驗報告", "活動報告"]):
+        await store.add(1, f"s{i}", title=title, summary="x", artifacts=[], visibility=ANYWHERE)
+    found = await store.search(1, ["旅遊", "預算", "報告"], visibilities=(ANYWHERE,), limit=3)
+    assert [e.title for e in found] == ["旅遊預算報告", "活動報告", "實驗報告"]
+
+
 async def test_search_page_and_delete_respect_owner_and_visibility(
     migrated_sessions: async_sessionmaker[AsyncSession],
 ) -> None:

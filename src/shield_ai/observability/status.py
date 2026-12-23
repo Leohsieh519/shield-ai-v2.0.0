@@ -11,12 +11,13 @@ import asyncio
 import os
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from shield_ai.control.quotas import TAIPEI
+from shield_ai.storage.campaigns import CampaignRepo, CampaignStats
 from shield_ai.storage.usage import UsageRepo
 
 STATS_WINDOW_S = 3600.0
@@ -50,7 +51,7 @@ class ModelStats:
 
     以 `Choice.key`（和熔斷相同）區分模型。每一次嘗試記一筆：主要模型失敗改用備援時，
     主要模型記一次失敗、備援記它自己的結果。和熔斷不同，400 / 401 / 內容被拒也算失敗，
-    狀態頁才看得到金鑰或設定的問題。
+    總覽才看得到金鑰或設定的問題。
     """
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
@@ -63,7 +64,7 @@ class ModelStats:
         self._names[key] = name
         calls = self._calls.setdefault(key, deque())
         calls.append((now, ok, latency_s))
-        # 寫入時也清掉過期的紀錄：沒有人看狀態頁時記憶體也不會一直長大
+        # 寫入時也清掉過期的紀錄：沒有人看總覽時記憶體也不會一直長大
         _prune(calls, now - STATS_WINDOW_S)
 
     def snapshot(self) -> dict[str, ModelHealth]:
@@ -133,6 +134,10 @@ def disk_usage(path: Path) -> Space | None:
     return Space(used, DISK_LIMIT_BYTES)
 
 
+CAMPAIGNS = 5
+"""列出最近幾個試用活動。"""
+
+
 @dataclass(frozen=True, slots=True)
 class StatusReport:
     models: dict[str, ModelHealth]
@@ -142,15 +147,18 @@ class StatusReport:
     """送給供應商的模型 ID → 今日費用（USD），不含工具的使用紀錄。"""
     memory: Space | None
     disk: Space | None
+    campaigns: Sequence[CampaignStats] = ()
+    """最近幾個試用活動的成效（#318）。"""
 
 
 class StatusBoard:
-    """狀態頁的查詢介面。"""
+    """總覽的查詢介面。"""
 
     def __init__(
         self,
         stats: ModelStats,
         usage: UsageRepo,
+        campaigns: CampaignRepo,
         *,
         disk_path: Path = Path("."),
         root: Path = Path("/"),
@@ -158,6 +166,7 @@ class StatusBoard:
     ) -> None:
         self._stats = stats
         self._usage = usage
+        self._campaigns = campaigns
         self._disk_path = disk_path
         self._root = root
         self._clock = clock
@@ -172,4 +181,5 @@ class StatusBoard:
             cost_today_by_model=by_model,
             memory=memory_usage(self._root),
             disk=await asyncio.to_thread(disk_usage, self._disk_path),
+            campaigns=await self._campaigns.stats(CAMPAIGNS),
         )

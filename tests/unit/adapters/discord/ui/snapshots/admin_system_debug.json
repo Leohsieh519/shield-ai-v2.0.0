@@ -6,17 +6,24 @@
     "components": [
       {
         "type": 10,
-        "content": "## ⚙️ 系統\n### 審查 fail-open\n- 目前：fail-closed（預設）：審查服務無法使用時，拒絕處理並告知使用者\n- 開啟後，**所有審查模型都無法使用**時改成放行（輸入、回答、生圖提示詞、圖片），最長 24 小時，到期自動恢復；審查正常判定擋下的內容照擋。每次放行都記在日誌，開啟與提前恢復寫進稽核。\n### 除錯模式\n- <@501>：到 12-11 13:00（台灣時間）｜xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n- <@500>：到 12-11 15:00（台灣時間）｜使用者回報回答亂碼\n-# 開啟後最長 24 小時（預設 1 小時），Developer 能在時效內查看這位使用者最近的對話（只有使用者與 bot 的訊息）；每次查看都寫稽核，不通知對方，不寫進日誌。只看得到還在保留期限內的對話，已刪除與 `/無痕` 的本來就沒有。\n-# 重新載入 YAML（P3）、Trace 查詢（P4）還沒做。"
+        "content": "## ⚙️ 系統\n### 👥 Developer（0）\n- 沒有在這裡指派的\n-# 主機設定 `OWNER_IDS` 裡的人也是 Developer，不列在這裡，也不能在這裡取消。"
       },
       {
         "type": 1,
         "components": [
           {
             "type": 2,
-            "style": 4,
+            "style": 1,
             "disabled": false,
-            "label": "⚠️ 暫時 fail-open…",
-            "custom_id": "sa:1:panel:admin:system.fail_open"
+            "label": "➕ 指派 Developer",
+            "custom_id": "sa:1:panel:admin:system.assign"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "➖ 取消 Developer",
+            "custom_id": "sa:1:panel:admin:system.unassign"
           },
           {
             "type": 2,
@@ -26,6 +33,10 @@
             "custom_id": "sa:1:panel:admin:system.system_refresh"
           }
         ]
+      },
+      {
+        "type": 10,
+        "content": "### 除錯模式\n- <@501>：到 12-11 13:00（台灣時間）｜xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n- <@500>：到 12-11 15:00（台灣時間）｜使用者回報回答亂碼\n-# 開啟後最長 24 小時（預設 1 小時），Developer 能在時效內查看這位使用者最近的對話（只有使用者與 bot 的訊息）；每次查看都寫稽核，不通知對方，不寫進日誌。只看得到還在保留期限內的對話，已刪除與 `/無痕` 的本來就沒有。\n-# 重新載入 YAML（P3）、Trace 查詢（P4）還沒做。"
       },
       {
         "type": 1,
@@ -97,7 +108,7 @@
             "placeholder": "切換頁面…",
             "options": [
               {
-                "label": "首頁",
+                "label": "總覽",
                 "value": "home",
                 "default": false,
                 "emoji": {
@@ -106,21 +117,21 @@
                 }
               },
               {
-                "label": "狀態",
-                "value": "status",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "📊"
-                }
-              },
-              {
-                "label": "存取",
+                "label": "使用者與伺服器",
                 "value": "access",
                 "default": false,
                 "emoji": {
                   "id": null,
-                  "name": "🔑"
+                  "name": "👤"
+                }
+              },
+              {
+                "label": "方案與額度",
+                "value": "plans",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "💳"
                 }
               },
               {
@@ -133,21 +144,21 @@
                 }
               },
               {
+                "label": "功能與工具",
+                "value": "controls",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🧰"
+                }
+              },
+              {
                 "label": "審查",
                 "value": "moderation",
                 "default": false,
                 "emoji": {
                   "id": null,
                   "name": "🛡️"
-                }
-              },
-              {
-                "label": "功能與配額",
-                "value": "controls",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "🎛️"
                 }
               },
               {

@@ -12,6 +12,7 @@ import structlog
 from shield_ai.adapters.discord.admin import Home, make_admin_command
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.features import ApprovalOverrides
+from shield_ai.adapters.discord.help import make_banners
 from shield_ai.adapters.discord.memory import make_panel_opener
 from shield_ai.adapters.discord.model_command import make_model_command, make_model_opener
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
@@ -106,9 +107,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     open_settings = make_settings_opener(
         services.profiles,
         screen=make_screen(services.moderator, services.violations),
-        models=make_model_opener(
-            services.catalog, services.quota.turns_today, services.billing.allowance
-        ),
+        models=make_model_opener(services.catalog, services.quota.turns_today, services.billing),
         memory=memory_panel,
         flags=services.flags,
         overrides=overrides,
@@ -180,9 +179,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
                 services.billing,
             ),
         ),
-        model=make_model_command(
-            services.catalog, services.quota.turns_today, services.billing.allowance
-        ),
+        model=make_model_command(services.catalog, services.quota.turns_today, services.billing),
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
         memory_panel=memory_panel,
@@ -190,6 +187,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         profiles=services.profiles,
         settings=open_settings,
         prefixes=servers.prefixes,
+        banners=make_banners(services.billing),
         server=make_server_command(servers, overrides, services.user_skills),
         skills=make_skills_command(services.skills, handler, services.user_skills, services.flags),
         reply_channels=servers.reply_channels,

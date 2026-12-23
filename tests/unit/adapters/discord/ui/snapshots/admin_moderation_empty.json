@@ -1,0 +1,167 @@
+[
+  {
+    "type": 17,
+    "accent_color": 6583435,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "## 🛡️ 審查\n### 待處理（0）\n- 沒有待處理的事件\n-# 只有 `block` 的事件進佇列，`warn` 只記錄；按「顯示原文」才解密並寫進稽核日誌。時間是台灣時間。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:moderation.mod_filter",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "options": [
+              {
+                "label": "篩選：待處理",
+                "value": "pending",
+                "default": true
+              },
+              {
+                "label": "篩選：已處理",
+                "value": "handled",
+                "default": false
+              },
+              {
+                "label": "篩選：只記錄",
+                "value": "logged",
+                "default": false
+              },
+              {
+                "label": "篩選：全部",
+                "value": "all",
+                "default": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🔍 指定使用者",
+            "custom_id": "sa:1:panel:admin:moderation.mod_user"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🔄 重新整理",
+            "custom_id": "sa:1:panel:admin:moderation.mod_reload"
+          }
+        ]
+      },
+      {
+        "type": 10,
+        "content": "### 審查 fail-open\n- 目前：fail-closed（預設）：審查服務無法使用時，拒絕處理並告知使用者\n- 開啟後，**所有審查模型都無法使用**時改成放行（輸入、回答、生圖提示詞、圖片），最長 24 小時，到期自動恢復；審查正常判定擋下的內容照擋。每次放行都記在日誌，開啟與提前恢復寫進稽核。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 4,
+            "disabled": false,
+            "label": "⚠️ 暫時 fail-open…",
+            "custom_id": "sa:1:panel:admin:moderation.fail_open"
+          }
+        ]
+      },
+      {
+        "type": 14,
+        "divider": true,
+        "spacing": 1
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:moderation.page",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "切換頁面…",
+            "options": [
+              {
+                "label": "總覽",
+                "value": "home",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🏠"
+                }
+              },
+              {
+                "label": "使用者與伺服器",
+                "value": "access",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "👤"
+                }
+              },
+              {
+                "label": "方案與額度",
+                "value": "plans",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "💳"
+                }
+              },
+              {
+                "label": "模型",
+                "value": "models",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🤖"
+                }
+              },
+              {
+                "label": "功能與工具",
+                "value": "controls",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🧰"
+                }
+              },
+              {
+                "label": "審查",
+                "value": "moderation",
+                "default": true,
+                "emoji": {
+                  "id": null,
+                  "name": "🛡️"
+                }
+              },
+              {
+                "label": "系統",
+                "value": "system",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "⚙️"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

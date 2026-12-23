@@ -18,7 +18,6 @@ import shield_ai.storage.moderation as moderation_repo
 from shield_ai.adapters.discord.admin import (
     ADMIN,
     ALREADY_HANDLED,
-    BETA_KINDS,
     BLOCK_KINDS,
     BUILTIN_DEVELOPER,
     CATEGORY_LABELS,
@@ -53,7 +52,6 @@ from shield_ai.adapters.discord.admin import (
     ModelModal,
     ModelPick,
     ModerationQueue,
-    Pending,
     PendingFailOpen,
     PendingFlag,
     PendingQuota,
@@ -66,10 +64,13 @@ from shield_ai.adapters.discord.admin import (
     Sanction,
     SanctionConfirm,
     Status,
+    Target,
+    TargetModal,
     UnblockModal,
     VendorPick,
     access_text,
     capability_summary,
+    developers_text,
     flags_text,
     home_text,
     make_admin_command,
@@ -84,6 +85,7 @@ from shield_ai.adapters.discord.admin import (
     status_text,
     vendor_options,
 )
+from shield_ai.adapters.discord.billing_admin import TargetBilling
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.quota_admin import (
     LIST_LIMIT as QUOTA_LIST_LIMIT,
@@ -91,17 +93,17 @@ from shield_ai.adapters.discord.quota_admin import (
 from shield_ai.adapters.discord.quota_admin import (
     MAX_BUDGET,
     MAX_COUNT,
-    QUOTA_CHOICES,
     QUOTA_KEYS,
     QuotaView,
-    choice_value,
     parse_quota_value,
+    quota_items,
     quota_text,
 )
 from shield_ai.adapters.discord.system_admin import (
     MESSAGE_CHARS,
     debug_text,
     fail_open_line,
+    fail_open_text,
     parse_hours,
     system_text,
 )
@@ -127,12 +129,14 @@ from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import AuditRepo, Change
+from shield_ai.storage.campaigns import CampaignRepo, CampaignStats
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.debug import DebugRepo
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
+from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
@@ -211,7 +215,14 @@ def home(
         daily_tool_uses={"user": 0, "guild": 0},
         clock=lambda: NOW,
     )
-    board = StatusBoard(stats, usage_repo, disk_path=tmp_path, root=tmp_path, clock=lambda: NOW)
+    board = StatusBoard(
+        stats,
+        usage_repo,
+        CampaignRepo(db_sessions),
+        disk_path=tmp_path,
+        root=tmp_path,
+        clock=lambda: NOW,
+    )
     flag_repo = FlagRepo(db_sessions)
     flags = LayeredFlags(flag_repo, defaults={"tools.create_file": False}, clock=lambda: NOW)
     return Home(
@@ -225,7 +236,14 @@ def home(
         QUOTA_DEFAULTS,
         ModerationFailOpen(AccessRepo(db_sessions), clock=lambda: NOW),
         DebugMode(DebugRepo(db_sessions, retention_days=30), clock=lambda: NOW),
-        Billing(AccessRepo(db_sessions), TierRepo(db_sessions), usage_repo, clock=lambda: NOW),
+        Billing(
+            AccessRepo(db_sessions),
+            TierRepo(db_sessions),
+            usage_repo,
+            CampaignRepo(db_sessions),
+            ResetRepo(db_sessions),
+            clock=lambda: NOW,
+        ),
     )
 
 
@@ -282,7 +300,9 @@ def test_page_text(catalog: Catalog) -> None:
     text = page_text(catalog)
     assert "🟢 deepseek" in text and "金鑰 `DS_KEYS`（2 把）" in text
     assert "DeepSeek `deepseek-chat` · chat · $0.3 / $1.2" in text
-    assert "`default`：DeepSeek" in text and "`moderation`：（沒有可用的模型）" in text
+    assert "💬 聊天：DeepSeek" in text and "🛡️ 文字審查：（沒有可用的模型）" in text
+    # 沒設定背景工作：跟著聊天模型；看圖自動挑（#464）
+    assert "⚙️ 背景工作：跟著聊天模型" in text and "👁 看圖：聊天模型都不能看圖（自動）" in text
     assert "sk-secret" not in text
 
 
@@ -455,6 +475,25 @@ async def test_add_model_kind_is_selected(catalog: Catalog, home: Home) -> None:
     assert catalog.models()[-1].kind == "moderation"
 
 
+@pytest.mark.parametrize(
+    ("kind", "answer", "vision"),
+    [("chat", "yes", True), ("chat", "no", False), ("image", "yes", False)],
+)
+async def test_add_model_asks_whether_it_can_see(
+    catalog: Catalog, home: Home, kind: str, answer: str, vision: bool
+) -> None:
+    modal = ModelModal(
+        AdminPanel(catalog, no_discover, "developer", home, IDLE), catalog.providers()[0], None
+    )
+    assert len(modal.children) == 5 and [o.value for o in modal.vision.options if o.default] == [
+        "no"
+    ]
+    fill(modal, model_id="g", display_name="G", prices="")
+    modal.kind._values, modal.vision._values = [kind], [answer]
+    await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+    assert catalog.models()[-1].capabilities.get("vision", False) is vision
+
+
 def test_guard_model_defaults_to_moderation(catalog: Catalog, home: Home) -> None:
     found = Discovered("nvidia/llama-3.1-nemotron-safety-guard-8b-v3")
     modal = ModelModal(
@@ -593,6 +632,50 @@ async def test_set_primary_keeps_fallbacks(catalog: Catalog, home: Home) -> None
     assert interaction.response.edited == [view]
 
 
+async def test_target_opens_tier_screen(catalog: Catalog, home: Home) -> None:
+    """#464：等級、重置與重置卡從選好的對象打開；頻道沒有等級。"""
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    panel.lists = await panel.load_lists()
+    labels = {}
+    for kind in ("user", "guild", "channel"):
+        panel.target = Target(kind, 5)
+        labels[kind] = [
+            i.label for row in panel.access_page() for i in getattr(row, "children", [])
+        ]
+    assert "💳 等級與重置…" in labels["user"] and "💳 等級…" in labels["guild"]
+    assert not any("等級" in (label or "") for label in labels["channel"])
+    panel.target = Target("user", 5)
+    interaction = FakeInteraction()
+    await panel._target_billing(interaction)  # type: ignore[arg-type]
+    view = interaction.response.sent[0][1]
+    assert isinstance(view, TargetBilling) and (view.kind, view.target_id) == ("user", 5)
+
+
+async def test_background_role_can_be_cleared(catalog: Catalog, home: Home) -> None:
+    """#464：背景工作可以不選，清掉後跟著聊天模型；其他角色一定要有模型。"""
+    r1, v3, _ = await add_models(catalog)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    picks = {
+        c.custom_id: c.min_values
+        for c in view.walk_children()
+        if isinstance(c, discord.ui.Select) and c.custom_id.startswith("admin:role:")
+    }
+    assert picks["admin:role:fast"] == 0 and picks["admin:role:default"] == 1
+    assert "admin:role:vision" not in picks
+    await view._primary("fast", FakeInteraction(values=[str(v3)]))  # type: ignore[arg-type]
+    assert ids(catalog, "fast") == ["deepseek-v3"]
+    assert "⚙️ 背景工作：V3" in page_text(catalog)
+    clear = FakeInteraction(values=[])
+    await view._primary("fast", clear)  # type: ignore[arg-type]
+    assert catalog.role_ids("fast") == () and clear.response.edited == [view]
+    assert "⚙️ 背景工作：跟著聊天模型" in page_text(catalog)
+
+    # 看圖：聊天順序裡第一個標記能看圖的
+    await catalog.set_role("default", [r1, v3], actor_id=OWNER)
+    await catalog.set_capability(v3, "vision", True, actor_id=OWNER)
+    assert "👁 看圖：V3（自動）" in page_text(catalog)
+
+
 async def test_fallbacks_follow_catalog_order(catalog: Catalog, home: Home) -> None:
     r1, v3, _ = await add_models(catalog)
     view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
@@ -644,9 +727,30 @@ async def test_unlisted_fallback_survives_edit(catalog: Catalog, home: Home) -> 
     assert ids(catalog, "default") == ["deepseek-chat", "m1", "m29"]
 
 
+async def test_role_pages_reach_every_model(catalog: Catalog, home: Home) -> None:
+    added = await add_many(catalog, 30)
+    first = catalog.role_ids("default")[0]
+    await catalog.set_role("default", [first, added[0]], actor_id=OWNER)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    last = f'"value": "{added[-1]}"'
+
+    def shown() -> str:
+        return json.dumps(view.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
+
+    assert "💬 聊天：主要模型（1 / 2）" in shown() and last not in shown()
+    assert within_limits(view)
+    await view._turn(1, FakeInteraction())  # type: ignore[arg-type]
+    assert "💬 聊天：主要模型（2 / 2）" in shown() and last in shown()
+    # 在第二頁選備援：第一頁選過的留著，順序照模型目錄
+    await view._fallbacks("default", FakeInteraction(values=[str(added[-1])]))  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["deepseek-chat", "m0", "m29"]
+    await view._primary("default", FakeInteraction(values=[str(added[-1])]))  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["m29", "m0"]
+
+
 async def test_moderation_role_shows_missing_models(catalog: Catalog, home: Home) -> None:
     view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
-    assert "`moderation`：沒有可用的 moderation 模型" in json.dumps(
+    assert "🛡️ 文字審查：沒有可用的 moderation 模型" in json.dumps(
         view.to_components(),  # type: ignore[no-untyped-call]
         ensure_ascii=False,
     )
@@ -1079,11 +1183,7 @@ REPORT = StatusReport(
 
 
 def _status_panel(catalog: Catalog, home: Home, report: StatusReport) -> AdminPanel:
-    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    panel.report = report
-    panel.page = ADMIN.page("status", "developer")  # type: ignore[assignment]
-    panel.render()
-    return panel
+    return AdminPanel(catalog, no_discover, "developer", home, replace(IDLE, report=report))
 
 
 def test_status_text() -> None:
@@ -1105,11 +1205,18 @@ def test_status_text_empty() -> None:
     assert "記憶體：讀不到" in text and "磁碟：讀不到" in text
 
 
-def test_status_page_snapshot(catalog: Catalog, home: Home) -> None:
+def test_status_text_campaigns() -> None:
+    stats = CampaignStats("歲末", datetime(2026, 12, 31, 16, tzinfo=UTC), 30, 12, 1.25)
+    text = status_text(replace(REPORT, campaigns=[stats]))
+    assert "**歲末**（到 2027-01-01 00:00）：30 人參加 · 到期後還在用 12 人 · 費用 $1.2500" in text
+    assert "試用活動" not in status_text(REPORT)
+
+
+def test_home_with_report_snapshot(catalog: Catalog, home: Home) -> None:
     _snapshot(_status_panel(catalog, home, REPORT), "admin_status.json")
 
 
-def test_status_page_within_limits(catalog: Catalog, home: Home) -> None:
+def test_home_page_within_limits(catalog: Catalog, home: Home) -> None:
     # 模型很多、名稱很長時也不超過 Components V2 的字數與元件數
     many = StatusReport(
         {str(i): ModelHealth("模" * 100 + str(i), 1, 0, 1.0) for i in range(200)},
@@ -1118,14 +1225,21 @@ def test_status_page_within_limits(catalog: Catalog, home: Home) -> None:
         None,
         None,
     )
-    panel = _status_panel(catalog, home, many)
-    assert within_limits(panel) and status_text(many).endswith("…")
+    status = Status(
+        {KILL_SWITCH: True, MAINTENANCE: True, BETA_MODE: True},
+        {"daily": (99999.9999, 100_000.0), "monthly": (99999.9999, 100_000.0)},
+        FailOpen(NOW, "字" * 200),
+        10**6,
+        many,
+    )
+    panel = AdminPanel(catalog, no_discover, "developer", home, status)
+    assert within_limits(panel), panel.content_length()
+    assert status_text(many).endswith("…")
 
 
 def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
     # 每一頁：一列最多 5 個按鈕、字數與元件數在上限內
-    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    panel.report = REPORT
+    panel = AdminPanel(catalog, no_discover, "developer", home, replace(IDLE, report=REPORT))
     panel.lists = AccessLists([], [])
     panel.queue = ModerationQueue([], 0)
     for page in ADMIN.pages_for("developer"):
@@ -1136,9 +1250,9 @@ def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
         assert all(len(r.children) <= 5 for r in rows), page.key
 
 
-def test_status_page_visible_to_staff_only() -> None:
-    assert ADMIN.page("status", "developer")
-    assert ADMIN.page("status", "guild_admin") is None and ADMIN.page("status", "user") is None
+def test_home_page_visible_to_staff_only() -> None:
+    assert ADMIN.page("home", "developer")
+    assert ADMIN.page("home", "guild_admin") is None and ADMIN.page("home", "user") is None
 
 
 # ── 🛡️ 審查（#138）──
@@ -1190,6 +1304,9 @@ async def _moderation_panel(
     return panel.render()  # type: ignore[return-value]
 
 
+FAIL_OPEN = "⚠️ 暫時 fail-open…"
+
+
 def test_moderation_page_visible_to_staff_only() -> None:
     assert ADMIN.page("moderation", "developer")
     assert ADMIN.page("moderation", "guild_admin") is None
@@ -1234,7 +1351,7 @@ async def test_moderation_queue_truncates(catalog: Catalog, home: Home) -> None:
     assert len(panel.queue.events) == 8 and panel.queue.total == 11  # type: ignore[union-attr]
     assert "### 待處理（11）" in _text(panel) and "第 1 / 2 頁" in _text(panel)
     # 沒選事件時沒有處置按鈕
-    assert set(_buttons(panel)) == {"▶ 下一頁", "🔍 指定使用者", "🔄 重新整理"}
+    assert set(_buttons(panel)) == {"▶ 下一頁", "🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
 
 
 async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> None:
@@ -1263,6 +1380,7 @@ async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> Non
         "⛔ 封鎖",
         "🔍 指定使用者",
         "🔄 重新整理",
+        FAIL_OPEN,
     }
     assert "狀態：待處理" in text and "判定：擋下" in text
     # 私訊沒有頻道；永久封鎖
@@ -1296,6 +1414,8 @@ async def test_moderation_page_within_limits(catalog: Catalog, home: Home) -> No
     ]
     block = Block("user", big, "字" * 200, NOW + timedelta(hours=1))
     panel = await _moderation_panel(catalog, home)
+    panel.status = replace(IDLE, fail_open=FailOpen(NOW, "字" * 200))
+    panel.fail_open_note = "✅ " + "字" * 100
     panel.queue = ModerationQueue(
         events, 10**6, events[0], (999, 9999), block, "字" * 300, same=10**6
     )
@@ -1864,7 +1984,7 @@ async def test_moderation_actions_snapshot(catalog: Catalog, home: Home) -> None
     )
 
 
-async def test_switch_to_status_and_refresh(
+async def test_home_shows_status_and_refresh(
     catalog: Catalog, home: Home, stats: ModelStats, usage_repo: UsageRepo, tmp_path: Path
 ) -> None:
     cgroup = tmp_path / "sys/fs/cgroup"
@@ -1873,13 +1993,7 @@ async def test_switch_to_status_and_refresh(
     (cgroup / "memory.max").write_text(str(512 * MiB))
     stats.record("1:deepseek-chat", "DeepSeek", ok=True, latency_s=0.5)
     await usage_repo.add(UsageRecord(1, None, "s", "deepseek-chat", "chat", 1, 1, 0, 0, 0.5, NOW))
-    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    assert panel.report is None  # 開面板時不讀，切到狀態頁才讀
-
-    # 從首頁切到狀態頁：先讀統計再畫
-    switch = FakeInteraction(values=["status"])
-    await panel._switch(switch)  # type: ignore[arg-type]
-    assert panel.page.key == "status" and switch.response.edited == [panel]
+    panel = AdminPanel(catalog, no_discover, "developer", home, await home.status())
     text = _text(panel)
     assert "**DeepSeek**：1 次 · 錯誤 0（0%） · 平均延遲 500 ms" in text
     assert "`deepseek-chat`：$0.5000" in text and "記憶體：256 MiB / 512 MiB（50%）" in text
@@ -1887,14 +2001,17 @@ async def test_switch_to_status_and_refresh(
     # 🔄 重新整理：重新讀統計
     stats.record("1:deepseek-chat", "DeepSeek", ok=False)
     refresh = FakeInteraction()
-    await panel._refresh_status(refresh)  # type: ignore[arg-type]
+    await panel._reload(refresh)  # type: ignore[arg-type]
     assert "**DeepSeek**：2 次 · 錯誤 1（50%）" in _text(panel)
     assert refresh.response.edited == [panel]
 
-    # 切回首頁
+    # 從別頁切回總覽：也重新讀
+    await panel._switch(FakeInteraction(values=["plans"]))  # type: ignore[arg-type]
+    stats.record("1:deepseek-chat", "DeepSeek", ok=False)
     back = FakeInteraction(values=["home"])
     await panel._switch(back)  # type: ignore[arg-type]
-    assert panel.page.key == "home" and "## 🏠 首頁" in _text(panel)
+    assert panel.page.key == "home" and "## 🏠 總覽" in _text(panel)
+    assert "**DeepSeek**：3 次 · 錯誤 2（67%）" in _text(panel)
 
 
 # ── 開放 Developer 使用 /admin（#132）──
@@ -2032,7 +2149,8 @@ def test_access_text_lists_and_truncates() -> None:
         ],
     )
     text = access_text(lists)
-    assert "### 👥 Developer（1）\n- <@8> `8`" in text
+    assert "Developer（" not in text
+    assert "### 👥 Developer（1）\n- <@8> `8`" in developers_text(lists.developers)
     assert "### ⛔ 永久封鎖（1）\n- 頻道 <#300> `300` · 垃圾 訊息" in text
     assert "### ⏳ 冷卻中（2）" in text
     assert f"- 使用者 <@3> `3` · 到 {NOW_TW} · " in text and "洗版洗…\n" in text
@@ -2042,7 +2160,8 @@ def test_access_text_lists_and_truncates() -> None:
         list(range(20)), [Block("user", i, "r", None if i % 2 else until) for i in range(100, 160)]
     )
     text = access_text(many)
-    assert text.count("還有 12 筆沒有列出") == 1  # Developer：20 筆列 8 筆
+    # Developer：20 筆列 8 筆
+    assert developers_text(many.developers).count("還有 12 筆沒有列出") == 1
     assert text.count("還有 22 筆沒有列出") == 2  # 永久、冷卻各 30 筆列 8 筆
     assert access_text(AccessLists([], [])).count("沒有") >= 2
 
@@ -2078,7 +2197,7 @@ async def test_switch_to_access_reads_lists(catalog: Catalog, home: Home) -> Non
     await panel._switch(switch)  # type: ignore[arg-type]
     assert panel.page.key == "access" and switch.response.edited == [panel]
     text = _text(panel)
-    assert "<@8> `8`" in text and f"到 {NOW_TW} · 洗版" in text
+    assert f"到 {NOW_TW} · 洗版" in text
     assert "內測模式：**開啟中**" in text and "內測使用者（1）\n- <@5> `5` · 朋友" in text
     assert "內測伺服器（1）\n- `100`\n" in text
     _snapshot(panel, "admin_access.json")
@@ -2093,8 +2212,7 @@ async def test_assigned_developer_can_assign_but_not_remove_builtin(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     await make_developer(home)
-    panel = _access_panel(catalog, home)
-    panel.render()
+    panel = _system_panel(catalog, home)
     buttons = _buttons(panel)
     assert not buttons["➕ 指派 Developer"].disabled and not buttons["➖ 取消 Developer"].disabled
     click = FakeInteraction(user_id=DEV)
@@ -2117,7 +2235,7 @@ async def test_assigned_developer_can_assign_but_not_remove_builtin(
 async def test_assign_and_unassign_developer(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = _access_panel(catalog, home)
+    panel = _system_panel(catalog, home)
     modal = DeveloperModal(panel, assign=True)
     assert modal.reason.required and modal.title == "指派 Developer"
 
@@ -2162,11 +2280,9 @@ async def test_block_needs_confirmation(
 ) -> None:
     await make_developer(home)
     panel = _access_panel(catalog, home, "developer")
-    modal = BlockModal(panel)
-    assert [o.value for o in modal.kind.options] == list(BLOCK_KINDS)
+    modal = BlockModal(panel, Target("user", 3))
     assert modal.reason.required and not modal.minutes.required
-    fill(modal, target_id="3", reason="洗版", minutes="120")
-    modal.kind._values = ["user"]
+    fill(modal, reason="洗版", minutes="120")
     submit = FakeInteraction(user_id=DEV)
     await modal.on_submit(submit)  # type: ignore[arg-type]
     # 送出 Modal 只會跳確認，還沒封鎖
@@ -2202,10 +2318,9 @@ async def test_block_needs_confirmation(
 
 async def test_permanent_block_of_guild_and_channel(catalog: Catalog, home: Home) -> None:
     panel = _access_panel(catalog, home)
-    for kind, target in (("guild", "100"), ("channel", "<#300>")):
-        modal = BlockModal(panel)
-        modal.kind._values = [kind]
-        fill(modal, target_id=target, reason="廣告", minutes="")
+    for target in (Target("guild", 100), Target("channel", 300)):
+        modal = BlockModal(panel, target)
+        fill(modal, reason="廣告", minutes="")
         submit = FakeInteraction()
         await modal.on_submit(submit)  # type: ignore[arg-type]
         confirm = submit.response.sent[0][1]
@@ -2224,26 +2339,23 @@ async def test_block_rejects_bad_input(catalog: Catalog, home: Home) -> None:
     await make_developer(home)
     panel = _access_panel(catalog, home)
     cases = [
-        ({"target_id": "x", "reason": "r", "minutes": ""}, "ID"),
-        ({"target_id": "3", "reason": " ", "minutes": ""}, "原因"),
-        ({"target_id": "3", "reason": "r", "minutes": "0"}, "冷卻分鐘數"),
-        ({"target_id": "3", "reason": "r", "minutes": "abc"}, "冷卻分鐘數"),
-        ({"target_id": str(DEV), "reason": "r", "minutes": ""}, "不能封鎖 Developer"),
-        ({"target_id": str(OWNER), "reason": "r", "minutes": ""}, "不能封鎖 Developer"),
+        (3, " ", "", "原因"),
+        (3, "r", "0", "冷卻分鐘數"),
+        (3, "r", "abc", "冷卻分鐘數"),
+        (DEV, "r", "", "不能封鎖 Developer"),
+        (OWNER, "r", "", "不能封鎖 Developer"),
     ]
-    for values, note in cases:
-        modal = BlockModal(panel)
-        modal.kind._values = ["user"]
-        fill(modal, **values)
+    for user, reason, minutes, note in cases:
+        modal = BlockModal(panel, Target("user", user))
+        fill(modal, reason=reason, minutes=minutes)
         submit = FakeInteraction()
         await modal.on_submit(submit)  # type: ignore[arg-type]
         text = submit.response.sent[0][0]
         assert text and note in text and not isinstance(submit.response.sent[0][1], BlockConfirm)
     assert await home.access.blocks() == []
     # 伺服器 / 頻道 ID 不是使用者，不受「不能封鎖 Developer」影響
-    modal = BlockModal(panel)
-    modal.kind._values = ["guild"]
-    fill(modal, target_id=str(DEV), reason="r", minutes="")
+    modal = BlockModal(panel, Target("guild", DEV))
+    fill(modal, reason="r", minutes="")
     submit = FakeInteraction()
     await modal.on_submit(submit)  # type: ignore[arg-type]
     assert isinstance(submit.response.sent[0][1], BlockConfirm)
@@ -2254,17 +2366,16 @@ async def test_unblock(
 ) -> None:
     await home.access.add_blacklist("user", 3, actor_id=OWNER, reason="洗版", until=None)
     panel = _access_panel(catalog, home)
-    modal = UnblockModal(panel)
+    modal = UnblockModal(panel, Target("guild", 3))
     assert not modal.reason.required
-    modal.kind._values = ["guild"]
-    fill(modal, target_id="3", reason="")
+    fill(modal, reason="")
     wrong = FakeInteraction()
     await modal.on_submit(wrong)  # type: ignore[arg-type]
     assert "不在目前的黑名單上" in wrong.response.sent[0][0]  # type: ignore[operator]
     assert len(await home.access.blocks()) == 1
 
-    modal.kind._values = ["user"]
-    fill(modal, target_id="3", reason="申訴成功")
+    modal = UnblockModal(panel, Target("user", 3))
+    fill(modal, reason="申訴成功")
     done = FakeInteraction(user_id=DEV)
     await modal.on_submit(done)  # type: ignore[arg-type]
     assert await home.access.blocks() == [] and done.response.edited == [panel]
@@ -2275,14 +2386,101 @@ async def test_unblock(
     ]
 
 
-async def test_block_buttons_open_modals(catalog: Catalog, home: Home) -> None:
+async def _pick(panel: AdminPanel, kind: str, target: str) -> FakeInteraction:
+    """和真的一樣：按「查看 / 設定一個對象」，選類型、填 ID、送出。"""
+    click = FakeInteraction()
+    await panel._pick_target(click)  # type: ignore[arg-type]
+    [modal] = click.response.modals
+    assert isinstance(modal, TargetModal)
+    modal.kind._values = [kind]
+    fill(modal, target_id=target)
+    submit = FakeInteraction()
+    await modal.on_submit(submit)  # type: ignore[arg-type]
+    return submit
+
+
+async def test_target_page_uses_one_id_for_every_action(
+    catalog: Catalog, home: Home, quota_repo: QuotaRepo
+) -> None:
+    """#464：對象選一次，封鎖、內測、配額都套用到它，不用再填 ID。"""
     panel = _access_panel(catalog, home)
-    block, unblock = FakeInteraction(), FakeInteraction()
-    await panel._block(block)  # type: ignore[arg-type]
-    await panel._unblock(unblock)  # type: ignore[arg-type]
-    assert isinstance(block.response.modals[0], BlockModal)
-    assert isinstance(unblock.response.modals[0], UnblockModal)
-    assert isinstance(Pending("user", 1, "r", None), Pending)
+    panel.render()
+    assert set(_buttons(panel)) == {
+        "🔍 查看 / 設定一個對象…",
+        "🔒 開啟內測模式",
+        "🔄 重新整理",
+    }
+    for wrong in ("abc", "", "0"):
+        bad = await _pick(panel, "user", wrong)
+        assert "請填 ID" in bad.response.sent[0][0]  # type: ignore[operator]
+        assert panel.target is None and bad.response.edited == []
+
+    picked = await _pick(panel, "user", "<@3>")
+    assert picked.response.edited == [panel] and panel.target == Target("user", 3)
+    text = _text(panel)
+    assert "### 使用者 <@3> `3`" in text and "- 封鎖：沒有" in text
+    assert "- 內測名單：沒有" in text and "- 使用者每分鐘請求數：不限制 · 沿用全域" in text
+    assert "解除封鎖…" not in _buttons(panel) and "➖ 移出內測名單…" not in _buttons(panel)
+
+    # 三種操作的視窗都沒有 ID 欄位
+    opened = []
+    for press in (panel._block, panel._beta_add, panel._target_quota):
+        click = FakeInteraction()
+        await press(click)  # type: ignore[arg-type]
+        opened += click.response.modals
+    block, beta, quota = opened
+    assert not any(hasattr(m, "target_id") or hasattr(m, "target") for m in opened)
+    fill(block, reason="洗版", minutes="120")
+    asked = FakeInteraction()
+    await block.on_submit(asked)
+    await asked.response.sent[0][1]._confirm(FakeInteraction())
+    fill(beta, reason="朋友")
+    await beta.on_submit(FakeInteraction())
+    quota.choice._values = [RATE_KEYS["user"]]
+    fill(quota, amount="9", reason="")
+    await quota.on_submit(FakeInteraction())
+    assert await quota_repo.overrides() == {("user", 3, RATE_KEYS["user"]): 9.0}
+    text = _text(panel)
+    assert f"- 封鎖：⏳ 冷卻到 {NOW_TW}\n  - 原因：洗版" in text
+    assert "- 內測名單：✅ 在名單上\n  - 備註：朋友" in text
+    assert "- 使用者每分鐘請求數：**9** · 自己的設定" in text
+    assert {"解除封鎖…", "➖ 移出內測名單…"} <= set(_buttons(panel))
+    assert "➕ 加入內測名單…" not in _buttons(panel)
+    _snapshot(panel, "admin_target.json")
+
+    # 回清單、從別頁切回來：不會留著上一個對象
+    await panel._target_back(FakeInteraction())  # type: ignore[arg-type]
+    assert panel.target is None and "內測使用者（1）" in _text(panel)
+    await _pick(panel, "guild", "100")
+    await panel._switch(FakeInteraction(values=["access"]))  # type: ignore[arg-type]
+    assert panel.target is None
+
+
+async def test_target_page_for_guild_and_channel(catalog: Catalog, home: Home) -> None:
+    await home.quota.set("guild", 100, DAILY_BUDGET, 0, actor_id=OWNER, reason=None)
+    await home.quota.set("global", 0, RATE_KEYS["guild"], 7, actor_id=OWNER, reason=None)
+    panel = _access_panel(catalog, home)
+    await _pick(panel, "guild", "100")
+    text = _text(panel)
+    assert "- 每日預算：**$0（停止服務）** · 自己的設定" in text
+    assert "- 每月預算：不限（沒有設定）" in text
+    assert "- 伺服器每分鐘請求數：7 · 沿用全域" in text
+    # 頻道沒有內測名單
+    await _pick(panel, "channel", "<#300>")
+    assert "### 頻道 <#300> `300`" in _text(panel) and "內測名單：" not in _text(panel)
+    assert not any("內測" in label for label in _buttons(panel))
+
+
+async def test_target_page_within_limits(catalog: Catalog, home: Home) -> None:
+    big, long = 2**62, "字" * 200
+    until = NOW + timedelta(hours=2)
+    for kind in BLOCK_KINDS:
+        panel = _access_panel(catalog, home)
+        panel.lists = AccessLists([], [Block(kind, big, long, until)], [Beta(kind, big, long)])
+        panel.target, panel.quota_note = Target(kind, big), "✅ " + long
+        panel.render()
+        assert within_limits(panel), kind
+    assert len(TargetModal(panel).children) <= 5
 
 
 # ── 🔑 存取：內測模式與內測名單（#132）──
@@ -2342,63 +2540,49 @@ async def test_beta_mode_toggle(
 
 async def test_beta_buttons_are_staff_only(catalog: Catalog, home: Home) -> None:
     # 面板被別人拿到、或 Developer 被取消之後：每一次互動都重新查角色，伺服器端拒絕
-    panel = _access_panel(catalog, home)
+    panel, target = _access_panel(catalog, home), Target("user", 5)
     for user in (3, DEV):  # 一般使用者、已經不是 Developer 的人
         stranger = FakeInteraction(user_id=user)
         assert not await panel.interaction_check(stranger)  # type: ignore[arg-type]
         assert stranger.response.sent == [(DENIED, None)]
-        assert not await BetaAddModal(panel).interaction_check(FakeInteraction(user_id=user))  # type: ignore[arg-type]
-        assert not await BetaRemoveModal(panel).interaction_check(FakeInteraction(user_id=user))  # type: ignore[arg-type]
+        for modal in (BetaAddModal(panel, target), BetaRemoveModal(panel, target)):
+            assert not await modal.interaction_check(FakeInteraction(user_id=user))  # type: ignore[arg-type]
     await make_developer(home)
-    assert await BetaAddModal(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
-    assert await BetaRemoveModal(panel).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
-
-
-async def test_beta_buttons_open_modals(catalog: Catalog, home: Home) -> None:
-    panel = _access_panel(catalog, home, "developer")
-    add, remove = FakeInteraction(), FakeInteraction()
-    await panel._beta_add(add)  # type: ignore[arg-type]
-    await panel._beta_remove(remove)  # type: ignore[arg-type]
-    assert isinstance(add.response.modals[0], BetaAddModal)
-    assert isinstance(remove.response.modals[0], BetaRemoveModal)
-    # 內測名單只有使用者與伺服器，沒有頻道
-    assert BETA_KINDS == {"user": "使用者", "guild": "伺服器"}
-    assert [o.value for o in add.response.modals[0].kind.options] == ["user", "guild"]
+    assert await BetaAddModal(panel, target).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    assert await BetaRemoveModal(panel, target).interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
 
 
 async def test_add_beta(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     panel = _access_panel(catalog, home, "developer")
-    modal = BetaAddModal(panel)
+    modal = BetaAddModal(panel, Target("user", 5))
     assert modal.reason.required
 
-    # ID 不對 / 沒填原因：不變更
-    for target, reason in (("abc", "朋友"), ("5", "  ")):
-        fill(modal, target_id=target, reason=reason)
-        bad = FakeInteraction(user_id=DEV)
-        await modal.on_submit(bad)  # type: ignore[arg-type]
-        assert bad.response.sent and not bad.response.edited
+    # 沒填原因：不變更
+    fill(modal, reason="  ")
+    bad = FakeInteraction(user_id=DEV)
+    await modal.on_submit(bad)  # type: ignore[arg-type]
+    assert bad.response.sent and not bad.response.edited
     assert await home.access.beta_list() == []
 
-    fill(modal, target_id="<@5>", reason=" 第一批朋友 ")
+    fill(modal, reason=" 第一批朋友 ")
     done = FakeInteraction(user_id=DEV)
     await modal.on_submit(done)  # type: ignore[arg-type]
     assert done.response.edited == [panel]
     assert panel.lists and panel.lists.beta == [Beta("user", 5, "第一批朋友")]
     assert "內測使用者（1）\n- <@5> `5` · 第一批朋友" in _text(panel)
 
-    modal.kind._values = ["guild"]
-    fill(modal, target_id="100", reason="測試伺服器")
-    await modal.on_submit(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    guild = BetaAddModal(panel, Target("guild", 100))
+    fill(guild, reason="測試伺服器")
+    await guild.on_submit(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
     assert [(e.kind, e.target_id) for e in await home.access.beta_list()] == [
         ("guild", 100),
         ("user", 5),
     ]
 
     # 已經在名單上：只回訊息，不寫稽核、不改原本的備註
-    modal.kind._values = ["user"]
-    fill(modal, target_id="5", reason="再加一次")
+    fill(modal, reason="再加一次")
     again = FakeInteraction(user_id=DEV)
     await modal.on_submit(again)  # type: ignore[arg-type]
     assert "已經在內測名單上" in again.response.sent[0][0]  # type: ignore[operator]
@@ -2422,24 +2606,18 @@ async def test_remove_beta(
     await home.access.add_beta("user", 5, actor_id=OWNER, note="朋友")
     await home.access.set_runtime(BETA_MODE, True, actor_id=OWNER, reason=None)
     panel = _access_panel(catalog, home)
-    modal = BetaRemoveModal(panel)
-    assert not modal.reason.required
-
-    bad = FakeInteraction()
-    fill(modal, target_id="abc", reason="")
-    await modal.on_submit(bad)  # type: ignore[arg-type]
-    assert "請填 ID" in bad.response.sent[0][0]  # type: ignore[operator]
 
     # 不在名單上（類型不同也算）：只回訊息，不寫稽核
-    modal.kind._values = ["guild"]
-    fill(modal, target_id="5", reason="")
+    modal = BetaRemoveModal(panel, Target("guild", 5))
+    assert not modal.reason.required
+    fill(modal, reason="")
     wrong = FakeInteraction()
     await modal.on_submit(wrong)  # type: ignore[arg-type]
     assert "不在內測名單上" in wrong.response.sent[0][0]  # type: ignore[operator]
     assert len(await home.access.beta_list()) == 1
 
-    modal.kind._values = ["user"]
-    fill(modal, target_id="5", reason="內測結束")
+    modal = BetaRemoveModal(panel, Target("user", 5))
+    fill(modal, reason="內測結束")
     done = FakeInteraction(user_id=DEV)
     await modal.on_submit(done)  # type: ignore[arg-type]
     assert await home.access.beta_list() == [] and done.response.edited == [panel]
@@ -2616,16 +2794,20 @@ async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home
     panel.render()
     assert len(page_text(catalog)) <= 3500 and within_limits(panel)
 
-    # 編輯視窗：模型多於選單上限時只列前 25 個，並說明
+    # 編輯視窗：模型多於選單上限時分頁
     view = CapabilityView(panel, provider, model_id)
     assert within_limits(view)
     select = next(c for c in view.walk_children() if isinstance(c, discord.ui.Select))
     assert len(select.options) == 25 and all(
         len(o.description or "") <= 100 for o in select.options
     )
-    assert "只列前 25 個" in _text(view)
+    assert f'"value": "{model_id}"' not in json.dumps(view.to_components())  # type: ignore[no-untyped-call]
     # 選中的模型不在前 25 個裡時，下面兩個選單照樣顯示它的能力
     assert "💭 一律思考 · 👁 看圖" in _text(view)
+    for _ in range(2):
+        await view._turn(1, FakeInteraction())  # type: ignore[arg-type]
+    assert f'"value": "{model_id}"' in json.dumps(view.to_components())  # type: ignore[no-untyped-call]
+    assert within_limits(view)
 
 
 def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
@@ -2634,13 +2816,13 @@ def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
     _snapshot(view, "admin_capabilities.json")
 
 
-# ── 🎛️ 功能與配額：功能旗標（#132）──
+# ── 🧰 功能與工具：功能旗標（#132）──
 
 
 async def _flags_panel(
     catalog: Catalog, home: Home, role: Any = "developer", layer: str = "global"
 ) -> AdminPanel:
-    """切到功能與配額頁的面板（和真的一樣走 `_switch`，讀伺服器與旗標）。"""
+    """切到功能與工具頁的面板（和真的一樣走 `_switch`，讀伺服器與旗標）。"""
     panel = AdminPanel(catalog, no_discover, role, home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     await panel._switch(FakeInteraction(values=["controls"]))  # type: ignore[arg-type]
@@ -2661,9 +2843,10 @@ def _row(panel: AdminPanel, key: str) -> str:
     return next(line for line in _text(panel).splitlines() if f"{key}" in line)
 
 
-def test_controls_page_visible_to_staff_only() -> None:
-    assert ADMIN.page("controls", "developer")
-    assert ADMIN.page("controls", "guild_admin") is None and ADMIN.page("controls", "user") is None
+@pytest.mark.parametrize("page", ["controls", "plans"])
+def test_controls_and_plans_visible_to_staff_only(page: str) -> None:
+    assert ADMIN.page(page, "developer")
+    assert ADMIN.page(page, "guild_admin") is None and ADMIN.page(page, "user") is None
 
 
 async def test_switch_to_controls_shows_effective_state(catalog: Catalog, home: Home) -> None:
@@ -2764,8 +2947,6 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "↩️ 沿用上層",
         "📝 附原因…",
         "🔄 重新整理",
-        "✏️ 設定配額…",
-        "💳 計費…",
         "🛡️ 要核准的工具…",
     }
     # 上層（全域預設）關掉的功能，伺服器層沿用上層仍然是關
@@ -2777,8 +2958,6 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "↩️ 沿用預設",
         "📝 附原因…",
         "🔄 重新整理",
-        "✏️ 設定配額…",
-        "💳 計費…",
         "🛡️ 要核准的工具…",
     }
 
@@ -3019,10 +3198,18 @@ async def test_controls_page_worst_case_within_limits(catalog: Catalog, home: Ho
 
 def test_flags_text_without_rows_is_still_valid() -> None:
     text = flags_text([], "channel", None)
-    assert "還沒選頻道" in text and text.startswith("## 🎛️ 功能與配額")
+    assert "還沒選頻道" in text and text.startswith("## 🧰 功能與工具")
 
 
-# ── 🎛️ 功能與配額：配額與預算（#132）──
+# ── 💳 方案與額度：配額與預算（#132）──
+
+
+async def _plans_panel(catalog: Catalog, home: Home, role: Any = "developer") -> AdminPanel:
+    """切到方案與額度頁的面板（和真的一樣走 `_switch`，讀配額）。"""
+    panel = AdminPanel(catalog, no_discover, role, home, IDLE)
+    panel.origin = FakeInteraction()  # type: ignore[assignment]
+    await panel._switch(FakeInteraction(values=["plans"]))  # type: ignore[arg-type]
+    return panel
 
 
 async def _quota_audit(db: async_sessionmaker[AsyncSession]) -> list[Any]:
@@ -3044,9 +3231,10 @@ async def _submit_quota(
     who: int = OWNER,
 ) -> FakeInteraction:
     """和真的一樣：開 Modal、選項目、填欄位、送出。"""
-    modal = QuotaModal(panel)
-    modal.choice._values = [choice_value(scope, key)]  # type: ignore[arg-type]
-    fill(modal, target=target, amount=value, reason=reason)
+    where = None if scope == "global" else Target(scope, parse_id(target) or 0)  # type: ignore[arg-type]
+    modal = QuotaModal(panel, where)
+    modal.choice._values = [key]
+    fill(modal, amount=value, reason=reason)
     submit = FakeInteraction(user_id=who)
     await modal.on_submit(submit)  # type: ignore[arg-type]
     return submit
@@ -3055,28 +3243,20 @@ async def _submit_quota(
 def test_quota_choices_follow_what_quotas_py_reads() -> None:
     # `control/quotas.py` 讀的對象：回合數只有使用者、預算只有伺服器（和全域）、
     # 速率與工具次數各自對應自己的對象；全域都能設
-    assert set(QUOTA_CHOICES) == {
-        "global:daily_turns",
-        "user:daily_turns",
-        "global:daily_budget_usd",
-        "guild:daily_budget_usd",
-        "global:monthly_budget_usd",
-        "guild:monthly_budget_usd",
-        "global:user_rate_per_minute",
-        "user:user_rate_per_minute",
-        "global:channel_rate_per_minute",
-        "channel:channel_rate_per_minute",
-        "global:guild_rate_per_minute",
-        "guild:guild_rate_per_minute",
-        "global:user_daily_tool_uses",
-        "user:user_daily_tool_uses",
-        "global:guild_daily_tool_uses",
-        "guild:guild_daily_tool_uses",
+    assert quota_items("global") == list(QUOTA_KEYS)
+    assert {scope: [k.key for k in quota_items(scope)] for scope in BLOCK_KINDS} == {
+        "user": ["daily_turns", "user_rate_per_minute", "user_daily_tool_uses"],
+        "guild": [
+            "daily_budget_usd",
+            "monthly_budget_usd",
+            "guild_rate_per_minute",
+            "guild_daily_tool_uses",
+        ],
+        "channel": ["channel_rate_per_minute"],
     }
-    assert len(QUOTA_CHOICES) <= 25  # 選單上限
 
 
-async def test_controls_page_shows_defaults_overrides_and_spend(
+async def test_plans_page_shows_defaults_overrides_and_spend(
     catalog: Catalog, home: Home, usage_repo: UsageRepo
 ) -> None:
     await usage_repo.add(UsageRecord(1, None, "s", "m", "chat", 1, 1, 0, 0, 1.25, NOW))
@@ -3084,7 +3264,7 @@ async def test_controls_page_shows_defaults_overrides_and_spend(
     await home.quota.set("global", 0, RATE_KEYS["user"], 3, actor_id=OWNER, reason=None)
     await home.quota.set("user", 5, DAILY_TURNS, 0, actor_id=OWNER, reason=None)
     await home.quota.set("guild", GUILD, DAILY_BUDGET, 0, actor_id=OWNER, reason=None)
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     text = _text(panel)
     assert "### 💰 配額與預算" in text
     assert "- 每人每日回合數：**20** · 預設" in text
@@ -3094,7 +3274,7 @@ async def test_controls_page_shows_defaults_overrides_and_spend(
     assert "**個別對象的覆寫**（2）" in text
     assert f"- 伺服器 `{GUILD}` · 每日預算：$0（停止服務）" in text
     assert "- 使用者 <@5> `5` · 每人每日回合數：不限制" in text
-    _snapshot(panel, "admin_controls_quota.json")
+    _snapshot(panel, "admin_plans.json")
 
 
 @pytest.mark.parametrize(
@@ -3120,7 +3300,7 @@ async def test_set_quota_writes_with_audit(
     text: str,
     stored: float,
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     target = "" if scope == "global" else f"<@{4242}>"
     with capture_logs() as logs:
         submit = await _submit_quota(panel, scope, key, text, target=target, reason="活動")
@@ -3136,7 +3316,7 @@ async def test_set_quota_writes_with_audit(
 
 
 async def test_set_quota_takes_effect(catalog: Catalog, home: Home) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     await _submit_quota(panel, "user", DAILY_TURNS, "3", target="42")
     assert (await home.quota.turns_today(42))[1] == 3
     assert (await home.quota.turns_today(43))[1] == 20  # 其他人不受影響
@@ -3147,7 +3327,7 @@ async def test_set_quota_takes_effect(catalog: Catalog, home: Home) -> None:
 async def test_unchanged_quota_is_not_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     await _submit_quota(panel, "global", DAILY_TURNS, "30")
     with capture_logs() as logs:
         await _submit_quota(panel, "global", DAILY_TURNS, "30")
@@ -3164,7 +3344,7 @@ async def test_blank_value_deletes_override(
     db_sessions: async_sessionmaker[AsyncSession],
     quota_repo: QuotaRepo,
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     await _submit_quota(panel, "guild", DAILY_BUDGET, "9", target=str(GUILD))
     await _submit_quota(panel, "guild", DAILY_BUDGET, "  ", target=str(GUILD), reason="不限了")
     assert await quota_repo.values([DAILY_BUDGET], [("guild", GUILD)]) == {}
@@ -3198,10 +3378,6 @@ async def test_blank_value_deletes_override(
         ("global", DAILY_BUDGET, "1e3", ""),
         ("global", DAILY_BUDGET, "1.23456", ""),
         ("global", DAILY_BUDGET, f"{MAX_BUDGET + 1:g}", ""),
-        ("guild", DAILY_BUDGET, "5", ""),  # 沒填對象
-        ("guild", DAILY_BUDGET, "5", "abc"),
-        ("user", DAILY_TURNS, "5", "0"),
-        ("global", DAILY_TURNS, "5", "123"),  # 全域不用填 ID
     ],
 )
 async def test_quota_input_is_validated(
@@ -3214,7 +3390,7 @@ async def test_quota_input_is_validated(
     text: str,
     target: str,
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     submit = await _submit_quota(panel, scope, key, text, target=target)
     assert submit.response.edited == [] and submit.response.sent[0][0].startswith("⛔")
     assert submit.response.sent_kwargs[0]["ephemeral"]
@@ -3224,11 +3400,13 @@ async def test_quota_input_is_validated(
 async def test_forged_or_missing_choice_is_rejected(
     catalog: Catalog, home: Home, quota_repo: QuotaRepo
 ) -> None:
-    panel = await _flags_panel(catalog, home)
-    for values in ([], ["global:nope"], ["user:daily_budget_usd"], ["x"]):
-        modal = QuotaModal(panel)
-        modal.choice._values = values  # type: ignore[arg-type]
-        fill(modal, target="", amount="5", reason="")
+    panel = await _plans_panel(catalog, home)
+    # 預算不能針對使用者設定
+    user = Target("user", 5)
+    for where, values in ((None, []), (None, ["nope"]), (user, [DAILY_BUDGET]), (user, ["x"])):
+        modal = QuotaModal(panel, where)
+        modal.choice._values = values
+        fill(modal, amount="5", reason="")
         submit = FakeInteraction()
         await modal.on_submit(submit)  # type: ignore[arg-type]
         assert submit.response.sent[0][0] == "⛔ 請選要設定哪一項。"
@@ -3239,7 +3417,7 @@ async def test_count_zero_is_applied_without_confirmation(
     catalog: Catalog, home: Home, quota_repo: QuotaRepo
 ) -> None:
     # 次數類 0 = 不限制，不是危險操作
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     submit = await _submit_quota(panel, "global", DAILY_TURNS, "0")
     assert submit.response.edited == [panel] and submit.response.sent == []
     assert await quota_repo.overrides() == {("global", 0, DAILY_TURNS): 0.0}
@@ -3258,7 +3436,7 @@ async def test_budget_zero_needs_confirmation(
     key: str,
     target: str,
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     submit = await _submit_quota(panel, scope, key, "0", target=target, reason="成本失控")
     confirm = submit.response.sent[0][1]
     assert isinstance(confirm, QuotaConfirm) and submit.response.sent_kwargs[0]["ephemeral"]
@@ -3287,7 +3465,7 @@ async def test_budget_zero_needs_confirmation(
 async def test_clearing_a_budget_needs_no_confirmation(
     catalog: Catalog, home: Home, quota_repo: QuotaRepo
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     await home.quota.set("guild", GUILD, DAILY_BUDGET, 0, actor_id=OWNER, reason=None)
     submit = await _submit_quota(panel, "guild", DAILY_BUDGET, "", target=str(GUILD))
     assert submit.response.edited == [panel] and submit.response.sent == []
@@ -3295,7 +3473,7 @@ async def test_clearing_a_budget_needs_no_confirmation(
 
 
 async def test_quota_actions_are_staff_only(catalog: Catalog, home: Home) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     pending = PendingQuota("global", 0, _item(DAILY_BUDGET), 0.0, None)
     for view in (panel, QuotaConfirm(panel, pending), QuotaModal(panel)):
         stranger = FakeInteraction(user_id=99)
@@ -3305,7 +3483,7 @@ async def test_quota_actions_are_staff_only(catalog: Catalog, home: Home) -> Non
 
     # Developer 可以；被取消 Developer 後，送出 Modal 前的檢查就擋下
     await make_developer(home)
-    modal = QuotaModal(await _flags_panel(catalog, home, role="developer"))
+    modal = QuotaModal(await _plans_panel(catalog, home, role="developer"))
     assert await modal.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
     await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
     revoked = FakeInteraction(user_id=DEV)
@@ -3317,19 +3495,19 @@ async def test_developer_quota_audit_actor(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     await make_developer(home)
-    panel = await _flags_panel(catalog, home, role="developer")
+    panel = await _plans_panel(catalog, home, role="developer")
     await _submit_quota(panel, "global", DAILY_TURNS, "11", who=DEV)
     assert [r[0] for r in await _quota_audit(db_sessions)] == [DEV]
 
 
 async def test_edit_button_opens_modal_and_reload_rereads(catalog: Catalog, home: Home) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     click = FakeInteraction()
     await panel._quota_edit(click)  # type: ignore[arg-type]
     assert isinstance(click.response.modals[0], QuotaModal)
     await home.quota.set("global", 0, DAILY_TURNS, 33, actor_id=OWNER, reason=None)
     assert "**33**" not in _text(panel)
-    await panel._flag_reload(FakeInteraction())  # type: ignore[arg-type]
+    await panel._quota_reload(FakeInteraction())  # type: ignore[arg-type]
     assert "- 每人每日回合數：**33** · 全域覆寫（預設 20）" in _text(panel)
 
 
@@ -3346,45 +3524,34 @@ def test_quota_text_truncates_overrides() -> None:
     assert quota_text(QuotaView(), QUOTA_DEFAULTS).count("預設") >= 8  # 沒有花費資料也能畫
 
 
-async def test_controls_page_worst_case_with_quotas_within_limits(
-    catalog: Catalog, home: Home
-) -> None:
-    # 每個項目都有全域覆寫、很多個別覆寫（ID 最長）、各旗標設定不一樣、備註最長：
-    # 字數與元件數仍在上限內
+async def test_plans_page_worst_case_within_limits(catalog: Catalog, home: Home) -> None:
+    # 每個項目都有全域覆寫、很多個別覆寫（ID 最長）、備註最長：字數與元件數仍在上限內
     big = 2**62
     for item in QUOTA_KEYS:
         await home.quota.set("global", 0, item.key, MAX_BUDGET, actor_id=OWNER, reason=None)
-    for scope, item in (v for v in QUOTA_CHOICES.values() if v[0] != "global"):
+    for item in QUOTA_KEYS:
         for i in range(3):  # 超過列出的上限，要有「還有 N 筆」
-            await home.quota.set(scope, big - i, item.key, MAX_COUNT, actor_id=OWNER, reason=None)
-    for key in ("tools.image_gen", "tools.remember", "tools.ncdr_alerts"):
-        await home.flags.set("global", 0, key, False, actor_id=OWNER, reason=None)
-    for layer in ("global", "guild", "channel"):
-        panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-        panel.origin = FakeInteraction()  # type: ignore[assignment]
-        await panel._switch(FakeInteraction(values=["controls"], guild_id=big))  # type: ignore[arg-type]
-        await panel._flag_layer(FakeInteraction(values=[layer]))  # type: ignore[arg-type]
-        if layer == "channel":
-            await panel._flag_channel(FakeInteraction(values=[str(big + 1)]))  # type: ignore[arg-type]
-        panel.flag_note = "✅ " + "字" * 200
-        panel.quota_note = "✅ " + "字" * 200
-        panel.render()
-        assert within_limits(panel), (layer, panel.content_length())
-        assert "還有 12 筆沒有列出" in _text(panel)
-        rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
-        assert all(len(r.children) <= 5 for r in rows), layer
+            await home.quota.set(
+                item.scope, big - i, item.key, MAX_COUNT, actor_id=OWNER, reason=None
+            )
+    panel = await _plans_panel(catalog, home)
+    panel.quota_note = "✅ " + "字" * 200
+    panel.render()
+    assert within_limits(panel), panel.content_length()
+    assert "還有 12 筆沒有列出" in _text(panel)
     confirm = QuotaConfirm(panel, PendingQuota("guild", big, _item(DAILY_BUDGET), 0.0, "字" * 200))
     assert within_limits(confirm)
     modal = QuotaModal(panel)
     assert len(modal.children) <= 5 and len(modal.choice.options) <= 25
 
 
-# ── ⚙️ 系統：審查 fail-open（#132）──
+# ── 🛡️ 審查：fail-open（#132、#464）──
 
 
 def _system_panel(catalog: Catalog, home: Home, role: Any = "developer") -> AdminPanel:
     panel = AdminPanel(catalog, no_discover, role, home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
+    panel.lists = AccessLists([], [])
     panel.page = ADMIN.page("system", role)  # type: ignore[assignment]
     return panel.render()  # type: ignore[return-value]
 
@@ -3413,24 +3580,24 @@ def test_parse_hours() -> None:
             parse_hours(bad)
 
 
-def test_home_and_system_text_show_fail_open() -> None:
+def test_home_and_fail_open_text() -> None:
     until = datetime(2026, 12, 11, 10, 30, tzinfo=UTC)  # 台灣時間 18:30
     status = replace(IDLE, fail_open=FailOpen(until, "NIM 當機"))
     assert "⚠️ 審查 fail-open 中，到 12-11 18:30（台灣時間）" in home_text(status)
     assert "fail-open" not in home_text(IDLE)
-    on = system_text(status.fail_open)
+    on = fail_open_text(status.fail_open)
     assert fail_open_line(status.fail_open) in on and "原因：NIM 當機" in on  # type: ignore[arg-type]
-    assert "目前：fail-closed" in system_text(None)
-    assert "還沒做" in on  # 重新載入 YAML、除錯模式、Trace 查詢
+    assert "目前：fail-closed" in fail_open_text(None)
+    assert "還沒做" in system_text([])  # 重新載入 YAML、除錯模式、Trace 查詢
 
 
-async def test_system_page_snapshots(catalog: Catalog, home: Home) -> None:
-    panel = _system_panel(catalog, home)
-    _snapshot(panel, "admin_system.json")
+async def test_fail_open_snapshots(catalog: Catalog, home: Home) -> None:
+    panel = await _moderation_panel(catalog, home)
+    _snapshot(panel, "admin_moderation_empty.json")
     await home.fail_open.enable(2, actor_id=OWNER, reason="NIM 當機")
     panel.status = await home.status()
     panel.render()
-    _snapshot(panel, "admin_system_fail_open.json")
+    _snapshot(panel, "admin_moderation_fail_open.json")
     _snapshot(
         FailOpenConfirm(panel, PendingFailOpen(2, "NIM 當機")), "admin_fail_open_confirm.json"
     )
@@ -3439,7 +3606,7 @@ async def test_system_page_snapshots(catalog: Catalog, home: Home) -> None:
 async def test_fail_open_flow_needs_confirmation_and_is_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = _system_panel(catalog, home)
+    panel = await _moderation_panel(catalog, home)
     assert not _button(panel, "暫時 fail-open").disabled
     click = FakeInteraction()
     await panel._fail_open(click)  # type: ignore[arg-type]
@@ -3495,7 +3662,7 @@ async def test_fail_closed_restores_early_and_is_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     await home.fail_open.enable(5, actor_id=OWNER, reason="NIM 當機")
-    panel = _system_panel(catalog, home)
+    panel = await _moderation_panel(catalog, home)
     panel.status = await home.status()
     panel.render()
     click = FakeInteraction()
@@ -3518,14 +3685,14 @@ async def test_assigned_developer_can_use_fail_open(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     await make_developer(home)
-    off = _system_panel(catalog, home)
+    off = await _moderation_panel(catalog, home)
     assert not _button(off, "暫時 fail-open").disabled
     click = FakeInteraction(user_id=DEV)
     await off._fail_open(click)  # type: ignore[arg-type]
     assert isinstance(click.response.modals[0], FailOpenModal)
     assert await _fail_open_state(home) is None  # 還沒填原因、沒確認
     await home.fail_open.enable(5, actor_id=DEV, reason="NIM 當機")
-    panel = _system_panel(catalog, home)
+    panel = await _moderation_panel(catalog, home)
     panel.status = await home.status()
     panel.render()
     assert not _button(panel, "恢復 fail-closed").disabled
@@ -3537,13 +3704,13 @@ async def test_assigned_developer_can_use_fail_open(
     ]
 
 
-async def test_switching_to_system_page_reads_the_current_state(
+async def test_switching_to_moderation_page_reads_the_fail_open_state(
     catalog: Catalog, home: Home
 ) -> None:
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     await home.fail_open.enable(1, actor_id=OWNER, reason="NIM 當機")  # 別人在別處開的
-    await panel._switch(FakeInteraction(user_id=DEV, values=["system"]))  # type: ignore[arg-type]
-    assert panel.page.key == "system" and "fail-open 中" in _text(panel)
+    await panel._switch(FakeInteraction(user_id=DEV, values=["moderation"]))  # type: ignore[arg-type]
+    assert panel.page.key == "moderation" and "fail-open 中" in _text(panel)
 
 
 async def test_fail_open_expires_on_the_panel_clock(
@@ -3554,12 +3721,12 @@ async def test_fail_open_expires_on_the_panel_clock(
     assert await later.status() is None  # 到期自動恢復，面板重新讀就看不到
 
 
-async def test_system_page_within_limits(catalog: Catalog, home: Home) -> None:
+async def test_fail_open_views_within_limits(catalog: Catalog, home: Home) -> None:
     long = "字" * 200
     await home.fail_open.enable(MAX_HOURS, actor_id=OWNER, reason=long)
-    panel = _system_panel(catalog, home)
+    panel = await _moderation_panel(catalog, home)
     panel.status = await home.status()
-    panel.system_note = "✅ " + "字" * 200
+    panel.fail_open_note = "✅ " + "字" * 200
     panel.render()
     assert within_limits(panel)
     rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
@@ -3654,6 +3821,9 @@ async def test_system_page_lists_at_most_ten(catalog: Catalog, home: Home) -> No
     for i in range(12):
         await home.debug.enable(1000 + i, 1 + i % 3, actor_id=OWNER, reason="原因" * 50)
     panel = await _debug_panel(catalog, home)
+    panel.lists = AccessLists([2**62 + i for i in range(50)], [])
+    panel.system_note = "✅ " + "字" * 200
+    panel.render()
     assert "還有 2 位沒有列出" in _text(panel) and within_limits(panel)
     [pick] = _debug_selects(panel)
     assert len(pick.options) == 10
@@ -3999,7 +4169,7 @@ async def test_handled_event_can_be_viewed_but_not_acted_on(catalog: Catalog, ho
     await panel._mod_pick(FakeInteraction(values=[str(done)]))  # type: ignore[arg-type]
     text = _text(panel)
     assert f"### #{done} 詳情" in text and "狀態：⚠️ 確認" in text and "✅ 誤判：" not in text
-    assert set(_buttons(panel)) == {"👁 顯示原文", "🔍 指定使用者", "🔄 重新整理"}
+    assert set(_buttons(panel)) == {"👁 顯示原文", "🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
     # 按鈕不畫出來之外，伺服器端也擋：不會把確認改成誤判
     for press in ("_mod_false", "_mod_confirm", "_mod_warn", "_mod_cooldown", "_mod_block"):
         tap = FakeInteraction()
@@ -4014,7 +4184,7 @@ async def test_logged_event_has_no_excerpt_button(catalog: Catalog, home: Home) 
     await panel._mod_filter(FakeInteraction(values=["logged"]))  # type: ignore[arg-type]
     await panel._mod_pick(FakeInteraction(values=[str(logged)]))  # type: ignore[arg-type]
     assert "判定：警告" in _text(panel) and "狀態：只記錄" in _text(panel)
-    assert set(_buttons(panel)) == {"🔍 指定使用者", "🔄 重新整理"}
+    assert set(_buttons(panel)) == {"🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
 
 
 # ── 🛡️ 要核准的工具（#279 PR C2b）──
@@ -4134,8 +4304,8 @@ async def test_balance_pages_do_not_repeat_requests(
 # ── 💳 計費（#318 PR C）；畫面本身在 test_billing_admin.py ──
 
 
-async def test_open_billing_from_controls(catalog: Catalog, home: Home) -> None:
-    panel = await _flags_panel(catalog, home)
+async def test_open_billing_from_plans(catalog: Catalog, home: Home) -> None:
+    panel = await _plans_panel(catalog, home)
     assert within_limits(panel)
     [button] = [c for c in panel.walk_children() if "計費" in (getattr(c, "label", None) or "")]
     click = FakeInteraction()

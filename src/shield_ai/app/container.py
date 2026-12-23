@@ -65,7 +65,14 @@ from shield_ai.providers.catalog import (
 )
 from shield_ai.providers.discovery import Discovered, list_gemini_models, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
-from shield_ai.providers.router import Choice, Router, catalog_source, chat_choices
+from shield_ai.providers.router import (
+    BACKGROUND,
+    Choice,
+    Router,
+    catalog_source,
+    chat_choices,
+    vision_source,
+)
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
@@ -74,6 +81,7 @@ from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
 from shield_ai.skills import BUILTIN_DIR, Skill, UserSkills, load_skills
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import create_engine
@@ -82,6 +90,7 @@ from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.storage.quotas import QuotaRepo
+from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
@@ -138,15 +147,15 @@ class AgentServices:
     discover: Callable[[ProviderRecord], Awaitable[list[Discovered]]]
     """🔍 探索：列出供應商 `/models` 的模型。"""
     quota: TrialQuota
-    """`/模型` 顯示今天的用量；配額覆寫的寫入（`/admin`「功能與配額」頁）。"""
+    """`/模型` 顯示今天的用量；配額覆寫的寫入（`/admin`「方案與額度」頁）。"""
     access: AccessControl
-    """存取控制（handler 入口）與名單、模式的寫入（`/admin`「存取」頁）。"""
+    """存取控制（handler 入口）與名單、模式的寫入（`/admin`「使用者與伺服器」頁）。"""
     incognito: Incognito
     """`/無痕` 的開關。"""
     inputs: Inputs
     """收到訊息時下載附件與連結（12 §2）；`read_attachment` 從這裡讀。"""
     flags: LayeredFlags
-    """分層功能旗標的寫入（`/admin`「功能與配額」頁、`/設定`「功能」頁）。"""
+    """分層功能旗標的寫入（`/admin`「功能與工具」頁、`/設定`「功能」頁）。"""
     store: MemoryStore
     """長期記憶（回答卡的「復原」用）。"""
     writes: TurnWrites
@@ -166,17 +175,17 @@ class AgentServices:
     violations: ViolationRecorder
     """審查事件（#138）：每日清理過期的原文片段。"""
     status: StatusBoard
-    """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
+    """`/admin` 總覽：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
     conversations: ConversationRepo
     """每日清理超過保留期限的對話（09 §4、`/設定` 的保留天數）。"""
     moderation: ModerationRepo
     """`/admin` 審查頁的事件佇列（#138）。"""
     flag_repo: FlagRepo
-    """`/admin` 功能與配額頁讀某一層自己的旗標設定（#132）。"""
+    """`/admin` 功能與工具頁讀某一層自己的旗標設定（#132）。"""
     quota_repo: QuotaRepo
-    """`/admin` 功能與配額頁列出配額覆寫（#132）。"""
+    """`/admin` 方案與額度頁列出配額覆寫（#132）。"""
     fail_open: ModerationFailOpen
-    """`/admin` 系統頁的審查 fail-open 開關與首頁狀態（#132）。"""
+    """`/admin` 審查頁的 fail-open 開關與總覽的狀態（#132）。"""
     debug_mode: DebugMode
     """`/admin` 系統頁的除錯模式：Developer 在時效內查看單一使用者的對話（#132）。"""
     episodes: EpisodeStore
@@ -190,7 +199,7 @@ class AgentServices:
 
 
 def quota_defaults(settings: Settings) -> dict[str, float]:
-    """每個配額 key 的預設（`config/default.yaml`）：`/admin` 功能與配額頁顯示用（#132）。"""
+    """每個配額 key 的預設（`config/default.yaml`）：`/admin` 方案與額度頁顯示用（#132）。"""
     return {
         DAILY_TURNS: settings.quota_daily_turns_per_user,
         DAILY_BUDGET: settings.quota_daily_budget_usd,
@@ -219,17 +228,11 @@ def _secret(value: SecretStr | None) -> str | None:
 
 
 def _extraction(catalog: Catalog, recorder: UsageRecorder, stats: ModelStats) -> Complete:
-    """自動擷取用 `fast` 角色（10 §8）。還沒設定 `fast` 時用 `default` 角色：
+    """自動擷取用 `fast` 角色（10 §8）。還沒設定 `fast` 時用 `default` 角色（`catalog_source`）：
     F5 要求自動擷取從上線第一天就開啟，而第一次啟動只會建 `default`（DeepSeek Flash，
     就是文件指定的擷取模型）。不用使用者自己選的模型，費用記成 `memory`。
     """
-    fast = catalog_source(catalog, role="fast")
-    default = catalog_source(catalog)
-
-    async def source(user_id: int) -> Sequence[Choice]:
-        return await fast(user_id) or await default(user_id)
-
-    router = Router(source, stats=stats)
+    router = Router(catalog_source(catalog, role=BACKGROUND), stats=stats)
 
     async def complete(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
         request = ChatRequest(model="", messages=tuple(messages), params=GenParams(temperature=0))
@@ -406,7 +409,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             session_repo = SessionRepo(sessions)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
-            # 回答與記憶擷取的 Router 共用統計：狀態頁看的是所有模型呼叫
+            # 回答與記憶擷取的 Router 共用統計：總覽看的是所有模型呼叫
             stats = ModelStats()
             # 自動擷取記憶與對話滾動摘要共用 `fast` 角色（#259）
             extraction = _extraction(catalog, recorder, stats)
@@ -447,7 +450,13 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             else:
                 drive = Drive(web, settings.google_api_key.get_secret_value())
             access_repo = AccessRepo(sessions)
-            billing = Billing(access_repo, TierRepo(sessions), usage)
+            billing = Billing(
+                access_repo,
+                TierRepo(sessions),
+                usage,
+                CampaignRepo(sessions),
+                ResetRepo(sessions),
+            )
             fail_open = ModerationFailOpen(access_repo)
             moderator = _moderator(
                 catalog, http, fail_open.active, required=settings.app_env == "production"
@@ -523,8 +532,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 attachments=inputs.to_store,
                 images=inputs.take_images,
                 blocked_images=inputs.take_blocked,
-                # 使用者的模型沒有 vision 時，用 `vision` 角色把圖片轉成文字描述（#127）
-                vision=Router(catalog_source(catalog, role="vision"), stats=stats),
+                # 使用者的模型沒有 vision 時，用聊天模型裡第一個能看圖的描述圖片（#127、#464）
+                vision=Router(vision_source(catalog), stats=stats),
                 long_term=MemoryRetriever(store),
                 profiles=profiles,
                 incognito=incognito,
@@ -574,7 +583,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 GuildSettingsRepo(sessions),
                 directory,
                 violations,
-                StatusBoard(stats, usage),
+                StatusBoard(stats, usage, CampaignRepo(sessions)),
                 conversations,
                 moderation_repo,
                 flag_repo,

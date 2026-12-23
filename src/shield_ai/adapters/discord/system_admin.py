@@ -1,4 +1,4 @@
-"""`/admin` 的「⚙️ 系統」頁（#132）：審查 fail-open 與除錯模式。
+"""`/admin` 的「⚙️ 系統」頁的除錯模式與「🛡️ 審查」頁的 fail-open（#132、#464）。
 
 這裡是不依賴 `discord` 的部分：時數驗證與頁面文字。面板、Modal 與二次確認在 `admin.py`。
 寫入走 `ModerationFailOpen`、`DebugMode`（都和稽核同一個交易），這個模組只讀。
@@ -44,14 +44,12 @@ def until_text(until: datetime) -> str:
 
 
 def fail_open_line(fail_open: FailOpen) -> str:
-    """首頁與系統頁的警告。"""
+    """總覽與審查頁的警告。"""
     return f"⚠️ 審查 fail-open 中，到 {until_text(fail_open.until)}（台灣時間）"
 
 
-def system_text(
-    fail_open: FailOpen | None, note: str = "", debug: Sequence[DebugSession] = ()
-) -> str:
-    lines = ["## ⚙️ 系統", "### 審查 fail-open"]
+def fail_open_text(fail_open: FailOpen | None, note: str = "") -> str:
+    lines = ["### 審查 fail-open"]
     if note:
         lines.append(note)
     if fail_open is None:
@@ -67,7 +65,13 @@ def system_text(
         f"最長 {MAX_HOURS} 小時，到期自動恢復；審查正常判定擋下的內容照擋。"
         "每次放行都記在日誌，開啟與提前恢復寫進稽核。"
     )
-    lines.append("### 除錯模式")
+    return "\n".join(lines)
+
+
+def system_text(debug: Sequence[DebugSession], note: str = "") -> str:
+    lines = ["### 除錯模式"]
+    if note:
+        lines.append(note)
     for d in debug[:DEBUG_LIST]:
         reason = d.reason if len(d.reason) <= 60 else d.reason[:59] + "…"
         lines.append(f"- <@{d.user_id}>：到 {until_text(d.until)}（台灣時間）｜{reason}")

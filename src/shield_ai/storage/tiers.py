@@ -1,7 +1,7 @@
-"""`tiers`、`tier_grants` 的 repository（05 §4 模式 B、#318）。
+"""`tiers`、`tier_grants` 與 `user_profiles.billing_notice` 的 repository（05 §4 模式 B、#318）。
 
 只負責讀寫與「有等級時剛好一個預設」；判斷規則在 `control/billing.py`。
-每一個寫入都和稽核在同一個交易裡（`add_audit`），沒有實際變更時不寫。
+等級與授予的寫入都和稽核在同一個交易裡（`add_audit`），沒有實際變更時不寫。
 """
 
 from collections.abc import Collection
@@ -10,10 +10,11 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, or_, select, tuple_, update
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
-from shield_ai.storage.models import Model, Tier, TierGrant
+from shield_ai.storage.models import Campaign, CampaignClaim, Model, Tier, TierGrant, UserProfile
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,7 +46,7 @@ class Grant:
         }
 
 
-def _tier(row: Tier) -> TierInfo:
+def tier_info(row: Tier) -> TierInfo:
     return TierInfo(row.id, row.name, row.rank, row.daily_points, row.is_default)
 
 
@@ -53,7 +54,7 @@ def _grant(row: TierGrant) -> Grant:
     return Grant(row.id, row.target_type, row.target_id, row.guild_id, row.tier_id, row.expires_at)
 
 
-async def _lock(session: AsyncSession) -> None:
+async def write_lock(session: AsyncSession) -> None:
     """不改內容的 UPDATE：先取得寫入鎖，之後讀到的才是最新的（同 `AccessRepo.set_runtime`）。"""
     await session.execute(update(Tier).values(id=Tier.id))
 
@@ -68,7 +69,7 @@ class TierRepo:
         """由低到高。"""
         async with self._sessions() as session:
             rows = await session.scalars(select(Tier).order_by(Tier.rank, Tier.id))
-            return [_tier(r) for r in rows]
+            return [tier_info(r) for r in rows]
 
     async def save_tier(self, tier: TierInfo, *, change: Change, now: datetime) -> TierInfo:
         """新增或修改。第一個等級一定是預設；設成預設時取消原本的預設。
@@ -76,9 +77,9 @@ class TierRepo:
         不能直接取消預設（要改設另一個等級為預設），丟 `ValueError`。
         """
         async with self._sessions.begin() as session:
-            await _lock(session)
+            await write_lock(session)
             row = await session.get(Tier, tier.id)
-            old = None if row is None else _tier(row)
+            old = None if row is None else tier_info(row)
             has_default = await session.scalar(select(Tier.id).where(Tier.is_default)) is not None
             if not has_default:
                 tier = TierInfo(tier.id, tier.name, tier.rank, tier.daily_points, True)
@@ -95,9 +96,10 @@ class TierRepo:
         return tier
 
     async def delete_tier(self, tier_id: str, *, change: Change, now: datetime) -> None:
-        """預設等級、還有人在用（沒過期的授予）或有模型要求的等級不能刪，丟 `ValueError`。"""
+        """預設等級、還有人在用（沒過期的授予、沒結束的活動）或有模型要求的等級不能刪，
+        丟 `ValueError`。"""
         async with self._sessions.begin() as session:
-            await _lock(session)
+            await write_lock(session)
             row = await session.get(Tier, tier_id)
             if row is None:
                 return
@@ -108,9 +110,22 @@ class TierRepo:
             active = select(TierGrant.id).where(TierGrant.tier_id == tier_id, _not_expired(now))
             if await session.scalar(active.limit(1)):
                 raise ValueError("這個等級還有授予，請先移除")
+            in_use = (
+                select(Campaign.id)
+                .outerjoin(CampaignClaim, CampaignClaim.campaign_id == Campaign.id)
+                .where(
+                    Campaign.tier_id == tier_id,
+                    or_(Campaign.ends_at > now, CampaignClaim.expires_at > now),
+                )
+            )
+            if await session.scalar(in_use.limit(1)):
+                raise ValueError("還有沒結束的試用活動使用這個等級，不能刪除")
             await session.execute(delete(TierGrant).where(TierGrant.tier_id == tier_id))
+            await session.execute(
+                update(Campaign).where(Campaign.tier_id == tier_id).values(tier_id=None)
+            )
             await session.delete(row)
-            add_audit(session, change, asdict(_tier(row)), None, now)
+            add_audit(session, change, asdict(tier_info(row)), None, now)
 
     # ── tier_grants ──
 
@@ -126,7 +141,24 @@ class TierRepo:
                 )
                 .order_by(Tier.rank.desc(), Tier.id)
             )
-            return [_tier(r) for r in rows]
+            return [tier_info(r) for r in rows]
+
+    async def expired(
+        self, targets: Collection[tuple[str, int]], since: datetime, now: datetime
+    ) -> list[TierInfo]:
+        """這些對象在 `since` 之後到期的授予各是什麼等級，由高到低。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(Tier)
+                .join(TierGrant, TierGrant.tier_id == Tier.id)
+                .where(
+                    tuple_(TierGrant.target_type, TierGrant.target_id).in_(list(targets)),
+                    TierGrant.expires_at > since,
+                    TierGrant.expires_at <= now,
+                )
+                .order_by(Tier.rank.desc(), Tier.id)
+            )
+            return [tier_info(r) for r in rows]
 
     async def grants(self, now: datetime) -> list[Grant]:
         """沒過期的授予，新的在前（`/admin` 列出用）。"""
@@ -149,7 +181,7 @@ class TierRepo:
     ) -> None:
         """同一個對象已經有這個等級時，改成新的到期時間。沒有這個等級時丟 `ValueError`。"""
         async with self._sessions.begin() as session:
-            await _lock(session)
+            await write_lock(session)
             if await session.get(Tier, tier_id) is None:
                 raise ValueError("沒有這個等級")
             row = await session.scalar(
@@ -173,7 +205,7 @@ class TierRepo:
 
     async def remove_grant(self, grant_id: int, *, actor_id: int, now: datetime) -> None:
         async with self._sessions.begin() as session:
-            await _lock(session)
+            await write_lock(session)
             row = await session.get(TierGrant, grant_id)
             if row is None:
                 return
@@ -181,6 +213,34 @@ class TierRepo:
             await session.delete(row)
             change = Change(actor_id, "tier.revoke", target, None)
             add_audit(session, change, _grant(row).as_json(), None, now)
+
+    # ── user_profiles.billing_notice ──
+
+    async def explained_at(self, user_id: int) -> datetime | None:
+        """上次說明計費狀態的時間。"""
+        async with self._sessions() as session:
+            return await session.scalar(
+                select(UserProfile.billing_notice).where(UserProfile.user_id == user_id)
+            )
+
+    async def set_explained(self, user_id: int, at: datetime) -> None:
+        """只往後改：先開始、後完成的任務不會把時間改回去。"""
+        stmt = insert(UserProfile).values(user_id=user_id, billing_notice=at, updated_at=at)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=[UserProfile.user_id],
+            set_={"billing_notice": at},
+            where=or_(UserProfile.billing_notice.is_(None), UserProfile.billing_notice < at),
+        )
+        async with self._sessions.begin() as session:
+            await session.execute(stmt)
+
+    async def clear_explained(self, user_id: int) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(UserProfile)
+                .where(UserProfile.user_id == user_id)
+                .values(billing_notice=None)
+            )
 
 
 def _not_expired(now: datetime) -> Any:

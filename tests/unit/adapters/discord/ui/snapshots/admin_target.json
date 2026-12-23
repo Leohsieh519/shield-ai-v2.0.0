@@ -1,0 +1,163 @@
+[
+  {
+    "type": 17,
+    "accent_color": 6583435,
+    "spoiler": false,
+    "components": [
+      {
+        "type": 10,
+        "content": "## 👤 使用者與伺服器\n### 使用者 <@3> `3`\n✅ 使用者：使用者每分鐘請求數 `3`：設成 9。\n- 封鎖：⏳ 冷卻到 2026-12-11 14:00\n  - 原因：洗版\n- 內測名單：✅ 在名單上\n  - 備註：朋友\n**配額**\n- 每人每日回合數：20 · 沿用全域\n- 使用者每分鐘請求數：**9** · 自己的設定\n- 使用者每日工具使用次數：不限制 · 沿用全域\n-# 時間是台灣時間；每個變更都寫進稽核日誌。黑名單優先於內測名單。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 4,
+            "disabled": false,
+            "label": "⛔ 封鎖 / 冷卻…",
+            "custom_id": "sa:1:panel:admin:access.block"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "解除封鎖…",
+            "custom_id": "sa:1:panel:admin:access.unblock"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "➖ 移出內測名單…",
+            "custom_id": "sa:1:panel:admin:access.beta_remove"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "✏️ 設定配額…",
+            "custom_id": "sa:1:panel:admin:access.target_quota"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "💳 等級與重置…",
+            "custom_id": "sa:1:panel:admin:access.target_billing"
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 1,
+            "disabled": false,
+            "label": "🔍 換一個對象…",
+            "custom_id": "sa:1:panel:admin:access.target"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "↩️ 回清單",
+            "custom_id": "sa:1:panel:admin:access.target_back"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🔄 重新整理",
+            "custom_id": "sa:1:panel:admin:access.reload_access"
+          }
+        ]
+      },
+      {
+        "type": 14,
+        "divider": true,
+        "spacing": 1
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:access.page",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "切換頁面…",
+            "options": [
+              {
+                "label": "總覽",
+                "value": "home",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🏠"
+                }
+              },
+              {
+                "label": "使用者與伺服器",
+                "value": "access",
+                "default": true,
+                "emoji": {
+                  "id": null,
+                  "name": "👤"
+                }
+              },
+              {
+                "label": "方案與額度",
+                "value": "plans",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "💳"
+                }
+              },
+              {
+                "label": "模型",
+                "value": "models",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🤖"
+                }
+              },
+              {
+                "label": "功能與工具",
+                "value": "controls",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🧰"
+                }
+              },
+              {
+                "label": "審查",
+                "value": "moderation",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🛡️"
+                }
+              },
+              {
+                "label": "系統",
+                "value": "system",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "⚙️"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

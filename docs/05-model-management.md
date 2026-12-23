@@ -97,7 +97,7 @@ capabilities:
 
 **思考強度（#115）**：agent loop 每回合都送使用者 `/設定` 的強度（`none` / `low` / `medium` / `high`，預設 `high`，上限 `high`）。Router 依每個模型的 `reasoning` 調整（`router.effort_for`）：`none`（沒寫也是）不送、`always` 關不掉（「關」改送 `low`）、`toggle` 照送；備援模型各自調整。`none` 的送法：OpenAI 格式（Chat Completions、Responses）原樣送 `none`；Anthropic 送 `thinking: {type: "disabled"}`；Gemini 3 關不掉，送 `thinkingLevel: MINIMAL`。在 `/admin` →「🤖 模型」→「🧩 能力」編輯（見 §2）。
 
-例如使用者選了不支援 vision 的模型又傳了圖片，Router 會自動把「看圖」這一步交給設定的 `vision` 預設模型，或者直接告知使用者，而不是丟一個錯誤出去。
+例如使用者選了不支援 vision 的模型又傳了圖片，Router 會自動把「看圖」這一步交給聊天模型（`default` 與備援）裡第一個能看圖的（#464），或者直接告知使用者，而不是丟一個錯誤出去。
 
 ## 2. 開發者面板（`/admin` →「模型」頁）
 
@@ -107,7 +107,7 @@ capabilities:
 |---|---|
 | 供應商 | 列表（狀態、延遲、錯誤率）；「➕ 新增」→ 選內建廠商（base URL 與 `<廠商>_API_KEYS` 自動帶入；主機上有金鑰就直接列出 `/models` 的模型，可以接著新增，#104），或「其他 OpenAI 相容」→ Modal：名稱、base_url、`key_env`；「🧪 測試」打一次最小請求；啟用 / 停用 |
 | 模型 | 列表（狀態、延遲、今日用量、錯誤率，分頁）；「➕ 新增」→ 選供應商 → 列出供應商 `/models` 的模型（或手動輸入）→ Modal：模型 ID、顯示名稱、種類（選單）、價格（每百萬 token）；別名之後加；「🧩 能力」編輯模型能力（#132，見下）、倍率與最低等級（#318）；啟用 / 停用；「🧪 試跑」顯示 token 與費用 |
-| 角色 | `default` / `fast` / `vision` / `moderation` / `moderation_image` / `image`（生圖）各一列，用選單選主要模型與備援順序（審查模型細節見 02 文件 §4.5） |
+| 角色 | 💬 聊天（`default`）、⚙️ 背景工作（`fast`，可以不選 = 跟著聊天模型）、🛡️ 文字審查（`moderation`）、🛡️ 圖片審查（`moderation_image`）、🎨 生圖（`image`）各一列，用選單選主要模型與備援順序（審查模型細節見 02 文件 §4.5）。看圖不用設定：用聊天模型裡第一個能看圖的（#464）。新增 chat 模型時會問能不能看圖 |
 
 **模型能力編輯（#132）**：「🧩 能力」→ 選供應商 → 選 chat 模型，用兩個選單改程式有在讀的能力：`reasoning`（不思考 `none` / 一律思考 `always` / 可切換 `toggle`）與 `vision`（看圖開 / 關）。選了就存：寫進 `models.capabilities_json`、寫稽核（`model.capability`，對象是 `model:<供應商>/<模型 ID>:<能力>`，舊值 → 新值，沒寫過的能力以預設比較，沒有變更不寫）、重新載入目錄，不用重啟，下一次回答就照新的能力送請求。模型列表每個模型後面顯示能力摘要，例如「💭 可切換 · 👁 看圖」。其他能力（`tools`、`max_output` 等）程式還沒有在讀，介面不提供。
 
@@ -156,25 +156,37 @@ capabilities:
 
 | 開關 | 決定什麼 | 在哪裡切換 |
 |---|---|---|
-| **內測模式** | 誰能用 bot：開啟時只有內測名單中的使用者 / 伺服器能用（F10） | 🔑 存取 |
-| **計費模式** | 怎麼計費：`試用期`（只控總量，下方模式 A）或 `正式`（等級 + 點數，模式 B） | 🎛️ 功能與配額 |
-| **試用活動** | 在正式計費下，讓**特定對象**暫時享有試用待遇（行銷用） | 🎛️ 功能與配額 |
+| **內測模式** | 誰能用 bot：開啟時只有內測名單中的使用者 / 伺服器能用（F10） | 👤 使用者與伺服器 |
+| **計費模式** | 怎麼計費：`試用期`（只控總量，下方模式 A）或 `正式`（等級 + 點數，模式 B） | 💳 方案與額度 |
+| **試用活動** | 在正式計費下，讓**特定對象**暫時享有試用待遇（行銷用） | 💳 方案與額度 |
 
 內測模式和計費模式彼此獨立，四種組合都合理：例如「內測中 + 試用期」（初期）、「公開 + 試用期」（公開推廣）、「公開 + 正式計費 + 新使用者試用活動」（長期）。
 
 **試用活動**：
 
 ```
-campaigns: id, name, scope, starts_at, ends_at, benefit, banner_text, max_users, enabled
-  scope:   all | new_users(註冊後 N 天) | guild:<id> | role:<guild_id/role_id>
-  benefit: trial_billing（照模式 A 只控總量）| tier:<tier_id>（暫時升級）| points_bonus:<n> | multiplier_discount:<%>
+campaigns:       id, name, scope[all|new_users|guild|role], scope_id, new_user_days,
+                 benefit[tier|points_bonus|multiplier_discount|reset_card], tier_id, amount, card_days,
+                 starts_at, ends_at, banner_text, max_users, enabled
+campaign_claims: campaign_id, user_id, claimed_at, expires_at      -- 每個活動每人一筆
+reset_cards:     id, user_id, campaign_id, created_by, created_at, expires_at, used_at
+usage_resets:    id, user_id（空 = 所有人）, created_by, created_at
 ```
 
-- 活動實際上是發一筆**有到期日的 `tier_grants`** 或點數，沿用模式 B 的資料表，不另外寫一套計費邏輯。
-- `max_users` 限制名額，避免被洗帳號；`new_users` 以第一次使用 bot 的時間判斷，同一個 Discord 帳號只能領一次。
-- 公告：活動期間，回答卡頁尾和 `/說明` 顯示 `banner_text`（例如「🎉 限時試用中，至 1/31」）；結束前 3 天提醒一次。
+- **領取**：正式計費時，符合資格的人提問、打開 `/模型` 或 `/說明` 就自動領取，不用另外操作。領了之後優惠跟著使用者，在其他伺服器和私訊也算，到領取當時的活動結束時間為止；停用活動只停止新的領取。試用期不領取。
+- **優惠**（#318）：`tier` 視為有那個等級，和授予的等級取最高的；`points_bonus` 每天多 `amount` 點；`multiplier_discount` 扣點減少 `amount`%（20 = 打 8 折）。同一種只取最好的一個，不累加；不同種可以同時生效。點數不限的等級不受影響。想做「照模式 A 只控總量」的活動，用一個點數不限的等級就好。
+- `max_users` 限制名額（0 = 不限），和領取在同一句 SQL 裡檢查，同時領取也不會超過；`new_users` 以 `usage_events` 最早一筆判斷是不是在 `new_user_days` 天內。同一個 Discord 帳號只能領一次，「刪除我的所有資料」也保留領取紀錄。
+- 還沒結束的活動使用的等級不能刪除。
+- **重置**（#318）：把今天的點數與每日回合數一起歸零，從重置的時間重新計算；`usage_events` 不動，所以預算與費用統計、速率限制、工具次數都不受影響。
+  - 立即重置：Developer 重置某個人或所有人，試用期也有效（重置每日回合數），寫稽核。
+  - 重置卡：Developer 直接送（一次最多 100 張，寫稽核），或由 `reset_card` 活動在領取時發 `amount` 張；`card_days` 是領取後幾天內有效，空的是不會過期。卡片有自己的期限，活動結束後照樣能用。
+  - 使用者自己決定什麼時候用，只有正式計費時能用。今天還沒用過額度時不會扣卡；同時按很多次也只會用掉一張。點數不夠而降級時，頁尾會提到還有幾張卡。在 `/模型` 使用，按兩次才會扣，先用快到期的。
+  - 「刪除我的所有資料」保留重置卡與重置紀錄。
+- 公告：活動期間，**領了的人**在回答卡頁尾和 `/說明` 看到 `banner_text`（例如「🎉 限時試用中，至 1/31」，80 字以內）；沒領到（名額滿、不符合資格）的人不顯示。同時參加好幾個活動時，頁尾只放最快結束的那一個，`/說明` 全部列出。結束前 3 天提醒一次（重置卡有自己的期限，不提醒）。
 - **切換時的告知**：計費模式從試用期改成正式、或某人的活動到期時，使用者下次使用會收到一次說明（現在的等級、點數、怎麼取得更多），不會在任務進行到一半突然中斷：已開始的任務照舊的規則跑完。
-- 每次切換、每個活動的建立與修改都寫入稽核日誌；活動成效（參與人數、到期後留下來的人數、費用）顯示在「狀態」頁。
+  - 說明放在回答卡頁尾，回答完成才算看過；回合失敗時下次再說明。Developer 手動移除授予不另外告知；到期後仍有一樣高或更高的等級（或一樣好的優惠）時也不告知。
+  - `user_profiles.billing_notice` 記上次說明的**時間**，不記等級：角色與伺服器的授予只在那個伺服器有效，比較等級會把換地方誤認成到期。試用期使用時清掉，再切到正式計費會重新說明。
+- 每次切換、每個活動的建立與修改都寫入稽核日誌；活動成效（參與人數、到期後留下來的人數、費用）顯示在「狀態」頁（最近 5 個有人領取的活動）。費用從領取算到優惠到期；同一個人參加兩個活動時，兩邊都算。
 
 ### 模式 A：試用期
 
@@ -184,7 +196,7 @@ campaigns: id, name, scope, starts_at, ends_at, benefit, banner_text, max_users,
 
 ### 模式 B：正式計費（等級 + 點數倍率）
 
-> **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示、`/admin` 的「💳 計費」（模式、等級、授予）與模型的倍率、最低等級。沒有切換過就是試用期。切換或到期時的告知、試用活動、重置在後面的 PR。
+> **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示、`/admin` 的「💳 計費」（模式、等級、授予）與模型的倍率、最低等級。沒有切換過就是試用期。切換或到期時會告知一次。試用活動也做好了（`storage/campaigns.py`），在 `/admin` 的「🎉 試用活動」建立與管理。重置與重置卡也做好了（`storage/resets.py`）：在 `/admin` 的「💳 計費」重置或送卡，使用者在 `/模型` 用卡。活動的公告、結束前提醒與成效統計都做好了。
 
 ```
 tiers:        id, name, rank, daily_points, is_default
@@ -211,7 +223,7 @@ usage_events: user_id, model, input_tokens, output_tokens, cost_usd, points
 
 ```
 決定模型 = 使用者選擇（若有權限且模型健康）
-        → 否則該角色（default/vision/fast）的預設
+        → 否則該角色（default/fast）的預設；fast 沒設定時用 default
 呼叫失敗：
   429 / 5xx / 逾時 → 換同供應商的下一把金鑰 → 換 fallback 清單的下一個模型
   402（餘額不足）→ 這把金鑰冷卻，同上；404（模型下架、改名）→ 直接換 fallback 清單的下一個模型
@@ -322,7 +334,7 @@ API 重點：端點是 `POST https://api.typesafe.ai/v1/systemone`，模型名�
 providers(id, name, adapter, base_url, key_ref, key_encrypted, rpm, tpm, enabled, extra_json)
 models(id, provider_id, model_id, alias, display_name, kind[chat|moderation|judgment|image], capabilities_json,
        price_in, price_out, price_cache_hit, multiplier, min_tier, enabled, sort_order)
-model_roles(role, scope_type, scope_id, model_id, fallback_ids[])   -- role：default / fast / vision / moderation / moderation_image / image
+model_roles(role, scope_type, scope_id, model_id, fallback_ids[])   -- role：default / fast / moderation / moderation_image / image
 user_model_prefs(user_id, scope_type, scope_id, model_id)
 model_allowlists(scope_type, scope_id, model_ids[])
 tiers(id, name, rank, daily_points, is_default)                      -- §4 模式 B

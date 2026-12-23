@@ -6,7 +6,7 @@
     "components": [
       {
         "type": 10,
-        "content": "## 🤖 模型目錄\n### 🟢 deepseek\n`https://api.deepseek.com` · 金鑰 `DS_KEYS`（2 把）\n- 🟢 DeepSeek `deepseek-chat` · chat · $0.3 / $1.2\n### 角色\n- `default`：DeepSeek\n- `fast`：（沒有可用的模型）\n- `vision`：（沒有可用的模型）\n- `moderation`：（沒有可用的模型）\n- `moderation_image`：（沒有可用的模型）\n- `image`：（沒有可用的模型）\n-# 價格是每百萬 token 的 USD（輸入 / 輸出）；💭 思考、👁 看圖在 🧩 能力編輯。"
+        "content": "## 🤖 模型目錄\n### 🟢 deepseek\n`https://api.deepseek.com` · 金鑰 `DS_KEYS`（2 把）\n- 🟢 DeepSeek `deepseek-chat` · chat · $0.3 / $1.2\n### 角色\n- 💬 聊天：DeepSeek\n- ⚙️ 背景工作：跟著聊天模型\n- 🛡️ 文字審查：（沒有可用的模型）\n- 🛡️ 圖片審查：（沒有可用的模型）\n- 🎨 生圖：（沒有可用的模型）\n- 👁 看圖：聊天模型都不能看圖（自動）\n-# 價格是每百萬 token 的 USD（輸入 / 輸出）；💭 思考、👁 看圖在 🧩 能力編輯。"
       },
       {
         "type": 1,
@@ -111,7 +111,7 @@
             "placeholder": "切換頁面…",
             "options": [
               {
-                "label": "首頁",
+                "label": "總覽",
                 "value": "home",
                 "default": false,
                 "emoji": {
@@ -120,21 +120,21 @@
                 }
               },
               {
-                "label": "狀態",
-                "value": "status",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "📊"
-                }
-              },
-              {
-                "label": "存取",
+                "label": "使用者與伺服器",
                 "value": "access",
                 "default": false,
                 "emoji": {
                   "id": null,
-                  "name": "🔑"
+                  "name": "👤"
+                }
+              },
+              {
+                "label": "方案與額度",
+                "value": "plans",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "💳"
                 }
               },
               {
@@ -147,21 +147,21 @@
                 }
               },
               {
+                "label": "功能與工具",
+                "value": "controls",
+                "default": false,
+                "emoji": {
+                  "id": null,
+                  "name": "🧰"
+                }
+              },
+              {
                 "label": "審查",
                 "value": "moderation",
                 "default": false,
                 "emoji": {
                   "id": null,
                   "name": "🛡️"
-                }
-              },
-              {
-                "label": "功能與配額",
-                "value": "controls",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "🎛️"
                 }
               },
               {
