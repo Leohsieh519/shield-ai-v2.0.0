@@ -180,6 +180,13 @@ PREVIEW_CHARS = 1000
 """核准卡參數預覽的長度上限（#269）。"""
 REASON_CHARS = 300
 """核准卡上模型寫的理由的長度上限。"""
+LAST_STEP = Message(
+    "system",
+    "這是最後一步，不能再使用工具。用目前查到的資料直接寫出完整的回答；"
+    "不完整的地方說明還缺什麼，不要再說接下來要做什麼。",
+)
+"""附在最後一次請求的尾端；不寫進 `messages`（#581）。"""
+NO_ANSWER = "這次沒有整理出答案。可以把問題拆小一點再問一次。"
 DENIED = "使用者拒絕了這個操作，沒有執行。不要再呼叫同一個操作；換別的方法，或直接回答。"
 """拒絕時交回模型的工具結果（07 §7）。"""
 
@@ -686,17 +693,20 @@ class AgentLoop:
         # 每一步都重新選模型：主要模型恢復了就換回來；用了備援時 footer 註明原本的選擇
         fallback_from: str | None = None
         used: Choice | None = None
-        for step in range(turn.step, self._max_steps):
+        retried = False  # 模型回空白時，不給工具再問一次（#581）
+        while (step := turn.step) < self._max_steps:
             if session_id in self._cancelled:
                 yield TurnFailed("已停止")
                 return
-            turn.step = step
-            last = parent is None and step == self._max_steps - 1
-            if last and step > 0:
+            last = retried or step == self._max_steps - 1
+            if last and step > 0 and not retried:
                 # 前面每一步都在用工具，步數用完：這一步強制直接回答（#259 決定維持自動總結）
                 yield StateChanged("limit")
             # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
             recitation = self._planner.recitation(session_id) if self._planner is not None else None
+            tail = [
+                m for m in (recitation, LAST_STEP if last and (step > 0 or retried) else None) if m
+            ]
             choices = await self._choices(turn)
             tools = offered(
                 self._tools.values(),
@@ -707,8 +717,10 @@ class AgentLoop:
             )
             request = ChatRequest(
                 model="",  # Router 換成實際模型的 ID
-                messages=(*messages, recitation) if recitation else tuple(messages),
-                tools=tuple(
+                messages=(*messages, *tail),
+                tools=()
+                if retried
+                else tuple(
                     _schema(t) if t is finder or t is skill_tool else self._schemas[t.name]
                     for t in tools.values()
                 ),
@@ -782,6 +794,15 @@ class AgentLoop:
                     for _, c in sorted(partial.items())
                 )
             )
+            # 最後一步只看這一步寫的：前面的「我先查一下」不算答案
+            answer = "".join(text if last else turn.answer)
+            if not calls and not turn.files and not answer.strip():
+                log.warning("blank_answer", step=step, model=used.model_id if used else None)
+                if retried:
+                    yield TurnFailed(NO_ANSWER, retryable=True)
+                    return
+                retried = True
+                continue
             messages.append(
                 Message(
                     "assistant",
@@ -853,10 +874,6 @@ class AgentLoop:
                 )
                 return
 
-            if parent is not None and step + 1 == self._max_steps:
-                # 沒有下一步能讀工具結果，不再執行有副作用或要計費的操作。
-                yield StateChanged("limit")
-                return
             prepared = [self._prepare(c, tools) for c in calls]
             delegates = [p for p in prepared if p.call.name == DELEGATE and not p.error]
             for p in delegates[self._max_delegates :]:
@@ -1506,8 +1523,8 @@ class AgentLoop:
                 if self._writes is not None:
                     self._writes.mark_external(ctx.session_id)
                 return ToolResult.untrusted(event.text[:4000], source=f"delegate:{spec.name}")
-            if isinstance(event, StateChanged) and event.state == "limit":
-                return ToolResult("子 Agent 已達步數上限", is_error=True)
+            if isinstance(event, TurnFailed) and event.message == NO_ANSWER:
+                return ToolResult("子 Agent 沒有整理出結論", is_error=True)
         return ToolResult("子 Agent 執行失敗", is_error=True)
 
     async def _available_skills(self, inbound: InboundMessage) -> dict[str, Skill]:
