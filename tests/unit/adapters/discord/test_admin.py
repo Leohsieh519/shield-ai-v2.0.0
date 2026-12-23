@@ -2682,13 +2682,13 @@ def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
     _snapshot(view, "admin_capabilities.json")
 
 
-# ── 🎛️ 功能與配額：功能旗標（#132）──
+# ── 🧰 功能與工具：功能旗標（#132）──
 
 
 async def _flags_panel(
     catalog: Catalog, home: Home, role: Any = "developer", layer: str = "global"
 ) -> AdminPanel:
-    """切到功能與配額頁的面板（和真的一樣走 `_switch`，讀伺服器與旗標）。"""
+    """切到功能與工具頁的面板（和真的一樣走 `_switch`，讀伺服器與旗標）。"""
     panel = AdminPanel(catalog, no_discover, role, home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
     await panel._switch(FakeInteraction(values=["controls"]))  # type: ignore[arg-type]
@@ -2709,9 +2709,10 @@ def _row(panel: AdminPanel, key: str) -> str:
     return next(line for line in _text(panel).splitlines() if f"{key}" in line)
 
 
-def test_controls_page_visible_to_staff_only() -> None:
-    assert ADMIN.page("controls", "developer")
-    assert ADMIN.page("controls", "guild_admin") is None and ADMIN.page("controls", "user") is None
+@pytest.mark.parametrize("page", ["controls", "plans"])
+def test_controls_and_plans_visible_to_staff_only(page: str) -> None:
+    assert ADMIN.page(page, "developer")
+    assert ADMIN.page(page, "guild_admin") is None and ADMIN.page(page, "user") is None
 
 
 async def test_switch_to_controls_shows_effective_state(catalog: Catalog, home: Home) -> None:
@@ -2812,9 +2813,6 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "↩️ 沿用上層",
         "📝 附原因…",
         "🔄 重新整理",
-        "✏️ 設定配額…",
-        "💳 計費…",
-        "🎉 試用活動…",
         "🛡️ 要核准的工具…",
     }
     # 上層（全域預設）關掉的功能，伺服器層沿用上層仍然是關
@@ -2826,9 +2824,6 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "↩️ 沿用預設",
         "📝 附原因…",
         "🔄 重新整理",
-        "✏️ 設定配額…",
-        "💳 計費…",
-        "🎉 試用活動…",
         "🛡️ 要核准的工具…",
     }
 
@@ -3069,10 +3064,18 @@ async def test_controls_page_worst_case_within_limits(catalog: Catalog, home: Ho
 
 def test_flags_text_without_rows_is_still_valid() -> None:
     text = flags_text([], "channel", None)
-    assert "還沒選頻道" in text and text.startswith("## 🎛️ 功能與配額")
+    assert "還沒選頻道" in text and text.startswith("## 🧰 功能與工具")
 
 
-# ── 🎛️ 功能與配額：配額與預算（#132）──
+# ── 💳 方案與額度：配額與預算（#132）──
+
+
+async def _plans_panel(catalog: Catalog, home: Home, role: Any = "developer") -> AdminPanel:
+    """切到方案與額度頁的面板（和真的一樣走 `_switch`，讀配額）。"""
+    panel = AdminPanel(catalog, no_discover, role, home, IDLE)
+    panel.origin = FakeInteraction()  # type: ignore[assignment]
+    await panel._switch(FakeInteraction(values=["plans"]))  # type: ignore[arg-type]
+    return panel
 
 
 async def _quota_audit(db: async_sessionmaker[AsyncSession]) -> list[Any]:
@@ -3126,7 +3129,7 @@ def test_quota_choices_follow_what_quotas_py_reads() -> None:
     assert len(QUOTA_CHOICES) <= 25  # 選單上限
 
 
-async def test_controls_page_shows_defaults_overrides_and_spend(
+async def test_plans_page_shows_defaults_overrides_and_spend(
     catalog: Catalog, home: Home, usage_repo: UsageRepo
 ) -> None:
     await usage_repo.add(UsageRecord(1, None, "s", "m", "chat", 1, 1, 0, 0, 1.25, NOW))
@@ -3134,7 +3137,7 @@ async def test_controls_page_shows_defaults_overrides_and_spend(
     await home.quota.set("global", 0, RATE_KEYS["user"], 3, actor_id=OWNER, reason=None)
     await home.quota.set("user", 5, DAILY_TURNS, 0, actor_id=OWNER, reason=None)
     await home.quota.set("guild", GUILD, DAILY_BUDGET, 0, actor_id=OWNER, reason=None)
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     text = _text(panel)
     assert "### 💰 配額與預算" in text
     assert "- 每人每日回合數：**20** · 預設" in text
@@ -3144,7 +3147,7 @@ async def test_controls_page_shows_defaults_overrides_and_spend(
     assert "**個別對象的覆寫**（2）" in text
     assert f"- 伺服器 `{GUILD}` · 每日預算：$0（停止服務）" in text
     assert "- 使用者 <@5> `5` · 每人每日回合數：不限制" in text
-    _snapshot(panel, "admin_controls_quota.json")
+    _snapshot(panel, "admin_plans.json")
 
 
 @pytest.mark.parametrize(
@@ -3170,7 +3173,7 @@ async def test_set_quota_writes_with_audit(
     text: str,
     stored: float,
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     target = "" if scope == "global" else f"<@{4242}>"
     with capture_logs() as logs:
         submit = await _submit_quota(panel, scope, key, text, target=target, reason="活動")
@@ -3186,7 +3189,7 @@ async def test_set_quota_writes_with_audit(
 
 
 async def test_set_quota_takes_effect(catalog: Catalog, home: Home) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     await _submit_quota(panel, "user", DAILY_TURNS, "3", target="42")
     assert (await home.quota.turns_today(42))[1] == 3
     assert (await home.quota.turns_today(43))[1] == 20  # 其他人不受影響
@@ -3197,7 +3200,7 @@ async def test_set_quota_takes_effect(catalog: Catalog, home: Home) -> None:
 async def test_unchanged_quota_is_not_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     await _submit_quota(panel, "global", DAILY_TURNS, "30")
     with capture_logs() as logs:
         await _submit_quota(panel, "global", DAILY_TURNS, "30")
@@ -3214,7 +3217,7 @@ async def test_blank_value_deletes_override(
     db_sessions: async_sessionmaker[AsyncSession],
     quota_repo: QuotaRepo,
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     await _submit_quota(panel, "guild", DAILY_BUDGET, "9", target=str(GUILD))
     await _submit_quota(panel, "guild", DAILY_BUDGET, "  ", target=str(GUILD), reason="不限了")
     assert await quota_repo.values([DAILY_BUDGET], [("guild", GUILD)]) == {}
@@ -3264,7 +3267,7 @@ async def test_quota_input_is_validated(
     text: str,
     target: str,
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     submit = await _submit_quota(panel, scope, key, text, target=target)
     assert submit.response.edited == [] and submit.response.sent[0][0].startswith("⛔")
     assert submit.response.sent_kwargs[0]["ephemeral"]
@@ -3274,7 +3277,7 @@ async def test_quota_input_is_validated(
 async def test_forged_or_missing_choice_is_rejected(
     catalog: Catalog, home: Home, quota_repo: QuotaRepo
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     for values in ([], ["global:nope"], ["user:daily_budget_usd"], ["x"]):
         modal = QuotaModal(panel)
         modal.choice._values = values  # type: ignore[arg-type]
@@ -3289,7 +3292,7 @@ async def test_count_zero_is_applied_without_confirmation(
     catalog: Catalog, home: Home, quota_repo: QuotaRepo
 ) -> None:
     # 次數類 0 = 不限制，不是危險操作
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     submit = await _submit_quota(panel, "global", DAILY_TURNS, "0")
     assert submit.response.edited == [panel] and submit.response.sent == []
     assert await quota_repo.overrides() == {("global", 0, DAILY_TURNS): 0.0}
@@ -3308,7 +3311,7 @@ async def test_budget_zero_needs_confirmation(
     key: str,
     target: str,
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     submit = await _submit_quota(panel, scope, key, "0", target=target, reason="成本失控")
     confirm = submit.response.sent[0][1]
     assert isinstance(confirm, QuotaConfirm) and submit.response.sent_kwargs[0]["ephemeral"]
@@ -3337,7 +3340,7 @@ async def test_budget_zero_needs_confirmation(
 async def test_clearing_a_budget_needs_no_confirmation(
     catalog: Catalog, home: Home, quota_repo: QuotaRepo
 ) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     await home.quota.set("guild", GUILD, DAILY_BUDGET, 0, actor_id=OWNER, reason=None)
     submit = await _submit_quota(panel, "guild", DAILY_BUDGET, "", target=str(GUILD))
     assert submit.response.edited == [panel] and submit.response.sent == []
@@ -3345,7 +3348,7 @@ async def test_clearing_a_budget_needs_no_confirmation(
 
 
 async def test_quota_actions_are_staff_only(catalog: Catalog, home: Home) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     pending = PendingQuota("global", 0, _item(DAILY_BUDGET), 0.0, None)
     for view in (panel, QuotaConfirm(panel, pending), QuotaModal(panel)):
         stranger = FakeInteraction(user_id=99)
@@ -3355,7 +3358,7 @@ async def test_quota_actions_are_staff_only(catalog: Catalog, home: Home) -> Non
 
     # Developer 可以；被取消 Developer 後，送出 Modal 前的檢查就擋下
     await make_developer(home)
-    modal = QuotaModal(await _flags_panel(catalog, home, role="developer"))
+    modal = QuotaModal(await _plans_panel(catalog, home, role="developer"))
     assert await modal.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
     await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
     revoked = FakeInteraction(user_id=DEV)
@@ -3367,19 +3370,19 @@ async def test_developer_quota_audit_actor(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     await make_developer(home)
-    panel = await _flags_panel(catalog, home, role="developer")
+    panel = await _plans_panel(catalog, home, role="developer")
     await _submit_quota(panel, "global", DAILY_TURNS, "11", who=DEV)
     assert [r[0] for r in await _quota_audit(db_sessions)] == [DEV]
 
 
 async def test_edit_button_opens_modal_and_reload_rereads(catalog: Catalog, home: Home) -> None:
-    panel = await _flags_panel(catalog, home)
+    panel = await _plans_panel(catalog, home)
     click = FakeInteraction()
     await panel._quota_edit(click)  # type: ignore[arg-type]
     assert isinstance(click.response.modals[0], QuotaModal)
     await home.quota.set("global", 0, DAILY_TURNS, 33, actor_id=OWNER, reason=None)
     assert "**33**" not in _text(panel)
-    await panel._flag_reload(FakeInteraction())  # type: ignore[arg-type]
+    await panel._quota_reload(FakeInteraction())  # type: ignore[arg-type]
     assert "- 每人每日回合數：**33** · 全域覆寫（預設 20）" in _text(panel)
 
 
@@ -3396,33 +3399,19 @@ def test_quota_text_truncates_overrides() -> None:
     assert quota_text(QuotaView(), QUOTA_DEFAULTS).count("預設") >= 8  # 沒有花費資料也能畫
 
 
-async def test_controls_page_worst_case_with_quotas_within_limits(
-    catalog: Catalog, home: Home
-) -> None:
-    # 每個項目都有全域覆寫、很多個別覆寫（ID 最長）、各旗標設定不一樣、備註最長：
-    # 字數與元件數仍在上限內
+async def test_plans_page_worst_case_within_limits(catalog: Catalog, home: Home) -> None:
+    # 每個項目都有全域覆寫、很多個別覆寫（ID 最長）、備註最長：字數與元件數仍在上限內
     big = 2**62
     for item in QUOTA_KEYS:
         await home.quota.set("global", 0, item.key, MAX_BUDGET, actor_id=OWNER, reason=None)
     for scope, item in (v for v in QUOTA_CHOICES.values() if v[0] != "global"):
         for i in range(3):  # 超過列出的上限，要有「還有 N 筆」
             await home.quota.set(scope, big - i, item.key, MAX_COUNT, actor_id=OWNER, reason=None)
-    for key in ("tools.image_gen", "tools.remember", "tools.ncdr_alerts"):
-        await home.flags.set("global", 0, key, False, actor_id=OWNER, reason=None)
-    for layer in ("global", "guild", "channel"):
-        panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-        panel.origin = FakeInteraction()  # type: ignore[assignment]
-        await panel._switch(FakeInteraction(values=["controls"], guild_id=big))  # type: ignore[arg-type]
-        await panel._flag_layer(FakeInteraction(values=[layer]))  # type: ignore[arg-type]
-        if layer == "channel":
-            await panel._flag_channel(FakeInteraction(values=[str(big + 1)]))  # type: ignore[arg-type]
-        panel.flag_note = "✅ " + "字" * 200
-        panel.quota_note = "✅ " + "字" * 200
-        panel.render()
-        assert within_limits(panel), (layer, panel.content_length())
-        assert "還有 12 筆沒有列出" in _text(panel)
-        rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
-        assert all(len(r.children) <= 5 for r in rows), layer
+    panel = await _plans_panel(catalog, home)
+    panel.quota_note = "✅ " + "字" * 200
+    panel.render()
+    assert within_limits(panel), panel.content_length()
+    assert "還有 12 筆沒有列出" in _text(panel)
     confirm = QuotaConfirm(panel, PendingQuota("guild", big, _item(DAILY_BUDGET), 0.0, "字" * 200))
     assert within_limits(confirm)
     modal = QuotaModal(panel)
@@ -4184,8 +4173,8 @@ async def test_balance_pages_do_not_repeat_requests(
 # ── 💳 計費（#318 PR C）；畫面本身在 test_billing_admin.py ──
 
 
-async def test_open_billing_from_controls(catalog: Catalog, home: Home) -> None:
-    panel = await _flags_panel(catalog, home)
+async def test_open_billing_from_plans(catalog: Catalog, home: Home) -> None:
+    panel = await _plans_panel(catalog, home)
     assert within_limits(panel)
     [button] = [c for c in panel.walk_children() if "計費" in (getattr(c, "label", None) or "")]
     click = FakeInteraction()

@@ -1,6 +1,6 @@
 """開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）、
-「🔑 存取」（#132）、「🛡️ 審查」（#138）、「🎛️ 功能與配額」（#132）、「⚙️ 系統」（#132）
-與「🤖 模型」頁（05 §2、#90）。
+「🔑 存取」（#132）、「💳 方案與額度」、「🧰 功能與工具」（#132、#464）、「🛡️ 審查」（#138）、
+「⚙️ 系統」（#132）與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
 - 只有 Developer 能開（一種角色，權限都相同，#222）；每次操作都在伺服器端重查角色（`_StaffOnly`）。
@@ -11,10 +11,11 @@
 - 審查頁：使用者審查佇列（`moderation_events` 的待處理事件）：標記誤判 / 確認、顯示原文
   （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
   `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Developer，要先取消指派。
-- 功能與配額頁：功能旗標與配額與預算。旗標是全域 / 這個伺服器 / 指定頻道三層，每項功能設
-  開 / 關 / 沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認。配額與預算
+- 功能與工具頁：功能旗標與要核准的工具。旗標是全域 / 這個伺服器 / 指定頻道三層，每項功能設
+  開 / 關 / 沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認。原因選填。
+- 方案與額度頁：計費（`billing_admin.py`）、試用活動（`campaign_admin.py`）與配額與預算。配額
   列出預設與覆寫，Modal 設定（`TrialQuota.set`，和稽核同一個交易；留空 = 刪除覆寫），預算設成 0
-  要二次確認（`quota_admin.py` 放驗證與頁面文字）。原因都是選填。
+  要二次確認（`quota_admin.py` 放驗證與頁面文字）。原因選填。
 - 系統頁：審查 fail-open。「暫時 fail-open」Modal 填原因（必填）與時數（1 到 24）→ 二次確認 →
   寫入 `runtime_settings`，和稽核（`moderation.fail_open`）同一個交易；「恢復 fail-closed」
   提前結束（`moderation.fail_closed`）。開啟中首頁與系統頁都顯示警告
@@ -221,7 +222,7 @@ FLAG_CHANNEL_TYPES = [
 ]
 FLAG_NO_TARGET = "請先在面板上選好要設定的頻道。"
 FLAG_VALUES: dict[str, bool | None] = {"on": True, "off": False, "inherit": None}
-"""🎛️ 附原因 Modal 的選單值。"""
+"""🧰 附原因 Modal 的選單值。"""
 
 
 async def is_builtin(interaction: discord.Interaction) -> bool:
@@ -317,19 +318,19 @@ class Home:
     moderation: ModerationRepo
     """🛡️ 審查頁的事件佇列。"""
     flags: LayeredFlags
-    """🎛️ 功能與配額頁：功能旗標的實際狀態與寫入。"""
+    """🧰 功能旗標的實際狀態與寫入。"""
     flag_repo: FlagRepo
-    """🎛️ 讀某一層自己的設定（`LayeredFlags` 只回答「開不開」，不分是開還是沿用）。"""
+    """🧰 讀某一層自己的設定（`LayeredFlags` 只回答「開不開」，不分是開還是沿用）。"""
     quota_repo: QuotaRepo
-    """🎛️ 配額與預算：列出所有覆寫、寫入前讀目前的值。"""
+    """💳 配額與預算：列出所有覆寫、寫入前讀目前的值。"""
     quota_defaults: Mapping[str, float]
-    """🎛️ 每個配額 key 的預設（`config/default.yaml`），顯示用。"""
+    """💳 每個配額 key 的預設（`config/default.yaml`），顯示用。"""
     fail_open: ModerationFailOpen
     """⚙️ 審查 fail-open 的狀態與寫入；首頁也顯示狀態。"""
     debug: DebugMode
     """⚙️ 除錯模式的開關與查看。"""
     billing: Billing
-    """🎛️ 計費模式、等級與授予（#318）；模型的最低等級也從這裡讀等級。"""
+    """💳 計費模式、等級與授予（#318）；模型的最低等級也從這裡讀等級。"""
 
     async def status(self) -> Status:
         return Status(
@@ -406,7 +407,7 @@ def flags_text(
         "guild": f"（`{scope_id}`）" if scope_id else "",
         "channel": f"（<#{scope_id}> `{scope_id}`）" if scope_id else "（還沒選頻道）",
     }[layer]
-    lines = ["## 🎛️ 功能與配額", "### 🚩 功能旗標", f"正在設定：**{FLAG_LAYERS[layer]}**{place}"]
+    lines = ["## 🧰 功能與工具", "### 🚩 功能旗標", f"正在設定：**{FLAG_LAYERS[layer]}**{place}"]
     if note:
         lines.append(note)
     lines += [f"- {_flag_label(row)} · 這層：{_own_label(row, layer)}" for row in rows]
@@ -798,7 +799,7 @@ class _StaffOnly:
 
 
 class AdminPanel(_StaffOnly, PanelView):
-    """`/admin` 面板（D20）。首頁、狀態、存取、模型、審查、功能與配額；其他頁之後加（#132）。"""
+    """`/admin` 面板（D20）。頁面與順序在 `ADMIN`（#464）。"""
 
     def __init__(
         self, catalog: Catalog, discover: Discover, role: Role, home: Home, status: Status
@@ -818,14 +819,14 @@ class AdminPanel(_StaffOnly, PanelView):
         """🤖 模型頁「啟用 / 停用」選單的第幾頁（從 0 開始）。"""
         self.flag_layer: FlagLayer = "global"
         self.flag_guild: int | None = None
-        """開面板的伺服器；切換到功能與配額頁時從 interaction 讀。"""
+        """開面板的伺服器；切換到功能與工具頁時從 interaction 讀。"""
         self.flag_channel: int | None = None
         self.flag_feature = ADMIN_FEATURES[0]
         self.flag_rows: list[FlagRow] = []
-        """🎛️ 功能與配額頁的資料：切換到該頁、換層、選頻道、變更之後、按 🔄 時讀。"""
+        """🧰 功能與工具頁的資料：切換到該頁、換層、選頻道、變更之後、按 🔄 時讀。"""
         self.flag_note = ""
         self.quota = QuotaView()
-        """🎛️ 配額與預算的資料：和旗標一起讀。"""
+        """💳 配額與預算的資料：切換到方案與額度頁、變更之後、按 🔄 時讀。"""
         self.quota_note = ""
         self.system_note = ""
         """⚙️ 系統頁上方的結果訊息。"""
@@ -897,8 +898,10 @@ class AdminPanel(_StaffOnly, PanelView):
         elif selected == "moderation":
             self.queue = await self.load_queue()
         elif selected == "controls":
-            self.flag_guild, self.flag_note, self.quota_note = interaction.guild_id, "", ""
+            self.flag_guild, self.flag_note = interaction.guild_id, ""
             await self.reload_flags()
+        elif selected == "plans":
+            self.quota_note = ""
             await self.reload_quotas()
         elif selected == "system":
             self.system_note = ""
@@ -1552,6 +1555,10 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("approvals"),
         )
         approvals.callback = self._approvals  # type: ignore[method-assign]
+        items.append(ui.ActionRow(approvals))
+        return items
+
+    def plans_page(self) -> list[ui.Item["AdminPanel"]]:
         billing = ui.Button[AdminPanel](
             label="💳 計費…",
             style=discord.ButtonStyle.secondary,
@@ -1564,9 +1571,24 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("campaigns"),
         )
         campaigns.callback = self._campaigns  # type: ignore[method-assign]
-        items.append(ui.ActionRow(approvals, billing, campaigns))
-        items += self.quota_items()
-        return items
+        edit = ui.Button[AdminPanel](
+            label="✏️ 設定配額…",
+            style=discord.ButtonStyle.primary,
+            custom_id=self.custom_id("quota_edit"),
+        )
+        edit.callback = self._quota_edit  # type: ignore[method-assign]
+        refresh = ui.Button[AdminPanel](
+            label="🔄 重新整理",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("quota_reload"),
+        )
+        refresh.callback = self._quota_reload  # type: ignore[method-assign]
+        return [
+            ui.TextDisplay("## 💳 方案與額度"),
+            ui.ActionRow(billing, campaigns),
+            ui.TextDisplay(quota_text(self.quota, self.home.quota_defaults, self.quota_note)),
+            ui.ActionRow(edit, refresh),
+        ]
 
     async def _approvals(self, interaction: discord.Interaction) -> None:
         view = ApprovalOverrideView(self)
@@ -1581,17 +1603,10 @@ class AdminPanel(_StaffOnly, PanelView):
         view = await CampaignView(self.home.billing, self.interaction_check).load()
         await interaction.response.send_message(view=view, ephemeral=True)
 
-    def quota_items(self) -> list[ui.Item["AdminPanel"]]:
-        edit = ui.Button[AdminPanel](
-            label="✏️ 設定配額…",
-            style=discord.ButtonStyle.primary,
-            custom_id=self.custom_id("quota_edit"),
-        )
-        edit.callback = self._quota_edit  # type: ignore[method-assign]
-        return [
-            ui.TextDisplay(quota_text(self.quota, self.home.quota_defaults, self.quota_note)),
-            ui.ActionRow(edit),
-        ]
+    async def _quota_reload(self, interaction: discord.Interaction) -> None:
+        self.quota_note = ""
+        await self.reload_quotas()
+        await interaction.response.edit_message(view=self.render())
 
     async def _quota_edit(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(QuotaModal(self))
@@ -1659,9 +1674,8 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.edit_message(view=self.render())
 
     async def _flag_reload(self, interaction: discord.Interaction) -> None:
-        self.flag_note = self.quota_note = ""
+        self.flag_note = ""
         await self.reload_flags()
-        await self.reload_quotas()
         await interaction.response.edit_message(view=self.render())
 
     async def _flag_set(self, value: bool | None, interaction: discord.Interaction) -> None:
@@ -1886,9 +1900,10 @@ ADMIN = Panel[AdminPanel](
         Page("home", "首頁", "🏠", staff, AdminPanel.home_page),
         Page("status", "狀態", "📊", staff, AdminPanel.status_page),
         Page("access", "存取", "🔑", staff, AdminPanel.access_page),
+        Page("plans", "方案與額度", "💳", staff, AdminPanel.plans_page),
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
+        Page("controls", "功能與工具", "🧰", staff, AdminPanel.controls_page),
         Page("moderation", "審查", "🛡️", staff, AdminPanel.moderation_page),
-        Page("controls", "功能與配額", "🎛️", staff, AdminPanel.controls_page),
         Page("system", "系統", "⚙️", staff, AdminPanel.system_page),
     ),
 )
