@@ -13,6 +13,7 @@ from shield_ai.agent.billing import (
     HAS_CARDS,
     LOCKED_OUT,
     NO_ALLOWED_MODEL,
+    OUT_OF_POINTS,
     Charge,
     TurnBilling,
 )
@@ -185,12 +186,8 @@ async def test_locked_default_uses_cheapest_allowed(
         f"🪙 {LOCKED_OUT}",
     )
     await spend(db_sessions, 15)  # 剩 0.5 點，不夠再扣一次
-    done = await ask(loop, "s2")
-    assert isinstance(done, TurnCompleted) and (done.model, done.notice) == (
-        "low",
-        f"🪙 {CHEAPEST}",
-    )
-    assert await points(db_sessions) == [10, 15, 0]
+    assert await ask(loop, "s2") == TurnFailed(OUT_OF_POINTS)
+    assert await points(db_sessions) == [10, 15]
 
 
 async def test_not_enough_points_uses_cheapest(db_sessions: Sessions, billing: Billing) -> None:
@@ -204,10 +201,22 @@ async def test_not_enough_points_uses_cheapest(db_sessions: Sessions, billing: B
         f"🪙 {CHEAPEST}",
     )
     assert (await points(db_sessions))[-1] == 10
-    # 連最便宜的也不夠：照樣回答，但不再扣
-    done = await ask(agent(db_sessions, billing, [big], every), "s2")
-    assert isinstance(done, TurnCompleted) and done.model == "mid"
-    assert (await points(db_sessions))[-1] == 0
+
+
+async def test_out_of_points_stops_until_recovery(db_sessions: Sessions, billing: Billing) -> None:
+    """#464：連最便宜的都不夠時不再免費回答；有重置卡就提醒可以用。"""
+    await spend(db_sessions, 25)
+    main, low = Fake(), Fake()
+    loop = agent(db_sessions, billing, [choice("main", main, 2), choice("low", low, 1)])
+    assert await ask(loop) == TurnFailed(OUT_OF_POINTS)
+    await billing.give_cards(USER, 2, days=None, actor_id=1, reason=None)
+    assert await ask(loop) == TurnFailed(OUT_OF_POINTS + HAS_CARDS.format(2))
+    assert main.models == low.models == [] and await points(db_sessions) == [25]
+    # 不扣點的模型照樣能用
+    free = agent(db_sessions, billing, [choice("main", main, 2), choice("free", Fake(), 0)])
+    done = await ask(free, "s2")
+    assert isinstance(done, TurnCompleted) and done.model == "free"
+    assert done.notice == f"🪙 {CHEAPEST}{HAS_CARDS.format(2)}"
 
 
 async def test_downgrade_mentions_reset_cards(db_sessions: Sessions, billing: Billing) -> None:
@@ -255,8 +264,9 @@ async def test_switch_is_explained_once(db_sessions: Sessions, billing: Billing)
 
 async def test_explanation_follows_downgrade(db_sessions: Sessions, billing: Billing) -> None:
     await billing.forget_explained(USER)
-    await spend(db_sessions, 30)
-    done = await ask(agent(db_sessions, billing, [choice("m", Fake())]))
+    await spend(db_sessions, 25)
+    chain = [choice("m", Fake()), choice("low", Fake(), 0.5)]
+    done = await ask(agent(db_sessions, billing, chain))
     assert isinstance(done, TurnCompleted) and done.notice is not None
     assert done.notice.startswith(f"🪙 {CHEAPEST}\n🪙 現在是正式計費")
 

@@ -15,19 +15,18 @@ from shield_ai.control.billing import (
     MAX_BANNER,
     NO_CARD,
     NOTHING_TO_RESET,
+    RESET_NEEDS_PAID,
     Allowance,
     Billing,
     BillingMode,
     BillingStatus,
     Scheduled,
 )
-from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.campaigns import CampaignInfo, CampaignRepo, CampaignStats
 from shield_ai.storage.models import Campaign, CampaignClaim, Model, Provider, RuntimeSetting
-from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.tiers import TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
@@ -518,30 +517,16 @@ async def used(billing: Billing, user: int = USER) -> int:
 
 
 @pytest.mark.usefixtures("paid")
-async def test_reset_clears_points_and_turns_together(
-    billing: Billing, db_sessions: Sessions, clock: Clock
-) -> None:
+async def test_reset_clears_points(billing: Billing, db_sessions: Sessions, clock: Clock) -> None:
     usage = UsageRepo(db_sessions)
-    quota = TrialQuota(
-        usage,
-        QuotaRepo(db_sessions),
-        daily_turns_per_user=1,
-        daily_budget_usd=10,
-        monthly_budget_usd=10,
-        rate_per_minute={"user": 0, "channel": 0, "guild": 0},
-        daily_tool_uses={"user": 0, "guild": 0},
-        clock=clock,
-    )
     for user in (USER, USER + 1):
         await spend(db_sessions, NOW, user, f"s{user}")
     clock.now += timedelta(minutes=1)
-    assert await quota.check(USER, None, 1) is not None
     await billing.reset(USER, actor_id=DEV, reason="補償")
-    assert await used(billing) == 0 and await quota.turns_today(USER) == (0, 1)
-    assert await quota.check(USER, None, 1) is None
+    assert await used(billing) == 0
     # 別人與費用不受影響
-    assert await used(billing, USER + 1) == 150 and await quota.turns_today(USER + 1) == (1, 1)
-    assert (await quota.global_spend())["daily"][0] == 1.0
+    assert await used(billing, USER + 1) == 150
+    assert await usage.cost_since(NOW - timedelta(days=1)) == 1.0
     [row] = await AuditRepo(db_sessions).recent(1)
     assert (row.actor_id, row.action, row.target, row.reason) == (
         DEV,
@@ -551,7 +536,7 @@ async def test_reset_clears_points_and_turns_together(
     )
     # 重置之後的用量照樣算
     await spend(db_sessions, clock.now + timedelta(minutes=1), session="later")
-    assert await used(billing) == 150 and (await quota.turns_today(USER))[0] == 1
+    assert await used(billing) == 150
 
 
 @pytest.mark.usefixtures("paid")
@@ -605,6 +590,48 @@ async def test_invalid_cards_are_rejected(billing: Billing, count: int, days: in
     with pytest.raises(ValueError):
         await billing.give_cards(USER, count, days=days, actor_id=DEV, reason=None)
     assert await billing.cards(USER) == []
+
+
+async def test_nothing_to_reset_in_trial(billing: Billing, db_sessions: Sessions) -> None:
+    for user in (USER, None):
+        with pytest.raises(ValueError, match=RESET_NEEDS_PAID):
+            await billing.reset(user, actor_id=DEV, reason=None)
+    assert "usage.reset" not in await _actions(db_sessions)
+
+
+@pytest.mark.usefixtures("paid")
+async def test_card_is_kept_when_only_free_models_were_used(
+    billing: Billing, db_sessions: Sessions, clock: Clock
+) -> None:
+    await billing.give_cards(USER, 1, days=None, actor_id=DEV, reason=None)
+    await UsageRepo(db_sessions).add(
+        UsageRecord(USER, None, "s", "m", "chat", 0, 0, 0, 0, 0.5, NOW, points=0)
+    )
+    clock.now += timedelta(minutes=1)
+    [card] = await billing.cards(USER)
+    with pytest.raises(ValueError, match=NOTHING_TO_RESET):
+        await billing.use_card(USER, card.id)
+    assert len(await billing.cards(USER)) == 1
+
+
+@pytest.mark.parametrize(
+    ("points", "used", "multiplier", "discount", "answers"),
+    [
+        (20, 0, 2, 0, 10),
+        (20, 15, 2, 0, 9),  # 剩 18.5 點，不滿一次的不算
+        (20, 185, 2, 0, 0),
+        (20, 999, 1, 0, 0),  # 等級調低後用超過
+        (20, 0, 2, 50, 20),
+        (20, 200, 0, 0, None),  # 不扣點的模型
+        (0, 999, 5, 0, None),  # 點數不限的等級
+    ],
+)
+def test_answers_left(
+    points: int, used: int, multiplier: float, discount: int, answers: int | None
+) -> None:
+    now = Allowance(replace(FREE, daily_points=points), ("free",), used, discount=discount)
+    assert now.answers(multiplier) == answers
+    assert now.affords(now.cost(multiplier)) is (answers is None or answers > 0)
 
 
 async def test_cards_are_kept_in_trial(billing: Billing, db_sessions: Sessions) -> None:

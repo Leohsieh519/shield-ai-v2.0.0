@@ -41,11 +41,10 @@ async def test_recorder_writes_event(usage_repo: UsageRepo) -> None:
     await recorder.record(
         user_id=1, guild_id=None, session_id="s", model="deepseek-flash", usage=Usage(1000, 500)
     )
-    assert await usage_repo.turns_since(1, MONDAY) == 1
     assert await usage_repo.cost_since(MONDAY) == pytest.approx((1000 * 0.3 + 500 * 1.2) / 1e6)
 
 
-async def test_background_memory_work_is_not_a_turn(usage_repo: UsageRepo) -> None:
+async def test_background_memory_work_counts_as_cost(usage_repo: UsageRepo) -> None:
     recorder = UsageRecorder(usage_repo, price=FLASH, clock=lambda: MONDAY)
     for session_id, purpose in (("s", "chat"), ("s", "memory"), ("summary:7", "memory")):
         await recorder.record(
@@ -56,8 +55,6 @@ async def test_background_memory_work_is_not_a_turn(usage_repo: UsageRepo) -> No
             usage=Usage(1000, 0),
             purpose=purpose,
         )
-    assert await usage_repo.turns_since(1, MONDAY) == 1
-    # 費用照算
     assert await usage_repo.cost_since(MONDAY) == pytest.approx(3 * 1000 * 0.3 / 1e6)
 
 

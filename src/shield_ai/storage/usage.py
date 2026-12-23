@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import Select, distinct, func, or_, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.models import UsageEvent, UsageReset
@@ -26,12 +26,10 @@ class UsageRecord:
     """正式計費扣的點數，單位 0.1 點（05 §4、#318）；一個回合只有一筆有值。"""
 
 
-def count_turns(user_id: int, since: datetime) -> Select[int]:
-    """見 `UsageRepo.turns_since`。"""
-    return select(func.count(distinct(UsageEvent.session_id))).where(
-        UsageEvent.user_id == user_id,
-        UsageEvent.created_at >= since,
-        UsageEvent.purpose != "memory",
+def points_used(user_id: int, since: datetime) -> Select[int]:
+    """見 `UsageRepo.points_since`。"""
+    return select(func.coalesce(func.sum(UsageEvent.points), 0)).where(
+        UsageEvent.user_id == user_id, UsageEvent.created_at >= since
     )
 
 
@@ -65,17 +63,8 @@ class UsageRepo:
                 )
             )
 
-    async def turns_since(self, user_id: int, since: datetime) -> int:
-        """這位使用者從 `since` 起用了幾個回合（不同的 session_id）。
-
-        背景的記憶工作（`purpose='memory'`）不算：對話摘要用自己的 session_id，
-        自動擷取可能過了午夜才跑完，都不是使用者又問了一次。
-        """
-        async with self._sessions() as session:
-            return int((await session.execute(count_turns(user_id, since))).scalar_one())
-
     async def counted_from(self, user_id: int, day: datetime) -> datetime:
-        """今天的點數與回合數從什麼時候開始算：`day`（今天午夜）或之後最後一次重置（#318）。"""
+        """今天的點數從什麼時候開始算：`day`（今天午夜）或之後最後一次重置（#318）。"""
         async with self._sessions() as session:
             last = await session.scalar(last_reset(user_id))
         return day if last is None else max(day, last)
@@ -88,11 +77,8 @@ class UsageRepo:
 
     async def points_since(self, user_id: int, since: datetime) -> int:
         """這位使用者從 `since` 起扣了多少點（單位 0.1 點）。"""
-        stmt = select(func.coalesce(func.sum(UsageEvent.points), 0)).where(
-            UsageEvent.user_id == user_id, UsageEvent.created_at >= since
-        )
         async with self._sessions() as session:
-            return int((await session.execute(stmt)).scalar_one())
+            return int((await session.execute(points_used(user_id, since))).scalar_one())
 
     async def tool_uses_since(
         self, since: datetime, *, user_id: int | None = None, guild_id: int | None = None

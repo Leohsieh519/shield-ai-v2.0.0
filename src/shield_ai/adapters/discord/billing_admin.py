@@ -335,7 +335,15 @@ class BillingView(_BillingBase):
         )
         items += self.grant_items("🎁 授予角色…")
         items.append(
-            ui.ActionRow(self._button("reset", "♻️ 重置所有人…", style.secondary, self._reset))
+            ui.ActionRow(
+                self._button(
+                    "reset",
+                    "♻️ 重置所有人…",
+                    style.secondary,
+                    self._reset,
+                    self.status.mode is BillingMode.TRIAL,  # 試用期不扣點數，沒有東西可以重置
+                )
+            )
         )
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
@@ -351,13 +359,13 @@ class BillingView(_BillingBase):
             text += "所有人從下一次提問開始不再扣點，也不限制等級。"
         if self.status.next is not None:
             text += "\n原本的排程會一起取消。"
-        text += "\n-# 進行中的任務照原本的規則跑完。每日回合數、預算等上限不受影響。"
+        text += "\n-# 進行中的任務照原本的規則跑完。預算、速率限制等上限不受影響。"
         return self._ask(text, "確定切換")
 
     def _reset_box(self) -> ui.Container["BillingView"]:
         return self._ask(
             "### ♻️ 確定要重置所有人今天的用量嗎？\n"
-            "每個人今天的點數與每日回合數都會重新計算，不能復原。\n"
+            "每個人今天的點數都會重新計算，不能復原。\n"
             "-# 預算、速率限制與工具次數不受影響。",
             "確定重置所有人",
         )

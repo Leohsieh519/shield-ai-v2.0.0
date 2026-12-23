@@ -20,6 +20,7 @@ log = structlog.get_logger(__name__)
 NO_ALLOWED_MODEL = "你的等級目前沒有可以使用的模型。用 `/模型` 看可以選哪些。"
 LOCKED_OUT = "你的等級不能用原本的模型，已改用倍率最低的模型"
 CHEAPEST = "今天的點數不夠，已改用倍率最低的模型（台灣時間午夜重新計算）"
+OUT_OF_POINTS = "今天剩下的點數不夠再回答一次，台灣時間午夜重新計算"
 HAS_CARDS = "。你有 {} 張重置卡，可以在 `/模型` 使用"
 
 
@@ -80,12 +81,13 @@ class TurnBilling:
                 return NO_ALLOWED_MODEL
         points = allowance.cost(usable[0].multiplier)
         if not allowance.affords(points):
-            charge.downgrade = CHEAPEST
-            if cards := await self._billing.cards(user.id):
-                charge.downgrade += HAS_CARDS.format(len(cards))
+            cards = await self._billing.cards(user.id)
+            hint = HAS_CARDS.format(len(cards)) if cards else ""
+            charge.downgrade = CHEAPEST + hint
             points = allowance.cost(self.choices(charge, choices)[0].multiplier)
-        # 連最便宜的都不夠時不扣；次數由每日回合數限制
-        charge.points = points if allowance.affords(points) else 0
+            if not allowance.affords(points):
+                return OUT_OF_POINTS + hint
+        charge.points = points
         return charge
 
     async def notice(self, charge: Charge, user_id: int) -> str | None:

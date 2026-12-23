@@ -374,7 +374,7 @@ class CampaignClaim(Base):
 
 
 class ResetCard(Base):
-    """重置卡：使用者自己決定什麼時候把今天的點數與回合數歸零（05 §4、#318）。"""
+    """重置卡：使用者自己決定什麼時候把今天的點數歸零（05 §4、#318）。"""
 
     __tablename__ = "reset_cards"
 
@@ -391,7 +391,7 @@ class ResetCard(Base):
 
 
 class UsageReset(Base):
-    """重置的時間：今天的點數與回合數從最後一次重置重新計算（#318）。"""
+    """重置的時間：今天的點數從最後一次重置重新計算（#318）。"""
 
     __tablename__ = "usage_resets"
 

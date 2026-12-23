@@ -180,6 +180,9 @@ async def test_paid_without_tiers_is_refused(billing: Billing) -> None:
 
 async def test_reset_one_user(billing: Billing, view: BillingView, db_sessions: Sessions) -> None:
     one = await target(billing)
+    await submit(ResetModal(one), reason="")
+    assert "⛔ 現在是試用期" in text(one) and button(view, "reset").disabled
+    await billing.switch(BillingMode.PAID, actor_id=DEV, reason=None)
     await submit(ResetModal(one), reason="補償")
     assert "✅ 已重置使用者 `123` 今天的用量" in text(one)
     [row] = await AuditRepo(db_sessions).recent(1)
@@ -187,6 +190,8 @@ async def test_reset_one_user(billing: Billing, view: BillingView, db_sessions: 
 
 
 async def test_reset_everyone_needs_confirmation(view: BillingView, db_sessions: Sessions) -> None:
+    await view.billing.switch(BillingMode.PAID, actor_id=DEV, reason=None)
+    assert not button(await view.load(), "reset").disabled
     await submit(ResetModal(view), reason="")
     assert "確定要重置所有人" in text(view)
     assert "usage.reset" not in await actions(db_sessions)

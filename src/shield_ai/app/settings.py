@@ -92,13 +92,12 @@ class Settings(BaseSettings):
     ncdr_proxy_url: SecretStr | None = None
     # 讀 Google 雲端公開檔案的 API key（只開啟 Drive API，12 §3）；沒填 = 雲端連結當一般連結抓
     google_api_key: SecretStr | None = None
-    # 次數類的上限（速率限制、每日回合數、每日工具使用次數）設成 0 = 不限制；預算 0 = 停止服務
+    # 次數類的上限（速率限制、每日工具使用次數）設成 0 = 不限制；預算 0 = 停止服務
     # 速率限制：每分鐘最多幾個請求（02 §3.4）；可以在 /admin 針對個別對象覆寫
     quota_user_rate_per_minute: int = 5
     quota_channel_rate_per_minute: int = 20
     quota_guild_rate_per_minute: int = 60
-    # 試用期總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
-    quota_daily_turns_per_user: int = 50
+    # 總量上限（05 §4 模式 A）；「一天」「一個月」以台灣時間計算
     quota_daily_budget_usd: float = 3.0
     quota_monthly_budget_usd: float = 50.0
     # 每日工具使用次數（依各工具的 cost_weight 加權，02 §3.4）
