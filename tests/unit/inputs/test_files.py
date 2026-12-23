@@ -24,6 +24,7 @@ from shield_ai.inputs.files import (
     MAX_TEXT_CHARS,
     MEDIA,
     OFFICE,
+    OTHER_DOCUMENT,
     PDF_BROKEN,
     PDF_ENCRYPTED,
     PDF_NO_TEXT,
@@ -76,6 +77,19 @@ def test_big5_and_gbk_are_told_apart(text: str, encoding: str) -> None:
     assert to_input_file(1, "x.txt", text.encode(encoding)).text == text
 
 
+def test_text_with_a_few_damaged_characters_is_still_read() -> None:
+    """日誌照大小切檔時常切在中文字中間；一個字解不開，以前整份都變成「無法辨識的檔案格式」。"""
+    text = "2026-12-23 10:00 使用者登入成功，系統開始處理訂單。\n" * 5
+    file = to_input_file(1, "app.log", text.encode()[:-3])
+    assert file.kind == "text"
+    assert file.text == text[:-2] + "\ufffd"
+
+
+def test_mostly_undecodable_data_is_not_text() -> None:
+    data = "文字".encode() * 10 + b"\xff\xfe\xfd" * 10
+    assert to_input_file(1, "x.bin", data).note == UNKNOWN
+
+
 @pytest.mark.parametrize(
     ("data", "media_type"),
     [
@@ -101,6 +115,8 @@ def test_image_over_limit() -> None:
         (b"%PDF-1.7\n%\xe2\xe3", "unsupported", PDF_BROKEN),
         (_zip("[Content_Types].xml"), "unsupported", OFFICE),
         (_zip("a.txt"), "unsupported", ARCHIVE),
+        (_zip("mimetype"), "unsupported", OTHER_DOCUMENT),  # .odt、.epub
+        (_zip("Index/Document.iwa"), "unsupported", OTHER_DOCUMENT),  # Apple Pages
         (b"\x1f\x8b\x08\x00\x00", "unsupported", ARCHIVE),
         (b"MZ\x90\x00\x03\x00", "unsupported", ARCHIVE),
         (b"\x7fELF\x02\x01\x01\x00", "unsupported", ARCHIVE),

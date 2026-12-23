@@ -225,6 +225,18 @@ def test_xlsx_dates_times_and_durations(value: float, number_format: str, expect
     assert to_input_file(1, "a.xlsx", buf.getvalue()).text.endswith(f"列 1：{expected}\n\n")
 
 
+@pytest.mark.parametrize("number_format", ["yyyy-mm-dd", "[h]:mm", "General"])
+def test_xlsx_formula_without_cached_value(number_format: str) -> None:
+    """openpyxl 不計算公式，存成空的 `<v/>`；日期格式的格子以前會讓整份檔案變成「損毀」。"""
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["到期日", "=TODAY()", "備註"])
+    sheet["B1"].number_format = number_format
+    data = io.BytesIO()
+    book.save(data)
+    assert to_input_file(1, "a.xlsx", data.getvalue()).text.endswith("列 1：到期日 |  | 備註\n\n")
+
+
 def test_xlsx_1904_dates() -> None:
     book = Workbook()
     book.epoch = CALENDAR_MAC_1904
@@ -441,6 +453,38 @@ def test_pptx_text_box_with_an_equation() -> None:
         }
     )
     assert to_input_file(1, "a.pptx", data).text == "〔投影片 1〕\n面積 a=b^2\n\n"
+
+
+def test_xlsx_superscript_phonetic_and_long_decimals() -> None:
+    raised = '<r><rPr><vertAlign val="superscript"/></rPr><t>3</t></r>'
+    strings = (
+        f"<si><r><t>10</t></r>{raised}<r><t> 元</t></r></si>"
+        '<si><t>東京</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh></si>'
+    )
+    cells = (
+        '<c t="s"><v>0</v></c><c t="s"><v>1</v></c>'
+        f'<c t="inlineStr"><is><r><t>5</t></r>{raised}</is></c>'
+        "<c><v>0.30000000000000004</v></c><c><v>1234.5</v></c><c><v>1234567890123456</v></c>"
+    )
+    rels = "".join(
+        f'<Relationship Id="rId{n}" Type="http://x/{kind}" Target="{kind}.xml"/>'
+        for n, kind in enumerate(("worksheet", "sharedStrings"), 1)
+    )
+    rels = f"<Relationships {_RELS_NS}>{rels}</Relationships>"
+    data = _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "xl/workbook.xml": f"<workbook {_S_NS} {_R_NS}><sheets>"
+            '<sheet name="a" sheetId="1" r:id="rId1"/></sheets></workbook>'.encode(),
+            "xl/_rels/workbook.xml.rels": rels.encode(),
+            "xl/sharedStrings.xml": f"<sst {_S_NS}>{strings}</sst>".encode(),
+            "xl/worksheet.xml": f'<worksheet {_S_NS}><sheetData><row r="1">{cells}</row>'
+            "</sheetData></worksheet>".encode(),
+        }
+    )
+    assert "列 1：10³ 元 | 東京 | 5³ | 0.3 | 1234.5 | 1234567890123456" in (
+        to_input_file(1, "a.xlsx", data).text
+    )
 
 
 def _run(inner: str) -> str:
