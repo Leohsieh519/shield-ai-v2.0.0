@@ -3,8 +3,17 @@
 import io
 import zipfile
 from collections.abc import Callable
+from typing import Any
 
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import (
+    ArrayObject,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+    TextStringObject,
+)
 
 from shield_ai.inputs.files import (
     ARCHIVE,
@@ -217,6 +226,59 @@ def test_pdf_with_leading_bytes(make_pdf: Callable[..., bytes], junk: bytes) -> 
 
 def test_text_about_pdf_is_not_a_pdf() -> None:
     assert to_input_file(1, "a.txt", "PDF 的開頭是 %PDF-1.7".encode()).kind == "text"
+
+
+def _form_pdf(*fields: dict[str, Any], parent: dict[str, Any] | None = None) -> bytes:
+    """一頁沒有文字、只有表單欄位的 PDF。"""
+    writer = PdfWriter()
+    page = writer.add_blank_page(300, 300)
+    widgets = ArrayObject()
+    above = None if parent is None else writer._add_object(_pdf_dict(parent))
+    for values in fields:
+        widget = _pdf_dict({"/Subtype": NameObject("/Widget"), **values})
+        if above is not None:
+            widget[NameObject("/Parent")] = above
+        widgets.append(writer._add_object(widget))
+    page[NameObject("/Annots")] = widgets
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def _pdf_dict(values: dict[str, Any]) -> DictionaryObject:
+    return DictionaryObject(
+        {NameObject(k): TextStringObject(v) if type(v) is str else v for k, v in values.items()}
+    )
+
+
+def test_pdf_form_values_are_read() -> None:
+    text_field, button = NameObject("/Tx"), NameObject("/Btn")
+    data = _form_pdf(
+        {"/FT": text_field, "/T": "name", "/TU": "姓名", "/V": "王小明"},
+        {"/FT": text_field, "/T": "phone", "/V": ""},
+        {"/FT": text_field, "/T": "pin", "/V": "1234", "/Ff": NumberObject(1 << 13)},
+        {"/FT": button, "/T": "同意", "/V": NameObject("/Yes"), "/AS": NameObject("/Yes")},
+        {"/FT": button, "/T": "訂閱", "/V": NameObject("/Off")},
+        {"/FT": button, "/T": "送出"},
+    )
+    file = to_input_file(1, "a.pdf", data)
+    assert file.kind == "pdf"
+    assert file.text == "〔第 1 頁〕\n〔表單欄位〕\n姓名：王小明\n同意：☑\n訂閱：☐\n\n"
+
+
+def test_pdf_form_field_inherits_from_its_parent() -> None:
+    parent = {"/FT": NameObject("/Tx"), "/T": "地址", "/V": "臺北市"}
+    file = to_input_file(1, "a.pdf", _form_pdf({}, {}, parent=parent))
+    assert "地址：臺北市\n地址：臺北市" in file.text
+
+
+def test_broken_pdf_form_keeps_the_page_text(make_pdf: Callable[..., bytes]) -> None:
+    writer = PdfWriter(clone_from=io.BytesIO(make_pdf("Hello")))
+    writer.pages[0][NameObject("/Annots")] = ArrayObject([NumberObject(1)])
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    file = to_input_file(1, "a.pdf", buffer.getvalue())
+    assert file.note == "" and "Hello" in file.text
 
 
 def test_one_broken_pdf_page_keeps_the_others(make_pdf: Callable[..., bytes]) -> None:
