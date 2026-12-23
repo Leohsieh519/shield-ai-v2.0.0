@@ -354,6 +354,13 @@ async def test_memory_toggles_and_openers(profile_store: ProfileStore) -> None:
     assert opened == ["memory", "models"]
 
 
+async def test_memory_page_says_when_retention_turns_it_off(profile_store: ProfileStore) -> None:
+    # 開關顯示「開」，但對話保留選「不保存」時記憶不讀不寫：要說清楚（#573）
+    assert "選了「不保存」" not in dumped(await panel(profile_store, "memory"))
+    await profile_store.update(1, retention_days=0)
+    assert "選了「不保存」" in dumped(await panel(profile_store, "memory"))
+
+
 async def test_model_page_without_opener_has_no_button(profile_store: ProfileStore) -> None:
     view = await panel(profile_store, "model")
     assert "model.models" not in dumped(view)

@@ -112,6 +112,7 @@ class Catalog:
         self._models: dict[int, ModelRecord] = {}
         self._roles: dict[str, tuple[int, ...]] = {}
         self._pools: dict[int, KeyPool] = {}
+        self._review_pools: dict[int, KeyPool] = {}
         self._chat: dict[int, ChatProvider] = {}
 
     async def reload(self) -> None:
@@ -120,6 +121,7 @@ class Catalog:
         models = {m.id: m for m in await self._repo.models()}
         roles = {r.role: (r.model_id, *r.fallback_ids) for r in await self._repo.roles()}
         pools: dict[int, KeyPool] = {}
+        review_pools: dict[int, KeyPool] = {}
         chat: dict[int, ChatProvider] = {}
         for p in providers.values():
             old = self._providers.get(p.id)
@@ -129,6 +131,7 @@ class Catalog:
             )
             if same_keys and p.id in self._pools:
                 pools[p.id] = self._pools[p.id]
+                review_pools[p.id] = self._review_pools[p.id]
             else:
                 # `.env` 的金鑰在前，`/admin` 貼上的接在後面，一起輪替
                 pools[p.id] = KeyPool.from_env(
@@ -138,6 +141,7 @@ class Catalog:
                     extra=self._stored(p),
                     rpm=_key_rpm(p.name),
                 )
+                review_pools[p.id] = pools[p.id].for_review()
             if not pools[p.id]:
                 log.warning("供應商沒有金鑰", provider=p.name, env=p.key_ref)
             factory = self._adapters.get(p.adapter)
@@ -146,7 +150,7 @@ class Catalog:
                 continue
             chat[p.id] = PooledProvider(pools[p.id], functools.partial(factory, p))
         self._providers, self._models, self._roles = providers, models, roles
-        self._pools, self._chat = pools, chat
+        self._pools, self._review_pools, self._chat = pools, review_pools, chat
 
     # ── 讀取 ──
 
@@ -214,8 +218,12 @@ class Catalog:
         return len(KeyPool.from_env(key_env, environ=self._environ))
 
     def key_pool(self, provider_id: int) -> KeyPool:
-        """審查模型（`ChatGuard`）等不走 `ChatProvider` 的呼叫用。"""
+        """不走 `ChatProvider` 的呼叫用（列模型、查額度）。"""
         return self._pools[provider_id]
+
+    def review_pool(self, provider_id: int) -> KeyPool:
+        """審查模型用：同一組金鑰，但 429 的冷卻和聊天分開算（#575）。"""
+        return self._review_pools[provider_id]
 
     # ── 使用者偏好（`/模型`，#91）──
 

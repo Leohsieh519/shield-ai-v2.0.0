@@ -146,6 +146,7 @@ async def test_reload_keeps_key_state(catalog_repo: CatalogRepo) -> None:
     catalog.key_pool(deepseek).report("sk-ds-1", 401)
     await catalog.set_model_enabled(ids(catalog)["pro"], False, actor_id=1)
     assert {catalog.key_pool(deepseek).acquire() for _ in range(3)} == {"sk-ds-2"}
+    assert {catalog.review_pool(deepseek).acquire() for _ in range(3)} == {"sk-ds-2"}
 
 
 class FakeImages:

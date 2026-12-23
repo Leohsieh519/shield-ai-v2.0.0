@@ -74,6 +74,7 @@ from shield_ai.providers.router import (
 )
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
+from shield_ai.safety.moderation.base import ModerationProvider
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
@@ -193,6 +194,8 @@ class AgentServices:
     """使用者自建的 Skill（#322）：Agent 與 `/技能` 共用。"""
     billing: Billing
     """計費模式與等級（#318）：`/模型` 顯示等級與點數。"""
+    review_chain: Callable[[], Sequence[ModerationProvider]]
+    """`/admin` 測試文字審查：目前的主要模型與備援（#575）。"""
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -300,13 +303,17 @@ def _guards(
 
     同時送審的上限依模型共用（`limits`）：每次審查都建新的審查器，
     上限也不會變成各算各的（#102）。
+
+    鏈裡有別的模型能用時，沒有金鑰的也留著：輪到它時會寫日誌，不會悄悄跳過（#575）。
+    全部都沒有金鑰就當成沒有設定。
     """
     guards: list[ChatGuard | LlmGuard] = []
+    keyed = False
     for model in catalog.role(role):
         provider = catalog.provider(model.provider_id)
-        pool = catalog.key_pool(model.provider_id)
-        if provider is None or not pool:
-            continue
+        assert provider is not None  # `role` 只列出供應商啟用中的模型
+        pool = catalog.review_pool(model.provider_id)
+        keyed = keyed or len(pool) > 0
         if model.id not in limits:
             limits[model.id] = asyncio.Semaphore(MAX_CONCURRENT)
         name = model.model_id.lower()
@@ -324,7 +331,7 @@ def _guards(
                 limit=limits[model.id],
             )
         )
-    return guards
+    return guards if keyed else []
 
 
 def _moderator(
@@ -458,6 +465,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             moderator = _moderator(
                 catalog, http, fail_open.active, required=settings.app_env == "production"
             )
+            review_limits: dict[int, asyncio.Semaphore] = {}
             inputs = Inputs(web, drive=drive, memory=memory, moderator=moderator)
             master_key = decode_key(settings.master_key)
             access = AccessControl(access_repo, owner_ids=settings.owner_ids)
@@ -590,6 +598,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 episodes,
                 user_skills,
                 billing,
+                lambda: _guards(catalog, http, review_limits),
                 skills=skills,
             )
     finally:
