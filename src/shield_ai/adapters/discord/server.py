@@ -9,6 +9,7 @@
 - 「核准」頁：誰能按核准卡（02 §3.3、#279）：觸發者本人（預設）、有指定角色的人、
   只限 Developer。伺服器端的檢查在 `app/approvals.py`。也可以把某些工具設成在這個伺服器
   要先核准（`require_approval:<工具>` 的 `guild` 層；全域要求的這裡取消不了）。
+- 「技能」頁：審核與下架成員分享的 Skill（`skill_review.py`，#322）。
 - 每則伺服器訊息都要查前綴，所以 `ServerSettings` 把設定快取在記憶體；bot 是單一程序，
   寫入時順便更新快取即可。
 """
@@ -24,14 +25,18 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.features import ADMIN_FEATURES, ApprovalOverrides, Feature
 from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES
+from shield_ai.adapters.discord.skill_review import open_share, review_text, share_select
 from shield_ai.adapters.discord.ui import panel
+from shield_ai.skills import UserSkills
 from shield_ai.storage.audit import Change
 from shield_ai.storage.guild_settings import GuildConfig, GuildSettingsRepo
+from shield_ai.storage.skill_shares import Share
 
 PANEL = "server"
 PREFIX_PAGE = "prefix"
 REPLY_PAGE = "reply"
 APPROVER_PAGE = "approver"
+SKILLS_PAGE = "skills"
 APPROVERS = {
     "self": ("提問的人自己", "👤"),
     "role": ("有指定角色的人", "🎭"),
@@ -211,7 +216,7 @@ def approver_text(approver: str, role_id: int | None) -> str:
 
 
 class ServerPanel(_ManagersOnly, panel.PanelView):
-    """`/伺服器設定` 面板：「前綴」、「@回覆頻道」與「核准」頁。"""
+    """`/伺服器設定` 面板：「前綴」、「@回覆頻道」、「核准」與「技能」頁。"""
 
     def __init__(
         self,
@@ -223,6 +228,7 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         approver: tuple[str, int | None] = ("self", None),
         overrides: ApprovalOverrides | None = None,
         required: dict[str, bool] | None = None,
+        skills: UserSkills | None = None,
     ) -> None:
         super().__init__(SERVER_PANEL, "guild_admin")
         self.settings, self.guild_id = settings, guild_id
@@ -233,6 +239,46 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         self.overrides = overrides
         self.required = required or {}
         """這個伺服器要求核准的工具類別（`ApprovalOverrides.required`）。"""
+        self.skills = skills
+        self.pending: list[Share] = []
+        self.approved: list[Share] = []
+
+    async def load_skills(self) -> None:
+        """讀「技能」頁的資料；開面板與每次處理完之後都要重新讀。"""
+        if self.skills is not None:
+            self.pending = await self.skills.pending(self.guild_id)
+            self.approved = await self.skills.approved(self.guild_id)
+
+    def skills_page(self) -> list[ui.Item["ServerPanel"]]:
+        reload = ui.Button["ServerPanel"](
+            label="重新整理", emoji="🔄", custom_id=self.custom_id("reload")
+        )
+        reload.callback = self._reload_skills  # type: ignore[method-assign]
+        items: list[ui.Item[ServerPanel]] = [
+            ui.TextDisplay(review_text(self.pending, self.approved))
+        ]
+        for action, placeholder, shares in (
+            ("pending", "查看等待審核的技能…", self.pending),
+            ("approved", "查看已核准的技能…", self.approved),
+        ):
+            if shares:
+                items.append(
+                    share_select(self.custom_id(action), placeholder, shares, self._open_share)
+                )
+        return [*items, ui.ActionRow(reload)]
+
+    async def _reload_skills(self, interaction: discord.Interaction) -> None:
+        await self.load_skills()
+        await interaction.response.edit_message(view=self.render())
+
+    async def _open_share(self, interaction: discord.Interaction, share_id: int) -> None:
+        assert self.skills is not None  # 沒有 skills 時不會有選單
+
+        async def changed() -> None:
+            await self.load_skills()
+            await self.refresh()
+
+        await open_share(interaction, self.skills, self.guild_id, share_id, changed)
 
     def approver_page(self) -> list[ui.Item["ServerPanel"]]:
         mode = ui.Select["ServerPanel"](
@@ -386,12 +432,17 @@ def _approver_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
     return view.approver_page()
 
 
+def _skills_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
+    return view.skills_page()
+
+
 SERVER_PANEL = panel.Panel[ServerPanel](
     PANEL,
     (
         panel.Page(PREFIX_PAGE, "前綴", "⌨️", lambda role: True, _prefix_page),
         panel.Page(REPLY_PAGE, "@回覆頻道", "📣", lambda role: True, _reply_page),
         panel.Page(APPROVER_PAGE, "核准", "🛡️", lambda role: True, _approver_page),
+        panel.Page(SKILLS_PAGE, "技能", "🧩", lambda role: True, _skills_page),
     ),
 )
 
@@ -439,11 +490,13 @@ class PrefixModal(_ManagersOnly, ui.Modal, title="設定前綴"):
 
 
 def make_server_command(
-    settings: ServerSettings, overrides: ApprovalOverrides | None = None
+    settings: ServerSettings,
+    overrides: ApprovalOverrides | None = None,
+    skills: UserSkills | None = None,
 ) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(
         name=locale_str("server", zh_TW="伺服器設定"),
-        description="伺服器管理員：自訂前綴、@回覆頻道、核准者",
+        description="伺服器管理員：自訂前綴、@回覆頻道、核准者、分享的技能",
     )
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.guild_only()
@@ -461,7 +514,9 @@ def make_server_command(
             await settings.approver(guild_id),
             overrides,
             await overrides.required("guild", guild_id) if overrides else None,
+            skills,
         )
+        await view.load_skills()
         view.origin = interaction
         await interaction.response.send_message(view=view.render(), ephemeral=True)
 
