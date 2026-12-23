@@ -139,7 +139,7 @@ class PendingApprovals:
             elif self._notifier is not None:
                 sink.allow_dm = await self._notifier.allows_dm(owner_id)
             renderer.state.plan = turn.plan
-            renderer.state.files = self._running.take_files(session_id)
+            self._running.restore(session_id, renderer.state)
             events = track_card(
                 self._agent.approve(session_id, turn.approval_call_id, decision),
                 renderer,

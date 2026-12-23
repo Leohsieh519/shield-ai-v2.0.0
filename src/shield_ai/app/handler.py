@@ -71,7 +71,7 @@ from shield_ai.adapters.discord.skills import (
 from shield_ai.adapters.discord.tasks_panel import open_prompt as tasks_prompt
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
-from shield_ai.agent.events import AgentEvent, FileProduced, Question, TurnCompleted, TurnFailed
+from shield_ai.agent.events import AgentEvent, Question, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
@@ -207,20 +207,23 @@ async def track_card(
 
 
 MAX_HALTED = 16
-"""最多記得幾個停下來的回合產生的檔案，超過丟最舊的。"""
+"""最多記得幾個停下來的回合，超過丟最舊的。"""
+CARRIED = ("files", "incognito", "unprocessed", "learned", "forget_id", "welcome_owner")
+"""回答完成時才顯示、接著做的時候要還給新卡片的 `AnswerState` 欄位。"""
 
 
 class RunningAnswers:
     """這個行程裡進行中的回答（停止按鈕用）。bot 重啟後的卡片由 `app/tasks.py` 改成暫停。
 
-    也記得停下來等人（提問、核准、暫停）的回合已經產生的檔案：檔案在回答完成時才附上，
-    接著做的時候要還給新的 renderer（#357）。只在記憶體，bot 重啟後就沒有了。
+    也記得停下來等人（提問、核准、暫停）的回合要在完成時才顯示的東西（`CARRIED`）：
+    已經產生的檔案（#357）、無痕標示、沒處理的附件、自動記住的事…（#557），
+    接著做的時候要還給新的 renderer。只在記憶體，bot 重啟後就沒有了。
     """
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
         self._sessions: dict[str, asyncio.Event] = {}
-        self._files: OrderedDict[str, tuple[FileProduced, ...]] = OrderedDict()
+        self._halted: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     async def stop(self, session_id: str) -> bool:
         """停止按鈕：回答已經結束時回傳 False。"""
@@ -234,14 +237,14 @@ class RunningAnswers:
         if (done := self._sessions.get(session_id)) is not None:
             await done.wait()
 
-    def keep_files(self, session_id: str, files: tuple[FileProduced, ...]) -> None:
-        if files:
-            self._files[session_id] = files
-            while len(self._files) > MAX_HALTED:
-                self._files.popitem(last=False)
+    def keep(self, session_id: str, state: AnswerState) -> None:
+        self._halted[session_id] = {name: getattr(state, name) for name in CARRIED}
+        while len(self._halted) > MAX_HALTED:
+            self._halted.popitem(last=False)
 
-    def take_files(self, session_id: str) -> tuple[FileProduced, ...]:
-        return self._files.pop(session_id, ())
+    def restore(self, session_id: str, state: AnswerState) -> None:
+        for name, value in self._halted.pop(session_id, {}).items():
+            setattr(state, name, value)
 
     @contextmanager
     def track(self, session_id: str) -> Iterator[None]:
@@ -267,7 +270,7 @@ async def finish_turn(
     """卡片停下來之後的收尾；新的回合和接著做的回合（回答、核准、繼續）都要呼叫。"""
     state = renderer.state
     if state.waiting or state.paused:
-        running.keep_files(session_id, state.files)
+        running.keep(session_id, state)
         return
     if inputs is not None:
         inputs.drop(session_id)
@@ -601,9 +604,11 @@ class PendingQuestions:
                 renderer.sink.allow_dm = await self._notifier.allows_dm(owner_id)
             if isinstance(renderer.sink, ChannelSink):
                 renderer.state.task_id = session_id
-            renderer.state.unprocessed = unprocessed
             renderer.state.plan = turn.plan
-            renderer.state.files = self._running.take_files(session_id)
+            self._running.restore(session_id, renderer.state)
+            # `unprocessed` 也包含提問之前就有的附件，不要列兩次
+            shown = (*renderer.state.unprocessed, *unprocessed)
+            renderer.state.unprocessed = tuple(dict.fromkeys(shown))
             resumed = track_card(
                 self._agent.resume(session_id, answers), renderer, self._sessions, session_id
             )
