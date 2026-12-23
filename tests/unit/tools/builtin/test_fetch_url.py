@@ -317,3 +317,11 @@ def test_superscript_numbers_do_not_join_the_base() -> None:
 def test_list_numbers_ruby_and_options(html: str, expected: str) -> None:
     text = html_to_text(html)[1]
     assert text.replace("\n\n", "\n") == expected.replace("\n\n", "\n")
+
+
+def test_struck_text_is_marked() -> None:
+    html = (
+        "<p>原價<del>NT$1,000</del><ins>NT$800</ins>、<s> 已\n取消 </s>的活動</p>"
+        "<pre><s>a  b</s></pre>"
+    )
+    assert html_to_text(html)[1] == "原價~~NT$1,000~~NT$800、 ~~已 取消~~ 的活動\n\na  b"
