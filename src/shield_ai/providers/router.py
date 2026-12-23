@@ -6,7 +6,7 @@
 換金鑰在更下層（`PooledProvider`）。**已經收到內容就不換模型**：串流到一半才失敗，
 換模型重來會讓使用者看到兩份不同的開頭。
 
-每次嘗試的結果與延遲（到第一個 chunk）寫進 `ModelStats`，給 `/admin` 狀態頁（#139）。
+每次嘗試的結果與延遲（到第一個 chunk）寫進 `ModelStats`，給 `/admin` 總覽（#139）。
 """
 
 import time
@@ -112,7 +112,7 @@ class Router:
         stats: ModelStats | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """`stats` 可以給多個 Router 共用（狀態頁看的是全部的呼叫）；`clock` 量延遲用。"""
+        """`stats` 可以給多個 Router 共用（總覽看的是全部的呼叫）；`clock` 量延遲用。"""
         self._source = source
         self._breaker = breaker or CircuitBreaker()
         self._stats = stats or ModelStats()

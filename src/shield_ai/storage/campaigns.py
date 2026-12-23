@@ -87,7 +87,7 @@ SETTINGS = (
 
 @dataclass(frozen=True, slots=True)
 class CampaignStats:
-    """活動成效（`/admin` 狀態頁）。"""
+    """活動成效（`/admin` 總覽）。"""
 
     name: str
     ends_at: datetime

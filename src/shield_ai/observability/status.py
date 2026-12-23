@@ -51,7 +51,7 @@ class ModelStats:
 
     以 `Choice.key`（和熔斷相同）區分模型。每一次嘗試記一筆：主要模型失敗改用備援時，
     主要模型記一次失敗、備援記它自己的結果。和熔斷不同，400 / 401 / 內容被拒也算失敗，
-    狀態頁才看得到金鑰或設定的問題。
+    總覽才看得到金鑰或設定的問題。
     """
 
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
@@ -64,7 +64,7 @@ class ModelStats:
         self._names[key] = name
         calls = self._calls.setdefault(key, deque())
         calls.append((now, ok, latency_s))
-        # 寫入時也清掉過期的紀錄：沒有人看狀態頁時記憶體也不會一直長大
+        # 寫入時也清掉過期的紀錄：沒有人看總覽時記憶體也不會一直長大
         _prune(calls, now - STATS_WINDOW_S)
 
     def snapshot(self) -> dict[str, ModelHealth]:
@@ -152,7 +152,7 @@ class StatusReport:
 
 
 class StatusBoard:
-    """狀態頁的查詢介面。"""
+    """總覽的查詢介面。"""
 
     def __init__(
         self,

@@ -1,12 +1,13 @@
-"""開發者面板 `/admin`（D20）：「🏠 首頁」（02 §3.0、#132）、「📊 狀態」（#139）、
+"""開發者面板 `/admin`（D20）：「🏠 總覽」（02 §3.0、#132、#139）、
 「🔑 存取」（#132）、「💳 方案與額度」、「🧰 功能與工具」（#132、#464）、「🛡️ 審查」（#138）、
 「⚙️ 系統」（#132）與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
 - 只有 Developer 能開（一種角色，權限都相同，#222）；每次操作都在伺服器端重查角色（`_StaffOnly`）。
-- 首頁：緊急停止 / 維護模式的狀態與開關、全域今天與本月的費用 vs 預算。模式的寫入走
+- 總覽：緊急停止 / 維護模式的狀態與開關、全域今天與本月的費用 vs 預算；各模型最近 1 小時的
+  呼叫數、錯誤率、平均延遲，今日費用，試用活動，主機記憶體與磁碟（`StatusBoard`）。模式的寫入走
   `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止要二次確認。
-- 存取頁：內測模式開關與內測名單、Developer 指派、黑名單與冷卻；封鎖要二次確認。
+- 存取頁：內測模式開關與內測名單、黑名單與冷卻；封鎖要二次確認。
   寫入都走 `AccessControl`，和稽核日誌在同一個交易裡。
 - 審查頁：使用者審查佇列（`moderation_events` 的待處理事件）：標記誤判 / 確認、顯示原文
   （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
@@ -16,16 +17,15 @@
 - 方案與額度頁：計費（`billing_admin.py`）、試用活動（`campaign_admin.py`）與配額與預算。配額
   列出預設與覆寫，Modal 設定（`TrialQuota.set`，和稽核同一個交易；留空 = 刪除覆寫），預算設成 0
   要二次確認（`quota_admin.py` 放驗證與頁面文字）。原因選填。
-- 系統頁：審查 fail-open。「暫時 fail-open」Modal 填原因（必填）與時數（1 到 24）→ 二次確認 →
+- 審查頁的 fail-open：「暫時 fail-open」Modal 填原因（必填）與時數（1 到 24）→ 二次確認 →
   寫入 `runtime_settings`，和稽核（`moderation.fail_open`）同一個交易；「恢復 fail-closed」
-  提前結束（`moderation.fail_closed`）。開啟中首頁與系統頁都顯示警告
+  提前結束（`moderation.fail_closed`）。開啟中總覽與審查頁都顯示警告
   （`system_admin.py` 放驗證與頁面文字，`ModerationFailOpen` 放狀態）。
-- 系統頁的除錯模式：Modal 填使用者 ID、原因（必填）、時數（預設 1、最長 24）→
+- 系統頁：指派與取消 Developer、除錯模式。
+- 除錯模式：Modal 填使用者 ID、原因（必填）、時數（預設 1、最長 24）→
   `runtime_settings` 的 `debug:<id>`；選使用者後「查看對話」開 ephemeral 的 `DebugViewer`，
   **每次顯示**（含換頁、換對話）都和 `debug.view` 稽核同一個交易、重新確認沒到期，稽核寫不進去
   就不給看；原文放進程式碼圍欄、標示不可信、關閉 mention，不進日誌（`DebugMode`）。
-- 狀態頁：各模型最近 1 小時的呼叫數、錯誤率、平均延遲，今日費用，主機記憶體與磁碟
-  （`StatusBoard`）。切換到這一頁、按 🔄 時重新讀。
 
 - 全域指令（D19，2026-12-12 修改）：誰都看得到，權限由程式判斷，只有 Developer 能用
   （02 §1），其他人用了回拒絕訊息；回覆都是 ephemeral。
@@ -77,6 +77,7 @@ from shield_ai.adapters.discord.system_admin import (
     DEBUG_LIST,
     debug_text,
     fail_open_line,
+    fail_open_text,
     parse_hours,
     parse_id,
     system_text,
@@ -150,6 +151,8 @@ REASONING: dict[str, str] = {"none": "不思考", "always": "一律思考", "tog
 """`capabilities.reasoning` 的三種值（05 §1.1）。"""
 VISION: dict[bool, str] = {True: "開", False: "關"}
 PAGE_CHARS = 3500
+STATUS_CHARS = 2600
+"""總覽的統計最多幾個字：上面還有運作狀態與費用。"""
 MAX_OPTIONS = 25
 DENIED = "⛔ 只有 Developer 可以使用 /admin。"
 DEBUG_ENDED = "除錯模式已經到期或被關閉，不能查看。要看請重新開啟。"
@@ -157,7 +160,7 @@ DEBUG_FAILED = "⛔ 讀取或寫稽核失敗，為了安全沒有顯示對話。
 DEBUG_PICK = "請先在選單選一位使用者。"
 KILL_WARNING = (
     "### 🛑 確定要緊急停止嗎？\n"
-    "所有人（包含 Developer）都只會收到「維護中」，直到 Developer 在 /admin 首頁解除。\n"
+    "所有人（包含 Developer）都只會收到「維護中」，直到 Developer 在 /admin 總覽解除。\n"
     "按「確定停止」後要填原因，會寫進稽核日誌。"
 )
 REASON_CHARS = 200
@@ -295,7 +298,7 @@ def page_text(catalog: Catalog) -> str:
 
 @dataclass(frozen=True, slots=True)
 class Status:
-    """首頁的狀態摘要：開面板、每次變更、按 🔄 時重新讀。"""
+    """總覽的內容：開面板、每次變更、按 🔄 時重新讀。"""
 
     modes: dict[str, bool]
     """`AccessControl.modes()`：緊急停止、維護模式、內測模式。"""
@@ -305,16 +308,18 @@ class Status:
     """審查 fail-open 開著時的到期時間與原因；沒開（或已到期）是 None。"""
     pending: int = 0
     """🛡️ 審查佇列待處理的事件數（#207）。"""
+    report: StatusReport | None = None
+    """模型、費用與主機的統計（#139）。"""
 
 
 @dataclass(frozen=True, slots=True)
 class Home:
-    """首頁讀寫的對象。"""
+    """面板讀寫的對象。"""
 
     access: AccessControl
     quota: TrialQuota
     board: StatusBoard
-    """📊 狀態頁的統計。"""
+    """🏠 模型、費用與主機的統計。"""
     moderation: ModerationRepo
     """🛡️ 審查頁的事件佇列。"""
     flags: LayeredFlags
@@ -326,7 +331,7 @@ class Home:
     quota_defaults: Mapping[str, float]
     """💳 每個配額 key 的預設（`config/default.yaml`），顯示用。"""
     fail_open: ModerationFailOpen
-    """⚙️ 審查 fail-open 的狀態與寫入；首頁也顯示狀態。"""
+    """🛡️ 審查 fail-open 的狀態與寫入；總覽也顯示狀態。"""
     debug: DebugMode
     """⚙️ 除錯模式的開關與查看。"""
     billing: Billing
@@ -338,12 +343,13 @@ class Home:
             await self.quota.global_spend(),
             await self.fail_open.status(),
             await self.moderation.pending_count(),
+            await self.board.report(),
         )
 
 
 def home_text(status: Status) -> str:
     modes = status.modes
-    lines = ["## 🏠 首頁", "### 狀態"]
+    lines = ["## 🏠 總覽", "### 狀態"]
     lines.append(
         "- 🛑 緊急停止：**開啟中**，所有人都只會收到「維護中」"
         if modes[KILL_SWITCH]
@@ -430,7 +436,7 @@ def _space(space: Space | None) -> str:
 
 
 def status_text(report: StatusReport) -> str:
-    lines = ["## 📊 狀態", "### 模型（最近 1 小時）"]
+    lines = ["### 模型（最近 1 小時）"]
     models = sorted(report.models.values(), key=lambda h: (-h.calls, h.name))
     for h in models:
         latency = f"{round(h.avg_latency_s * 1000)} ms" if h.avg_latency_s is not None else "—"
@@ -440,7 +446,7 @@ def status_text(report: StatusReport) -> str:
         )
     if not models:
         lines.append("- 最近 1 小時沒有呼叫模型。")
-    lines.append("### 今日費用（台灣時間）")
+    lines.append("### 今日各模型的費用")
     lines.append(f"合計 **${report.cost_today_usd:.4f}**")
     for model_id, cost in sorted(report.cost_today_by_model.items(), key=lambda kv: -kv[1]):
         lines.append(f"- `{model_id}`：${cost:.4f}")
@@ -460,12 +466,12 @@ def status_text(report: StatusReport) -> str:
         "-# 延遲是成功呼叫到第一個字的平均；模型統計只存在記憶體，重啟後歸零。"
         "費用依模型 ID 加總，不含工具。"
     )
-    return _clip("\n".join(lines), PAGE_CHARS)
+    return _clip("\n".join(lines), STATUS_CHARS)
 
 
 @dataclass(frozen=True, slots=True)
 class AccessLists:
-    """🔑 存取頁的清單：開頁、每次變更、按 🔄 時重新讀。"""
+    """🔑 存取頁的清單與系統頁的 Developer：開頁、每次變更、按 🔄 時重新讀。"""
 
     developers: list[int]
     blocks: list[Block]
@@ -504,6 +510,17 @@ def _beta_line(entry: Beta) -> str:
     return f"{ref} · {_clip(' '.join(entry.note.split()), NOTE_CHARS)}" if entry.note else ref
 
 
+def developers_text(developers: Sequence[int]) -> str:
+    return "\n".join(
+        [
+            "## ⚙️ 系統",
+            f"### 👥 Developer（{len(developers)}）",
+            *_bullets([_ref("user", i) for i in developers], "沒有在這裡指派的"),
+            "-# 主機設定 `OWNER_IDS` 裡的人也是 Developer，不列在這裡，也不能在這裡取消。",
+        ]
+    )
+
+
 def access_text(lists: AccessLists) -> str:
     permanent = [b for b in lists.blocks if b.until is None]
     cooldown = [b for b in lists.blocks if b.until is not None]
@@ -518,9 +535,6 @@ def access_text(lists: AccessLists) -> str:
     for kind, label in BETA_KINDS.items():
         lines.append(f"### 🧪 內測{label}（{len(beta[kind])}）")
         lines += _bullets([_beta_line(e) for e in beta[kind]], "沒有")
-    lines.append(f"### 👥 Developer（{len(lists.developers)}）")
-    lines += _bullets([_ref("user", i) for i in lists.developers], "沒有在這裡指派的")
-    lines.append("-# 主機設定 `OWNER_IDS` 裡的人也是 Developer，不列在這裡，也不能在這裡取消。")
     lines.append(f"### ⛔ 永久封鎖（{len(permanent)}）")
     lines += _bullets([_block_line(b) for b in permanent], "沒有")
     lines.append(f"### ⏳ 冷卻中（{len(cooldown)}）")
@@ -809,10 +823,8 @@ class AdminPanel(_StaffOnly, PanelView):
         self.discover = discover
         self.home = home
         self.status = status
-        self.report: StatusReport | None = None
-        """📊 狀態頁的資料：切換到狀態頁、按 🔄 時讀。"""
         self.lists: AccessLists | None = None
-        """🔑 存取頁的資料：切換到存取頁、每次變更、按 🔄 時讀。"""
+        """🔑 存取頁與 ⚙️ 系統頁的資料：切換到那一頁、每次變更、按 🔄 時讀。"""
         self.queue: ModerationQueue | None = None
         """🛡️ 審查頁的資料：切換到審查頁、選事件、處理之後、按 🔄 時讀。"""
         self.toggle_page = 0
@@ -828,8 +840,10 @@ class AdminPanel(_StaffOnly, PanelView):
         self.quota = QuotaView()
         """💳 配額與預算的資料：切換到方案與額度頁、變更之後、按 🔄 時讀。"""
         self.quota_note = ""
+        self.fail_open_note = ""
+        """🛡️ 審查頁 fail-open 區塊的結果訊息。"""
         self.system_note = ""
-        """⚙️ 系統頁上方的結果訊息。"""
+        """⚙️ 系統頁除錯模式區塊的結果訊息。"""
         self.debug_sessions: list[DebugSession] = []
         self.debug_user: int | None = None
         """⚙️ 開著除錯模式的使用者（切換到系統頁、變更、按 🔄 時讀），與選單選到的那一位。"""
@@ -858,7 +872,13 @@ class AdminPanel(_StaffOnly, PanelView):
             custom_id=self.custom_id("reload"),
         )
         reload.callback = self._reload  # type: ignore[method-assign]
-        return [ui.TextDisplay(home_text(self.status)), ui.ActionRow(kill, maintenance, reload)]
+        items: list[ui.Item[AdminPanel]] = [
+            ui.TextDisplay(home_text(self.status)),
+            ui.ActionRow(kill, maintenance, reload),
+        ]
+        if self.status.report is not None:
+            items.append(ui.TextDisplay(status_text(self.status.report)))
+        return items
 
     async def _kill(self, interaction: discord.Interaction) -> None:
         """緊急停止：開啟要二次確認，解除不用。
@@ -884,18 +904,20 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.edit_message(view=self.render())
 
     async def reload(self) -> None:
-        """重新讀首頁的狀態，用開面板的 interaction 重畫（從另外開的確認訊息改完之後）。"""
+        """重新讀總覽的狀態，用開面板的 interaction 重畫（從另外開的確認訊息改完之後）。"""
         self.status = await self.home.status()
         await self.refresh()
 
     async def _switch(self, interaction: discord.Interaction) -> None:
-        # 頁面是同步畫的：切到狀態頁前先讀最新的統計
+        # 頁面是同步畫的：切過去之前先讀最新的資料
         selected = _selected(interaction)
-        if selected == "status":
-            self.report = await self.home.board.report()
+        if selected == "home":
+            self.status = await self.home.status()
         elif selected == "access":
             self.lists = await self.load_lists()
         elif selected == "moderation":
+            self.fail_open_note = ""
+            self.status = await self.home.status()
             self.queue = await self.load_queue()
         elif selected == "controls":
             self.flag_guild, self.flag_note = interaction.guild_id, ""
@@ -905,21 +927,11 @@ class AdminPanel(_StaffOnly, PanelView):
             await self.reload_quotas()
         elif selected == "system":
             self.system_note = ""
-            self.status = await self.home.status()
+            await self.reload_lists()
             await self.reload_debug()
         await super()._switch(interaction)
 
-    def status_page(self) -> list[ui.Item["AdminPanel"]]:
-        assert self.report is not None  # 切換到狀態頁時一定先讀過（`_switch`）
-        refresh = ui.Button[AdminPanel](
-            label="🔄 重新整理",
-            style=discord.ButtonStyle.secondary,
-            custom_id=self.custom_id("refresh"),
-        )
-        refresh.callback = self._refresh_status  # type: ignore[method-assign]
-        return [ui.TextDisplay(status_text(self.report)), ui.ActionRow(refresh)]
-
-    def system_page(self) -> list[ui.Item["AdminPanel"]]:
+    def fail_open_items(self) -> list[ui.Item["AdminPanel"]]:
         if self.status.fail_open is None:
             toggle = ui.Button[AdminPanel](
                 label="⚠️ 暫時 fail-open…",
@@ -934,6 +946,25 @@ class AdminPanel(_StaffOnly, PanelView):
                 custom_id=self.custom_id("fail_closed"),
             )
             toggle.callback = self._fail_closed  # type: ignore[method-assign]
+        return [
+            ui.TextDisplay(fail_open_text(self.status.fail_open, self.fail_open_note)),
+            ui.ActionRow(toggle),
+        ]
+
+    def system_page(self) -> list[ui.Item["AdminPanel"]]:
+        assert self.lists is not None  # 切換到系統頁時一定先讀過（`_switch`）
+        assign = ui.Button[AdminPanel](
+            label="➕ 指派 Developer",
+            style=discord.ButtonStyle.primary,
+            custom_id=self.custom_id("assign"),
+        )
+        assign.callback = self._assign_developer  # type: ignore[method-assign]
+        unassign = ui.Button[AdminPanel](
+            label="➖ 取消 Developer",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("unassign"),
+        )
+        unassign.callback = self._unassign_developer  # type: ignore[method-assign]
         refresh = ui.Button[AdminPanel](
             label="🔄 重新整理",
             style=discord.ButtonStyle.secondary,
@@ -941,10 +972,9 @@ class AdminPanel(_StaffOnly, PanelView):
         )
         refresh.callback = self._refresh_system  # type: ignore[method-assign]
         items: list[ui.Item[AdminPanel]] = [
-            ui.TextDisplay(
-                system_text(self.status.fail_open, self.system_note, self.debug_sessions)
-            ),
-            ui.ActionRow(toggle, refresh),
+            ui.TextDisplay(developers_text(self.lists.developers)),
+            ui.ActionRow(assign, unassign, refresh),
+            ui.TextDisplay(system_text(self.debug_sessions, self.system_note)),
         ]
         if self.debug_sessions:
             pick = ui.Select[AdminPanel](
@@ -1020,7 +1050,7 @@ class AdminPanel(_StaffOnly, PanelView):
         """提前恢復 fail-closed：回到安全的預設，不用二次確認，但寫稽核。"""
         closed = await self.home.fail_open.disable(actor_id=interaction.user.id)
         _audit(interaction, "moderation_fail_closed", changed=closed)
-        self.system_note = (
+        self.fail_open_note = (
             "✅ 已恢復 fail-closed。"
             if closed
             else "本來就是 fail-closed（可能已經到期，或被別人恢復了），沒有變更。"
@@ -1030,12 +1060,12 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _refresh_system(self, interaction: discord.Interaction) -> None:
         self.system_note = ""
-        self.status = await self.home.status()
+        await self.reload_lists()
         await self.reload_debug()
         await interaction.response.edit_message(view=self.render())
 
     async def enable_fail_open(self, actor_id: int, pending: "PendingFailOpen") -> FailOpen:
-        """寫入（和稽核同一個交易）並重新讀狀態；結果顯示在系統頁上方。"""
+        """寫入（和稽核同一個交易）並重新讀狀態；結果顯示在審查頁。"""
         found = await self.home.fail_open.enable(
             pending.hours, actor_id=actor_id, reason=pending.reason
         )
@@ -1046,13 +1076,9 @@ class AdminPanel(_StaffOnly, PanelView):
             hours=pending.hours,
             until=found.until.isoformat(),
         )
-        self.system_note = f"⚠️ 已開啟 fail-open，到 {until_text(found.until)}（台灣時間）。"
+        self.fail_open_note = f"⚠️ 已開啟 fail-open，到 {until_text(found.until)}（台灣時間）。"
         self.status = await self.home.status()
         return found
-
-    async def _refresh_status(self, interaction: discord.Interaction) -> None:
-        self.report = await self.home.board.report()
-        await interaction.response.edit_message(view=self.render())
 
     async def load_lists(self) -> "AccessLists":
         access = self.home.access
@@ -1080,10 +1106,6 @@ class AdminPanel(_StaffOnly, PanelView):
                 ),
                 ("beta_add", "➕ 加入內測名單", style.primary, self._beta_add),
                 ("beta_remove", "➖ 移出內測名單", style.secondary, self._beta_remove),
-            ),
-            (
-                ("assign", "➕ 指派 Developer", style.primary, self._assign_developer),
-                ("unassign", "➖ 取消 Developer", style.secondary, self._unassign_developer),
             ),
             (
                 ("block", "⛔ 封鎖 / 冷卻", style.danger, self._block),
@@ -1118,7 +1140,7 @@ class AdminPanel(_StaffOnly, PanelView):
         assert self.lists is not None
         on = not self.lists.beta_mode
         await self.home.access.set_runtime(BETA_MODE, on, actor_id=interaction.user.id, reason=None)
-        self.status = await self.home.status()  # 首頁也顯示內測模式
+        self.status = await self.home.status()  # 總覽也顯示內測模式
         await self.done(interaction)
 
     async def _beta_add(self, interaction: discord.Interaction) -> None:
@@ -1138,7 +1160,7 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.edit_message(view=self.render())
 
     async def done(self, interaction: discord.Interaction) -> None:
-        """從存取頁按鈕開的 Modal 送出之後：重新讀清單，直接更新面板那則訊息。"""
+        """從存取頁、系統頁按鈕開的 Modal 送出之後：重新讀清單，直接更新面板那則訊息。"""
         await self.reload_lists()
         await interaction.response.edit_message(view=self.render())
 
@@ -1247,7 +1269,7 @@ class AdminPanel(_StaffOnly, PanelView):
                 button.callback = callback  # type: ignore[method-assign]
                 row.add_item(button)
             items.append(row)
-        return items
+        return items + self.fail_open_items()
 
     def _selected_event(self) -> QueuedEvent:
         # 按鈕只在選了事件時才畫出來
@@ -1286,6 +1308,8 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _mod_reload(self, interaction: discord.Interaction) -> None:
         selected = self.queue.selected.id if self.queue and self.queue.selected else None
+        self.fail_open_note = ""
+        self.status = await self.home.status()
         self.queue = await self.load_queue(selected)
         await interaction.response.edit_message(view=self.render())
 
@@ -1897,8 +1921,7 @@ class AdminPanel(_StaffOnly, PanelView):
 ADMIN = Panel[AdminPanel](
     "admin",
     (
-        Page("home", "首頁", "🏠", staff, AdminPanel.home_page),
-        Page("status", "狀態", "📊", staff, AdminPanel.status_page),
+        Page("home", "總覽", "🏠", staff, AdminPanel.home_page),
         Page("access", "存取", "🔑", staff, AdminPanel.access_page),
         Page("plans", "方案與額度", "💳", staff, AdminPanel.plans_page),
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
@@ -1959,7 +1982,7 @@ class KillReasonModal(_StaffOnly, ui.Modal, title="緊急停止"):
         )
         # 從確認訊息的按鈕開的 Modal：確認訊息換成完成訊息，主面板另外更新
         await interaction.response.edit_message(
-            view=notice("🛑 已緊急停止。要恢復時在首頁按「▶️ 解除緊急停止」。")
+            view=notice("🛑 已緊急停止。要恢復時在總覽按「▶️ 解除緊急停止」。")
         )
         await self._panel.reload()
 
@@ -2024,7 +2047,7 @@ class FailOpenConfirm(_StaffOnly, ui.LayoutView):
             f"原因：{_clip(pending.reason, FAIL_OPEN_REASON_CHARS)}\n"
             "-# 這段時間裡，只要**所有審查模型都無法使用**，輸入、回答、生圖提示詞與圖片"
             "就不經審查直接放行；審查正常判定擋下的內容照擋。"
-            "時間到會自動恢復，也可以在 ⚙️ 系統頁提前恢復。"
+            "時間到會自動恢復，也可以在 🛡️ 審查頁提前恢復。"
         )
         self.add_item(
             ui.Container(
