@@ -225,6 +225,18 @@ def test_xlsx_dates_times_and_durations(value: float, number_format: str, expect
     assert to_input_file(1, "a.xlsx", buf.getvalue()).text.endswith(f"列 1：{expected}\n\n")
 
 
+@pytest.mark.parametrize("number_format", ["yyyy-mm-dd", "[h]:mm", "General"])
+def test_xlsx_formula_without_cached_value(number_format: str) -> None:
+    """openpyxl 不計算公式，存成空的 `<v/>`；日期格式的格子以前會讓整份檔案變成「損毀」。"""
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["到期日", "=TODAY()", "備註"])
+    sheet["B1"].number_format = number_format
+    data = io.BytesIO()
+    book.save(data)
+    assert to_input_file(1, "a.xlsx", data.getvalue()).text.endswith("列 1：到期日 |  | 備註\n\n")
+
+
 def test_xlsx_1904_dates() -> None:
     book = Workbook()
     book.epoch = CALENDAR_MAC_1904
