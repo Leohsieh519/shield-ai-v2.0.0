@@ -19,10 +19,12 @@ from shield_ai.adapters.discord.ui.cards.question import (
     recommended,
     recommended_answers,
     render_questions,
+    select_bounds,
     select_options,
     summarize,
 )
 from shield_ai.adapters.discord.ui.ids import MAX_LENGTH, decode
+from shield_ai.agent.ask_user import AskUserArgs, to_event
 from shield_ai.agent.events import FormField, Option, Question
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
@@ -153,6 +155,24 @@ def test_recommended_values() -> None:
 def test_summarize() -> None:
     line = summarize((PERIOD, OK, NOTE), {"period": "只看下半年", "ok": False})
     assert line == "✔ 報告要涵蓋哪段期間？：只看下半年 ・ 要寄出嗎？：否 ・ 還有什麼要補充？：—"
+
+
+def test_multi_without_max_values_can_pick_everything() -> None:
+    options = [
+        {"label": "營收", "recommended": True},
+        {"label": "成本", "recommended": True},
+        {"label": "人力"},
+    ]
+    asked = AskUserArgs.model_validate(
+        {"questions": [{"id": "q", "prompt": "要放哪些？", "kind": "multi", "options": options}]}
+    )
+    [question] = to_event(asked).questions
+    assert select_bounds(question, len(select_options(question))) == (1, 4)  # 含「其他…」
+    assert recommended(question) == "營收、成本" and "（可選 1–4 個）" in _text((question,))
+    limited = dataclasses.replace(question, max_values=2)
+    assert select_bounds(limited, 4) == (1, 2)
+    single = dataclasses.replace(question, kind="single")
+    assert select_bounds(single, 4) == (1, 1)
 
 
 def test_multi_select_bounds_include_other() -> None:
