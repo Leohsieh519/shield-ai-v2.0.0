@@ -34,6 +34,7 @@ from shield_ai.app.settings import Settings
 from shield_ai.app.tasks import PausedTasks
 from shield_ai.control.moderation import ViolationRecorder
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore, keeps_history
+from shield_ai.scheduler import Scheduler
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import reclaim_space
 
@@ -151,6 +152,19 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
     )
+    scheduler = Scheduler(
+        services.scheduled_tasks, services.access, services.flags, notifier.remind
+    )
+    logged_in = asyncio.Event()
+
+    async def on_start() -> None:
+        await tasks.restore()
+        logged_in.set()
+
+    async def run_scheduler() -> None:
+        await logged_in.wait()  # 登入後才能傳私訊
+        await scheduler.run()
+
     bot = ShieldBot(
         dev_guild_id=settings.dev_guild_id,
         sync_state_path=SYNC_STATE_PATH,
@@ -209,7 +223,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
             services.inputs,
             button_access,
         ).press,
-        on_start=tasks.restore,
+        on_start=on_start,
     )
 
     services.directory.client = bot
@@ -234,10 +248,12 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
             services.violations, services.conversations, services.profiles, settings.database_url
         )
     )
+    scheduled = asyncio.create_task(run_scheduler())
     try:
         async with bot:
             await bot.start(settings.discord_token.get_secret_value())
     finally:
+        scheduled.cancel()
         cleanup.cancel()
         if backup is not None:
             backup.cancel()

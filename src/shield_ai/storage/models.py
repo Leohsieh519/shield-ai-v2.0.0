@@ -682,3 +682,35 @@ class ModerationEvent(Base):
     resolved_by: Mapped[int | None] = mapped_column(BigInteger)
     resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+# ── Phase 4：主動型功能（01 §5.10、#586） ──
+
+
+class ScheduledTaskRow(Base):
+    """時間到自動執行的任務；一次性的做完就刪掉。"""
+
+    __tablename__ = "scheduled_tasks"
+    __table_args__ = (
+        Index("ix_scheduled_tasks_status_next", "status", "next_run_at"),
+        # 編號不重複使用：舊面板上的按鈕不會對到新的任務
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    kind: Mapped[str] = mapped_column(Text)
+    """`remind`；排程與監看之後加。"""
+    prompt: Mapped[str] = mapped_column(Text)
+    rule_json: Mapped[dict[str, Any]] = mapped_column(JSON)
+    """`scheduler.Rule`：日期、時間、星期幾。"""
+    timezone: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    """`active` 或 `paused`。"""
+    pause_reason: Mapped[str | None] = mapped_column(Text)
+    failures: Mapped[int] = mapped_column(Integer)
+    """連續失敗幾次；成功就歸零。"""
+    next_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """NULL 是一次性的任務正在做。"""
+    last_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)

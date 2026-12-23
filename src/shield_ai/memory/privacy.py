@@ -2,7 +2,7 @@
 
 「我的資料」= 使用者本人的記憶（含回顧，#281）、對話（含附件文字）、等待回答的 Session、設定、
 選的模型、自己關掉的功能、自己建立的 Skill，以及分享到
-伺服器的副本（#322）。
+伺服器的副本（#322）、提醒等自動執行的任務（#586）。
 下列是營運紀錄，不算使用者資料，**不刪也不匯出**：用量（`usage_events`，計費與配額）、
 等級授予、活動領取與重置（`tier_grants`、`campaign_claims`、`reset_cards`、`usage_resets`、`point_windows`，#318、#464）、稽核日誌、黑名單與內測名單、角色、配額覆寫。
 審查事件（`moderation_events`，濫用處理）的事件保留，但**原文片段刪除**；匯出只有中繼資料
@@ -28,6 +28,7 @@ from shield_ai.storage.models import (
     Flag,
     Memory,
     MemoryEvent,
+    ScheduledTaskRow,
     SkillShare,
     UserGuildProfile,
     UserModelPref,
@@ -53,6 +54,7 @@ DELETED_TABLES = frozenset(
         "flags",
         "skills",
         "skill_shares",
+        "scheduled_tasks",
     }
 )
 """`delete` 會刪的資料表（只刪這位使用者的列）。"""
@@ -147,6 +149,11 @@ class UserData:
                 .where(SkillShare.skill_id.in_([s.id for s in skills]))
                 .order_by(SkillShare.id)
             )
+            tasks = await rows(
+                select(ScheduledTaskRow)
+                .where(ScheduledTaskRow.user_id == user_id)
+                .order_by(ScheduledTaskRow.id)
+            )
         moderation = await self._moderation.export_user(user_id)
         profile_fields = [c.name for c in UserProfile.__table__.columns if c.name != "user_id"]
         guild_fields = [
@@ -193,6 +200,21 @@ class UserData:
                     ],
                 }
                 for c in conversations
+            ],
+            "scheduled_tasks": [
+                _row(
+                    t,
+                    "kind",
+                    "prompt",
+                    "rule_json",
+                    "timezone",
+                    "status",
+                    "pause_reason",
+                    "next_run_at",
+                    "last_run_at",
+                    "created_at",
+                )
+                for t in tasks
             ],
             "moderation_events": moderation,
         }
@@ -249,6 +271,10 @@ class UserData:
             skills = select(UserSkill.id).where(UserSkill.owner_id == user_id)
             await run("skill_shares", delete(SkillShare).where(SkillShare.skill_id.in_(skills)))
             await run("skills", delete(UserSkill).where(UserSkill.owner_id == user_id))
+            await run(
+                "scheduled_tasks",
+                delete(ScheduledTaskRow).where(ScheduledTaskRow.user_id == user_id),
+            )
         if self._learner is not None:
             self._learner.forget_user(user_id)
         # 審查事件保留，只清原文片段（#138）

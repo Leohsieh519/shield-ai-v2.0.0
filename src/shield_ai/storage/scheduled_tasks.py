@@ -1,0 +1,140 @@
+"""`scheduled_tasks` 的 repository（01 §5.10、#586）。"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import delete, select, update
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.storage.models import ScheduledTaskRow
+
+ACTIVE = "active"
+PAUSED = "paused"
+
+
+@dataclass(frozen=True, slots=True)
+class ScheduledTask:
+    id: int
+    user_id: int
+    kind: str
+    prompt: str
+    rule: dict[str, Any]
+    timezone: str
+    next_run_at: datetime
+    failures: int
+
+
+class ScheduledTaskRepo:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        self._sessions = sessions
+
+    async def add(
+        self,
+        user_id: int,
+        kind: str,
+        prompt: str,
+        rule: dict[str, Any],
+        timezone: str,
+        next_run_at: datetime,
+        now: datetime,
+    ) -> int:
+        async with self._sessions.begin() as session:
+            row = ScheduledTaskRow(
+                user_id=user_id,
+                kind=kind,
+                prompt=prompt,
+                rule_json=rule,
+                timezone=timezone,
+                status=ACTIVE,
+                failures=0,
+                next_run_at=next_run_at,
+                created_at=now,
+            )
+            session.add(row)
+            await session.flush()
+            return row.id
+
+    async def due(self, now: datetime) -> Sequence[ScheduledTask]:
+        """到期的任務，先到期的在前。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(ScheduledTaskRow)
+                .where(ScheduledTaskRow.status == ACTIVE, ScheduledTaskRow.next_run_at <= now)
+                .order_by(ScheduledTaskRow.next_run_at, ScheduledTaskRow.id)
+            )
+            return [
+                ScheduledTask(
+                    r.id,
+                    r.user_id,
+                    r.kind,
+                    r.prompt,
+                    r.rule_json,
+                    r.timezone,
+                    r.next_run_at,
+                    r.failures,
+                )
+                for r in rows
+                if r.next_run_at is not None
+            ]
+
+    async def claim(self, task: ScheduledTask, next_run_at: datetime | None) -> bool:
+        """開始做之前先換成下一次；讀出來之後被刪除、暫停或改過時間時回傳 False。
+
+        一次性的沒有下一次，做的時候是 NULL，做完由 `finish` 刪掉。
+        """
+        return await self._update(
+            update(ScheduledTaskRow)
+            .where(
+                ScheduledTaskRow.id == task.id,
+                ScheduledTaskRow.status == ACTIVE,
+                ScheduledTaskRow.next_run_at == task.next_run_at,
+            )
+            .values(next_run_at=next_run_at)
+        )
+
+    async def finish(self, task_id: int, now: datetime) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                delete(ScheduledTaskRow).where(
+                    ScheduledTaskRow.id == task_id, ScheduledTaskRow.next_run_at.is_(None)
+                )
+            )
+            await session.execute(
+                update(ScheduledTaskRow)
+                .where(ScheduledTaskRow.id == task_id)
+                .values(last_run_at=now, failures=0)
+            )
+
+    async def retry(self, task_id: int, at: datetime) -> None:
+        await self._update(
+            update(ScheduledTaskRow)
+            .where(ScheduledTaskRow.id == task_id)
+            .values(next_run_at=at, failures=ScheduledTaskRow.failures + 1)
+        )
+
+    async def pause(self, task_id: int, reason: str) -> None:
+        await self._update(
+            update(ScheduledTaskRow)
+            .where(ScheduledTaskRow.id == task_id)
+            .values(status=PAUSED, pause_reason=reason)
+        )
+
+    async def pause_interrupted(self, reason: str) -> int:
+        """上次做到一半就出錯或停機的一次性任務改成暫停，讓本人看得到。"""
+        async with self._sessions.begin() as session:
+            result = await session.execute(
+                update(ScheduledTaskRow)
+                .where(ScheduledTaskRow.status == ACTIVE, ScheduledTaskRow.next_run_at.is_(None))
+                .values(status=PAUSED, pause_reason=reason)
+            )
+            assert isinstance(result, CursorResult)
+            return result.rowcount
+
+    async def _update(self, statement: Any) -> bool:
+        async with self._sessions.begin() as session:
+            result = await session.execute(statement)
+            assert isinstance(result, CursorResult)
+            return result.rowcount > 0

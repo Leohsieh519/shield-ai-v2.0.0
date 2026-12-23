@@ -346,14 +346,21 @@ max_steps: 8
 
 ```
 scheduler/
-  ├─ 排程任務：「每天 8:00 給我台中天氣簡報」→ cron 觸發 → 跑一個無人值守的 Agent turn → 私訊
-  ├─ 監看任務：「颱風警報發布就通知我」→ 定期輪詢工具 → 用小模型或 Jev 判斷「值不值得通知」
-  └─ 背景長任務：「交給我，好了叫你」→ 佇列執行 → 完成時更新原卡片並私訊通知
+  ├─ 提醒：「明天 15:00 提醒我繳費」→ 時間到私訊那句話，不用模型
+  ├─ 排程任務：「每天 8:00 給我台中天氣簡報」→ 跑一個無人值守的 Agent turn → 私訊
+  └─ 監看任務：「颱風警報發布就通知我」→ 定期查來源 → 內容有變才用 `fast` 模型判斷「值不值得通知」
 ```
 
 - 無人值守時，`DANGEROUS` 工具**一律不執行**，暫停並等使用者核准（參考 Claude Duet 的「動手前先問」）。
 - 每位使用者的主動訊息頻率有上限，可以在 `/設定` 的「主動通知」分頁暫停。
-- 任務佇列先用 DB-backed queue；規模變大時再換 Redis / arq。
+- 任務存在 `scheduled_tasks`，一個背景迴圈一次做一個；規模變大時再換 Redis / arq。
+- 規則與上限見 F15、#586。「背景長任務」由任務卡、重啟後繼續（#255）與完成通知（#579）達成，不另外做佇列。
+
+> **目前進度（#586 PR A）**：有資料表、時間規則（`scheduler/rule.py`，下一次時間由程式算）、背景迴圈（`scheduler/runner.py`）與提醒的傳送（`app/notify.py`）。旗標 `proactive` 預設關閉，還沒有建立任務的工具與介面。
+> - 送出前先換成下一次的時間，中途當機最多漏一次、不會重複。一次性的做完就刪掉；做到一半出錯或停機的改成暫停。
+> - bot 停機錯過的：一次性的補做並註明原本的時間；重複的晚超過 1 小時就跳過。
+> - 傳不了私訊就暫停；暫時的錯誤 5 分鐘後再試，連續 3 次就暫停。
+> - 旗標關閉、維護模式、黑名單、內測名單外：任務不動，恢復後照上面的規則處理。
 
 ### 5.11 自訂助理（參考 Grok Bot 的「多個 Bot」）
 
@@ -419,7 +426,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 ## 7. 資料與儲存
 
 - **SQLAlchemy 2.0 async + Alembic**：預設 SQLite（aiosqlite，WAL），需要時切換到託管 PostgreSQL，只改 `DATABASE_URL`（判斷方式見 [`09-deployment.md`](09-deployment.md) §4）。
-- 主要資料表：`users`、`user_profiles`、`guild_settings`、`runtime_settings`（全域執行期設定：緊急停止、維護模式、內測模式、計費模式）、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`conversation_attachments`（附件抽出的文字，跟著對話保存，12 文件 §3.1）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`tiers` 與 `tier_grants`（等級與授予）、`campaigns` 與 `campaign_claims`（試用活動與領取）、`reset_cards` 與 `usage_resets`（重置卡與重置紀錄）、`code_exec_allowlist`、`blacklist`、`skills` 與 `skill_shares`（使用者自建的 Skill 與分享到伺服器的副本，06 文件 §3.4）、`browser_profiles`、`credentials`（鑰匙圈，加密）。
+- 主要資料表：`users`、`user_profiles`、`guild_settings`、`runtime_settings`（全域執行期設定：緊急停止、維護模式、內測模式、計費模式）、`flags`、`quotas`、`usage_events`、`conversations`、`conversation_messages`（對話中的問答；不叫 `messages`，避免和 Discord 訊息混淆）、`conversation_attachments`（附件抽出的文字，跟著對話保存，12 文件 §3.1）、`sessions`、`memories`、`moderation_events`、`audit_log`、`approvals`、`beta_access`（內測名單）、`tiers` 與 `tier_grants`（等級與授予）、`campaigns` 與 `campaign_claims`（試用活動與領取）、`reset_cards` 與 `usage_resets`（重置卡與重置紀錄）、`code_exec_allowlist`、`blacklist`、`skills` 與 `skill_shares`（使用者自建的 Skill 與分享到伺服器的副本，06 文件 §3.4）、`scheduled_tasks`（時間到自動執行的任務，§5.10）、`browser_profiles`、`credentials`（鑰匙圈，加密）。
 - 各領域的資料表另見：模型與費用（05 文件 §8）、Skills / 擴充 / 連接器（06 文件 §7）、記憶（10 文件 §9）。
 - 不使用 Redis：單一行程部署，速率限制與設定快取都放在記憶體中（介面保留，之後多行程時再換）。
 - 資料保留政策可設定（例如對話內容 30 天後刪除，統計數字保留）。
