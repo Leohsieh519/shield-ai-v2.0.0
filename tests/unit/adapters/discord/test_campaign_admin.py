@@ -123,7 +123,7 @@ async def test_create_after_review(
     assert button(view, "save").disabled
     await submit(await press(view, "offer"), benefit="points_bonus", amount="30")
     await submit(await press(view, "scope"), scope="new_users", days="7")
-    assert "每天多 30 點" in text(view) and "第一次使用在 7 天內的人" in text(view)
+    assert "每個週期多 30 點" in text(view) and "第一次使用在 7 天內的人" in text(view)
     assert await billing.campaigns(9) == []  # 按儲存之前不寫入
     save = button(view, "save")
     for _ in range(2):  # 連按兩次
