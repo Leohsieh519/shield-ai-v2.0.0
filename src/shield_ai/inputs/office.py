@@ -13,10 +13,12 @@ import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import groupby
 from typing import Literal
 from xml.etree import ElementTree
 
 from shield_ai.inputs.equation import EQUATION, equation
+from shield_ai.inputs.hyperlinks import LinkTargets
 from shield_ai.inputs.numbering import Numbering, read_numbering
 from shield_ai.inputs.superscript import superscript
 
@@ -127,14 +129,28 @@ def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Itera
                 parents[-1].remove(element)
 
 
-def _targets(archive: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str]]:
-    """部分的關聯：`rId` → （類型的最後一段，例如 `slide`；zip 裡的路徑）。"""
+def _relationships(archive: zipfile.ZipFile, part: str) -> list[Element]:
     folder, name = posixpath.split(part)
     rels = posixpath.join(folder, "_rels", f"{name}.rels")
     if rels not in archive.namelist():
-        return {}
+        return []
+    return list(_xml(archive, rels).iter(f"{_REL}Relationship"))
+
+
+def _urls(archive: zipfile.ZipFile, part: str) -> dict[str, str]:
+    """部分連到外面的超連結：`rId` → 網址。"""
+    return {
+        rel.get("Id", ""): rel.get("Target", "")
+        for rel in _relationships(archive, part)
+        if rel.get("TargetMode") == "External"
+    }
+
+
+def _targets(archive: zipfile.ZipFile, part: str) -> dict[str, tuple[str, str]]:
+    """部分的關聯：`rId` → （類型的最後一段，例如 `slide`；zip 裡的路徑）。"""
+    folder = posixpath.dirname(part)
     result = {}
-    for rel in _xml(archive, rels).iter(f"{_REL}Relationship"):
+    for rel in _relationships(archive, part):
         if rel.get("TargetMode") == "External":
             continue
         target = rel.get("Target", "")
@@ -175,11 +191,13 @@ def _docx(archive: zipfile.ZipFile, limit: int) -> Extracted:
     )
     headings = _heading_styles(styles)
     numbering = read_numbering(styles, numbers)
+    urls, links = _urls(archive, DOCUMENT), LinkTargets()
     chunks: list[str] = []
     length = 0
     for block in _docx_blocks(archive):
         if length >= limit:
             break
+        _show_docx_links(block, urls, links)
         is_table = block.tag == f"{_W}tbl"
         text = (
             _docx_table(block, numbering)
@@ -190,6 +208,15 @@ def _docx(archive: zipfile.ZipFile, limit: int) -> Extracted:
             chunks.append(text + "\n\n")
             length += len(chunks[-1])
     return Extracted(chunks, 0)
+
+
+def _show_docx_links(block: Element, urls: dict[str, str], links: LinkTargets) -> None:
+    """超連結的文字看不出目的地時，把網址接在最後一段文字後面。"""
+    for link in block.iter(f"{_W}hyperlink"):
+        texts = list(link.iter(f"{_W}t"))
+        if texts and (url := urls.get(link.get(f"{_R}id", ""))):
+            shown = "".join(t.text or "" for t in texts)
+            texts[-1].text = (texts[-1].text or "") + links.suffix(shown, url)
 
 
 def _heading_styles(styles: Element | None) -> dict[str, int]:
@@ -626,12 +653,15 @@ def _pptx(archive: zipfile.ZipFile, limit: int) -> Extracted:
         for slide in _xml(archive, presentation).iter(f"{_P}sldId")
         if (rid := slide.get(f"{_R}id", "")) in targets
     ]
+    links = LinkTargets()
     chunks: list[str] = []
     length = 0
     for number, path in enumerate(slides, 1):
         if length >= limit:
             break
-        lines = [f"〔投影片 {number}〕", *_slide_lines(_xml(archive, path))]
+        slide_root = _xml(archive, path)
+        _show_pptx_links(slide_root, _urls(archive, path), links)
+        lines = [f"〔投影片 {number}〕", *_slide_lines(slide_root)]
         related = _targets(archive, path).values()
         notes = next((part for kind, part in related if kind == "notesSlide"), None)
         if notes is not None:
@@ -642,6 +672,21 @@ def _pptx(archive: zipfile.ZipFile, limit: int) -> Extracted:
         chunks.append("\n".join(lines) + "\n\n")
         length += len(chunks[-1])
     return Extracted(chunks, len(slides))
+
+
+def _show_pptx_links(root: Element, urls: dict[str, str], links: LinkTargets) -> None:
+    """和 Word 一樣；一個連結可能拆成連續好幾段文字，各自指到同一個 `r:id`。"""
+
+    def target(run: Element) -> str:
+        click = run.find(f"{_A}rPr/{_A}hlinkClick")
+        return "" if click is None else urls.get(click.get(f"{_R}id", ""), "")
+
+    for paragraph in root.iter(f"{_A}p") if urls else ():
+        for url, runs in groupby(paragraph.findall(f"{_A}r"), key=target):
+            texts = [t for run in runs for t in run.findall(f"{_A}t")]
+            if url and texts:
+                shown = "".join(t.text or "" for t in texts)
+                texts[-1].text = (texts[-1].text or "") + links.suffix(shown, url)
 
 
 def _shapes_of(root: Element) -> list[Element]:

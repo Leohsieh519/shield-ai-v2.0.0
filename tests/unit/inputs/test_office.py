@@ -547,7 +547,7 @@ def test_docx_non_breaking_hyphen() -> None:
     assert text.strip() == "02-2345"
 
 
-def _slide(shapes: str) -> str:
+def _slide(shapes: str, parts: dict[str, bytes] | None = None) -> str:
     a = "http://schemas.openxmlformats.org/drawingml/2006/main"
     p = "http://schemas.openxmlformats.org/presentationml/2006/main"
     a14 = "http://schemas.microsoft.com/office/drawing/2010/main"
@@ -563,6 +563,7 @@ def _slide(shapes: str) -> str:
             "ppt/_rels/presentation.xml.rels": f'<Relationships {_RELS_NS}><Relationship Id="rId1" '
             'Type="http://x/slide" Target="slides/slide1.xml"/></Relationships>'.encode(),
             "ppt/slides/slide1.xml": slide.encode(),
+            **(parts or {}),
         }
     )
     return to_input_file(1, "a.pptx", data).text
@@ -664,6 +665,48 @@ def test_docx_ruby_keeps_only_the_base_text() -> None:
         f"<w:rubyBase>{_run('<w:t>漢</w:t>')}</w:rubyBase></w:ruby>"
     )
     assert _docx_body(f"<w:p>{_run(ruby)}{_run('<w:t>字</w:t>')}</w:p>") == "漢字\n\n"
+
+
+_LINK_RELS = (
+    f"<Relationships {_RELS_NS}>"
+    '<Relationship Id="rId8" Type="http://x/hyperlink" TargetMode="External" '
+    'Target="https://forms.gle/abc"/></Relationships>'
+).encode()
+
+
+def test_docx_links_that_do_not_say_where_they_go() -> None:
+    def link(text: str) -> str:
+        return f'<w:hyperlink r:id="rId8">{text}</w:hyperlink>'
+
+    here = link(_run("<w:t>這</w:t>") + _run("<w:t>裡</w:t>"))
+    paragraphs = [
+        f"<w:p>{_run('<w:t>報名請按</w:t>')}{here}{_run('<w:t>。</w:t>')}</w:p>",
+        f"<w:p>{link(_run('<w:t>主辦單位</w:t>'))}</w:p>",
+        f'<w:p><w:hyperlink w:anchor="a">{_run("<w:t>這裡</w:t>")}</w:hyperlink></w:p>',
+    ]
+    xml = f"<w:document {_W_NS} {_R_NS}><w:body>{''.join(paragraphs)}</w:body></w:document>"
+    data = _zip(
+        {
+            "[Content_Types].xml": b"x",
+            "word/document.xml": xml.encode(),
+            "word/_rels/document.xml.rels": _LINK_RELS,
+        }
+    )
+    assert to_input_file(1, "a.docx", data).text.split() == [
+        "報名請按這裡（https://forms.gle/abc）。",
+        "主辦單位",
+        "這裡",
+    ]
+
+
+def test_pptx_links_that_do_not_say_where_they_go() -> None:
+    def run(text: str, link: str = "") -> str:
+        return f"<a:r><a:rPr>{link}</a:rPr><a:t>{text}</a:t></a:r>"
+
+    click = f'<a:hlinkClick {_R_NS} r:id="rId8"/>'
+    body = run("報名請按") + run("這", click) + run("裡", click) + run("。")
+    text = _slide(_shape(body), {"ppt/slides/_rels/slide1.xml.rels": _LINK_RELS})
+    assert "報名請按這裡（https://forms.gle/abc）。" in text
 
 
 def test_docx_cells_merged_down_repeat_their_text() -> None:
