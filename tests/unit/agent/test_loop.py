@@ -1097,6 +1097,43 @@ class GuardStub:
         return ()
 
 
+class StoppingGuard(GuardStub):
+    """審查到一半使用者按了「⏹ 停止」。"""
+
+    agent: AgentLoop
+
+    async def classify(
+        self, text_: str, *, response: str | None = None
+    ) -> tuple[CategoryScore, ...]:
+        await self.agent.cancel("s1")
+        return await super().classify(text_, response=response)
+
+
+async def test_stop_before_the_model_starts() -> None:
+    # 卡片一送出就有停止按鈕，審查、描述圖片時按也要停得下來，不能照樣回答
+    guard = StoppingGuard("壞話")
+    provider = FakeProvider(text("不該被呼叫"))
+    guard.agent = loop = AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=(),
+        system_prompt="",
+        moderator=Moderator([guard]),
+    )
+    events = await collect(loop.run_turn(INBOUND, session_id="s1"))
+    assert events == [TurnFailed("已停止")] and provider.requests == []
+
+
+async def test_stop_while_the_answer_is_reviewed(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(calls(("c1", "ask_user", ASK)), text("不該被呼叫"))
+    await collect(ask_loop(provider, session_repo).run_turn(INBOUND, session_id="s1"))
+    guard = StoppingGuard("壞話")
+    guard.agent = agent = ask_loop(provider, session_repo, moderator=Moderator([guard]))
+    events = await collect(agent.resume("s1", {"period": "今年"}))
+    assert events == [TurnFailed("已停止")] and len(provider.requests) == 1
+
+
 BLOCKED = TurnFailed("⚠️ 這則內容不符合使用規範，所以沒辦法處理。")
 
 
