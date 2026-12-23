@@ -174,13 +174,13 @@ usage_resets:    id, user_id（空 = 所有人）, created_by, created_at
 ```
 
 - **領取**：正式計費時，符合資格的人提問、打開 `/模型` 或 `/說明` 就自動領取，不用另外操作。領了之後優惠跟著使用者，在其他伺服器和私訊也算，到領取當時的活動結束時間為止；停用活動只停止新的領取。試用期不領取。
-- **優惠**（#318）：`tier` 視為有那個等級，和授予的等級取最高的；`points_bonus` 每天多 `amount` 點；`multiplier_discount` 扣點減少 `amount`%（20 = 打 8 折）。同一種只取最好的一個，不累加；不同種可以同時生效。點數不限的等級不受影響。想做「照模式 A 只控總量」的活動，用一個點數不限的等級就好。
+- **優惠**（#318）：`tier` 視為有那個等級，和授予的等級取最高的；`points_bonus` 每個週期多 `amount` 點；`multiplier_discount` 扣點減少 `amount`%（20 = 打 8 折）。同一種只取最好的一個，不累加；不同種可以同時生效。點數不限的等級不受影響。想做「照模式 A 只控總量」的活動，用一個點數不限的等級就好。
 - `max_users` 限制名額（0 = 不限），和領取在同一句 SQL 裡檢查，同時領取也不會超過；`new_users` 以 `usage_events` 最早一筆判斷是不是在 `new_user_days` 天內。同一個 Discord 帳號只能領一次，「刪除我的所有資料」也保留領取紀錄。
 - 還沒結束的活動使用的等級不能刪除。
-- **重置**（#318）：把今天的點數歸零，從重置的時間重新計算；`usage_events` 不動，所以預算與費用統計、速率限制、工具次數都不受影響。
+- **重置**（#318）：把週期與短時間的點數一起歸零，從重置的時間重新計算；`usage_events` 不動，所以預算與費用統計、速率限制、工具次數都不受影響。
   - 立即重置：Developer 重置某個人或所有人，寫稽核。只有正式計費時能用：試用期不扣點數（#464）。
   - 重置卡：Developer 直接送（一次最多 100 張，寫稽核），或由 `reset_card` 活動在領取時發 `amount` 張；`card_days` 是領取後幾天內有效，空的是不會過期。卡片有自己的期限，活動結束後照樣能用。
-  - 使用者自己決定什麼時候用，只有正式計費時能用。今天還沒扣過點數時不會扣卡；同時按很多次也只會用掉一張。點數不夠而降級時，頁尾會提到還有幾張卡。在 `/模型` 使用，按兩次才會扣，先用快到期的。
+  - 使用者自己決定什麼時候用，只有正式計費時能用。點數還是滿的時候不會扣卡；同時按很多次也只會用掉一張。點數不夠而降級時，頁尾會提到還有幾張卡。在 `/模型` 使用，按兩次才會扣，先用快到期的。
   - 「刪除我的所有資料」保留重置卡與重置紀錄。
 - 公告：活動期間，**領了的人**在回答卡頁尾和 `/說明` 看到 `banner_text`（例如「🎉 限時試用中，至 1/31」，80 字以內）；沒領到（名額滿、不符合資格）的人不顯示。同時參加好幾個活動時，頁尾只放最快結束的那一個，`/說明` 全部列出。結束前 3 天提醒一次（重置卡有自己的期限，不提醒）。
 - **切換時的告知**：計費模式從試用期改成正式、或某人的活動到期時，使用者下次使用會收到一次說明（現在的等級、點數、怎麼取得更多），不會在任務進行到一半突然中斷：已開始的任務照舊的規則跑完。
@@ -199,14 +199,16 @@ usage_resets:    id, user_id（空 = 所有人）, created_by, created_at
 > **目前進度（#318，P3-7）**：已有等級、授予與計費模式（`control/billing.py`），以及回合的扣點、模型限制與降級（`agent/billing.py`）、`/模型` 的顯示、`/admin` 的「💳 計費」（模式、等級、授予）與模型的倍率、最低等級。沒有切換過就是試用期。切換或到期時會告知一次。試用活動也做好了（`storage/campaigns.py`），在 `/admin` 的「🎉 試用活動」建立與管理。重置與重置卡也做好了（`storage/resets.py`）：在 `/admin` 的「💳 計費」重置或送卡，使用者在 `/模型` 用卡。活動的公告、結束前提醒與成效統計都做好了。
 
 ```
-tiers:        id, name, rank, daily_points, is_default
+tiers:        id, name, rank, points, period[day|week|month], window_points, window_hours, is_default
+point_windows: user_id, started_at                              -- 每個人目前的短時間視窗
 tier_grants:  id, target_type[user|role|guild], target_id, guild_id, tier_id, expires_at, created_by, created_at
 models:       … multiplier（點數倍率）, min_tier
 usage_events: user_id, model, input_tokens, output_tokens, cost_usd, points
 ```
 
 - **等級**決定**能選哪些模型**，可以用 Discord 角色、個別使用者或整個伺服器來授予。
-  - 能選哪些模型看 `models.min_tier`，用 `tiers.rank` 比高低（越大越高）；不另外存允許清單，避免兩邊互相矛盾。`daily_points` 是 0 表示不限。
+  - 能選哪些模型看 `models.min_tier`，用 `tiers.rank` 比高低（越大越高）；不另外存允許清單，避免兩邊互相矛盾。`points` 是 0 表示不限。
+  - **點數的上限**（#464）：每個等級設定每天 / 每週（週一）/ 每月（1 日）幾點，台灣時間午夜重新計算；可以另外加「每 H 小時最多 N 點」（H 是 1 到 168）。兩個都要夠才能用。短時間的視窗從第一次扣點的回合開始，H 小時後整個重新計算，跨過午夜也不中斷；所以點數不夠時能說出確切的恢復時間。
   - 使用者的等級：本人、角色、伺服器的授予中，沒過期且 `rank` 最高的；都沒有就用預設等級。角色授予只在那個伺服器裡有效，私訊不算。
   - 第一個建立的等級是預設，之後一定剛好有一個預設。預設等級、還有授予或有模型要求的等級不能刪除。
 - **計費模式**存在 `runtime_settings` 的 `billing_mode`：`{"mode": "trial" | "paid", "next": {"mode", "at"} | null}`，沒設定就是試用期。排程在讀取時比對，時間到了就算已經切換；要先有等級才能切到正式計費。設定讀不到或看不懂時不放行，不會當成試用期。
@@ -337,6 +339,7 @@ models(id, provider_id, model_id, alias, display_name, kind[chat|moderation|judg
 model_roles(role, scope_type, scope_id, model_id, fallback_ids[])   -- role：default / fast / moderation / moderation_image / image
 user_model_prefs(user_id, scope_type, scope_id, model_id)
 model_allowlists(scope_type, scope_id, model_ids[])
-tiers(id, name, rank, daily_points, is_default)                      -- §4 模式 B
+tiers(id, name, rank, points, period, window_points, window_hours, is_default)  -- §4 模式 B
+point_windows(user_id, started_at)                                   -- §4 短時間上限（#464）
 tier_grants(id, target_type, target_id, guild_id, tier_id, expires_at, created_by, created_at)
 ```

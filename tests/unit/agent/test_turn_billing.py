@@ -14,6 +14,7 @@ from shield_ai.agent.billing import (
     LOCKED_OUT,
     NO_ALLOWED_MODEL,
     OUT_OF_POINTS,
+    RECOVERS,
     Charge,
     TurnBilling,
 )
@@ -43,6 +44,7 @@ NOW = datetime(2026, 12, 22, 4, tzinfo=UTC)
 USER, GUILD, ROLE = 1, 20, 30
 INBOUND = InboundMessage("discord", UserRef(USER, "Leo", (ROLE,)), Scope(2, GUILD), "嗨")
 Sessions = async_sessionmaker[AsyncSession]
+MIDNIGHT = RECOVERS.format("12/23 00:00")
 
 
 class Fake:
@@ -186,7 +188,7 @@ async def test_locked_default_uses_cheapest_allowed(
         f"🪙 {LOCKED_OUT}",
     )
     await spend(db_sessions, 15)  # 剩 0.5 點，不夠再扣一次
-    assert await ask(loop, "s2") == TurnFailed(OUT_OF_POINTS)
+    assert await ask(loop, "s2") == TurnFailed(OUT_OF_POINTS + MIDNIGHT)
     assert await points(db_sessions) == [10, 15]
 
 
@@ -198,7 +200,7 @@ async def test_not_enough_points_uses_cheapest(db_sessions: Sessions, billing: B
     done = await ask(agent(db_sessions, billing, [big], every))
     assert isinstance(done, TurnCompleted) and (done.model, done.notice) == (
         "mid",
-        f"🪙 {CHEAPEST}",
+        f"🪙 {CHEAPEST}{MIDNIGHT}",
     )
     assert (await points(db_sessions))[-1] == 10
 
@@ -208,15 +210,15 @@ async def test_out_of_points_stops_until_recovery(db_sessions: Sessions, billing
     await spend(db_sessions, 25)
     main, low = Fake(), Fake()
     loop = agent(db_sessions, billing, [choice("main", main, 2), choice("low", low, 1)])
-    assert await ask(loop) == TurnFailed(OUT_OF_POINTS)
+    assert await ask(loop) == TurnFailed(OUT_OF_POINTS + MIDNIGHT)
     await billing.give_cards(USER, 2, days=None, actor_id=1, reason=None)
-    assert await ask(loop) == TurnFailed(OUT_OF_POINTS + HAS_CARDS.format(2))
+    assert await ask(loop) == TurnFailed(OUT_OF_POINTS + MIDNIGHT + HAS_CARDS.format(2))
     assert main.models == low.models == [] and await points(db_sessions) == [25]
     # 不扣點的模型照樣能用
     free = agent(db_sessions, billing, [choice("main", main, 2), choice("free", Fake(), 0)])
     done = await ask(free, "s2")
     assert isinstance(done, TurnCompleted) and done.model == "free"
-    assert done.notice == f"🪙 {CHEAPEST}{HAS_CARDS.format(2)}"
+    assert done.notice == f"🪙 {CHEAPEST}{MIDNIGHT}{HAS_CARDS.format(2)}"
 
 
 async def test_downgrade_mentions_reset_cards(db_sessions: Sessions, billing: Billing) -> None:
@@ -224,7 +226,31 @@ async def test_downgrade_mentions_reset_cards(db_sessions: Sessions, billing: Bi
     await spend(db_sessions, 25)
     chain = [choice("main", Fake(), 1), choice("low", Fake(), 0.5)]
     done = await ask(agent(db_sessions, billing, chain))
-    assert isinstance(done, TurnCompleted) and done.notice == f"🪙 {CHEAPEST}{HAS_CARDS.format(2)}"
+    assert (
+        isinstance(done, TurnCompleted)
+        and done.notice == f"🪙 {CHEAPEST}{MIDNIGHT}{HAS_CARDS.format(2)}"
+    )
+
+
+async def test_short_window_stops_with_exact_recovery(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    """#464：短時間上限用完時說出這個視窗結束的時間，不是午夜。"""
+    tier = TierInfo("free", "免費", 0, 100, True, "month", window_points=2, window_hours=5)
+    await billing.save_tier(tier, actor_id=1)
+    loop = agent(db_sessions, billing, [choice("m", Fake())])
+    for session_id in ("a", "b"):
+        assert isinstance(await ask(loop, session_id), TurnCompleted)
+    assert await ask(loop, "c") == TurnFailed(OUT_OF_POINTS + RECOVERS.format("12/22 17:00"))
+    assert await points(db_sessions) == [10, 10]
+
+
+async def test_free_model_does_not_open_a_window(db_sessions: Sessions, billing: Billing) -> None:
+    tier = TierInfo("free", "免費", 0, 0, True, window_points=2, window_hours=5)
+    await billing.save_tier(tier, actor_id=1)
+    await ask(agent(db_sessions, billing, [choice("m", Fake(), 0)]))
+    now = await billing.allowance(USER, GUILD, ())
+    assert now is not None and now.window_ends is None
 
 
 async def test_unlimited_tier_never_downgrades(db_sessions: Sessions, billing: Billing) -> None:
@@ -268,7 +294,7 @@ async def test_explanation_follows_downgrade(db_sessions: Sessions, billing: Bil
     chain = [choice("m", Fake()), choice("low", Fake(), 0.5)]
     done = await ask(agent(db_sessions, billing, chain))
     assert isinstance(done, TurnCompleted) and done.notice is not None
-    assert done.notice.startswith(f"🪙 {CHEAPEST}\n🪙 現在是正式計費")
+    assert done.notice.startswith(f"🪙 {CHEAPEST}{MIDNIGHT}\n🪙 現在是正式計費")
 
 
 async def test_discount_applies_to_the_model_used(db_sessions: Sessions, billing: Billing) -> None:

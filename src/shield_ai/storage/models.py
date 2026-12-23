@@ -307,9 +307,23 @@ class Tier(Base):
     name: Mapped[str] = mapped_column(Text)
     rank: Mapped[int] = mapped_column(Integer)
     """高低順序，越大越高；`min_tier` 用它比較。"""
-    daily_points: Mapped[int] = mapped_column(Integer)
-    """每天的點數；0 = 不限。"""
+    points: Mapped[int] = mapped_column(Integer)
+    """每個週期的點數；0 = 不限。"""
+    period: Mapped[str] = mapped_column(Text, server_default="day")
+    """`day`、`week`（週一）或 `month`（1 日），台灣時間午夜重新計算。"""
+    window_points: Mapped[int] = mapped_column(Integer, server_default="0")
+    """短時間上限：每 `window_hours` 小時最多幾點；0 = 沒有。"""
+    window_hours: Mapped[int] = mapped_column(Integer, server_default="0")
     is_default: Mapped[bool] = mapped_column(Boolean)
+
+
+class PointWindow(Base):
+    """每個人目前的短時間視窗從什麼時候開始（05 §4、#464）；過期後下次使用時改成新的。"""
+
+    __tablename__ = "point_windows"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    started_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
 class TierGrant(Base):
@@ -349,7 +363,7 @@ class Campaign(Base):
     tier_id: Mapped[str | None] = mapped_column(ForeignKey("tiers.id"))
     """`tier` 才有；活動結束後等級被刪除時是 NULL。"""
     amount: Mapped[int | None] = mapped_column(Integer)
-    """每天多幾點、少扣百分之幾（1–99）或幾張重置卡。"""
+    """每個週期多幾點、少扣百分之幾（1–99）或幾張重置卡。"""
     card_days: Mapped[int | None] = mapped_column(Integer)
     """重置卡領取後幾天內有效；NULL 是不會過期。"""
     starts_at: Mapped[datetime] = mapped_column(UTCDateTime)

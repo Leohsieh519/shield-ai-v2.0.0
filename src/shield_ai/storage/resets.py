@@ -70,11 +70,11 @@ class ResetRepo:
             return [Card(r.id, r.expires_at) for r in rows]
 
     async def use(
-        self, user_id: int, card_id: int, day: datetime, now: datetime
+        self, user_id: int, card_id: int, start: datetime, now: datetime
     ) -> Literal["used", "gone", "nothing_to_reset"]:
-        """用掉這一張並重置；`day` 是今天的開始。
+        """用掉這一張並重置；`start` 是目前的點數從什麼時候開始算。
 
-        先更新卡片取得寫入鎖，再檢查今天有沒有扣過點數：同時按很多次、或同時用不同的卡，
+        先更新卡片取得寫入鎖，再檢查有沒有扣過點數：同時按很多次、或同時用不同的卡，
         第二次都會看到已經重置過，不會多用一張。
         """
         async with self._sessions.begin() as session:
@@ -92,7 +92,7 @@ class ResetRepo:
             if taken is None:
                 return "gone"
             last = await session.scalar(last_reset(user_id))
-            since = day if last is None else max(day, last)
+            since = start if last is None else max(start, last)
             if not await session.scalar(points_used(user_id, since)):
                 await session.rollback()
                 return "nothing_to_reset"
