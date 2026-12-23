@@ -65,7 +65,14 @@ from shield_ai.providers.catalog import (
 )
 from shield_ai.providers.discovery import Discovered, list_gemini_models, list_models
 from shield_ai.providers.keypool import KEY_ENV_NAME
-from shield_ai.providers.router import Choice, Router, catalog_source, chat_choices
+from shield_ai.providers.router import (
+    BACKGROUND,
+    Choice,
+    Router,
+    catalog_source,
+    chat_choices,
+    vision_source,
+)
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
@@ -221,17 +228,11 @@ def _secret(value: SecretStr | None) -> str | None:
 
 
 def _extraction(catalog: Catalog, recorder: UsageRecorder, stats: ModelStats) -> Complete:
-    """自動擷取用 `fast` 角色（10 §8）。還沒設定 `fast` 時用 `default` 角色：
+    """自動擷取用 `fast` 角色（10 §8）。還沒設定 `fast` 時用 `default` 角色（`catalog_source`）：
     F5 要求自動擷取從上線第一天就開啟，而第一次啟動只會建 `default`（DeepSeek Flash，
     就是文件指定的擷取模型）。不用使用者自己選的模型，費用記成 `memory`。
     """
-    fast = catalog_source(catalog, role="fast")
-    default = catalog_source(catalog)
-
-    async def source(user_id: int) -> Sequence[Choice]:
-        return await fast(user_id) or await default(user_id)
-
-    router = Router(source, stats=stats)
+    router = Router(catalog_source(catalog, role=BACKGROUND), stats=stats)
 
     async def complete(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
         request = ChatRequest(model="", messages=tuple(messages), params=GenParams(temperature=0))
@@ -531,8 +532,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 attachments=inputs.to_store,
                 images=inputs.take_images,
                 blocked_images=inputs.take_blocked,
-                # 使用者的模型沒有 vision 時，用 `vision` 角色把圖片轉成文字描述（#127）
-                vision=Router(catalog_source(catalog, role="vision"), stats=stats),
+                # 使用者的模型沒有 vision 時，用聊天模型裡第一個能看圖的描述圖片（#127、#464）
+                vision=Router(vision_source(catalog), stats=stats),
                 long_term=MemoryRetriever(store),
                 profiles=profiles,
                 incognito=incognito,

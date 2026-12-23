@@ -137,11 +137,17 @@ ADAPTER = "openai_chat"
 """「其他 OpenAI 相容」的供應商用這個適配器。"""
 CUSTOM = "custom"
 """➕ 新增供應商選單裡「其他 OpenAI 相容」的值。"""
-ROLES = ("default", "fast", "vision", "moderation", "moderation_image", "image")
+ROLES = {
+    "default": "💬 聊天",
+    "fast": "⚙️ 背景工作",
+    "moderation": "🛡️ 文字審查",
+    "moderation_image": "🛡️ 圖片審查",
+    "image": "🎨 生圖",
+}
+"""畫面上的角色（#464）。看圖不用另外設定：用聊天模型裡第一個能看圖的（`vision_source`）。"""
 ROLE_KIND = {
     "default": "chat",
     "fast": "chat",
-    "vision": "chat",
     "moderation": "moderation",
     "moderation_image": "moderation",
     "image": "image",
@@ -291,9 +297,12 @@ def page_text(catalog: Catalog) -> str:
                 line += f" · {summary}"
             lines.append(line)
     lines.append("### 角色")
-    for role in ROLES:
-        chain = " → ".join(m.display_name for m in catalog.role(role)) or "（沒有可用的模型）"
-        lines.append(f"- `{role}`：{chain}")
+    for role, label in ROLES.items():
+        empty = "跟著聊天模型" if role == "fast" else "（沒有可用的模型）"
+        chain = " → ".join(m.display_name for m in catalog.role(role)) or empty
+        lines.append(f"- {label}：{chain}")
+    seeing = next((m for m in catalog.role("default") if m.capabilities.get("vision")), None)
+    lines.append(f"- 👁 看圖：{seeing.display_name if seeing else '聊天模型都不能看圖'}（自動）")
     lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）；💭 思考、👁 看圖在 🧩 能力編輯。")
     return _clip("\n".join(lines), PAGE_CHARS)
 
@@ -2976,19 +2985,26 @@ class RolesView(_StaffOnly, ui.LayoutView):
         self.clear_items()
         catalog = self._panel.catalog
         items: list[ui.Item[RolesView]] = [
-            ui.TextDisplay("### 🎭 角色\n備援依選單裡的順序（模型目錄的順序）。")
+            ui.TextDisplay(
+                "### 🎭 角色\n備援依選單裡的順序（模型目錄的順序）。\n"
+                "-# 背景工作是整理記憶與研究，可以選便宜的模型；不選就跟著聊天模型。"
+                "審查沒有可用的模型時，所有訊息都會被擋下。"
+            )
         ]
         pages = 1
-        for role in ROLES:
+        for role, label in ROLES.items():
             chain = catalog.role_ids(role)
             primary = role_options(catalog, role, chain[:1])
             if not primary:
-                items.append(ui.TextDisplay(f"`{role}`：沒有可用的 {ROLE_KIND[role]} 模型。"))
+                items.append(ui.TextDisplay(f"{label}：沒有可用的 {ROLE_KIND[role]} 模型。"))
                 continue
+            optional = role == "fast"
+            title = f"{label}：主要模型" + ("（不選 = 跟著聊天）" if optional else "")
             pages = max(pages, page_count(len(primary)))
             pick = ui.Select[RolesView](
-                placeholder=self._placeholder(f"{role}：主要模型", primary),
+                placeholder=self._placeholder(title, primary),
                 options=on_page(primary, self._page),
+                min_values=0 if optional else 1,
                 custom_id=f"admin:role:{role}",
             )
             pick.callback = functools.partial(self._primary, role)  # type: ignore[method-assign]
@@ -2997,7 +3013,7 @@ class RolesView(_StaffOnly, ui.LayoutView):
             if backups:
                 shown = on_page(backups, self._page)
                 more = ui.Select[RolesView](
-                    placeholder=self._placeholder(f"{role}：備援（可以不選）", backups),
+                    placeholder=self._placeholder(f"{label}：備援（可以不選）", backups),
                     options=shown,
                     min_values=0,
                     max_values=len(shown),
@@ -3019,7 +3035,10 @@ class RolesView(_StaffOnly, ui.LayoutView):
         await interaction.response.edit_message(view=self.render())
 
     async def _primary(self, role: str, interaction: discord.Interaction) -> None:
-        first = int(_selected(interaction))
+        if not (picked := _values(interaction)):  # 只有背景工作可以不選
+            await self._save(interaction, role, [])
+            return
+        first = int(picked[0])
         rest = [i for i in self._panel.catalog.role_ids(role)[1:] if i != first]
         await self._save(interaction, role, [first, *rest])
 
@@ -3037,7 +3056,7 @@ class RolesView(_StaffOnly, ui.LayoutView):
 
     async def _save(self, interaction: discord.Interaction, role: str, chain: list[int]) -> None:
         catalog = self._panel.catalog
-        if not working(catalog, chain):
+        if chain and not working(catalog, chain):
             # 存了會讓這個角色完全無法使用；moderation 會 fail-closed，bot 拒絕處理所有訊息
             await interaction.response.send_message(
                 "⚠️ 這些模型的供應商在主機上都沒有金鑰，存了這個角色會無法使用，所以沒有儲存。"
@@ -3559,6 +3578,13 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
                 discord.SelectOption(label="image（生圖）", value="image"),
             ],
         )
+        self.vision: ui.Select[ModelModal] = ui.Select(
+            custom_id="admin:model_vision",
+            options=[
+                discord.SelectOption(label="不能，或不確定", value="no", default=True),
+                discord.SelectOption(label="能看圖", value="yes"),
+            ],
+        )
         self.prices: ui.TextInput[ModelModal] = ui.TextInput(
             label="每百萬 token 價格 USD（輸入 / 輸出 / 快取）",
             placeholder="0.3 / 1.2 / 0.006（可留空，留空不計入預算）",
@@ -3568,6 +3594,7 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
         self.add_item(self.model_id)
         self.add_item(self.display_name)
         self.add_item(ui.Label(text="種類", component=self.kind))
+        self.add_item(ui.Label(text="能不能看圖（只對 chat 有用）", component=self.vision))
         self.add_item(self.prices)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
@@ -3584,6 +3611,7 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
             price_in,
             price_out,
             cache_hit,
+            vision=kind == "chat" and self.vision.values == ["yes"],
         )
         try:
             await self._panel.catalog.add_model(

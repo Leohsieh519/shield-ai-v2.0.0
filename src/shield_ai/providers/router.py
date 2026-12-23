@@ -215,6 +215,24 @@ def chat_choices(catalog: Catalog) -> list[Choice]:
     return [c for m in catalog.chat_models() if (c := _choice(catalog, m.id)) is not None]
 
 
+BACKGROUND = "fast"
+"""背景工作（記憶擷取、摘要、研究子 Agent）的角色；沒有設定時跟著聊天模型（#464）。"""
+
+
+def _role_choices(catalog: Catalog, role: str) -> tuple[Choice, ...]:
+    found = tuple(c for m in catalog.role(role) if (c := _choice(catalog, m.id)) is not None)
+    return _role_choices(catalog, "default") if role == BACKGROUND and not found else found
+
+
+def vision_source(catalog: Catalog) -> Source:
+    """回答的模型不能看圖時，用聊天模型裡第一個能看圖的來描述圖片（#127、#464）。"""
+
+    async def source(user_id: int) -> Sequence[Choice]:
+        return tuple(c for c in _role_choices(catalog, "default") if c.vision)
+
+    return source
+
+
 def catalog_source(
     catalog: Catalog,
     *,
@@ -234,9 +252,10 @@ def catalog_source(
             return None
 
     async def source(user_id: int) -> Sequence[Choice]:
-        ids = [m.id for m in catalog.role(role)]
-        if (pick := await preferred(user_id)) is not None:
-            ids = [pick, *(i for i in ids if i != pick)]
-        return tuple(c for i in ids if (c := _choice(catalog, i)) is not None)
+        choices = _role_choices(catalog, role)
+        pick = await preferred(user_id)
+        if pick is None or (first := _choice(catalog, pick)) is None:
+            return choices
+        return (first, *(c for c in choices if c.key != first.key))
 
     return source

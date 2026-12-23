@@ -299,7 +299,9 @@ def test_page_text(catalog: Catalog) -> None:
     text = page_text(catalog)
     assert "🟢 deepseek" in text and "金鑰 `DS_KEYS`（2 把）" in text
     assert "DeepSeek `deepseek-chat` · chat · $0.3 / $1.2" in text
-    assert "`default`：DeepSeek" in text and "`moderation`：（沒有可用的模型）" in text
+    assert "💬 聊天：DeepSeek" in text and "🛡️ 文字審查：（沒有可用的模型）" in text
+    # 沒設定背景工作：跟著聊天模型；看圖自動挑（#464）
+    assert "⚙️ 背景工作：跟著聊天模型" in text and "👁 看圖：聊天模型都不能看圖（自動）" in text
     assert "sk-secret" not in text
 
 
@@ -472,6 +474,25 @@ async def test_add_model_kind_is_selected(catalog: Catalog, home: Home) -> None:
     assert catalog.models()[-1].kind == "moderation"
 
 
+@pytest.mark.parametrize(
+    ("kind", "answer", "vision"),
+    [("chat", "yes", True), ("chat", "no", False), ("image", "yes", False)],
+)
+async def test_add_model_asks_whether_it_can_see(
+    catalog: Catalog, home: Home, kind: str, answer: str, vision: bool
+) -> None:
+    modal = ModelModal(
+        AdminPanel(catalog, no_discover, "developer", home, IDLE), catalog.providers()[0], None
+    )
+    assert len(modal.children) == 5 and [o.value for o in modal.vision.options if o.default] == [
+        "no"
+    ]
+    fill(modal, model_id="g", display_name="G", prices="")
+    modal.kind._values, modal.vision._values = [kind], [answer]
+    await modal.on_submit(FakeInteraction())  # type: ignore[arg-type]
+    assert catalog.models()[-1].capabilities.get("vision", False) is vision
+
+
 def test_guard_model_defaults_to_moderation(catalog: Catalog, home: Home) -> None:
     found = Discovered("nvidia/llama-3.1-nemotron-safety-guard-8b-v3")
     modal = ModelModal(
@@ -610,6 +631,31 @@ async def test_set_primary_keeps_fallbacks(catalog: Catalog, home: Home) -> None
     assert interaction.response.edited == [view]
 
 
+async def test_background_role_can_be_cleared(catalog: Catalog, home: Home) -> None:
+    """#464：背景工作可以不選，清掉後跟著聊天模型；其他角色一定要有模型。"""
+    r1, v3, _ = await add_models(catalog)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    picks = {
+        c.custom_id: c.min_values
+        for c in view.walk_children()
+        if isinstance(c, discord.ui.Select) and c.custom_id.startswith("admin:role:")
+    }
+    assert picks["admin:role:fast"] == 0 and picks["admin:role:default"] == 1
+    assert "admin:role:vision" not in picks
+    await view._primary("fast", FakeInteraction(values=[str(v3)]))  # type: ignore[arg-type]
+    assert ids(catalog, "fast") == ["deepseek-v3"]
+    assert "⚙️ 背景工作：V3" in page_text(catalog)
+    clear = FakeInteraction(values=[])
+    await view._primary("fast", clear)  # type: ignore[arg-type]
+    assert catalog.role_ids("fast") == () and clear.response.edited == [view]
+    assert "⚙️ 背景工作：跟著聊天模型" in page_text(catalog)
+
+    # 看圖：聊天順序裡第一個標記能看圖的
+    await catalog.set_role("default", [r1, v3], actor_id=OWNER)
+    await catalog.set_capability(v3, "vision", True, actor_id=OWNER)
+    assert "👁 看圖：V3（自動）" in page_text(catalog)
+
+
 async def test_fallbacks_follow_catalog_order(catalog: Catalog, home: Home) -> None:
     r1, v3, _ = await add_models(catalog)
     view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
@@ -671,10 +717,10 @@ async def test_role_pages_reach_every_model(catalog: Catalog, home: Home) -> Non
     def shown() -> str:
         return json.dumps(view.to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
 
-    assert "default：主要模型（1 / 2）" in shown() and last not in shown()
+    assert "💬 聊天：主要模型（1 / 2）" in shown() and last not in shown()
     assert within_limits(view)
     await view._turn(1, FakeInteraction())  # type: ignore[arg-type]
-    assert "default：主要模型（2 / 2）" in shown() and last in shown()
+    assert "💬 聊天：主要模型（2 / 2）" in shown() and last in shown()
     # 在第二頁選備援：第一頁選過的留著，順序照模型目錄
     await view._fallbacks("default", FakeInteraction(values=[str(added[-1])]))  # type: ignore[arg-type]
     assert ids(catalog, "default") == ["deepseek-chat", "m0", "m29"]
@@ -684,7 +730,7 @@ async def test_role_pages_reach_every_model(catalog: Catalog, home: Home) -> Non
 
 async def test_moderation_role_shows_missing_models(catalog: Catalog, home: Home) -> None:
     view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
-    assert "`moderation`：沒有可用的 moderation 模型" in json.dumps(
+    assert "🛡️ 文字審查：沒有可用的 moderation 模型" in json.dumps(
         view.to_components(),  # type: ignore[no-untyped-call]
         ensure_ascii=False,
     )

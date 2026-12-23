@@ -322,11 +322,11 @@ class Catalog:
         return changed
 
     async def set_role(self, role: str, chain: Sequence[int], *, actor_id: int) -> bool:
-        """`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援；不能是空的。
+        """`chain` 是 `models.id`，第一個是主要模型，其餘依序是備援。
 
-        回傳有沒有實際變更。
+        只有 `fast` 可以是空的：清掉設定，跟著 `default`（#464）。回傳有沒有實際變更。
         """
-        if not chain:
+        if not chain and role != "fast":
             raise ValueError("角色至少要有一個模型")
         change = self._change(actor_id, "model.role", f"role:{role}")
         changed = await self._repo.set_role(role, chain, change=change, now=self._clock())

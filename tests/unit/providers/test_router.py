@@ -7,12 +7,14 @@ from shield_ai.observability.cost import Price, always_peak, is_deepseek_peak
 from shield_ai.providers.base import ChatChunk, ChatRequest, GenParams, Message, ProviderError
 from shield_ai.providers.catalog import Catalog
 from shield_ai.providers.router import (
+    BACKGROUND,
     OPEN_S,
     Choice,
     CircuitBreaker,
     Router,
     catalog_source,
     effort_for,
+    vision_source,
 )
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.models import Model
@@ -231,6 +233,29 @@ async def test_vision_comes_from_capabilities(catalog_repo: CatalogRepo) -> None
     choices = await Router(catalog_source(c)).choices(1)
     # 能力沒寫 vision 就是 false
     assert [(x.name, x.vision) for x in choices] == [("Flash", True), ("O1", False)]
+
+
+async def test_vision_uses_the_first_chat_model_that_can_see(catalog_repo: CatalogRepo) -> None:
+    """#464：不用另外設定看圖的模型。"""
+    c = await catalog(catalog_repo)
+    vision = Router(vision_source(c))
+    assert await vision.choices(1) == ()  # 沒有一個能看圖
+    o1 = next(m.id for m in c.models() if m.display_name == "O1")
+    await c.set_capability(o1, "vision", True, actor_id=1)
+    assert [x.name for x in await vision.choices(1)] == ["O1"]
+
+
+async def test_background_role_follows_chat_when_unset(catalog_repo: CatalogRepo) -> None:
+    c = await catalog(catalog_repo)
+    background = Router(catalog_source(c, role=BACKGROUND))
+    assert [x.name for x in await background.choices(1)] == ["Flash", "O1"]
+    o1 = next(m.id for m in c.models() if m.display_name == "O1")
+    await c.set_role(BACKGROUND, [o1], actor_id=1)
+    assert [x.name for x in await background.choices(1)] == ["O1"]
+    # 設定的模型停用時也跟著聊天模型；其他角色沒有設定就是沒有，不能自己拿聊天模型來用
+    await c.set_model_enabled(o1, False, actor_id=1)
+    assert [x.name for x in await background.choices(1)] == ["Flash"]
+    assert await Router(catalog_source(c, role="moderation")).choices(1) == ()
 
 
 class Seen:

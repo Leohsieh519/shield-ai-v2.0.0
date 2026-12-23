@@ -6,7 +6,7 @@
     "components": [
       {
         "type": 10,
-        "content": "### 🎭 角色\n備援依選單裡的順序（模型目錄的順序）。"
+        "content": "### 🎭 角色\n備援依選單裡的順序（模型目錄的順序）。\n-# 背景工作是整理記憶與研究，可以選便宜的模型；不選就跟著聊天模型。審查沒有可用的模型時，所有訊息都會被擋下。"
       },
       {
         "type": 1,
@@ -18,7 +18,7 @@
             "max_values": 1,
             "disabled": false,
             "required": true,
-            "placeholder": "default：主要模型",
+            "placeholder": "💬 聊天：主要模型",
             "options": [
               {
                 "label": "DeepSeek",
@@ -52,7 +52,7 @@
             "max_values": 2,
             "disabled": false,
             "required": true,
-            "placeholder": "default：備援（可以不選）",
+            "placeholder": "💬 聊天：備援（可以不選）",
             "options": [
               {
                 "label": "R1",
@@ -76,45 +76,11 @@
           {
             "type": 3,
             "custom_id": "admin:role:fast",
-            "min_values": 1,
+            "min_values": 0,
             "max_values": 1,
             "disabled": false,
             "required": true,
-            "placeholder": "fast：主要模型",
-            "options": [
-              {
-                "label": "DeepSeek",
-                "value": "1",
-                "default": false,
-                "description": "deepseek-chat"
-              },
-              {
-                "label": "R1",
-                "value": "2",
-                "default": false,
-                "description": "deepseek-reasoner"
-              },
-              {
-                "label": "V3",
-                "value": "3",
-                "default": false,
-                "description": "deepseek-v3"
-              }
-            ]
-          }
-        ]
-      },
-      {
-        "type": 1,
-        "components": [
-          {
-            "type": 3,
-            "custom_id": "admin:role:vision",
-            "min_values": 1,
-            "max_values": 1,
-            "disabled": false,
-            "required": true,
-            "placeholder": "vision：主要模型",
+            "placeholder": "⚙️ 背景工作：主要模型（不選 = 跟著聊天）",
             "options": [
               {
                 "label": "DeepSeek",
@@ -148,7 +114,7 @@
             "max_values": 1,
             "disabled": false,
             "required": true,
-            "placeholder": "moderation：主要模型",
+            "placeholder": "🛡️ 文字審查：主要模型",
             "options": [
               {
                 "label": "Guard",
@@ -170,7 +136,7 @@
             "max_values": 1,
             "disabled": false,
             "required": true,
-            "placeholder": "moderation_image：主要模型",
+            "placeholder": "🛡️ 圖片審查：主要模型",
             "options": [
               {
                 "label": "Guard",
@@ -184,7 +150,7 @@
       },
       {
         "type": 10,
-        "content": "`image`：沒有可用的 image 模型。"
+        "content": "🎨 生圖：沒有可用的 image 模型。"
       }
     ]
   }
