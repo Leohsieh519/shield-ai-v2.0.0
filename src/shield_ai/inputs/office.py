@@ -242,24 +242,40 @@ def _checkbox(element: Element) -> str:
     return "☑" if checked else "☐"
 
 
+_OFF = ("0", "false", "off")
+
+
 def _docx_text(paragraph: Element, numbering: Numbering) -> str:
-    """段落文字，前面加上自動編號；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。"""
+    """段落文字，前面加上自動編號；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。
+
+    畫了刪除線的文字用 `~~` 包起來，Agent 才不會把作廢的條文、原價當成有效的內容。
+    """
     label = numbering.label(paragraph)  # 空的段落也算一號
     parts: list[str] = []
     boxes: list[str] = []
-    raised = False
+    raised = struck = False
+    crossed = 0  # 前 `crossed` 個部分的最後一個是刪除線文字：接著的也是時併在一起
     for element in _walk(paragraph, _BOX, EQUATION):
         if element.tag == _BOX:
             boxes += (
                 _docx_text(p, numbering) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p"
             )
         elif element.tag == f"{_W}r":
-            raised = False
+            raised = struck = False
+        elif element.tag in (f"{_W}strike", f"{_W}dstrike"):
+            struck = struck or element.get(f"{_W}val") not in _OFF
         elif element.tag == f"{_W}vertAlign":
             raised = element.get(f"{_W}val") == "superscript"
         elif element.tag == f"{_W}t":
             text = element.text or ""
-            parts.append(superscript(text) if raised else text)
+            text = superscript(text) if raised else text
+            if not struck or not text.strip():
+                parts.append(text)
+            elif crossed and crossed == len(parts):
+                parts[-1] = f"{parts[-1][:-2]}{text}~~"
+            else:
+                parts.append(f"~~{text}~~")
+                crossed = len(parts)
         elif element.tag == EQUATION:
             parts.append(equation(element))
         elif element.tag == f"{_W}noBreakHyphen":
