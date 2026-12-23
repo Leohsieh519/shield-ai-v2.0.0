@@ -40,6 +40,11 @@ def test_terms_cover_both_ways_to_write_tai() -> None:
     assert both == score(memory("住在高雄"), terms("高雄"), NOW)
 
 
+def test_terms_keep_cpp_and_csharp() -> None:
+    assert terms("我會寫C#和C++20，1+1") == ["我會寫", "c#", "c++", "20"]
+    assert terms("abc# ab++") == ["abc", "ab"]
+
+
 def test_visibilities_by_place() -> None:
     assert visibilities(DM) == (ANYWHERE, DM_ONLY)
     assert visibilities(GUILD) == (ANYWHERE,)
@@ -97,6 +102,14 @@ async def test_search_matches_both_ways_to_write_tai(memory_store: MemoryStore) 
     await memory_store.add(1, "住在臺南", category="basic", visibility=ANYWHERE)
     await memory_store.add(1, "老家在台東縣", category="fact", visibility=ANYWHERE)
     for query, expected in (("台南", "住在臺南"), ("臺東縣", "老家在台東縣")):
+        found = await memory_store.search(1, terms(query), visibilities=(ANYWHERE,), limit=5)
+        assert [m.content for m in found] == [expected]
+
+
+async def test_search_finds_cpp_and_csharp(memory_store: MemoryStore) -> None:
+    await memory_store.add(1, "使用者會寫 C++", category="skill", visibility=ANYWHERE)
+    await memory_store.add(1, "使用者在學 C#", category="skill", visibility=ANYWHERE)
+    for query, expected in (("C++", "使用者會寫 C++"), ("C#", "使用者在學 C#")):
         found = await memory_store.search(1, terms(query), visibilities=(ANYWHERE,), limit=5)
         assert [m.content for m in found] == [expected]
 
