@@ -422,6 +422,23 @@ async def test_delete_needs_confirmation(profile_store: ProfileStore) -> None:
     assert data.deleted == [1] and DELETED in dumped(done.original[0])
 
 
+async def test_delete_stops_running_answers_first(profile_store: ProfileStore) -> None:
+    # 還在跑的回答完成時會寫對話與記憶：先停下來再刪
+    data, stopped = FakeData(), []
+
+    async def stop_tasks(user_id: int) -> None:
+        assert data.deleted == []
+        stopped.append(user_id)
+
+    view = await panel(profile_store, "privacy", data=data, stop_tasks=stop_tasks)
+    interaction = FakeInteraction()
+    await item(view, "privacy.delete").callback(interaction)
+    [(confirm, _)] = interaction.response.sent
+    done = FakeInteraction()
+    await item(confirm, "privacy.confirm").callback(done)
+    assert done.response.deferred and stopped == [1] and data.deleted == [1]
+
+
 @pytest.mark.parametrize("toggled", [False, True])
 async def test_delete_drops_default_incognito(profile_store: ProfileStore, toggled: bool) -> None:
     # 設定刪掉之後，面板顯示預設無痕是關的，實際上也要是關的；自己用 `/無痕` 開的不動

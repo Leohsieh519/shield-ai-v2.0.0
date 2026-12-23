@@ -35,7 +35,7 @@ from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.protocol import Answers
 from shield_ai.agent.turn import Turn, dump
 from shield_ai.app.handler import RunningAnswers, make_inbound_handler
-from shield_ai.app.tasks import STOPPED, PausedTasks
+from shield_ai.app.tasks import BUSY, STOPPED, PausedTasks
 from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING, SessionRepo
 
 
@@ -293,6 +293,71 @@ async def test_instruction_while_running_waits_for_pause(session_repo: SessionRe
     assert message.views  # 在同一張卡片上接著畫
 
 
+async def test_second_instruction_while_waiting_is_refused(session_repo: SessionRepo) -> None:
+    # 這一步還沒做完時又送出第二個補充指示：不能在同一張卡片上接著做兩次
+    channel = FakeChannel()
+    agent = FakeAgent(session_repo, answer())
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    paused = PausedTasks(agent, session_repo, running, {10: channel}.__getitem__)  # type: ignore[arg-type]
+    await save_running(session_repo, "s1")
+    message = channel.get_partial_message(99)
+    opened = press_interaction(1, message)
+    await paused.press(opened, "s1", INSTRUCT)
+    submit = opened.response.send_modal.call_args.args[0]._submit
+    second = press_interaction(1, message)
+    second.followup.send = AsyncMock()
+
+    with running.track("s1"):
+        first = asyncio.create_task(submit(press_interaction(1, message), "改查台北"))
+        await agent.pause_requested.wait()
+        again = asyncio.create_task(submit(second, "改成英文"))
+        await asyncio.wait({again}, timeout=1)  # 被拒絕的馬上回覆，不等卡片停下來
+        now = datetime.now(UTC)
+        await session_repo.pause_running(now, now + timedelta(hours=1))
+    await asyncio.gather(first, again)
+    assert agent.instructions == ["改查台北"]
+    second.followup.send.assert_awaited_once_with(BUSY, ephemeral=True)
+
+
+async def test_continue_while_instruction_is_reviewed_is_refused(
+    session_repo: SessionRepo,
+) -> None:
+    # 補充指示還在審查（DB 裡還是暫停）時按「繼續」或再補充一次：只處理第一個
+    class Reviewing(FakeAgent):
+        reviewing = asyncio.Event()
+        passed = asyncio.Event()
+
+        async def _proceed(
+            self, session_id: str, instruction: str | None
+        ) -> AsyncIterator[AgentEvent]:
+            self.reviewing.set()
+            await self.passed.wait()
+            async for event in super()._proceed(session_id, instruction):
+                yield event
+
+    channel = FakeChannel()
+    agent = Reviewing(session_repo, answer())
+    paused = tasks(session_repo, agent, {10: channel})
+    await save_status(session_repo, "s1", PAUSED)
+    message = channel.get_partial_message(99)
+    opened = press_interaction(1, message)
+    await paused.press(opened, "s1", INSTRUCT)
+    submit = opened.response.send_modal.call_args.args[0]._submit
+
+    first = asyncio.create_task(submit(press_interaction(1, message), "改查台北"))
+    await agent.reviewing.wait()
+    button, second = press_interaction(1, message), press_interaction(1, message)
+    second.followup.send = AsyncMock()
+    async with asyncio.timeout(5):
+        await paused.press(button, "s1", PROCEED)
+        await submit(second, "改成英文")
+    agent.passed.set()
+    await first
+    button.response.send_message.assert_called_once_with(BUSY, ephemeral=True)
+    second.followup.send.assert_awaited_once_with(BUSY, ephemeral=True)
+    assert agent.instructions == ["改查台北"]
+
+
 async def save_status(
     repo: SessionRepo, session_id: str, status: str, inbound: InboundMessage = INBOUND
 ) -> None:
@@ -396,6 +461,21 @@ async def test_tasks_stop_running_goes_through_running_answers(session_repo: Ses
     with running.track("s1"):
         assert await paused.stop_listed(1, "s1")
     assert agent.cancelled == ["s1"]
+
+
+async def test_stop_running_waits_for_own_answers_only(session_repo: SessionRepo) -> None:
+    agent = FakeAgent(session_repo, [])
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    paused = PausedTasks(agent, session_repo, running, {}.__getitem__)  # type: ignore[arg-type]
+    await save_running(session_repo, "mine")
+    await save_running(session_repo, "others", user_id=2)
+    await save_status(session_repo, "halted", PAUSED)
+    with running.track("others"):
+        with running.track("mine"):
+            stopping = asyncio.create_task(paused.stop_running(1))
+            await asyncio.wait({stopping}, timeout=0.2)
+            assert agent.cancelled == ["mine"] and not stopping.done()
+        await stopping
 
 
 async def test_continue_keeps_plan_and_files_then_notifies(session_repo: SessionRepo) -> None:
