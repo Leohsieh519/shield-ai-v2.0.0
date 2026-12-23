@@ -60,6 +60,7 @@
 | Word / Excel / PowerPoint | 文件 Skills（§4） | P3 |
 | 掃描版 PDF、圖片中的文字（OCR） | 在 Colab 執行環境中處理，可用 GPU（§4） | P4 |
 | 音訊、影片檔 | 暫不支援，回覆說明 | — |
+| OpenDocument（.odt / .ods / .odp）、Apple 文件、EPUB | 不支援，請使用者另存成 Office 格式或 PDF | — |
 | 壓縮檔、執行檔 | **拒絕**，不解壓、不執行 | — |
 
 > **目前進度（#126）**：`inputs/` 處理 Discord 附件（訊息附件與 `/問` 的 `附件` 參數）、訊息裡的連結與 Google 雲端公開連結；`read_attachment` 依字數分段讀取，讀出的每一段都經過輸入審查。
