@@ -286,6 +286,7 @@ def make_inbound_handler(
     *,
     incognito: Incognito | None = None,
     fork: ForkHandler | None = None,
+    keeps: Callable[[int, int | None], Awaitable[bool]] | None = None,
     last_answer: Callable[[int, Scope], Awaitable[str | None]] | None = None,
     writes: TurnWrites | None = None,
     learner: AutoLearner | None = None,
@@ -303,6 +304,7 @@ def make_inbound_handler(
     沒處理的附件列在回答卡頁尾。
     `fork` 是 `ConversationMemory.branch`，
     None 時（沒有對話記憶）不分支。
+    `keeps(user_id, guild_id)`：這位使用者有沒有保存對話；「不保存」時不分支。
     `last_answer` 是 `ConversationMemory.last_answer`：回覆自己的卡片時判斷是不是最後一則回答。
     `writes` 記錄每個回合記住的記憶與讀過的外部內容（`remember` 共用同一個）。
     `learner` 有值時，回答完成後在背景自動擷取記憶。
@@ -380,14 +382,22 @@ def make_inbound_handler(
         # 使用者自己打的字：自動記憶只從這裡擷取，不含之後接上的舊卡片（#231）、
         # 引用的訊息、附件內容（#221）
         own_text = inbound.text
+        others_card = False
         if branch is not None:
             if branch.running:
                 await notify(inbound, anchor, BRANCH_RUNNING)
                 return
-            # 別人的卡片：只帶卡片上公開的問答分支（10 §6.1）；自己的：接著自己目前的對話。
-            # 無痕期間不寫對話紀錄，所以不分支。
-            if branch.owner_id != inbound.user.id:
-                if fork is not None and not hidden:
+            mine = branch.owner_id == inbound.user.id
+            saved = not hidden and (
+                keeps is None or await keeps(inbound.user.id, inbound.scope.guild_id)
+            )
+            if not saved:
+                # 這回合不讀也不寫對話紀錄：不分支，自己最新的那張也不在上下文裡，一律帶入（#547）
+                inbound = with_card(inbound, branch)
+                others_card = not mine
+            elif not mine:
+                # 別人的卡片：只帶卡片上公開的問答分支（10 §6.1）；自己的：接著自己目前的對話
+                if fork is not None:
                     await fork(inbound.user.id, inbound.scope, branch.question, branch.answer)
             elif last_answer is not None and not is_latest(
                 branch, await last_answer(inbound.user.id, inbound.scope)
@@ -397,6 +407,8 @@ def make_inbound_handler(
         session_id = uuid.uuid4().hex
         if writes is not None:
             writes.begin(session_id)
+            if others_card:
+                writes.mark_external(session_id)  # 和引用別人的訊息一樣（#162）
         if quote is not None and quote.notice is None:
             # 引用不分支，接在自己目前的對話裡（11 §2.3）；別人寫的內容是外部內容，
             # 這回合 `remember` 不執行，自動記憶只看使用者自己打的字（#162、#221）

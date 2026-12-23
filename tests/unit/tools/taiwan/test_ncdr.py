@@ -265,6 +265,29 @@ async def test_county_wide_alert_covers_its_districts(
     assert result.content == "目前沒有影響「新北市板橋區」的天氣警特報。"
 
 
+async def test_area_without_county_is_listed_instead_of_reported_as_safe(
+    proxy: Any, http: aiohttp.ClientSession
+) -> None:
+    # 陸上颱風警報的警戒區可以是「恆春半島」：問屏東縣不能回答「沒有影響」
+    routes = {
+        "/feed": {"entry": [entry("颱風", "中央氣象署", f"{TARGET}/typhoon.cap")]},
+        "/typhoon.cap": cap(
+            info("紅色", "恆春半島", "臺東縣", "巴士海峽", headline="海上陸上颱風警報")
+        ),
+    }
+    result, _ = await _run(proxy, http, routes, "屏東縣")
+    assert "【颱風】海上陸上颱風警報" in result.content
+    assert "沒有寫明縣市的警戒區：恆春半島、巴士海峽（請判斷是否包含「屏東縣」）" in result.content
+    assert "臺東縣" not in result.content
+
+    result, _ = await _run(proxy, http, routes, "恆春半島")
+    assert "紅色燈號影響地區：恆春半島\n" in result.content
+
+    result, _ = await _run(proxy, http, routes)
+    assert "紅色燈號影響地區：恆春半島、臺東縣、巴士海峽\n" in result.content
+    assert "沒有寫明縣市" not in result.content
+
+
 async def test_district_without_county_is_not_reported_as_safe(
     proxy: Any, http: aiohttp.ClientSession
 ) -> None:

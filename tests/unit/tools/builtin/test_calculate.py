@@ -77,6 +77,29 @@ def test_round_half_up(expression: str, expected: float) -> None:
     assert evaluate(expression) == expected
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("1000*5%+20", 70),  # 以前當成除以 +20 的餘數，算出 0
+        ("100*10%-5", 5),
+        ("200 × 15％", 30),
+        ("1000*(1+3%)^2", 1060.9),
+        ("2/5%", 40),
+        ("round(12.5%*3, 1)", 0.4),
+        ("7%3", 1),
+        ("7 % -3", -2),
+        ("7 % (1+2)", 1),
+    ],
+)
+def test_percentages_are_not_remainders(expression: str, expected: float) -> None:
+    assert evaluate(expression) == pytest.approx(expected)
+
+
+def test_percent_after_parentheses_is_rejected() -> None:
+    with pytest.raises(CalcError, match="百分比"):
+        evaluate("(3+2)%+1")
+
+
 def test_constants_and_trig() -> None:
     assert evaluate("sin(pi / 2)") == pytest.approx(1)
     assert evaluate("e") == pytest.approx(2.718281828459045)
