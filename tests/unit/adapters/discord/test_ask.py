@@ -245,6 +245,15 @@ async def test_form_modal_collects_every_answer() -> None:
     assert handler.answers == [{"period": "只看下半年", "note": "請用表格"}]
 
 
+async def test_form_other_without_text_is_not_reported_as_unanswered() -> None:
+    modal = FormModal(FakeHandler((PERIOD, NOTE)), SESSION, OWNER, (PERIOD, NOTE))
+    period = modal.fields[0]
+    assert isinstance(period, ui.Select) and modal.other is not None
+    period._values = ["other"]
+    modal.other._value = "  "
+    assert modal.answers()[PERIOD.id] == "其他（沒有填內容）"
+
+
 async def test_form_without_other_option_has_no_other_input() -> None:
     modal = FormModal(FakeHandler((OK, NOTE)), SESSION, OWNER, (OK, NOTE))
     assert modal.other is None and len(modal.children) == 2

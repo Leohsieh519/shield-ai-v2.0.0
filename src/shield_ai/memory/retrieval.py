@@ -26,6 +26,7 @@ MAX_TERMS = 32
 
 _CJK = r"㐀-䶿一-鿿豈-﫿"
 _RUN_RE = re.compile(rf"[{_CJK}]+|[^\W{_CJK}_]+")
+_SWAP_TAI = str.maketrans("台臺", "臺台")
 _TAG_RE = re.compile(r"<(\s*/?\s*user_memory)", re.IGNORECASE)
 
 NOTICE = "以下是關於使用者的背景資訊，自然地運用即可，不要主動複述；[#編號] 給 forget 工具用。"
@@ -42,6 +43,7 @@ def terms(text: str) -> list[str]:
     英數字以連續的一段為一個詞；中文沒有空白，兩、三個字的一段直接當一個詞，
     更長的切成兩字一組（「明天台中天氣」→「明天」「天台」「台中」…），
     否則句子裡的「台中」對不到記憶裡的「住台中」。一個字的詞不用（太常見）。
+    「台」與「臺」混用：有這個字的詞，兩種寫法都查（#490）。
     """
     found: list[str] = []
     for run in _RUN_RE.findall(text.casefold()):
@@ -51,12 +53,15 @@ def terms(text: str) -> list[str]:
             found.extend(run[i : i + 2] for i in range(len(run) - 1))
         else:
             found.append(run)
-    return list(dict.fromkeys(found))[:MAX_TERMS]
+    words = list(dict.fromkeys(found))[:MAX_TERMS]
+    others = [w.translate(_SWAP_TAI) for w in words if "台" in w or "臺" in w]
+    return list(dict.fromkeys([*words, *others]))
 
 
 def score(memory: StoredMemory, words: Sequence[str], now: datetime) -> float:
-    content = memory.content.casefold()
-    keyword = sum(w in content for w in words) / len(words) if words else 0.0
+    content = memory.content.casefold().replace("臺", "台")
+    wanted = {w.replace("臺", "台") for w in words}  # 同一個詞的兩種寫法只算一個
+    keyword = sum(w in content for w in wanted) / len(wanted) if wanted else 0.0
     last = memory.last_used_at or memory.created_at
     recency = 1 / (1 + max((now - last).total_seconds(), 0) / 86400 / 30)
     frequency = min(memory.use_count, 10) / 10
