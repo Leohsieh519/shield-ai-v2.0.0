@@ -221,6 +221,11 @@ class _TextExtractor(HTMLParser):
             self._ruby = True
         elif tag == "rb":
             self._ruby = False
+        elif tag == "input":
+            box = dict(attrs)
+            if (box.get("type") or "").lower() == "checkbox" and "disabled" in box:
+                # 不能點的是待辦清單（GitHub、HackMD）；能點的是表單，不讀
+                self.handle_data("☑ " if "checked" in box else "☐ ")
         elif tag in ("td", "th"):
             if self._tables:
                 # 超過補字上限之後照原本的格子排

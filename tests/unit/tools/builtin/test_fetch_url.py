@@ -321,6 +321,16 @@ def test_list_numbers_ruby_and_options(html: str, expected: str) -> None:
     assert text.replace("\n\n", "\n") == expected.replace("\n\n", "\n")
 
 
+def test_task_lists_show_what_is_done() -> None:
+    html = (
+        '<ol><li><input type="checkbox" disabled checked> 訂餐廳</li>'
+        '<li><input type="checkbox" disabled=""> 買票</li></ul>'
+        '<p><input type="checkbox" checked> 記住我<input disabled></p>'
+    )
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["1. ☑ 訂餐廳", "2. ☐ 買票", "記住我"]
+
+
 def test_struck_text_is_marked() -> None:
     html = (
         "<p>原價<del>NT$1,000</del><ins>NT$800</ins>、<s> 已\n取消 </s>的活動</p>"
