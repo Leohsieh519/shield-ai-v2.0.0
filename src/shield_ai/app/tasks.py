@@ -254,7 +254,7 @@ class PausedTasks:
         )
         renderer.state.task_id = session_id
         renderer.state.plan = turn.plan if turn is not None else ()
-        renderer.state.files = self._running.take_files(session_id)
+        self._running.restore(session_id, renderer.state)
         events = track_card(
             self._agent.proceed(session_id, instruction=instruction),
             renderer,
