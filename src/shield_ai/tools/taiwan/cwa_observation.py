@@ -17,7 +17,13 @@ from pydantic import BaseModel, Field
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.taiwan.cwa import CWA_BASE_URL, CwaClient, CwaError, parse_time
-from shield_ai.tools.taiwan.places import MAJOR_CITIES, match_counties, normalize, same_town
+from shield_ai.tools.taiwan.places import (
+    MAJOR_CITIES,
+    match_counties,
+    normalize,
+    same_town,
+    split_county,
+)
 
 PATH = "/api/v1/rest/datastore/O-A0001-001"
 CACHE_S = 900
@@ -73,14 +79,21 @@ def match_stations(
         return [s for s in stations if _geo(s, "CountyName") in MAJOR_CITIES]
     # 縣市加鄉鎮市區（「臺北市中山區」：好幾個縣市有同名的區）→ 縣市全名 → 鄉鎮市區全名
     # → 縣市的一部分（「臺中」）→ 鄉鎮市區少了最後一個字（「淡水」）
+    # → 縣市和鄉鎮市區都可以省略最後一個字（「台北中山區」「新北板橋」）
     wanted = _norm(region)
     counties = match_counties(region)
+    in_counties, town = split_county(region)
     return (
         [s for s in stations if _geo(s, "CountyName") + _geo(s, "TownName") == wanted]
         or [s for s in stations if _geo(s, "CountyName") == wanted]
         or [s for s in stations if _geo(s, "TownName") == wanted]
         or [s for s in stations if _geo(s, "CountyName") in counties]
         or [s for s in stations if same_town(_geo(s, "TownName"), wanted)]
+        or [
+            s
+            for s in stations
+            if _geo(s, "CountyName") in in_counties and same_town(_geo(s, "TownName"), town)
+        ]
     )
 
 

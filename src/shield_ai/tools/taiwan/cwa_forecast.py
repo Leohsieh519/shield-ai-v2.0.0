@@ -21,7 +21,7 @@ from shield_ai.tools.taiwan.cwa import (
     CwaError,
     parse_time,
 )
-from shield_ai.tools.taiwan.places import ALL_REGIONS, MAJOR_CITIES, match_counties
+from shield_ai.tools.taiwan.places import ALL_REGIONS, MAJOR_CITIES, match_counties, split_county
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -54,10 +54,13 @@ class CwaForecastArgs(BaseModel):
 
 
 def match_regions(query: str | None) -> list[str]:
-    """v1 的規則：完全相符優先，否則找包含這段文字的縣市。"""
+    """v1 的規則：完全相符優先，否則找包含這段文字的縣市。
+
+    預報只到縣市：帶了鄉鎮市區（「新北市板橋區」）時用那個縣市（#542）。
+    """
     if not query:
         return list(MAJOR_CITIES)
-    return match_counties(query)
+    return match_counties(query) or split_county(query)[0]
 
 
 def _span(slot: dict[str, Any]) -> str:

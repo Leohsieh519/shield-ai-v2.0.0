@@ -33,7 +33,7 @@ from shield_ai.app.notify import Notifier
 from shield_ai.app.settings import Settings
 from shield_ai.app.tasks import PausedTasks
 from shield_ai.control.moderation import ViolationRecorder
-from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
+from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore, keeps_history
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import reclaim_space
 
@@ -104,6 +104,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
             user_id
         )
 
+    async def keeps(user_id: int, guild_id: int | None) -> bool:
+        return keeps_history(await services.profiles.get(user_id, guild_id))
+
     open_settings = make_settings_opener(
         services.profiles,
         screen=make_screen(services.moderator, services.violations),
@@ -123,6 +126,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.inputs,
         incognito=services.incognito,
         fork=services.memory.branch,
+        keeps=keeps,
         last_answer=services.memory.last_answer,
         writes=services.writes,
         learner=services.learner,

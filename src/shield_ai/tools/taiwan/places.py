@@ -58,6 +58,21 @@ def match_counties(text: str) -> list[str]:
     return [region for region in ALL_REGIONS if name and name in region]
 
 
+def split_county(text: str) -> tuple[list[str], str]:
+    """「臺北市中山區」「台北中山區」→ (["臺北市"], "中山區")；開頭不是縣市時是 ([], 原文)。
+
+    省略「市」「縣」而且有兩個縣市同名時都回傳（「嘉義東區」→ 嘉義市、嘉義縣）。
+    """
+    name = normalize(text)
+    for county in ALL_REGIONS:
+        if name.startswith(county):
+            return [county], name.removeprefix(county).strip()
+    if name.startswith("新北投"):  # 在臺北市北投區，不是「新北」市
+        return [], name
+    counties = [county for county in ALL_REGIONS if county[:2] == name[:2]]
+    return (counties, name[2:].strip()) if counties else ([], name)
+
+
 def same_town(town: str, name: str) -> bool:
     """鄉鎮市區全名相符，或只少了最後的「區」「鄉」「鎮」「市」（「淡水」= 淡水區）。"""
     return town == name or (town[:-1] == name and town.endswith(_TOWN_SUFFIXES))
