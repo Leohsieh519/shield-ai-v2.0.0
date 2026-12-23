@@ -85,6 +85,7 @@ from shield_ai.adapters.discord.admin import (
     status_text,
     vendor_options,
 )
+from shield_ai.adapters.discord.billing_admin import TargetBilling
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.quota_admin import (
     LIST_LIMIT as QUOTA_LIST_LIMIT,
@@ -629,6 +630,25 @@ async def test_set_primary_keeps_fallbacks(catalog: Catalog, home: Home) -> None
         "models": ["deepseek-chat", "deepseek-v3"],
     }
     assert interaction.response.edited == [view]
+
+
+async def test_target_opens_tier_screen(catalog: Catalog, home: Home) -> None:
+    """#464：等級、重置與重置卡從選好的對象打開；頻道沒有等級。"""
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    panel.lists = await panel.load_lists()
+    labels = {}
+    for kind in ("user", "guild", "channel"):
+        panel.target = Target(kind, 5)
+        labels[kind] = [
+            i.label for row in panel.access_page() for i in getattr(row, "children", [])
+        ]
+    assert "💳 等級與重置…" in labels["user"] and "💳 等級…" in labels["guild"]
+    assert not any("等級" in (label or "") for label in labels["channel"])
+    panel.target = Target("user", 5)
+    interaction = FakeInteraction()
+    await panel._target_billing(interaction)  # type: ignore[arg-type]
+    view = interaction.response.sent[0][1]
+    assert isinstance(view, TargetBilling) and (view.kind, view.target_id) == ("user", 5)
 
 
 async def test_background_role_can_be_cleared(catalog: Catalog, home: Home) -> None:
