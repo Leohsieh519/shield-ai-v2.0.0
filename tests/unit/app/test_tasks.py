@@ -22,6 +22,7 @@ from shield_ai.adapters.discord.task import (
     InstructModal,
     task_not_owner,
 )
+from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.agent.events import (
     AgentEvent,
     FileProduced,
@@ -36,6 +37,13 @@ from shield_ai.agent.turn import Turn, dump
 from shield_ai.app.handler import RunningAnswers, make_inbound_handler
 from shield_ai.app.tasks import STOPPED, PausedTasks
 from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING, SessionRepo
+
+
+def kept_files(running: RunningAnswers) -> tuple[FileProduced, ...]:
+    state = AnswerState()
+    running.restore("s1", state)
+    return state.files
+
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "整理報告")
 PLAN = (PlanItem("查資料", "done"), PlanItem("寫報告", "in_progress"))
@@ -405,7 +413,8 @@ async def test_continue_keeps_plan_and_files_then_notifies(session_repo: Session
         notifier=notifier,
         inputs=inputs,
     )
-    running.keep_files("s1", (FileProduced("cat.png", url="https://cdn.example.com/cat.png"),))
+    image = FileProduced("cat.png", url="https://cdn.example.com/cat.png")
+    running.keep("s1", AnswerState(files=(image,)))
     await save_status(session_repo, "s1", PAUSED)
     message = channel.get_partial_message(99)
     await paused.press(press_interaction(1, message), "s1", PROCEED)
@@ -460,7 +469,7 @@ async def test_blocked_instruction_keeps_task_paused(session_repo: SessionRepo) 
     agent = Blocking(session_repo, [])
     running = RunningAnswers(agent)  # type: ignore[arg-type]
     image = FileProduced("cat.png", url="https://cdn.example.com/cat.png")
-    running.keep_files("s1", (image,))
+    running.keep("s1", AnswerState(files=(image,)))
     inputs = MagicMock()
     paused = PausedTasks(agent, session_repo, running, {10: channel}.__getitem__, inputs=inputs)  # type: ignore[arg-type]
     await save_status(session_repo, "s1", PAUSED)
@@ -472,5 +481,5 @@ async def test_blocked_instruction_keeps_task_paused(session_repo: SessionRepo) 
     )
     card = json.dumps(message.views[-1].to_components(), ensure_ascii=False)
     assert "不符合使用規範" in card and "繼續" in card and "寫報告" in card
-    assert running.take_files("s1") == (image,)
+    assert kept_files(running) == (image,)
     inputs.drop.assert_not_called()

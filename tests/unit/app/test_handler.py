@@ -913,6 +913,38 @@ async def test_files_made_before_a_question_are_attached_at_the_end(
     assert "https://cdn.example.com/cat.png" in final
 
 
+async def test_footer_notes_survive_a_question(session_repo: SessionRepo) -> None:
+    # 提問前就決定的頁尾：無痕、沒處理的附件。少了「🕶」使用者會以為無痕已經關閉（11 §3.9）
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+            await super().edit(view=view)
+
+    channel = FakeChannel()
+    agent = ResumingAgent([QuestionAsked((PERIOD,))])
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    inputs, incognito = FakeInputs(), Incognito([1])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        running,
+        inputs,  # type: ignore[arg-type]
+        incognito=incognito,
+    )
+    await handle(inbound(Scope(channel_id=10)))
+    (session_id,) = agent.sessions
+    await waiting(session_repo, session_id)
+    agent.events = [TurnCompleted(text="好了", model="m")]
+    pending = PendingQuestions(agent, session_repo, running, inputs=inputs)  # type: ignore[arg-type]
+    await pending.answer(session_id, 1, (PERIOD,), {"period": "全年"}, RecordingMessage(channel))  # type: ignore[arg-type]
+    final = json.dumps(views[-1].to_components(), ensure_ascii=False)
+    assert "🕶 無痕模式" in final
+    assert final.count("附件 2 未處理：無法辨識的檔案格式") == 1
+
+
 async def test_answer_only_once_and_stoppable_while_running(session_repo: SessionRepo) -> None:
     channel = FakeChannel()
     agent = ResumingAgent([TextDelta(str(i)) for i in range(5)], delay=0.05)
