@@ -2,6 +2,7 @@
 Word / Excel / PowerPoint 抽字（12 §2.2、§4）。"""
 
 import io
+import re
 import zipfile
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
@@ -131,6 +132,24 @@ _COMMON = frozenset("的一是不了在有我他你和就也人大中上下到�
 """繁簡寫法一樣的常用字與標點：分辨 Big5 與 GBK 用。"""
 
 
+_KANA = re.compile("[ぁ-んァ-ヶー]")
+MIN_KANA = 0.1
+"""日文的假名通常占三成以上；中文的 Big5、GBK 檔案用 Shift-JIS 解開時幾乎沒有全形假名。"""
+
+
+def _japanese(data: bytes) -> str | None:
+    """Shift-JIS（cp932）。日文檔案多半也能用 GBK 解開，只是變成亂碼，所以要先試。"""
+    try:
+        text = data.decode("cp932")
+    except UnicodeDecodeError:
+        return None
+    kana = len(_KANA.findall(text))
+    # 中文檔案誤用 Shift-JIS 解開時，大多變成半形假名
+    if kana <= len(re.findall("[\uff61-\uff9f]", text)):
+        return None
+    return text if kana > sum(not c.isascii() for c in text) * MIN_KANA else None
+
+
 def _legacy_chinese(data: bytes) -> str | None:
     """Big5（cp950）或簡體的 GBK。GBK 的檔案多半也能用 Big5 解開，只是變成亂碼，
     所以兩種都解得開時選常用字比較多的；一樣多時當成台灣常見的 Big5。"""
@@ -144,7 +163,7 @@ def _legacy_chinese(data: bytes) -> str | None:
 
 
 def _decode(data: bytes) -> str | None:
-    """UTF-8（可以有 BOM）、有 BOM 的 UTF-16，或 Big5、GBK；都不是就回傳 None。
+    """UTF-8（可以有 BOM）、有 BOM 的 UTF-16，或 Shift-JIS、Big5、GBK；都不是就回傳 None。
 
     只壞了幾個字的 UTF-8（例如被切在中文字中間的日誌）照樣讀，壞掉的字變成 `�`。
     """
@@ -159,7 +178,7 @@ def _decode(data: bytes) -> str | None:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
-    if (text := _legacy_chinese(data)) is not None:
+    if (text := _japanese(data) or _legacy_chinese(data)) is not None:
         return text
     text = data.decode("utf-8-sig", errors="replace")
     return text if text.count("\ufffd") <= len(text) * MAX_DAMAGED else None
