@@ -123,7 +123,7 @@ class ScheduledTaskRepo:
         )
 
     async def pause_interrupted(self, reason: str) -> int:
-        """啟動時：上次做到一半就停機的一次性任務改成暫停。"""
+        """上次做到一半就出錯或停機的一次性任務改成暫停，讓本人看得到。"""
         async with self._sessions.begin() as session:
             result = await session.execute(
                 update(ScheduledTaskRow)

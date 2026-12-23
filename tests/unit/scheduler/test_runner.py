@@ -109,8 +109,7 @@ async def test_crash_while_sending_does_not_repeat(world: World) -> None:
     assert len(world.sent) == 2  # 一個出錯，另一個照樣執行
     await world.tick(AT + timedelta(minutes=1))
     assert len(world.sent) == 2
-    # 重新啟動：不知道一次性的有沒有送出，改成暫停讓本人看到
-    assert await world.repo.pause_interrupted(INTERRUPTED) == 1
+    # 不知道一次性的有沒有送出：下一輪改成暫停讓本人看到
     [paused] = [r for r in await world.rows() if r.status == "paused"]
     assert (paused.id, paused.pause_reason) == (once, INTERRUPTED)
 

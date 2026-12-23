@@ -32,7 +32,7 @@ MAX_FAILURES = 3
 
 REFUSED = "傳不了私訊給你"
 FAILED = "連續 3 次傳送失敗"
-INTERRUPTED = "執行到一半時 bot 重新啟動，不確定有沒有完成"
+INTERRUPTED = "執行到一半時出錯或 bot 重新啟動，不確定有沒有完成"
 
 
 class Delivery(StrEnum):
@@ -64,8 +64,6 @@ class Scheduler:
         self._clock = clock
 
     async def run(self) -> None:
-        if interrupted := await self._repo.pause_interrupted(INTERRUPTED):
-            log.warning("scheduled_tasks_interrupted", count=interrupted)
         while True:
             try:
                 await self.tick()
@@ -74,6 +72,9 @@ class Scheduler:
             await asyncio.sleep(INTERVAL_S)
 
     async def tick(self) -> None:
+        # 一次只做一個：這時還停在「正在做」的，一定是上次出錯或停機留下的
+        if interrupted := await self._repo.pause_interrupted(INTERRUPTED):
+            log.warning("scheduled_tasks_interrupted", count=interrupted)
         for task in await self._repo.due(self._clock()):
             try:
                 await self._run(task)
