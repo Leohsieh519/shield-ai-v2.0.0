@@ -381,7 +381,7 @@ def make_inbound_handler(
         welcome = first_time is not None and not hidden and await first_time(inbound.user.id)
         # 使用者自己打的字：自動記憶只從這裡擷取，不含之後接上的舊卡片（#231）、
         # 引用的訊息、附件內容（#221）
-        own_text = inbound.text
+        own_text = link_text = inbound.text
         others_card = False
         if branch is not None:
             if branch.running:
@@ -393,7 +393,7 @@ def make_inbound_handler(
             )
             if not saved:
                 # 這回合不讀也不寫對話紀錄：不分支，自己最新的那張也不在上下文裡，一律帶入（#547）
-                inbound = with_card(inbound, branch)
+                inbound, link_text = with_card(inbound, branch), f"{own_text}\n{branch.question}"
                 others_card = not mine
             elif not mine:
                 # 別人的卡片：只帶卡片上公開的問答分支（10 §6.1）；自己的：接著自己目前的對話
@@ -403,7 +403,7 @@ def make_inbound_handler(
                 branch, await last_answer(inbound.user.id, inbound.scope)
             ):
                 # 自己較舊的卡片：帶入那張卡的問答，模型才知道在問哪一則（#227）
-                inbound = with_card(inbound, branch)
+                inbound, link_text = with_card(inbound, branch), f"{own_text}\n{branch.question}"
         session_id = uuid.uuid4().hex
         if writes is not None:
             writes.begin(session_id)
@@ -412,12 +412,14 @@ def make_inbound_handler(
         if quote is not None and quote.notice is None:
             # 引用不分支，接在自己目前的對話裡（11 §2.3）；別人寫的內容是外部內容，
             # 這回合 `remember` 不執行，自動記憶只看使用者自己打的字（#162、#221）
-            inbound = with_quote(inbound, quote)
+            inbound, link_text = with_quote(inbound, quote), f"{own_text}\n{quote.text}"
             if writes is not None:
                 writes.mark_external(session_id)
         if inputs is not None:
-            linked = bool(find_links(inbound.text))
-            inbound = await inputs.prepare(session_id, inbound, incognito=hidden)
+            linked = bool(find_links(link_text))
+            inbound = await inputs.prepare(
+                session_id, inbound, incognito=hidden, link_text=link_text
+            )
             if linked and writes is not None:
                 # 附件清單裡有第三方控制的文字（例如雲端檔名），沒有不可信標記：
                 # 有連結的回合一律當成讀過外部內容，不悄悄寫入記憶（#162）
