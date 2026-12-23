@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
 
-from shield_ai.inputs import notebook
+from shield_ai.inputs import mail, notebook
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE
 
 if TYPE_CHECKING:
@@ -364,11 +364,12 @@ def to_input_file(index: int, name: str, data: bytes) -> InputFile:
     if data.startswith(b"{\\rtf"):
         # 整份是 ASCII，會被當成文字；但中文都寫成代碼，讀到的不是內容
         return InputFile(index, name, "unsupported", size, note=RTF)
-    text = _decode(data)
-    if text is None:
-        return InputFile(index, name, "unsupported", size, note=_unsupported(data))
     note = label = ""
-    if (cells := notebook.extract(text)) is not None:
+    if (text := mail.extract(data, _decode)) is not None:
+        label = "電子郵件"
+    elif (text := _decode(data)) is None:
+        return InputFile(index, name, "unsupported", size, note=_unsupported(data))
+    elif (cells := notebook.extract(text)) is not None:
         text, label = cells, "Jupyter 筆記本"
     if len(text) > MAX_TEXT_CHARS:
         text, note = text[:MAX_TEXT_CHARS], TRUNCATED
