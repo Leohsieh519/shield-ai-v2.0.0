@@ -30,9 +30,10 @@ from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import StrikeRules, ViolationRecorder, hash_key
 from shield_ai.control.quotas import (
     DAILY_BUDGET,
+    IMAGE_POINTS,
     MONTHLY_BUDGET,
     RATE_KEYS,
-    TOOL_KEYS,
+    SEARCH_POINTS,
     TrialQuota,
 )
 from shield_ai.inputs.attachments import Inputs
@@ -208,8 +209,14 @@ def quota_defaults(settings: Settings) -> dict[str, float]:
         RATE_KEYS["user"]: settings.quota_user_rate_per_minute,
         RATE_KEYS["channel"]: settings.quota_channel_rate_per_minute,
         RATE_KEYS["guild"]: settings.quota_guild_rate_per_minute,
-        TOOL_KEYS["user"]: settings.quota_daily_tool_uses_per_user,
-        TOOL_KEYS["guild"]: settings.quota_daily_tool_uses_per_guild,
+        **tool_points(settings),
+    }
+
+
+def tool_points(settings: Settings) -> dict[str, float]:
+    return {
+        SEARCH_POINTS: settings.tool_points_search,
+        IMAGE_POINTS: settings.tool_points_image,
     }
 
 
@@ -443,10 +450,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     "channel": settings.quota_channel_rate_per_minute,
                     "guild": settings.quota_guild_rate_per_minute,
                 },
-                daily_tool_uses={
-                    "user": settings.quota_daily_tool_uses_per_user,
-                    "guild": settings.quota_daily_tool_uses_per_guild,
-                },
+                tool_points=tool_points(settings),
             )
             if settings.google_api_key is None:
                 log.warning("未設定 GOOGLE_API_KEY，Google 雲端連結當成一般連結抓")

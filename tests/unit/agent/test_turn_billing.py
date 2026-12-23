@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -13,16 +14,19 @@ from shield_ai.agent.billing import (
     HAS_CARDS,
     LOCKED_OUT,
     NO_ALLOWED_MODEL,
+    NO_POINTS_FOR_TOOL,
     OUT_OF_POINTS,
     RECOVERS,
     Charge,
     TurnBilling,
 )
+from shield_ai.agent.delegate import AgentSpec
 from shield_ai.agent.events import AgentEvent, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.billing import Billing, BillingMode, Explanation, points_for
+from shield_ai.control.quotas import IMAGE_POINTS, SEARCH_POINTS, TrialQuota
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
     ChatChunk,
@@ -36,9 +40,11 @@ from shield_ai.providers.router import Choice, Router
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.campaigns import CampaignInfo, CampaignRepo
 from shield_ai.storage.models import Campaign, UsageEvent
+from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.resets import ResetRepo
 from shield_ai.storage.tiers import TierInfo, TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
+from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 
 NOW = datetime(2026, 12, 22, 4, tzinfo=UTC)
 USER, GUILD, ROLE = 1, 20, 30
@@ -358,3 +364,150 @@ def test_charge_survives_pause() -> None:
     assert loaded is not None and loaded.charge == Charge(("free",), None, 5)
     old = load(dump(Turn(INBOUND, [], None)).replace(', "charge": null', ""))
     assert old is not None and old.charge is None
+
+
+# ── 搜尋與生圖另外扣點（#584）──
+
+
+class SearchArgs(BaseModel):
+    query: str = ""
+
+
+def tool(name: str, ran: list[str]) -> ToolSpec:
+    async def func(args: SearchArgs, ctx: ToolContext) -> ToolResult:
+        ran.append(name)
+        return ToolResult("結果")
+
+    return ToolSpec(name, name, SearchArgs, func, Risk.NONE)
+
+
+def tool_calls(*names: str) -> list[ChatChunk]:
+    return [
+        ChatChunk(tool_call_delta=ToolCallDelta(i, id=f"c{i}", name=n, arguments_delta="{}"))
+        for i, n in enumerate(names)
+    ]
+
+
+class Script:
+    """每次請求依序照一個腳本回應；記下請求。"""
+
+    def __init__(self, *turns: list[ChatChunk]) -> None:
+        self.turns = list(turns)
+        self.requests: list[ChatRequest] = []
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        self.requests.append(request)
+        for chunk in self.turns.pop(0) if self.turns else [ChatChunk(text_delta="好")]:
+            yield chunk
+
+    def results(self) -> list[str]:
+        return [m.content for m in self.requests[-1].messages if m.role == "tool"]
+
+
+class Unreadable(TrialQuota):
+    async def tool_points(self) -> dict[str, float]:
+        raise OSError("database is locked")
+
+
+def paid_agent(
+    db: Sessions,
+    billing: Billing,
+    script: Script,
+    ran: list[str],
+    *,
+    quota: type[TrialQuota] = TrialQuota,
+    child: Script | None = None,
+) -> AgentLoop:
+    async def source(user_id: int) -> Sequence[Choice]:
+        return [choice("m", script)]
+
+    return AgentLoop(
+        Router(source),
+        tools=[tool(n, ran) for n in ("web_search", "image_gen", "fetch_url")],
+        system_prompt="s",
+        billing=TurnBilling(billing, lambda: [choice("m", script)]),
+        recorder=UsageRecorder(UsageRepo(db), price=Price(0, 0, 0), clock=lambda: NOW),
+        quota=quota(
+            UsageRepo(db),
+            QuotaRepo(db),
+            daily_budget_usd=1,
+            monthly_budget_usd=1,
+            rate_per_minute={"user": 0, "channel": 0, "guild": 0},
+            tool_points={SEARCH_POINTS: 0.1, IMAGE_POINTS: 1.0},
+            clock=lambda: NOW,
+        ),
+        agents=[
+            AgentSpec(
+                name="researcher", description="x", model="fast", tools=["web_search"], max_steps=3
+            )
+        ],
+        agent_router=lambda role: Router.fixed(child or Script(), role, role),
+    )
+
+
+async def used(db: Sessions) -> int:
+    return await UsageRepo(db).points_since(USER, datetime(2026, 12, 1, tzinfo=UTC))
+
+
+async def test_search_and_images_cost_points(db_sessions: Sessions, billing: Billing) -> None:
+    ran: list[str] = []
+    script = Script(tool_calls("web_search", "web_search", "image_gen", "fetch_url"))
+    await ask(paid_agent(db_sessions, billing, script, ran))
+    assert len(ran) == 4
+    # 使用量沒有回報（腳本沒有 usage），所以只有工具：0.1 + 0.1 + 1 點；讀網頁不扣
+    assert await used(db_sessions) == 12
+
+
+async def test_tools_are_free_during_trial(db_sessions: Sessions, billing: Billing) -> None:
+    await billing.switch(BillingMode.TRIAL, actor_id=1, reason=None)
+    ran: list[str] = []
+    await ask(paid_agent(db_sessions, billing, Script(tool_calls("web_search", "image_gen")), ran))
+    assert len(ran) == 2 and await used(db_sessions) == 0
+
+
+async def test_tool_without_enough_points_is_not_run(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    await spend(db_sessions, 19)  # 剩 1.1 點：第一次搜尋後剩 1 點
+    ran: list[str] = []
+    script = Script(tool_calls("web_search", "image_gen", "web_search", "fetch_url"))
+    done = await ask(paid_agent(db_sessions, billing, script, ran))
+    assert isinstance(done, TurnCompleted) and done.text == "好"  # 任務不中斷
+    assert sorted(ran) == ["fetch_url", "image_gen", "web_search"]
+    assert script.results().count(NO_POINTS_FOR_TOOL) == 1
+    assert await used(db_sessions) == 30
+
+
+async def test_tool_is_not_run_when_points_are_unreadable(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    ran: list[str] = []
+    script = Script(tool_calls("web_search", "fetch_url"))
+    done = await ask(paid_agent(db_sessions, billing, script, ran, quota=Unreadable))
+    assert isinstance(done, TurnCompleted) and ran == ["fetch_url"]
+    assert any("暫時無法確認點數" in r for r in script.results())
+
+
+async def test_parallel_children_do_not_overspend(db_sessions: Sessions, billing: Billing) -> None:
+    """子 Agent 的搜尋扣在原使用者身上；同時派出的不會重複花掉最後 0.1 點。"""
+    await spend(db_sessions, 19)
+    ran: list[str] = []
+
+    class Child(Script):
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            searched = any(m.role == "tool" for m in request.messages)
+            for chunk in [ChatChunk(text_delta="結論")] if searched else tool_calls("web_search"):
+                yield chunk
+
+    delegates = [
+        ChatChunk(
+            tool_call_delta=ToolCallDelta(
+                i, id=f"d{i}", name="delegate", arguments_delta='{"agent":"researcher","task":"t"}'
+            )
+        )
+        for i in range(2)
+    ]
+    script = Script([*delegates, ChatChunk(usage=Usage(10, 5))])  # 提問扣 1 點，剩 0.1 點
+    await ask(paid_agent(db_sessions, billing, script, ran, child=Child()))
+    assert ran == ["web_search"] and await used(db_sessions) == 30
+    assert all("結論" in r for r in script.results())

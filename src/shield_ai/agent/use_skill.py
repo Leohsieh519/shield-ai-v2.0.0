@@ -60,6 +60,5 @@ def use_skill_tool(skills: Sequence[Skill], run: ToolFunc) -> ToolSpec:
         args_model=UseSkillArgs,
         func=run,
         risk=Risk.NONE,
-        cost_weight=0,  # 載入說明書不算工具使用次數
         timeout_s=5,
     )
