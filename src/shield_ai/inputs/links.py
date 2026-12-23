@@ -54,14 +54,14 @@ def find_links(text: str) -> list[str]:
     return links
 
 
-def _page(index: int, url: str, body: bytes) -> InputFile:
-    title, text = read_page(body)
+def _page(index: int, url: str, page: netguard.FetchResult) -> InputFile:
+    title, text = read_page(page.body, page.url)
     if title:
         text = f"# {title}\n\n{text}"
     note = ""
     if len(text) > MAX_TEXT_CHARS:
         text, note = text[:MAX_TEXT_CHARS], TRUNCATED
-    return InputFile(index, url, "text", len(body), text=text, note=note, label="網頁")
+    return InputFile(index, url, "text", len(page.body), text=text, note=note, label="網頁")
 
 
 async def load_link(session: aiohttp.ClientSession, index: int, url: str) -> InputFile:
@@ -77,7 +77,7 @@ async def load_link(session: aiohttp.ClientSession, index: int, url: str) -> Inp
         note = f"{FETCH_FAILED}（網站回應 HTTP {result.status}）"
         return InputFile(index, url, "unsupported", 0, note=note)
     if result.content_type in _HTML_TYPES:
-        return await asyncio.to_thread(_page, index, url, result.body)
+        return await asyncio.to_thread(_page, index, url, result)
     file = await asyncio.to_thread(to_input_file, index, url, result.body)
     if file.kind == "image":
         # image_edit 要用時才重新下載（#125）

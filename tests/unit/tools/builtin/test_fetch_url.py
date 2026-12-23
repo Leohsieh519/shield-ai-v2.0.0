@@ -321,6 +321,40 @@ def test_list_numbers_ruby_and_options(html: str, expected: str) -> None:
     assert text.replace("\n\n", "\n") == expected.replace("\n\n", "\n")
 
 
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        (
+            '報名請按<a href="https://forms.gle/abc"><b>這裡</b></a>。',
+            "報名請按這裡（https://forms.gle/abc）。",
+        ),
+        (
+            '<a href="/files/a b.pdf">115 年度簡章</a>',
+            "115 年度簡章（https://a.tw/files/a%20b.pdf）",
+        ),
+        ('<base href="/x/"><a href="y?z=1">Click here', "Click here（https://a.tw/x/y?z=1）"),
+        # 看得出目的地的、頁內的、不是網址的和壞掉的，只留文字
+        ('<a href="/about">關於我們</a>', "關於我們"),
+        ('<a href="#top">這裡</a><a href="">這裡</a><a>這裡</a>', "這裡這裡這裡"),
+        ('<a href="javascript:go()">下載</a><a href="http://[">下載</a>', "下載下載"),
+        ('<base href="http://["><a href="/b">連結</a>', "連結（https://a.tw/b）"),
+        ('<a href="https://a.tw/b.pdf">https://a.tw/b.pdf</a>', "https://a.tw/b.pdf"),
+        (
+            "<table><tr><td>週一</td><td></td><td>王醫師<br>"
+            '<a href="/r">報名</a></td></tr></table>',
+            "週一 | | 王醫師 報名（https://a.tw/r）",
+        ),
+    ],
+)
+def test_links_that_do_not_say_where_they_go(html: str, expected: str) -> None:
+    assert html_to_text(html, "https://a.tw/news/1")[1] == expected
+
+
+def test_links_per_page_are_limited() -> None:
+    html = '<p><a href="https://a.tw/">下載</a></p>' * 1_000
+    assert html_to_text(html)[1].count("https://") == 100
+
+
 def test_task_lists_show_what_is_done() -> None:
     html = (
         '<ol><li><input type="checkbox" disabled checked> 訂餐廳</li>'

@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING
+from urllib.parse import urljoin
 
 import aiohttp
 from pydantic import BaseModel, Field
@@ -53,6 +54,17 @@ _KEEP_SPACE = "\0"
 _CELL_BREAK = "\1"
 """儲存格裡 `_CELL_BREAK_TAGS` 的換行先換成這個字元，一列結束時才決定。"""
 _CELL_BREAK_TAGS = {"br", "div", "li", "ol", "p", "ul"}
+_VAGUE_LINK = re.compile(
+    r"這裡|這裏|這邊|此處|點此|按此|點我|連結|網址|下載|報名|申請|表單|附件"
+    r"|\b(?:here|link|download|form|apply|register)\b",
+    re.IGNORECASE,
+)
+"""看不出目的地的連結文字（「報名請按這裡」）：後面要補上網址（#533）。"""
+MAX_VAGUE_CHARS = 12
+_FILE_LINK = re.compile(r"\.(?:pdf|docx?|xlsx?|pptx?|od[tsp]|csv|zip)(?:[?#]|$)", re.IGNORECASE)
+MAX_LINKS = 100
+MAX_LINK_CHARS = 500
+_SHOWN_LINK = re.compile(r"（https?://[^）]*）")
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
 _CHARSET_ALIASES = {"big5": "cp950", "gb2312": "gb18030", "gbk": "gb18030"}
 """網頁宣告的編碼和瀏覽器一樣用擴充的版本解讀：Python 的 `big5` 沒有「碁」，`gb2312` 沒有「镕」。"""
@@ -93,14 +105,36 @@ def _span(attrs: list[tuple[str, str | None]], name: str) -> int:
     return max(1, int(value)) if re.fullmatch("[0-9]{1,5}", value) else 1
 
 
+def _join(base: str, href: str) -> str:
+    """完整的網址；空的、頁內的錨點與壞掉的（`http://[`）回傳空字串。"""
+    href = href.strip()
+    if not href or href.startswith("#"):
+        return ""
+    try:
+        return urljoin(base, href).replace(" ", "%20")
+    except ValueError:
+        return ""
+
+
+def _shown_length(text: str) -> int:
+    """儲存格的字數，補上的網址不算：有連結的課表照樣排成一行。"""
+    return len(_SHOWN_LINK.sub("", text))
+
+
 class _TextExtractor(HTMLParser):
     """`<pre>` 保留縮排；表格一列的儲存格用 ` | ` 隔開，空的儲存格也留著位置。
 
     合併的儲存格：往下合併時每一列都補上內容，往右合併時補空格，欄位才對得到標題（#480）。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, url: str) -> None:
         super().__init__(convert_charrefs=True)
+        self._url = url
+        """網頁的網址，用來補完相對連結。"""
+        self._link: str | None = None
+        """目前這個 `<a>` 的網址。"""
+        self._link_text: list[str] = []
+        self._links = 0
         self.parts: list[str] = []
         self.title = ""
         self._skip = 0
@@ -147,7 +181,7 @@ class _TextExtractor(HTMLParser):
         texts = ["".join(cell.parts).strip() for cell in row]
         # 整列只有一格時沒有欄位要對，保留原本的換行
         short = (len(row) > 1 or bool(table.above)) and all(
-            len(text) <= MAX_REPEATED_CHARS and "\n" not in text for text in texts
+            _shown_length(text) <= MAX_REPEATED_CHARS and "\n" not in text for text in texts
         )
         texts = [text.replace(_CELL_BREAK, " " if short else "\n").strip() for text in texts]
         aligned = self._align(table, row, texts)
@@ -183,6 +217,24 @@ class _TextExtractor(HTMLParser):
             table.above = {}
             return texts
         return filled
+
+    def _start_link(self, href: str) -> None:
+        self._end_link()  # `</a>` 沒有寫時
+        self._link = _join(self._url, href)
+
+    def _end_link(self) -> None:
+        """看不出目的地的連結（「這裡」）和檔案，在文字後面補上網址；其他的只留文字。"""
+        link, self._link = self._link, None
+        text = " ".join("".join(self._link_text).split())
+        self._link_text = []
+        if not link or not link.startswith(("http://", "https://")) or not text or link in text:
+            return
+        vague = len(text) <= MAX_VAGUE_CHARS and _VAGUE_LINK.search(text)
+        if not (vague or _FILE_LINK.search(link)):
+            return
+        if len(link) <= MAX_LINK_CHARS and self._links < MAX_LINKS:
+            self._links += 1
+            self._emit(f"（{link}）")
 
     def _end_math(self) -> None:
         if self._math is not None:
@@ -221,6 +273,10 @@ class _TextExtractor(HTMLParser):
             self._ruby = True
         elif tag == "rb":
             self._ruby = False
+        elif tag == "a":
+            self._start_link(dict(attrs).get("href") or "")
+        elif tag == "base":
+            self._url = _join(self._url, dict(attrs).get("href") or "") or self._url
         elif tag == "input":
             box = dict(attrs)
             if (box.get("type") or "").lower() == "checkbox" and "disabled" in box:
@@ -261,6 +317,8 @@ class _TextExtractor(HTMLParser):
             self._katex = max(0, self._katex - 1)
         elif tag == "title":
             self._in_title = False
+        elif tag == "a":
+            self._end_link()
         elif tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)
         elif tag == "sup":
@@ -296,6 +354,8 @@ class _TextExtractor(HTMLParser):
             return
         if self._skip or self._ruby:
             return
+        if self._link is not None:
+            self._link_text.append(data)
         if self._marker and data.strip():
             self._emit(self._marker)
             self._marker = ""
@@ -317,14 +377,18 @@ class _TextExtractor(HTMLParser):
     def close(self) -> None:
         super().close()
         self._end_math()
+        self._end_link()
         while self._tables:  # 沒有寫 `</table>`
             self._end_row()
             self._tables.pop()
 
 
-def html_to_text(html: str) -> tuple[str, str]:
-    """回傳 `(標題, 正文)`。連續空白收成一個（`<pre>` 除外），最多保留一個空行。"""
-    parser = _TextExtractor()
+def html_to_text(html: str, url: str = "") -> tuple[str, str]:
+    """回傳 `(標題, 正文)`。連續空白收成一個（`<pre>` 除外），最多保留一個空行。
+
+    `url` 是網頁的網址，用來補完相對連結。
+    """
+    parser = _TextExtractor(url)
     parser.feed(html)
     parser.close()
     lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
@@ -349,9 +413,9 @@ def decode_text(body: bytes) -> str:
     return body.decode("utf-8", errors="replace") if text is None else text
 
 
-def read_page(body: bytes) -> tuple[str, str]:
+def read_page(body: bytes, url: str) -> tuple[str, str]:
     """網頁 → `(標題, 正文)`。大網頁要花幾秒 CPU，呼叫端要用 `asyncio.to_thread` 執行。"""
-    return html_to_text(decode_text(body))
+    return html_to_text(decode_text(body), url)
 
 
 def _is_text(content_type: str) -> bool:
@@ -381,7 +445,7 @@ async def _fetch_url(
     content_type = result.content_type
     notes: list[str] = []
     if content_type in ("text/html", "application/xhtml+xml"):
-        title, text = await asyncio.to_thread(read_page, result.body)
+        title, text = await asyncio.to_thread(read_page, result.body, result.url)
         if len(text) < THIN_TEXT_CHARS:
             notes.append(
                 "頁面文字很少，可能是靠 JavaScript 顯示內容的網頁，fetch_url 讀不到完整內容。"
