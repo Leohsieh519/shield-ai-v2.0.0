@@ -342,6 +342,22 @@ def test_line_breaks_in_short_cells_keep_the_row() -> None:
     ]
 
 
+def test_paragraphs_in_short_cells_keep_the_row() -> None:
+    html = (
+        "<table><tr><td><p>時段</p></td><td><p>週一</p></td><td><p>週二</p></td></tr>"
+        "<tr><td><p>下午</p></td><td></td>"
+        "<td><div>門診</div><div>李醫師</div><p>205 診</p></td></tr></table>"
+    )
+    lines = [line for line in html_to_text(html)[1].split("\n") if line]
+    assert lines == ["時段 | 週一 | 週二", "下午 | | 門診 李醫師 205 診"]
+
+
+def test_line_breaks_in_a_single_cell_stay() -> None:
+    html = "<table><tr><td><p>第一段</p><p>第二段</p>第三段<br>第四段</td></tr></table>"
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["第一段", "第二段", "第三段", "第四段"]
+
+
 def test_line_breaks_in_long_cells_stay() -> None:
     article = "內文" * 60
     html = f"<table><tr><td>首頁<br>關於</td><td>{article}<br>第二段</td></tr></table>"
