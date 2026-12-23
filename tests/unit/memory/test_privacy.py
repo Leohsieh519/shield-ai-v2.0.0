@@ -244,3 +244,6 @@ async def test_delete_waits_for_memories_being_learned(
     assert counts["memories"] == 1
     await learner.settle(OTHER)
     assert await count(migrated_sessions, "memories") == 1  # 只剩別人的
+    # 刪掉的記憶不能在下一張卡片上說「我記住了」
+    assert learner.take(ME, Scope(channel_id=1)) == []
+    assert len(learner.take(OTHER, Scope(channel_id=1))) == 1

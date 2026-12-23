@@ -202,6 +202,11 @@ class AutoLearner:
         """取出上次在這個地方自動記住、還沒告訴使用者的記憶（只在同一個地方顯示）。"""
         return self._learned.pop((user_id, place_id(scope)), [])
 
+    def forget_user(self, user_id: int) -> None:
+        """刪除所有資料之後：還沒通知的「我記住了」不要再顯示，記憶已經刪掉了。"""
+        for key in [k for k in self._learned if k[0] == user_id]:
+            del self._learned[key]
+
     async def learn(
         self, session_id: str, user_id: int, scope: Scope, question: str, answer: str
     ) -> list[int]:
