@@ -148,6 +148,10 @@ class TextModal(ui.Modal):
         await _submit(handler, interaction, session_id, owner_id, questions, answers)
 
 
+EMPTY_OTHER = "其他（沒有填內容）"
+"""選了「其他」但沒填：Discord 不能讓輸入框只在選了「其他」時必填，照實告訴模型。"""
+
+
 class FormModal(ui.Modal):
     """好幾題時一次填完（07 §6.2）。最多 4 題 + 1 個「其他」輸入框 = Modal 的 5 個元件。"""
 
@@ -195,13 +199,13 @@ class FormModal(ui.Modal):
 
     def answers(self) -> dict[str, Answer]:
         _, _, _, questions = self._args
-        other = self.other.value.strip() if self.other is not None else ""
+        other = (self.other.value.strip() if self.other is not None else "") or EMPTY_OTHER
         answers: dict[str, Answer] = {}
         for q, field in zip(questions, self.fields, strict=True):
             if isinstance(field, ui.Select):
                 labels = [other if v == OTHER else q.options[int(v)].label for v in field.values]
                 if labels:
-                    answers[q.id] = JOIN.join(label for label in labels if label)
+                    answers[q.id] = JOIN.join(labels)
             elif isinstance(field, ui.UserSelect | ui.ChannelSelect | ui.RoleSelect):
                 if field.values:
                     answers[q.id] = entity_answer(q.kind, (v.id for v in field.values))

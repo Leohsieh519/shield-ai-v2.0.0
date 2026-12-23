@@ -33,9 +33,11 @@ _TEXT_SUFFIXES = ("+xml", "+json")
 _SKIP_TAGS = {"script", "style", "noscript", "template", "svg"}
 _BLOCK_TAGS = {
     "address", "article", "aside", "blockquote", "br", "dd", "div", "dl", "dt", "figcaption",
-    "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav",
-    "ol", "p", "pre", "section", "table", "tr", "ul",
+    "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "legend", "li", "main",
+    "nav", "ol", "option", "p", "pre", "section", "summary", "table", "tr", "ul",
 }  # fmt: skip
+_RUBY_TAGS = {"rt", "rp"}
+"""注音、振假名與它的括號：和 Word 一樣不讀，不然會和本文黏在一起。"""
 MAX_TABLE_DEPTH = 10
 """每一層表格都要重組一次內容；惡意網頁疊很多層時不能拖慢 bot。"""
 MAX_COLSPAN = 50
@@ -75,6 +77,11 @@ class _Table:
     """上面的列用 `rowspan` 佔住的欄位：第幾欄 → （還要佔幾列、內容）。"""
 
 
+def _number(attrs: list[tuple[str, str | None]], name: str, default: int) -> int:
+    value = (dict(attrs).get(name) or "").strip()
+    return int(value) if re.fullmatch("-?[0-9]{1,6}", value) else default
+
+
 def _span(attrs: list[tuple[str, str | None]], name: str) -> int:
     value = dict(attrs).get(name) or ""
     return max(1, int(value)) if re.fullmatch("[0-9]{1,5}", value) else 1
@@ -94,6 +101,12 @@ class _TextExtractor(HTMLParser):
         self._in_title = False
         self._pre = 0
         self._sup = 0
+        self._ruby = False
+        """在注音裡；`</rt>` 可以省略。"""
+        self._lists: list[int | None] = []
+        """外層到內層的清單，下一項的編號；沒有編號的清單是 None。"""
+        self._marker = ""
+        """這一項還沒寫出來的編號：等到有文字才寫，`<li><p>` 才不會斷成兩行。"""
         self._tables: list[_Table] = []
         """外層到內層的表格。"""
         self._filled = 0
@@ -146,6 +159,13 @@ class _TextExtractor(HTMLParser):
             return texts
         return filled
 
+    def _start_item(self, attrs: list[tuple[str, str | None]]) -> None:
+        self._marker = ""
+        if self._lists and (following := self._lists[-1]) is not None:
+            number = _number(attrs, "value", following)
+            self._lists[-1] = number + 1
+            self._marker = f"{number}. "
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "title":
             self._in_title = not self._skip  # 內嵌 SVG 圖示也有 `<title>`，不是網頁的標題
@@ -153,6 +173,10 @@ class _TextExtractor(HTMLParser):
             self._skip += 1
         elif tag == "sup":
             self._sup += 1
+        elif tag in _RUBY_TAGS:
+            self._ruby = True
+        elif tag == "rb":
+            self._ruby = False
         elif tag in ("td", "th"):
             if self._tables:
                 # 超過補字上限之後照原本的格子排
@@ -162,6 +186,7 @@ class _TextExtractor(HTMLParser):
                 self._filled += colspan - 1
                 self._tables[-1].row.append(_Cell(colspan, rowspan))
         elif tag in _BLOCK_TAGS:
+            self._ruby = False  # 沒有寫 `</ruby>` 時，後面的段落照樣要讀
             if tag == "tr":
                 self._end_row()  # `</tr>` 可以省略
             self._emit("\n")
@@ -172,6 +197,11 @@ class _TextExtractor(HTMLParser):
                     self._deeper += 1
             elif tag == "pre":
                 self._pre += 1
+            elif tag in ("ol", "ul"):
+                numbered = tag == "ol" and "reversed" not in dict(attrs)
+                self._lists.append(_number(attrs, "start", 1) if numbered else None)
+            elif tag == "li":
+                self._start_item(attrs)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
@@ -180,6 +210,8 @@ class _TextExtractor(HTMLParser):
             self._skip = max(0, self._skip - 1)
         elif tag == "sup":
             self._sup = max(0, self._sup - 1)
+        elif tag in _RUBY_TAGS or tag == "ruby":
+            self._ruby = False
         elif tag in _BLOCK_TAGS:
             if tag in ("tr", "table"):
                 self._end_row()
@@ -189,14 +221,22 @@ class _TextExtractor(HTMLParser):
                 self._tables.pop()
             elif tag == "pre":
                 self._pre = max(0, self._pre - 1)
+            elif tag in ("ol", "ul") and self._lists:
+                self._lists.pop()
+            elif tag == "li":
+                self._marker = ""
             self._emit("\n")
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
-        elif self._skip:
             return
-        elif self._sup:
+        if self._skip or self._ruby:
+            return
+        if self._marker and data.strip():
+            self._emit(self._marker)
+            self._marker = ""
+        if self._sup:
             self._emit(superscript(data))
         elif self._pre:
             self._emit(data.expandtabs(4).replace(" ", _KEEP_SPACE))

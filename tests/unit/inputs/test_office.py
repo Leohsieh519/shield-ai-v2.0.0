@@ -164,6 +164,40 @@ def test_streamed_parts_have_no_xml_limit(
     assert to_input_file(1, "a", data).note == OFFICE_TOO_BIG
 
 
+def _strict(data: bytes) -> bytes:
+    """改成「Strict Open XML」存檔的命名空間。"""
+    names = [
+        (f"{family}/2006/{rest}", f"{family}/{rest}")
+        for family, rest in (
+            ("wordprocessingml", "main"),
+            ("spreadsheetml", "main"),
+            ("presentationml", "main"),
+            ("drawingml", "main"),
+            ("officeDocument", "relationships"),
+            ("officeDocument", "math"),
+        )
+    ]
+    files = {}
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for part in archive.namelist():
+            content = archive.read(part)
+            for usual, strict in names:
+                content = content.replace(
+                    f"http://schemas.openxmlformats.org/{usual}".encode(),
+                    f"http://purl.oclc.org/ooxml/{strict}".encode(),
+                )
+            files[part] = content
+    return _zip(files)
+
+
+@pytest.mark.parametrize("make", [_docx, _xlsx, _pptx])
+def test_strict_open_xml_reads_the_same(make: Callable[[], bytes]) -> None:
+    usual = to_input_file(1, "檔案", make())
+    strict = to_input_file(1, "檔案", _strict(make()))
+    assert usual.text
+    assert (strict.text, strict.pages, strict.note) == (usual.text, usual.pages, usual.note)
+
+
 def test_xlsx_dates_and_booleans() -> None:
     workbook = Workbook()
     sheet = workbook.active
@@ -245,6 +279,31 @@ def test_xlsx_1904_dates() -> None:
     book.save(buf)
     text = to_input_file(1, "a.xlsx", buf.getvalue()).text
     assert "列 1：2026-01-01 | 2026-01-01 08:30:00" in text
+
+
+@pytest.mark.parametrize(
+    ("value", "number_format", "expected"),
+    [
+        (912345678, "0000000000", "0912345678"),
+        (912345678, "0000-000-000", "0912-345-678"),
+        (223456789, r"\(00\)\ 0000\-0000;@", "(02) 2345-6789"),
+        (123, '"0"0000', "00123"),
+        (1234567, "00000", "1234567"),
+        (1234567, "00-000", "1234-567"),
+        (7, "0", "7"),
+        (-7, "000", "-7"),
+        (1.5, "000", "1.5"),
+    ],
+)
+def test_xlsx_keeps_leading_zeros(value: float, number_format: str, expected: str) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["A1"] = value
+    sheet["A1"].number_format = number_format
+    buf = io.BytesIO()
+    workbook.save(buf)
+    assert to_input_file(1, "名單.xlsx", buf.getvalue()).text.splitlines()[1] == f"列 1：{expected}"
 
 
 def test_xlsx_column_beyond_excel_limit_is_broken() -> None:

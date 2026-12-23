@@ -34,7 +34,10 @@ _CJK_PUNCTUATION = "。，、；：！？「」『』（）【】《》〈〉…
 _CHAR = rf"(?:(?!\*\*|\|\||~~)[^\s<>()\[\]{{}}\"'`{_CJK_PUNCTUATION}])"
 # 成對的括號是網址的一部分（維基百科的 `Mercury_(planet)`）；括號裡有中文時要接在 `_` 後面才算，
 # 不然是句子裡的說明（「https://a.tw/x(很重要)」）
-_URL = re.compile(rf"https?://(?:{_CHAR}|(?<=_)\({_CHAR}*\)|\((?:(?=[!-~]){_CHAR})*\))+")
+_URL = re.compile(
+    rf"https?://(?:{_CHAR}|(?<=_)\({_CHAR}*\)|\((?:(?=[!-~]){_CHAR})*\))+", re.IGNORECASE
+)
+"""不分大小寫：手機鍵盤會把句首的網址變成 `Https://`（#483）。"""
 _TRAILING = ".,;:!?*"
 _HTML_TYPES = ("text/html", "application/xhtml+xml")
 
