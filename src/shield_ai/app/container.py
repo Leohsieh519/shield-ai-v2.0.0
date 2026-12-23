@@ -303,13 +303,17 @@ def _guards(
 
     同時送審的上限依模型共用（`limits`）：每次審查都建新的審查器，
     上限也不會變成各算各的（#102）。
+
+    鏈裡有別的模型能用時，沒有金鑰的也留著：輪到它時會寫日誌，不會悄悄跳過（#575）。
+    全部都沒有金鑰就當成沒有設定。
     """
     guards: list[ChatGuard | LlmGuard] = []
+    keyed = False
     for model in catalog.role(role):
         provider = catalog.provider(model.provider_id)
-        pool = catalog.key_pool(model.provider_id)
-        if provider is None or not pool:
-            continue
+        assert provider is not None  # `role` 只列出供應商啟用中的模型
+        pool = catalog.review_pool(model.provider_id)
+        keyed = keyed or len(pool) > 0
         if model.id not in limits:
             limits[model.id] = asyncio.Semaphore(MAX_CONCURRENT)
         name = model.model_id.lower()
@@ -327,7 +331,7 @@ def _guards(
                 limit=limits[model.id],
             )
         )
-    return guards
+    return guards if keyed else []
 
 
 def _moderator(

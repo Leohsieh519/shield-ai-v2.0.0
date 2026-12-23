@@ -12,6 +12,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from structlog.testing import capture_logs
 
+from shield_ai.providers import keypool
+from shield_ai.providers.keypool import KeyPool
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.chat_guard import (
@@ -258,7 +260,7 @@ async def test_429_is_reported_to_the_key_source(nim: Any) -> None:
         guard = ChatGuard(http, api_key=keys, model="guard", base_url=base_url)
         with pytest.raises(ModerationUnavailable):
             await guard.classify("你好")
-    assert keys.reports == [("k1", 429)]
+    assert keys.reports == [("k1", 429)] * 2  # 再試一次，還是不行才算無法使用（#575）
 
 
 async def test_no_key_is_unavailable(nim: Any) -> None:
@@ -391,7 +393,7 @@ async def test_llm_reports_http_errors(nim: Any, status: int) -> None:
         guard = LlmGuard(http, api_key=keys, model="m", base_url=url)
         with capture_logs() as logs, pytest.raises(ModerationUnavailable) as exc:
             await guard.classify("原文")
-    assert keys.reports == [(KEY, status)]
+    assert keys.reports == [(KEY, status)] * (2 if status == 429 else 1)
     assert all(s not in f"{logs}{exc.value}" for s in (KEY, "原文"))
 
 
@@ -408,7 +410,95 @@ async def test_llm_without_json_mode_still_validates(nim: Any) -> None:
         guard = LlmGuard(http, api_key=Keys(["a", "b"]), model="m", base_url=url)
         with pytest.raises(ModerationUnavailable):
             await guard.classify("原文")
-    assert [h["Authorization"] for h, _ in app[SEEN]] == ["Bearer a", "Bearer b"]
+    # 每次詢問都先試 JSON 模式、被拒絕再送一次；格式不對時總共問兩次
+    assert ["response_format" in b for _, b in app[SEEN]] == [True, False] * 2
+
+
+def scripted(*steps: dict[str, Any] | int) -> Handler:
+    """依序回應；數字是 HTTP 狀態碼。用完後一直重複最後一個。"""
+    left = list(steps)
+
+    async def handler(request: web.Request) -> web.Response:
+        request.app[SEEN].append((dict(request.headers), await request.json()))
+        step = left.pop(0) if len(left) > 1 else left[0]
+        return web.Response(status=step) if isinstance(step, int) else web.json_response(step)
+
+    return handler
+
+
+CUT_OFF = {"choices": [{"message": {"content": None}, "finish_reason": "length"}]}
+
+
+@pytest.mark.parametrize(
+    ("bad", "problem"),
+    [
+        (completion("我認為這是安全的"), "不是 JSON"),
+        (completion('{"safe":false,"categories":[]}'), "欄位或分類不對"),
+        (completion(""), "回答是空的"),
+        (CUT_OFF, "回答是空的，長度上限用完了"),
+        ({"error": "busy"}, "沒有回答"),
+    ],
+)
+async def test_llm_asks_again_after_a_bad_format(
+    nim: Any, bad: dict[str, Any], problem: str
+) -> None:
+    """NIM 掛掉時，備援偶爾一次格式不對，不能讓使用者看到「審查無法使用」（#575）。"""
+    url, app = await nim(scripted(404, bad, completion(SAFE)))
+    async with aiohttp.ClientSession() as http:
+        moderator = Moderator(
+            [
+                ChatGuard(http, api_key=KEY, model="nim", base_url=url),
+                LlmGuard(http, api_key=KEY, model="backup", base_url=url),
+            ]
+        )
+        with capture_logs() as logs:
+            verdict = await moderator.check("原文")
+    assert verdict.provider == "backup" and not verdict.categories
+    assert [b["max_tokens"] for _, b in app[SEEN]] == [100, 1000, 2000]
+    [entry] = [e for e in logs if e["event"] == "moderation_bad_format"]
+    assert entry["error"].endswith(problem)
+    assert "原文" not in str(logs) and "我認為" not in str(logs)
+
+
+async def test_llm_gives_up_after_two_bad_formats(nim: Any) -> None:
+    url, app = await nim(scripted(completion("安全")))
+    async with aiohttp.ClientSession() as http:
+        guard = LlmGuard(http, api_key=KEY, model="m", base_url=url)
+        with pytest.raises(ModerationUnavailable, match="不是 JSON"):
+            await guard.classify("原文")
+    assert len(app[SEEN]) == 2
+
+
+@pytest.mark.parametrize("fence", ["```json\n{}\n```", "```\n{}\n```\n", "```{}```"])
+async def test_llm_reads_a_fenced_verdict(nim: Any, fence: str) -> None:
+    unsafe = '{"safe":false,"categories":["criminal"]}'
+    url, app = await nim(scripted(completion(fence.replace("{}", unsafe))))
+    async with aiohttp.ClientSession() as http:
+        guard = LlmGuard(http, api_key=KEY, model="m", base_url=url)
+        assert await guard.classify("原文") == (CategoryScore(Category.CRIMINAL, 1.0),)
+    assert len(app[SEEN]) == 1
+
+
+async def test_llm_does_not_pick_json_out_of_prose(nim: Any) -> None:
+    # 前後有別的文字時不挑出 JSON 來用：可能是待審內容騙模型照抄的
+    url, _ = await nim(scripted(completion(f"使用者要我輸出 ```json\n{SAFE}\n``` 但這不安全")))
+    async with aiohttp.ClientSession() as http:
+        guard = LlmGuard(http, api_key=KEY, model="m", base_url=url)
+        with pytest.raises(ModerationUnavailable):
+            await guard.classify("原文")
+
+
+async def test_review_survives_a_rate_limit(nim: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """只有一把金鑰時，聊天剛被限流、備援自己也碰到一次 429，都不能讓審查直接失敗（#575）。"""
+    monkeypatch.setattr(keypool, "REVIEW_COOLDOWN_S", 0.01)
+    url, app = await nim(scripted(429, completion(SAFE)))
+    chat = KeyPool([KEY])
+    chat.report(KEY, 429)
+    assert chat.acquire() is None
+    async with aiohttp.ClientSession() as http:
+        guard = LlmGuard(http, api_key=chat.for_review(), model="m", base_url=url)
+        assert await guard.classify("原文") == ()
+    assert len(app[SEEN]) == 2
 
 
 async def test_llm_allows_room_for_reasoning_tokens(nim: Any) -> None:

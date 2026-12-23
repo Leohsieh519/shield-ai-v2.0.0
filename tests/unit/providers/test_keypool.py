@@ -4,7 +4,7 @@ import pytest
 from structlog.testing import capture_logs
 
 from shield_ai.providers.base import ChatChunk, ChatRequest, Message, ProviderError
-from shield_ai.providers.keypool import KeyPool, PooledProvider
+from shield_ai.providers.keypool import REVIEW_COOLDOWN_S, KeyPool, PooledProvider
 
 KEYS = ["sk-aaaa1111", "sk-bbbb2222", "sk-cccc3333"]
 REQUEST = ChatRequest(model="m", messages=(Message("user", "hi"),))
@@ -216,3 +216,38 @@ def test_nim_vendor_is_limited_to_40_rpm() -> None:
 
     assert _key_rpm("nvidia-nim") == 40
     assert _key_rpm("deepseek") is None and _key_rpm("my-own") is None
+
+
+# ── 審查用的金鑰（#575）──
+
+
+async def test_review_cooldown_is_separate_and_short() -> None:
+    clock = Clock()
+    chat = KeyPool(KEYS[:1], clock=clock)
+    review = chat.for_review()
+    chat.report(KEYS[0], 429)
+    assert chat.acquire() is None and review.acquire() == KEYS[0]
+    review.report(KEYS[0], 429)
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        clock.now += seconds
+
+    assert await review.take(sleep=sleep) == KEYS[0] and waits == [REVIEW_COOLDOWN_S]
+    assert chat.acquire() is None  # 聊天照舊停 60 秒
+
+
+async def test_review_shares_disabled_keys_and_rpm() -> None:
+    clock = Clock()
+    chat = KeyPool(KEYS[:2], rpm=1, clock=clock)
+    review = chat.for_review()
+    review.report(KEYS[0], 401)
+    assert chat.acquire() == KEYS[1]  # 審查發現金鑰無效，聊天也不再用
+    assert review.acquire() is None  # 聊天用掉了這一分鐘的名額
+
+
+async def test_review_does_not_wait_when_out_of_balance() -> None:
+    review = KeyPool(KEYS[:1], clock=Clock()).for_review()
+    review.report(KEYS[0], 402)
+    assert await review.take() is None
