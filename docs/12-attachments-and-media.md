@@ -119,7 +119,7 @@
 
 > 主機上的解析器要加進 CI 的記憶體門檻檢查（09 文件 §3.2）。如果實測 `openpyxl` 或 `python-docx` 太占記憶體，就改成全部送 Colab。
 >
-> **實測後的做法**（#282）：三個套件連同 `lxml`、`Pillow` 讓主機相依從約 85 MB 變成 127 MB，超過 §4 的 100 MB 磁碟預算（09 §4），載入後記憶體也多約 25 MB；`python-docx` 還會把 XML 整份載入（約 XML 大小的 5 倍）。所以 **docx / xlsx / pptx 改用標準函式庫的 `zipfile` + `xml.etree` 讀**，`python-docx`、`openpyxl` 只留在開發相依、用來在測試裡產生範例檔（pptx 範例檔直接放在 repo：`python-pptx` 會帶進 Pillow，`pypdf` 偵測到就載入，CI 量到的記憶體就不準）。Word 本文與 Excel 工作表逐段串流，解析時記憶體增量 2–5 MB。其他整份載入的 XML 部分每個 ≤ 10 MB、解壓後總大小 ≤ 100 MB（擋壓縮炸彈），超過的告訴使用者讀不了。抽出的文字照舊不可信，由 `read_attachment` 讀；投影片、工作表各算一頁，可以用 `page` 跳。表格內容、標題結構、Word 的自動編號、公式、備忘稿都讀；註解與修訂不讀。
+> **實測後的做法**（#282）：三個套件連同 `lxml`、`Pillow` 讓主機相依從約 85 MB 變成 127 MB，超過 §4 的 100 MB 磁碟預算（09 §4），載入後記憶體也多約 25 MB；`python-docx` 還會把 XML 整份載入（約 XML 大小的 5 倍）。所以 **docx / xlsx / pptx 改用標準函式庫的 `zipfile` + `xml.etree` 讀**，`python-docx`、`openpyxl` 只留在開發相依、用來在測試裡產生範例檔（pptx 範例檔直接放在 repo：`python-pptx` 會帶進 Pillow，`pypdf` 偵測到就載入，CI 量到的記憶體就不準）。Word 本文與 Excel 工作表逐段串流，解析時記憶體增量 2–5 MB。其他整份載入的 XML 部分每個 ≤ 10 MB、解壓後總大小 ≤ 100 MB（擋壓縮炸彈），超過的告訴使用者讀不了。抽出的文字照舊不可信，由 `read_attachment` 讀；投影片、工作表各算一頁，可以用 `page` 跳。「Strict Open XML」存檔也讀得到。表格內容、標題結構、Word 的自動編號、公式、備忘稿都讀；註解與修訂不讀。
 >
 > **四個 Skill 的做法**（#282）：
 > - 一次讀 8000 字、一個回合最多 12 步，所以要讀很多段時，在同一步同時呼叫多次 `read_attachment`。

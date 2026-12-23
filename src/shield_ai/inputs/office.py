@@ -68,8 +68,31 @@ def extract(fmt: Format, data: bytes, limit: int) -> Extracted:
         return _pptx(archive, limit)
 
 
+_STRICT = "{http://purl.oclc.org/ooxml/"
+"""「Strict Open XML」存檔的命名空間開頭；結構和一般存檔相同，只有命名空間不同。"""
+
+
+def _usual_name(name: str) -> str:
+    """Strict 的標籤、屬性名稱 → 一般存檔的，例如 `…/ooxml/wordprocessingml/main}p`。"""
+    if not name.startswith(_STRICT):
+        return name
+    family, _, rest = name.removeprefix(_STRICT).partition("/")
+    return f"{{http://schemas.openxmlformats.org/{family}/2006/{rest}"
+
+
+def _usual_names(element: Element) -> None:
+    if element.tag.startswith(_STRICT):
+        element.tag = _usual_name(element.tag)
+        for name in [name for name in element.attrib if name.startswith(_STRICT)]:
+            element.set(_usual_name(name), element.attrib.pop(name))
+
+
 def _xml(archive: zipfile.ZipFile, name: str) -> Element:
-    return ElementTree.fromstring(archive.read(name))
+    root = ElementTree.fromstring(archive.read(name))
+    if root.tag.startswith(_STRICT):
+        for element in root.iter():
+            _usual_names(element)
+    return root
 
 
 MAX_DEPTH = 1_000
@@ -87,6 +110,7 @@ def _stream(archive: zipfile.ZipFile, path: str, tags: tuple[str, ...]) -> Itera
     with archive.open(path) as stream:
         for event, element in ElementTree.iterparse(stream, events=("start", "end")):
             if event == "start":
+                _usual_names(element)
                 parents.append(element)
                 inside += element.tag in tags
                 if len(parents) > MAX_DEPTH:
