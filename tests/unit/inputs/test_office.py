@@ -15,6 +15,9 @@ from pathlib import Path
 import pytest
 from docx import Document
 from openpyxl import Workbook
+from openpyxl.cell.rich_text import CellRichText, TextBlock
+from openpyxl.cell.text import InlineFont
+from openpyxl.styles import Font
 from openpyxl.utils.datetime import CALENDAR_MAC_1904
 
 from shield_ai.inputs.files import (
@@ -281,6 +284,46 @@ def test_xlsx_1904_dates() -> None:
     assert "列 1：2026-01-01 | 2026-01-01 08:30:00" in text
 
 
+@pytest.mark.parametrize(
+    ("value", "number_format", "expected"),
+    [
+        (912345678, "0000000000", "0912345678"),
+        (912345678, "0000-000-000", "0912-345-678"),
+        (223456789, r"\(00\)\ 0000\-0000;@", "(02) 2345-6789"),
+        (123, '"0"0000', "00123"),
+        (1234567, "00000", "1234567"),
+        (1234567, "00-000", "1234-567"),
+        (7, "0", "7"),
+        (-7, "000", "-7"),
+        (1.5, "000", "1.5"),
+    ],
+)
+def test_xlsx_keeps_leading_zeros(value: float, number_format: str, expected: str) -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["A1"] = value
+    sheet["A1"].number_format = number_format
+    buf = io.BytesIO()
+    workbook.save(buf)
+    assert to_input_file(1, "名單.xlsx", buf.getvalue()).text.splitlines()[1] == f"列 1：{expected}"
+
+
+def test_xlsx_struck_cells_are_marked() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["停售品", 1200, "正常", None])
+    for cell in (sheet["A1"], sheet["B1"], sheet["D1"]):
+        cell.font = Font(strike=True)
+    old = TextBlock(InlineFont(strike=True), "1,000")
+    sheet["A2"] = CellRichText("特價 ", old, " 800")
+    buf = io.BytesIO()
+    workbook.save(buf)
+    lines = to_input_file(1, "價目表.xlsx", buf.getvalue()).text.splitlines()
+    assert lines[1:3] == ["列 1：~~停售品~~ | ~~1200~~ | 正常", "列 2：特價 ~~1,000~~ 800"]
+
+
 def test_xlsx_column_beyond_excel_limit_is_broken() -> None:
     """照欄號補空格：`ZZZZZ1` 不擋的話 zip 不到 1 KB 就能吃掉幾百 MB。"""
     assert to_input_file(1, "a.xlsx", _sheet_zip("XFD1")).text.endswith(
@@ -404,6 +447,20 @@ def test_docx_superscript_numbers_do_not_join_the_base() -> None:
 
     body = run("10") + run("3", "superscript") + run(" H") + run("2", "subscript") + run("O")
     assert _docx_body(f"<w:p>{body}</w:p>").strip() == "10³ H2O"
+
+
+def test_docx_struck_text_is_marked() -> None:
+    def run(text: str, style: str = "") -> str:
+        return f"<w:r><w:rPr>{style}</w:rPr><w:t>{text}</w:t></w:r>"
+
+    body = (
+        run("原價 ")
+        + run("1,0", "<w:strike/>")
+        + run("00", "<w:dstrike w:val='true'/>")
+        + run(" ", "<w:strike/>")
+        + run(" 特價 800", "<w:strike w:val='0'/>")
+    )
+    assert _docx_body(f"<w:p>{body}</w:p>").strip() == "原價 ~~1,000~~  特價 800"
 
 
 _M_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'

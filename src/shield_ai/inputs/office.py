@@ -242,24 +242,40 @@ def _checkbox(element: Element) -> str:
     return "☑" if checked else "☐"
 
 
+_OFF = ("0", "false", "off")
+
+
 def _docx_text(paragraph: Element, numbering: Numbering) -> str:
-    """段落文字，前面加上自動編號；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。"""
+    """段落文字，前面加上自動編號；刪除的修訂（`w:delText`）不算。裡面的文字方塊接在後面，每段一行。
+
+    畫了刪除線的文字用 `~~` 包起來，Agent 才不會把作廢的條文、原價當成有效的內容。
+    """
     label = numbering.label(paragraph)  # 空的段落也算一號
     parts: list[str] = []
     boxes: list[str] = []
-    raised = False
+    raised = struck = False
+    crossed = 0  # 前 `crossed` 個部分的最後一個是刪除線文字：接著的也是時併在一起
     for element in _walk(paragraph, _BOX, EQUATION):
         if element.tag == _BOX:
             boxes += (
                 _docx_text(p, numbering) for p in _walk(element, f"{_W}p") if p.tag == f"{_W}p"
             )
         elif element.tag == f"{_W}r":
-            raised = False
+            raised = struck = False
+        elif element.tag in (f"{_W}strike", f"{_W}dstrike"):
+            struck = struck or element.get(f"{_W}val") not in _OFF
         elif element.tag == f"{_W}vertAlign":
             raised = element.get(f"{_W}val") == "superscript"
         elif element.tag == f"{_W}t":
             text = element.text or ""
-            parts.append(superscript(text) if raised else text)
+            text = superscript(text) if raised else text
+            if not struck or not text.strip():
+                parts.append(text)
+            elif crossed and crossed == len(parts):
+                parts[-1] = f"{parts[-1][:-2]}{text}~~"
+            else:
+                parts.append(f"~~{text}~~")
+                crossed = len(parts)
         elif element.tag == EQUATION:
             parts.append(equation(element))
         elif element.tag == f"{_W}noBreakHyphen":
@@ -329,18 +345,24 @@ _DURATION = re.compile(r"\[(h+|m+|s+)\]", re.IGNORECASE)
 _QUOTED = re.compile(r'"[^"]*"|\\.')
 _LITERALS = re.compile(r'"[^"]*"|\[[^\]]*\]|\\.')
 """格式代碼裡的字面文字與色彩、條件（`"元"`、`[Red]`），判斷是不是日期時要先拿掉。"""
+_PADDED = re.compile(r"\(?0[0() -]*0")
+"""補零的格式（`00000`、`0000-000-000`）：郵遞區號、員工編號、電話常用，存的數字沒有開頭的 0。"""
 _EPOCH = datetime(1899, 12, 30)
 _EPOCH_1904 = datetime(1904, 1, 1)
 """`workbookPr` 標了 `date1904` 的檔案（舊版 Mac Excel）從這天起算。"""
 
 
 @dataclass(frozen=True, slots=True)
-class _Dates:
-    """數字要轉成日期、時間或時數的儲存格樣式編號，不然 Agent 只看到 46000 這種序號。"""
+class _Formats:
+    """數字要轉成日期、時間、時數或補零的儲存格樣式編號，不然 Agent 只看到 46000 這種序號。"""
 
     epoch: datetime
     dates: set[int]
     durations: set[int]
+    padded: dict[int, str]
+    """補零的格式，例如 `0000-000-000`。"""
+    struck: set[int]
+    """整格畫了刪除線的樣式。"""
 
 
 def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
@@ -357,7 +379,7 @@ def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
     ]
     parts = dict(targets.values())
     strings = _shared_strings(archive, parts.get("sharedStrings"))
-    dates = _date_styles(archive, parts.get("styles"), epoch)
+    formats = _formats(archive, parts.get("styles"), epoch)
     chunks: list[str] = []
     length = 0
     for number, (title, path) in enumerate(sheets, 1):
@@ -365,7 +387,7 @@ def _xlsx(archive: zipfile.ZipFile, limit: int) -> Extracted:
             break
         lines = [f"〔工作表 {number}：{title}〕"]
         size = len(lines[0])
-        for line in _sheet_rows(archive, path, strings, dates):
+        for line in _sheet_rows(archive, path, strings, formats):
             if length + size >= limit:
                 break
             lines.append(line)
@@ -381,6 +403,11 @@ def _shared_strings(archive: zipfile.ZipFile, path: str | None) -> list[str]:
     return [_rich_text(item) for item in _xml(archive, path).iter(f"{_S}si")]
 
 
+def _is_struck(font: Element | None) -> bool:
+    strike = None if font is None else font.find(f"{_S}strike")
+    return strike is not None and strike.get("val", "1") not in ("0", "false")
+
+
 def _rich_text(item: Element) -> str:
     """整格的文字，或分段設定格式的文字；注音／振假名（`rPh`）不是儲存格的內容。"""
     parts = []
@@ -391,15 +418,18 @@ def _rich_text(item: Element) -> str:
             text = child.findtext(f"{_S}t") or ""
             align = child.find(f"{_S}rPr/{_S}vertAlign")
             raised = align is not None and align.get("val") == "superscript"
-            parts.append(superscript(text) if raised else text)
+            text = superscript(text) if raised else text
+            struck = text.strip() and _is_struck(child.find(f"{_S}rPr"))
+            parts.append(f"~~{text}~~" if struck else text)
     return "".join(parts)
 
 
-def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Dates:
+def _formats(archive: zipfile.ZipFile, path: str | None, epoch: datetime) -> _Formats:
     if path is None:
-        return _Dates(epoch, set(), set())
+        return _Formats(epoch, set(), set(), {}, set())
     root = _xml(archive, path)
     dates, durations = set(_BUILTIN_DATES), {_BUILTIN_DURATION}
+    padded: dict[int, str] = {}
     for fmt in root.iter(f"{_S}numFmt"):
         code, number = fmt.get("formatCode", ""), int(fmt.get("numFmtId", "0"))
         # 檔案自己定義的格式優先於同編號的內建格式
@@ -409,12 +439,23 @@ def _date_styles(archive: zipfile.ZipFile, path: str | None, epoch: datetime) ->
             durations.add(number)
         elif re.search(r"[dmyhs]", _LITERALS.sub("", code).lower()):
             dates.add(number)
+        else:
+            shown = re.sub(r'[\\"]', "", code.split(";")[0])
+            if _PADDED.fullmatch(shown):
+                padded[number] = shown
     xfs = root.find(f"{_S}cellXfs")
-    formats = [int(xf.get("numFmtId", "0")) for xf in (xfs if xfs is not None else ())]
-    return _Dates(
+    styles = list(xfs) if xfs is not None else []
+    formats = [int(xf.get("numFmtId", "0")) for xf in styles]
+    fonts = root.find(f"{_S}fonts")
+    struck = {
+        str(i) for i, font in enumerate(fonts if fonts is not None else ()) if _is_struck(font)
+    }
+    return _Formats(
         epoch,
         {index for index, number in enumerate(formats) if number in dates},
         {index for index, number in enumerate(formats) if number in durations},
+        {index: padded[number] for index, number in enumerate(formats) if number in padded},
+        {index for index, xf in enumerate(styles) if xf.get("fontId", "0") in struck},
     )
 
 
@@ -439,6 +480,13 @@ def _duration(value: str) -> str:
     return f"{sign}{seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
+def _pad(value: str, shape: str) -> str:
+    """`912345678` 照 `0000-000-000` 顯示成 `0912-345-678`；位數比格式多時，多的放在最前面。"""
+    digits = list(value.zfill(shape.count("0")))
+    shown = [digits.pop() if char == "0" else char for char in reversed(shape)]
+    return "".join([*digits, *reversed(shown)])
+
+
 MAX_COLUMNS = 16_384
 """Excel 的欄數上限（`XFD`）。"""
 
@@ -455,7 +503,7 @@ def _column(reference: str) -> int:
     return number - 1
 
 
-def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
+def _cell_value(cell: Element, strings: list[str], formats: _Formats) -> str:
     kind = cell.get("t", "n")
     if kind == "inlineStr":
         inline = cell.find(f"{_S}is")
@@ -469,17 +517,19 @@ def _cell_value(cell: Element, strings: list[str], dates: _Dates) -> str:
     if kind == "b":
         return "TRUE" if value == "1" else "FALSE"
     style = int(cell.get("s", "0"))
-    if kind == "n" and style in dates.dates:
-        return _moment(value, dates.epoch)
-    if kind == "n" and style in dates.durations:
+    if kind == "n" and style in formats.dates:
+        return _moment(value, formats.epoch)
+    if kind == "n" and style in formats.durations:
         return _duration(value)
+    if kind == "n" and style in formats.padded and value.isdecimal():
+        return _pad(value, formats.padded[style])
     if kind == "n" and re.fullmatch(r"-?[0-9]+\.[0-9]{12,}", value):
         return format(float(value), ".15g")  # `0.30000000000000004`：Excel 最多只顯示 15 位
     return value
 
 
 def _sheet_rows(
-    archive: zipfile.ZipFile, path: str, strings: list[str], dates: _Dates
+    archive: zipfile.ZipFile, path: str, strings: list[str], formats: _Formats
 ) -> Iterator[str]:
     """`列 3：品名 | 數量 | 單價`；空白列略過，所以標上列號，Agent 才對得到原本的位置。"""
     for row in _stream(archive, path, (f"{_S}row",)):
@@ -490,7 +540,11 @@ def _sheet_rows(
             if column >= MAX_COLUMNS:
                 raise ValueError("欄數超出範圍")
             cells.extend([""] * (column + 1 - len(cells)))
-            cells[column] = _cell_value(cell, strings, dates)
+            text = _cell_value(cell, strings, formats)
+            # 作廢的品項、原價：和 Word 一樣標示出來（#503）；只劃掉一部分的已經標好
+            if text.strip() and int(cell.get("s", "0")) in formats.struck and "~~" not in text:
+                text = f"~~{text}~~"
+            cells[column] = text
         while cells and not cells[-1].strip():
             cells.pop()
         if cells:
