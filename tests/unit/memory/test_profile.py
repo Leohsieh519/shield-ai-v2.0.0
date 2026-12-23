@@ -72,6 +72,10 @@ def test_custom_instructions_keep_lines_but_not_fake_tags() -> None:
 def test_memory_switches() -> None:
     off = Profile(memory_enabled=False)
     assert not reads_memory(off, bot_dm=True) and not writes_memory(off) and not learns(off)
+    # 「不保存（等於永遠無痕）」：和無痕一樣，記憶也不讀不寫（#573）
+    unsaved = Profile(retention_days=0)
+    assert not reads_memory(unsaved, bot_dm=True)
+    assert not writes_memory(unsaved) and not learns(unsaved)
     private = Profile(use_in_public=False)
     assert reads_memory(private, bot_dm=True) and not reads_memory(private, bot_dm=False)
     assert writes_memory(private) and learns(private)

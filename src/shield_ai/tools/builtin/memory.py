@@ -22,7 +22,10 @@ EXTERNAL = (
     "請告訴使用者：如果真的要記住或忘記某件事，請在下一則訊息再說一次。"
 )
 MAX_CONTENT = 200
-MEMORY_OFF = "使用者在 /設定 關閉了記憶（或公開頻道不使用記憶）：這裡不讀取也不寫入記憶。"
+MEMORY_OFF = (
+    "使用者在 /設定 關閉了記憶、對話保留選「不保存」，或公開頻道不使用記憶："
+    "這裡不讀取也不寫入記憶。"
+)
 UNTRUSTED_TAG = "<untrusted_content"
 """`ToolResult.untrusted` 包起來的結果的開頭（例如 `read_attachment` 讀到的檔案）。"""
 
