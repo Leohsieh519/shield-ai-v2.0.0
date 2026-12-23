@@ -91,20 +91,23 @@ def _custom(value: str) -> str:
 
 
 def reads_memory(profile: Profile, *, bot_dm: bool) -> bool:
-    """這個地方能不能讀長期記憶：記憶總開關，以及公開頻道是否使用記憶（10 §3、§6.1）。"""
-    if profile.memory_enabled is False:
+    """這個地方能不能讀長期記憶：記憶總開關、對話保留，以及公開頻道是否使用記憶（10 §3、§6.1）。"""
+    if not writes_memory(profile):
         return False
     return bot_dm or profile.use_in_public is not False
 
 
 def writes_memory(profile: Profile) -> bool:
-    """能不能寫入記憶（「記住…」）；忘記照樣可以。"""
-    return profile.memory_enabled is not False
+    """能不能寫入記憶（「記住…」）；忘記照樣可以。
+
+    對話保留選「不保存（等於永遠無痕）」時和無痕一樣，記憶也不讀不寫（#573）。
+    """
+    return profile.memory_enabled is not False and keeps_history(profile)
 
 
 def learns(profile: Profile) -> bool:
     """回答後要不要自動擷取記憶（10 §4.2）。"""
-    return profile.memory_enabled is not False and profile.auto_learn is not False
+    return writes_memory(profile) and profile.auto_learn is not False
 
 
 def keeps_history(profile: Profile) -> bool:
