@@ -80,6 +80,13 @@ def parse_choice(param: str) -> Choice | None:
         return None
 
 
+def max_choices(question: Question) -> int:
+    """最多可以選幾個。`multi` 沒有指定時（預設 1）可以全選，不然多選題只能選一個（#555）。"""
+    if question.kind == "multi" and question.max_values == 1:
+        return len(question.options) + question.allow_other
+    return question.max_values
+
+
 def recommended(question: Question) -> Answer | None:
     """這一題的推薦值；`confirm` 預設「確定」，`multi` 是所有推薦的選項，
     `text` 和 Discord 對象沒有推薦值。"""
@@ -90,7 +97,7 @@ def recommended(question: Question) -> Answer | None:
         return labels[0]
     # 推薦的選項不夠 min_values 時不算有推薦值（不然「⏭ 用推薦值」會送出少於下限的答案）
     if question.kind == "multi" and len(labels) >= question.min_values:
-        return JOIN.join(labels[: question.max_values])
+        return JOIN.join(labels[: max_choices(question)])
     return None
 
 
@@ -160,7 +167,7 @@ ENTITY_NAMES = {"user": "成員", "channel": "頻道", "role": "身分組"}
 
 def _count(question: Question) -> str:
     """多選的數量說明，例如「（可選 1–3 個）」；只能選一個時是空字串。"""
-    low, high = question.min_values, question.max_values
+    low, high = question.min_values, max_choices(question)
     if high == 1:
         return ""
     return f"（可選 {low}–{high} 個）" if low != high else f"（選 {low} 個）"
@@ -168,7 +175,7 @@ def _count(question: Question) -> str:
 
 def select_bounds(question: Question, option_count: int) -> tuple[int, int]:
     """下拉選單的 min_values / max_values，不超過選項數。"""
-    return min(question.min_values, option_count), min(question.max_values, option_count)
+    return min(question.min_values, option_count), min(max_choices(question), option_count)
 
 
 def select_options(question: Question) -> list[discord.SelectOption]:
