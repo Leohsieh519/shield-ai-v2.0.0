@@ -15,6 +15,7 @@ from shield_ai.inputs.files import (
     MAX_TEXT_CHARS,
     MEDIA,
     OFFICE,
+    OTHER_DOCUMENT,
     PDF_BROKEN,
     PDF_ENCRYPTED,
     PDF_NO_TEXT,
@@ -92,6 +93,8 @@ def test_image_over_limit() -> None:
         (b"%PDF-1.7\n%\xe2\xe3", "unsupported", PDF_BROKEN),
         (_zip("[Content_Types].xml"), "unsupported", OFFICE),
         (_zip("a.txt"), "unsupported", ARCHIVE),
+        (_zip("mimetype"), "unsupported", OTHER_DOCUMENT),  # .odt、.epub
+        (_zip("Index/Document.iwa"), "unsupported", OTHER_DOCUMENT),  # Apple Pages
         (b"\x1f\x8b\x08\x00\x00", "unsupported", ARCHIVE),
         (b"MZ\x90\x00\x03\x00", "unsupported", ARCHIVE),
         (b"\x7fELF\x02\x01\x01\x00", "unsupported", ARCHIVE),
