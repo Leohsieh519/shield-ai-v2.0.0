@@ -697,6 +697,41 @@ async def test_reply_to_others_card_does_not_bring_it_twice() -> None:
     assert agent.inbounds[0].text == question.text and len(forks.calls) == 1
 
 
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize("owner", [1, 2])
+async def test_card_is_brought_when_history_is_not_saved(hidden: bool, owner: int) -> None:
+    """無痕或「不保存」：不寫對話紀錄，但模型要看得到使用者在問哪一則。"""
+    agent = FakeAgent([TurnCompleted(text="有", model="m")])
+    forks, incognito, writes = Forks(), Incognito(), TurnWrites()
+    if hidden:
+        incognito.toggle(1)
+    external: list[str] = []
+    writes.mark_external = external.append  # type: ignore[method-assign]
+
+    async def keeps(user_id: int, guild_id: int | None) -> bool:
+        return hidden
+
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: FakeChannel(),
+        RunningAnswers(agent),
+        incognito=incognito,
+        fork=forks,  # type: ignore[arg-type,return-value]
+        keeps=keeps,
+        last_answer=LastAnswer("星巴克、路易莎"),  # 開啟無痕之前的對話，這回合讀不到
+        writes=writes,
+    )
+    branch = CardBranch(owner, running=False, question="推薦咖啡廳", answer="星巴克、路易莎")
+    await handle(inbound(Scope(channel_id=10)), branch=branch)
+    [sent] = agent.inbounds
+    assert "之前的問題：推薦咖啡廳" in sent.text and "星巴克、路易莎" in sent.text
+    assert sent.text.endswith("\n\n台中天氣？")
+    assert forks.calls == []
+    others = owner != 1
+    assert ("<untrusted_content" in sent.text) is others and bool(external) is others
+
+
 async def test_reply_to_running_card_is_refused() -> None:
     channel = FakeChannel()
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
