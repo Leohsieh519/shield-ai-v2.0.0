@@ -150,6 +150,16 @@ async def test_undo_restores_replaced_memory(memory_store: MemoryStore, tmp_path
     assert rows(tmp_path, "SELECT memory_id FROM memory_events WHERE action = 'reject'") == [(new,)]
 
 
+async def test_old_undo_button_does_not_hit_a_newer_memory(memory_store: MemoryStore) -> None:
+    # 在 `/記憶` 刪掉最新的一條、又記住另一件事之後，才按舊卡片上的「復原」
+    old = await add(memory_store, "住台中")
+    assert await memory_store.delete(1, old, visibilities=(ANYWHERE,))
+    new = await add(memory_store, "對花生過敏")
+    assert new != old
+    assert await memory_store.undo(1, [old]) == 0
+    assert await found(memory_store, "花生過敏") == ["對花生過敏"]
+
+
 async def test_page_newest_first_with_total(memory_store: MemoryStore) -> None:
     ids = [await add(memory_store, f"第{i}條") for i in range(5)]
     await add(memory_store, "私訊才用", dm_only=True)
