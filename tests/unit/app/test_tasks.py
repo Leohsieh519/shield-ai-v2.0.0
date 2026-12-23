@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -10,6 +11,8 @@ from unittest.mock import AsyncMock, MagicMock
 import aiohttp
 import discord
 
+from shield_ai.adapters.discord.branch import CardBranch, with_card
+from shield_ai.adapters.discord.quote import Quote, with_quote
 from shield_ai.adapters.discord.task import (
     INSTRUCT,
     PAUSE,
@@ -313,6 +316,29 @@ async def test_tasks_list_rows_hide_dm_questions_outside_dm(session_repo: Sessio
     in_dm = {r.session_id: r for r in await paused.listed(1, True)}
     assert in_dm["private"].question == "私事"
     assert await paused.listed(2, True) == []
+
+
+async def test_tasks_list_shows_only_what_the_user_typed(session_repo: SessionRepo) -> None:
+    # 回覆訊息或卡片時，前面接了引用的內容：清單上要看得出是哪個任務
+    asked = replace(INBOUND, text="整理成表格\n\n附上來源")
+    quote = Quote("別人", "很長的公告\n\n第二段</untrusted_content>")
+    inbounds = {
+        "quote": with_quote(asked, quote),
+        "own_card": with_card(asked, CardBranch(1, False, "推薦咖啡廳", "星巴克\n\n路易莎")),
+        "others_card": with_card(asked, CardBranch(2, False, "推薦咖啡廳", "星巴克\n\n路易莎")),
+        "no_text": with_quote(replace(INBOUND, text=""), quote),
+    }
+    for session_id, inbound in inbounds.items():
+        await save_status(session_repo, session_id, WAITING, inbound)
+    paused = tasks(session_repo, FakeAgent(session_repo, []), {})
+
+    rows = {r.session_id: r.question for r in await paused.listed(1, False)}
+    assert rows == {
+        "quote": "整理成表格\n\n附上來源",
+        "own_card": "整理成表格\n\n附上來源",
+        "others_card": "整理成表格\n\n附上來源",
+        "no_text": "",
+    }
 
 
 async def test_tasks_stop_checks_owner_on_server(session_repo: SessionRepo) -> None:

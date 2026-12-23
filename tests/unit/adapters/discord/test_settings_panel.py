@@ -6,6 +6,7 @@ import zipfile
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
 from discord import ui
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -419,6 +420,21 @@ async def test_delete_needs_confirmation(profile_store: ProfileStore) -> None:
     # 刪除前要等背景寫入，先回應 interaction，刪完再更新畫面
     assert done.response.deferred and done.response.edited == []
     assert data.deleted == [1] and DELETED in dumped(done.original[0])
+
+
+@pytest.mark.parametrize("toggled", [False, True])
+async def test_delete_drops_default_incognito(profile_store: ProfileStore, toggled: bool) -> None:
+    # 設定刪掉之後，面板顯示預設無痕是關的，實際上也要是關的；自己用 `/無痕` 開的不動
+    incognito = Incognito([] if toggled else [1])
+    if toggled:
+        incognito.toggle(1)
+    view = await panel(profile_store, "privacy", data=FakeData(), incognito=incognito)
+    interaction = FakeInteraction()
+    await item(view, "privacy.delete").callback(interaction)
+    [(confirm, _)] = interaction.response.sent
+    assert 1 in incognito
+    await item(confirm, "privacy.confirm").callback(FakeInteraction())
+    assert (1 in incognito) is toggled
 
 
 async def test_privacy_page_without_data_has_no_buttons(profile_store: ProfileStore) -> None:

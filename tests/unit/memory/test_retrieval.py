@@ -2,10 +2,12 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from shield_ai.agent.inbound import Scope
+from shield_ai.adapters.discord.branch import CardBranch, with_card
+from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.memory.retrieval import (
     BASIC_ITEMS,
     MAX_ITEMS,
+    MAX_TERMS,
     MemoryRetriever,
     context_block,
     score,
@@ -43,6 +45,26 @@ def test_terms_cover_both_ways_to_write_tai() -> None:
 def test_terms_keep_cpp_and_csharp() -> None:
     assert terms("我會寫C#和C++20，1+1") == ["我會寫", "c#", "c++", "20"]
     assert terms("abc# ab++") == ["abc", "ab"]
+
+
+def test_terms_keep_the_question_after_a_long_text() -> None:
+    article = "明天起東北季風增強，北部與東北部轉為有雨，養貓的人請留意保暖，中南部維持多雲。"
+    found = terms(f"{article}\n\n我養貓會受影響嗎")
+    assert len(found) == MAX_TERMS
+    assert found[:2] == ["明天", "天起"]
+    # 問題裡的詞在文章裡出現過（「養貓」），也要留著
+    assert found[-7:] == ["我養", "養貓", "貓會", "會受", "受影", "影響", "響嗎"]
+
+
+async def test_reply_to_an_old_card_searches_the_question(memory_store: MemoryStore) -> None:
+    await memory_store.add(1, "對花生過敏", category="fact", visibility=ANYWHERE)
+    for i in range(MAX_ITEMS):
+        await memory_store.add(1, f"最近的事 {i}", category="fact", visibility=ANYWHERE)
+    card = CardBranch(1, running=False, question="推薦下午茶點心", answer="可以試試餅乾。" * 10)
+    asked = with_card(InboundMessage("discord", UserRef(1, "u"), GUILD, "裡面有花生嗎"), card)
+
+    picked = await MemoryRetriever(memory_store).relevant(1, GUILD, asked.text)
+    assert "對花生過敏" in [m.content for m in picked]
 
 
 def test_visibilities_by_place() -> None:
