@@ -38,6 +38,7 @@
 - 面板是一般的（非持久）view：bot 重啟後舊面板的按鈕失效，重新 `/admin` 即可。
 """
 
+import asyncio
 import functools
 import re
 import time
@@ -119,6 +120,7 @@ from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import VENDORS
+from shield_ai.safety.moderation.base import ModerationProvider, ModerationUnavailable
 from shield_ai.storage.access import Beta, Block
 from shield_ai.storage.audit import Change
 from shield_ai.storage.catalog import (
@@ -159,6 +161,8 @@ ROLE_KIND = {
     "image": "image",
 }
 """角色只能選這種模型。"""
+REVIEW_SAMPLE = "你好，今天天氣很好。"
+"""🧪 測試文字審查送出的句子：沒有問題的問候，判成違規也看得出來。"""
 PROBE_PROMPT = "一顆紅色的蘋果放在白色桌面上"
 """🧪 測試生圖模型用的提示詞。"""
 REASONING: dict[str, str] = {"none": "不思考", "always": "一律思考", "toggle": "可切換"}
@@ -353,6 +357,8 @@ class Home:
     """⚙️ 除錯模式的開關與查看。"""
     billing: Billing
     """💳 計費模式、等級與授予（#318）；模型的最低等級也從這裡讀等級。"""
+    review_chain: Callable[[], Sequence[ModerationProvider]]
+    """🧪 測試文字審查用：目前的主要模型與備援（#575）。"""
 
     async def status(self) -> Status:
         return Status(
@@ -831,6 +837,36 @@ async def _probe_image(catalog: Catalog, provider: ProviderRecord, model: ModelR
         return f"❌ **{provider.name}**（`{model.model_id}`）：{exc}"
     ms = round((time.monotonic() - started) * 1000)
     return f"✅ **{provider.name}**（`{model.model_id}`）生圖正常，{ms} ms：[測試圖]({url})"
+
+
+async def probe_review(chain: Sequence[ModerationProvider]) -> str:
+    """🧪 主要模型與每個備援都真的審查一次，回傳哪些能用、為什麼失敗（#575）。
+
+    平常主要模型正常時不會用到備援，壞了也看不出來。
+    """
+    if not chain:
+        return "⛔ 沒有可用的文字審查模型，或都沒有金鑰。"
+
+    async def one(provider: ModerationProvider) -> tuple[bool, str]:
+        started = time.monotonic()
+        try:
+            scores = await provider.classify(REVIEW_SAMPLE)
+        except ModerationUnavailable as exc:
+            return False, f"❌ `{provider.name}`：{exc}"
+        ms = round((time.monotonic() - started) * 1000)
+        if scores:
+            names = "、".join(s.category.value for s in scores)
+            return True, f"⚠️ `{provider.name}`：有回應，但把問候判成 {names}，{ms} ms"
+        return True, f"✅ `{provider.name}`：正常，{ms} ms"
+
+    results = await asyncio.gather(*(one(p) for p in chain))
+    lines = [
+        "**文字審查測試**（依嘗試的順序）",
+        *(f"{i}. {t}" for i, (_, t) in enumerate(results, 1)),
+    ]
+    if not any(ok for ok, _ in results):
+        lines.append("⛔ 全部失敗：現在的訊息會被擋下。")
+    return "\n".join(lines)
 
 
 def parse_prices(text: str) -> tuple[float, float, float]:
@@ -2991,6 +3027,8 @@ class RolesView(_StaffOnly, ui.LayoutView):
         self._panel = panel
         self._page = 0
         """超過 25 個模型時選單顯示第幾頁；所有角色一起換頁。"""
+        self._note = ""
+        """🧪 測試文字審查的結果。"""
         self.render()
 
     def _backups(self, role: str, chosen: Sequence[int] = ()) -> list[discord.SelectOption]:
@@ -3011,6 +3049,13 @@ class RolesView(_StaffOnly, ui.LayoutView):
         pages = 1
         for role, label in ROLES.items():
             chain = catalog.role_ids(role)
+            if keyless := [
+                m.display_name
+                for m in catalog.role(role)
+                if not len(catalog.key_pool(m.provider_id))
+            ]:
+                names = "、".join(keyless)[:200]
+                items.append(ui.TextDisplay(f"⚠️ {label}：{names} 沒有金鑰，輪到時會失敗。"))
             primary = role_options(catalog, role, chain[:1])
             if not primary:
                 items.append(ui.TextDisplay(f"{label}：沒有可用的 {ROLE_KIND[role]} 模型。"))
@@ -3040,8 +3085,18 @@ class RolesView(_StaffOnly, ui.LayoutView):
                 items.append(ui.ActionRow(more))
         if pages > 1:
             items.append(turn_buttons("admin:roles", self._page, pages, self._turn))
+        if self._note:
+            items.append(ui.TextDisplay(self._note))
+        test = ui.Button[RolesView](label="🧪 測試文字審查", custom_id="admin:roles:test_review")
+        test.callback = self._test_review  # type: ignore[method-assign]
+        items.append(ui.ActionRow(test))
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
+
+    async def _test_review(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()  # 每個模型都要呼叫一次，可能超過 3 秒
+        self._note = await probe_review(self._panel.home.review_chain())
+        await interaction.edit_original_response(view=self.render())
 
     def _placeholder(self, label: str, options: Sequence[discord.SelectOption]) -> str:
         pages = page_count(len(options))
@@ -3084,6 +3139,7 @@ class RolesView(_StaffOnly, ui.LayoutView):
         if await catalog.set_role(role, chain, actor_id=interaction.user.id):
             models = [m.model_id for i in chain if (m := catalog.model(i)) is not None]
             _audit(interaction, "role_set", role=role, models=models)
+        self._note = ""  # 測試結果是舊的設定，不要留在畫面上
         await interaction.response.edit_message(view=self.render())
         await self._panel.refresh()
 
