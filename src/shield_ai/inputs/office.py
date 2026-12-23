@@ -581,7 +581,7 @@ def _sheet_rows(
 ) -> Iterator[str]:
     """`列 3：品名 | 數量 | 單價`；空白列略過，所以標上列號，Agent 才對得到原本的位置。
 
-    往下合併的文字（部門、日期）每一列都補上；數字不補，加總才不會重複算（#529）。
+    往下合併的文字、日期每一列都補上；其他數字不補，加總才不會重複算（#529）。
     """
     merged = _merged_down(archive, path)
     above: dict[int, tuple[int, str]] = {}
@@ -602,8 +602,9 @@ def _sheet_rows(
             if text.strip() and int(cell.get("s", "0")) in formats.struck and "~~" not in text:
                 text = f"~~{text}~~"
             cells[column] = text
+            is_date = int(cell.get("s", "0")) in formats.dates
             is_text = cell.get("t") in ("s", "str", "inlineStr")
-            if column in starts and is_text and len(text) <= MAX_REPEATED_CHARS:
+            if column in starts and (is_text or is_date) and len(text) <= MAX_REPEATED_CHARS:
                 above[column] = (starts[column], text)
         while cells and not cells[-1].strip():
             cells.pop()

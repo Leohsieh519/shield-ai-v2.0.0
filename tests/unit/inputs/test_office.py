@@ -335,9 +335,11 @@ def test_xlsx_text_merged_down_is_repeated() -> None:
         (),
         (None, "丙"),
         ("財務部", "丁", 100, "無"),
+        (datetime(2026, 12, 25), "戊"),
+        (None, "己"),
     ]:
         sheet.append(row)
-    for merged in ("A2:A5", "C2:C5", "D2:D5", "A6:B6"):
+    for merged in ("A2:A5", "C2:C5", "D2:D5", "A6:B6", "A7:A8"):
         sheet.merge_cells(merged)
     buffer = io.BytesIO()
     book.save(buffer)
@@ -348,6 +350,8 @@ def test_xlsx_text_merged_down_is_repeated() -> None:
         "列 3：業務部 | 乙",
         "列 5：業務部 | 丙",
         "列 6：財務部 |  | 100 | 無",
+        "列 7：2026-12-25 | 戊",
+        "列 8：2026-12-25 | 己",
     ]
 
 
