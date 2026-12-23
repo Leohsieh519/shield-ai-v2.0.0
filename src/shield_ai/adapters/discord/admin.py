@@ -1,5 +1,5 @@
 """開發者面板 `/admin`（D20）：「🏠 總覽」（02 §3.0、#132、#139）、
-「🔑 存取」（#132）、「💳 方案與額度」、「🧰 功能與工具」（#132、#464）、「🛡️ 審查」（#138）、
+「👤 使用者與伺服器」、「💳 方案與額度」、「🧰 功能與工具」（#132、#464）、「🛡️ 審查」（#138）、
 「⚙️ 系統」（#132）與「🤖 模型」頁（05 §2、#90）。
 
 - 面板用 `ui/panel.py` 的多頁框架（#118）；其他頁之後加（#132）。
@@ -7,7 +7,8 @@
 - 總覽：緊急停止 / 維護模式的狀態與開關、全域今天與本月的費用 vs 預算；各模型最近 1 小時的
   呼叫數、錯誤率、平均延遲，今日費用，試用活動，主機記憶體與磁碟（`StatusBoard`）。模式的寫入走
   `AccessControl.set_runtime`，和稽核日誌在同一個交易裡；緊急停止要二次確認。
-- 存取頁：內測模式開關與內測名單、黑名單與冷卻；封鎖要二次確認。
+- 使用者與伺服器頁：內測模式開關、內測名單與黑名單；選一個對象（使用者、伺服器、頻道）之後，
+  封鎖、內測、配額都直接套用到它，不用再填 ID。封鎖要二次確認。
   寫入都走 `AccessControl`，和稽核日誌在同一個交易裡。
 - 審查頁：使用者審查佇列（`moderation_events` 的待處理事件）：標記誤判 / 確認、顯示原文
   （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
@@ -64,14 +65,15 @@ from shield_ai.adapters.discord.features import (
     set_flag,
 )
 from shield_ai.adapters.discord.quota_admin import (
-    QUOTA_CHOICES,
     QuotaKey,
     QuotaView,
     choice_label,
     format_value,
     parse_quota_value,
+    quota_items,
     quota_text,
     stops_service,
+    target_quota_lines,
 )
 from shield_ai.adapters.discord.system_admin import (
     DEBUG_LIST,
@@ -167,7 +169,7 @@ REASON_CHARS = 200
 """緊急停止原因的長度上限。"""
 _PERIOD: dict[Period, str] = {"daily": "今天", "monthly": "本月"}
 LIST_LIMIT = 8
-"""存取頁每一份清單最多列幾筆，其餘寫「還有 N 筆」（Components V2 一則訊息 4000 字）。"""
+"""使用者與伺服器頁每一份清單最多列幾筆，其餘寫「還有 N 筆」（Components V2 一則訊息 4000 字）。"""
 NOTE_CHARS = 24
 """清單裡每一筆的原因最多顯示幾個字。"""
 MAX_COOLDOWN_MINUTES = 365 * 24 * 60
@@ -471,7 +473,7 @@ def status_text(report: StatusReport) -> str:
 
 @dataclass(frozen=True, slots=True)
 class AccessLists:
-    """🔑 存取頁的清單與系統頁的 Developer：開頁、每次變更、按 🔄 時重新讀。"""
+    """👤 使用者與伺服器頁的清單與系統頁的 Developer：開頁、每次變更、按 🔄 時重新讀。"""
 
     developers: list[int]
     blocks: list[Block]
@@ -526,7 +528,7 @@ def access_text(lists: AccessLists) -> str:
     cooldown = [b for b in lists.blocks if b.until is not None]
     beta = {kind: [e for e in lists.beta if e.kind == kind] for kind in BETA_KINDS}
     lines = [
-        "## 🔑 存取",
+        "## 👤 使用者與伺服器",
         f"### 🔒 內測模式：{'**開啟中**' if lists.beta_mode else '關閉'}",
         "-# 開啟時只有內測名單中的使用者、或名單中伺服器裡的人能用；Developer 不受限。",
     ]
@@ -539,6 +541,56 @@ def access_text(lists: AccessLists) -> str:
     lines += _bullets([_block_line(b) for b in permanent], "沒有")
     lines.append(f"### ⏳ 冷卻中（{len(cooldown)}）")
     lines += _bullets([_block_line(b) for b in cooldown], "沒有")
+    lines.append("-# 時間是台灣時間；每個變更都寫進稽核日誌。黑名單優先於內測名單。")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True, slots=True)
+class Target:
+    """👤 使用者與伺服器頁選好的對象。"""
+
+    kind: BlockKind
+    id: int
+
+    @property
+    def label(self) -> str:
+        return f"{BLOCK_KINDS[self.kind]} {_ref(self.kind, self.id)}"
+
+
+def _block_of(lists: AccessLists, target: Target) -> Block | None:
+    found = (b for b in lists.blocks if (b.kind, b.target_id) == (target.kind, target.id))
+    return next(found, None)
+
+
+def _beta_of(lists: AccessLists, target: Target) -> Beta | None:
+    found = (e for e in lists.beta if (e.kind, e.target_id) == (target.kind, target.id))
+    return next(found, None)
+
+
+def target_text(
+    target: Target,
+    lists: AccessLists,
+    quota: QuotaView,
+    defaults: Mapping[str, float],
+    note: str = "",
+) -> str:
+    """選好的對象目前的狀態：封鎖、內測、配額。"""
+    lines = ["## 👤 使用者與伺服器", f"### {target.label}", *([note] if note else [])]
+    block = _block_of(lists, target)
+    if block is None:
+        lines.append("- 封鎖：沒有")
+    else:
+        until = block.until and f"到 {block.until.astimezone(TAIPEI):%Y-%m-%d %H:%M}"
+        lines.append(f"- 封鎖：{f'⏳ 冷卻{until}' if until else '⛔ 永久'}")
+        if block.reason:
+            lines.append(f"  - 原因：{_clip(' '.join(block.reason.split()), REASON_CHARS)}")
+    if target.kind != "channel":
+        entry = _beta_of(lists, target)
+        lines.append(f"- 內測名單：{'沒有' if entry is None else '✅ 在名單上'}")
+        if entry is not None and entry.note:
+            lines.append(f"  - 備註：{_clip(' '.join(entry.note.split()), REASON_CHARS)}")
+    lines.append("**配額**")
+    lines += target_quota_lines(target.kind, target.id, quota, defaults)
     lines.append("-# 時間是台灣時間；每個變更都寫進稽核日誌。黑名單優先於內測名單。")
     return "\n".join(lines)
 
@@ -617,7 +669,7 @@ def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
         "-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），"
         "不會自動冷卻。",
         "-# 📨 警告：私訊固定文字。⏳ 冷卻、⛔ 封鎖：寫進黑名單，事件同時標為確認；"
-        "解除請到 🔑 存取頁。",
+        "解除請到 👤 使用者與伺服器頁。",
     ]
 
 
@@ -824,7 +876,9 @@ class AdminPanel(_StaffOnly, PanelView):
         self.home = home
         self.status = status
         self.lists: AccessLists | None = None
-        """🔑 存取頁與 ⚙️ 系統頁的資料：切換到那一頁、每次變更、按 🔄 時讀。"""
+        """👤 使用者與伺服器頁、⚙️ 系統頁的資料：切換到那一頁、每次變更、按 🔄 時讀。"""
+        self.target: Target | None = None
+        """👤 選好的對象；None 是顯示清單。"""
         self.queue: ModerationQueue | None = None
         """🛡️ 審查頁的資料：切換到審查頁、選事件、處理之後、按 🔄 時讀。"""
         self.toggle_page = 0
@@ -914,7 +968,8 @@ class AdminPanel(_StaffOnly, PanelView):
         if selected == "home":
             self.status = await self.home.status()
         elif selected == "access":
-            self.lists = await self.load_lists()
+            self.target, self.quota_note = None, ""
+            await self.reload_lists()
         elif selected == "moderation":
             self.fail_open_note = ""
             self.status = await self.home.status()
@@ -1091,37 +1146,78 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def reload_lists(self) -> None:
         self.lists = await self.load_lists()
+        if self.target is not None:
+            await self.reload_quotas()
 
     def access_page(self) -> list[ui.Item["AdminPanel"]]:
-        assert self.lists is not None  # 切換到存取頁時一定先讀過（`_switch`）
-        rows: list[ui.ActionRow[AdminPanel]] = []
+        assert self.lists is not None  # 切換到這一頁時一定先讀過（`_switch`）
         style = discord.ButtonStyle
-        for buttons in (
-            (
-                (
-                    "beta_mode",
-                    "🔒 關閉內測模式" if self.lists.beta_mode else "🔒 開啟內測模式",
-                    style.secondary if self.lists.beta_mode else style.primary,
-                    self._beta_mode,
+        if self.target is None:
+            on = self.lists.beta_mode
+            return [
+                ui.TextDisplay(access_text(self.lists)),
+                self._row(
+                    ("target", "🔍 查看 / 設定一個對象…", style.primary, self._pick_target),
+                    (
+                        "beta_mode",
+                        "🔒 關閉內測模式" if on else "🔒 開啟內測模式",
+                        style.secondary,
+                        self._beta_mode,
+                    ),
+                    ("reload_access", "🔄 重新整理", style.secondary, self._reload_access),
                 ),
-                ("beta_add", "➕ 加入內測名單", style.primary, self._beta_add),
-                ("beta_remove", "➖ 移出內測名單", style.secondary, self._beta_remove),
-            ),
-            (
-                ("block", "⛔ 封鎖 / 冷卻", style.danger, self._block),
-                ("unblock", "解除封鎖", style.secondary, self._unblock),
+            ]
+        actions = [("block", "⛔ 封鎖 / 冷卻…", style.danger, self._block)]
+        if _block_of(self.lists, self.target) is not None:
+            actions.append(("unblock", "解除封鎖…", style.secondary, self._unblock))
+        if self.target.kind != "channel":
+            if _beta_of(self.lists, self.target) is None:
+                actions.append(("beta_add", "➕ 加入內測名單…", style.secondary, self._beta_add))
+            else:
+                actions.append(
+                    ("beta_remove", "➖ 移出內測名單…", style.secondary, self._beta_remove)
+                )
+        actions.append(("target_quota", "✏️ 設定配額…", style.secondary, self._target_quota))
+        text = target_text(
+            self.target, self.lists, self.quota, self.home.quota_defaults, self.quota_note
+        )
+        return [
+            ui.TextDisplay(text),
+            self._row(*actions),
+            self._row(
+                ("target", "🔍 換一個對象…", style.primary, self._pick_target),
+                ("target_back", "↩️ 回清單", style.secondary, self._target_back),
                 ("reload_access", "🔄 重新整理", style.secondary, self._reload_access),
             ),
-        ):
-            row = ui.ActionRow[AdminPanel]()
-            for action, label, color, callback in buttons:
-                button = ui.Button[AdminPanel](
-                    label=label, style=color, custom_id=self.custom_id(action)
-                )
-                button.callback = callback  # type: ignore[method-assign]
-                row.add_item(button)
-            rows.append(row)
-        return [ui.TextDisplay(access_text(self.lists)), *rows]
+        ]
+
+    def _row(
+        self,
+        *buttons: tuple[
+            str, str, discord.ButtonStyle, Callable[[discord.Interaction], Awaitable[None]]
+        ],
+    ) -> ui.ActionRow["AdminPanel"]:
+        row = ui.ActionRow[AdminPanel]()
+        for action, label, color, callback in buttons:
+            button = ui.Button[AdminPanel](
+                label=label, style=color, custom_id=self.custom_id(action)
+            )
+            button.callback = callback  # type: ignore[method-assign, assignment]
+            row.add_item(button)
+        return row
+
+    async def _pick_target(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(TargetModal(self))
+
+    async def show_target(self, interaction: discord.Interaction, target: Target | None) -> None:
+        self.target, self.quota_note = target, ""
+        await self.done(interaction)
+
+    async def _target_back(self, interaction: discord.Interaction) -> None:
+        await self.show_target(interaction, None)
+
+    async def _target_quota(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(QuotaModal(self, self.target))
 
     async def _assign_developer(self, interaction: discord.Interaction) -> None:
         await self._developer_modal(interaction, assign=True)
@@ -1143,24 +1239,29 @@ class AdminPanel(_StaffOnly, PanelView):
         self.status = await self.home.status()  # 總覽也顯示內測模式
         await self.done(interaction)
 
+    def _target(self) -> Target:
+        assert self.target is not None  # 按鈕只在選好對象時出現
+        return self.target
+
     async def _beta_add(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(BetaAddModal(self))
+        await interaction.response.send_modal(BetaAddModal(self, self._target()))
 
     async def _beta_remove(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(BetaRemoveModal(self))
+        await interaction.response.send_modal(BetaRemoveModal(self, self._target()))
 
     async def _block(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(BlockModal(self))
+        await interaction.response.send_modal(BlockModal(self, self._target()))
 
     async def _unblock(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(UnblockModal(self))
+        await interaction.response.send_modal(UnblockModal(self, self._target()))
 
     async def _reload_access(self, interaction: discord.Interaction) -> None:
+        self.quota_note = ""
         await self.reload_lists()
         await interaction.response.edit_message(view=self.render())
 
     async def done(self, interaction: discord.Interaction) -> None:
-        """從存取頁、系統頁按鈕開的 Modal 送出之後：重新讀清單，直接更新面板那則訊息。"""
+        """從使用者與伺服器頁、系統頁按鈕開的 Modal 送出之後：重新讀清單，直接更新面板那則訊息。"""
         await self.reload_lists()
         await interaction.response.edit_message(view=self.render())
 
@@ -1651,7 +1752,7 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.edit_message(view=self.render())
 
     async def write_quota(self, actor_id: int, pending: "PendingQuota") -> None:
-        """寫入並重新讀；結果顯示在配額區塊上方。"""
+        """寫入並重新讀；結果顯示在頁面上。"""
         p = pending
         target = (p.scope, p.scope_id)
         old = (await self.home.quota_repo.values([p.item.key], [target])).get((*target, p.item.key))
@@ -1922,7 +2023,7 @@ ADMIN = Panel[AdminPanel](
     "admin",
     (
         Page("home", "總覽", "🏠", staff, AdminPanel.home_page),
-        Page("access", "存取", "🔑", staff, AdminPanel.access_page),
+        Page("access", "使用者與伺服器", "👤", staff, AdminPanel.access_page),
         Page("plans", "方案與額度", "💳", staff, AdminPanel.plans_page),
         Page("models", "模型", "🤖", staff, AdminPanel.models_page),
         Page("controls", "功能與工具", "🧰", staff, AdminPanel.controls_page),
@@ -2427,22 +2528,19 @@ class QuotaConfirm(_StaffOnly, ui.LayoutView):
 
 
 class QuotaModal(_StaffOnly, ui.Modal, title="設定配額"):
-    """選項目（全域或某種對象）、填對象 ID 與數值；數值留空 = 刪除覆寫，原因選填。"""
+    """選項目、填數值；數值留空 = 刪除覆寫，原因選填。`target` 是 None 時設定全域。"""
 
-    def __init__(self, panel: AdminPanel) -> None:
+    def __init__(self, panel: AdminPanel, target: Target | None = None) -> None:
         super().__init__()
         self._panel = panel
+        self._scope: QuotaScope = "global" if target is None else target.kind
+        self._scope_id = 0 if target is None else target.id
         self.choice = ui.Select[QuotaModal](
             custom_id="admin:quota_choice",
             options=[
-                discord.SelectOption(label=choice_label(scope, item), value=value)
-                for value, (scope, item) in QUOTA_CHOICES.items()
+                discord.SelectOption(label=choice_label(self._scope, item), value=item.key)
+                for item in quota_items(self._scope)
             ],
-        )
-        self.target: ui.TextInput[QuotaModal] = ui.TextInput(
-            label="對象 ID（全域不用填；也可以貼上 <@…>、<#…>）",
-            required=False,
-            max_length=40,
         )
         self.amount: ui.TextInput[QuotaModal] = ui.TextInput(
             label="數值（0 = 不限制；預算 0 = 停止服務；留空 = 改回預設）",
@@ -2456,80 +2554,77 @@ class QuotaModal(_StaffOnly, ui.Modal, title="設定配額"):
             max_length=REASON_CHARS,
         )
         self.add_item(ui.Label(text="要設定哪一項", component=self.choice))
-        self.add_item(self.target)
         self.add_item(self.amount)
         self.add_item(self.reason)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        picked = QUOTA_CHOICES.get((self.choice.values or [""])[0])
-        if picked is None:
+        picked = (self.choice.values or [""])[0]
+        item = next((k for k in quota_items(self._scope) if k.key == picked), None)
+        if item is None:
             await interaction.response.send_message("⛔ 請選要設定哪一項。", ephemeral=True)
             return
-        scope, item = picked
-        target = self.target.value.strip()
-        if scope == "global":
-            scope_id = 0
-            error = "全域不用填對象 ID，請留空。" if target else None
-        else:
-            scope_id = parse_id(target) or 0
-            error = None if scope_id else f"請填{choice_label(scope, item)}要套用的對象 ID。"
-        value: float | None = None
         try:
             value = parse_quota_value(item, self.amount.value)
         except ValueError as exc:
-            error = error or str(exc)
-        if error:
-            await interaction.response.send_message(f"⛔ {error}", ephemeral=True)
+            await interaction.response.send_message(f"⛔ {exc}", ephemeral=True)
             return
-        pending = PendingQuota(scope, scope_id, item, value, self.reason.value.strip() or None)
+        reason = self.reason.value.strip() or None
+        pending = PendingQuota(self._scope, self._scope_id, item, value, reason)
         await self._panel.apply_quota(interaction, pending)
 
 
-def _block_kind(select: ui.Select[Any]) -> BlockKind:
-    return (select.values or ["user"])[0]  # type: ignore[return-value]
+class TargetModal(_StaffOnly, ui.Modal, title="查看 / 設定一個對象"):
+    """選類型、填 ID；之後這一頁的操作都套用到它。"""
 
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+        self.kind = ui.Select[TargetModal](
+            custom_id="admin:target_kind",
+            options=[
+                discord.SelectOption(label=label, value=kind, default=kind == "user")
+                for kind, label in BLOCK_KINDS.items()
+            ],
+        )
+        self.target_id: ui.TextInput[TargetModal] = ui.TextInput(
+            label="ID（也可以貼上 <@…>、<#…>）", max_length=40
+        )
+        self.add_item(ui.Label(text="類型", component=self.kind))
+        self.add_item(self.target_id)
 
-def _beta_kind(select: ui.Select[Any]) -> BetaKind:
-    return (select.values or ["user"])[0]  # type: ignore[return-value]
-
-
-def _kind_select(custom_id: str, kinds: dict[Any, str] = BLOCK_KINDS) -> ui.Select[Any]:
-    return ui.Select(
-        custom_id=custom_id,
-        options=[
-            discord.SelectOption(label=label, value=kind, default=kind == "user")
-            for kind, label in kinds.items()
-        ],
-    )
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        kind: BlockKind = (self.kind.values or ["user"])[0]  # type: ignore[assignment]
+        target = parse_id(self.target_id.value)
+        if target is None:
+            await interaction.response.send_message("請填 ID（數字）。", ephemeral=True)
+            return
+        await self._panel.show_target(interaction, Target(kind, target))
 
 
 class BetaAddModal(_StaffOnly, ui.Modal, title="加入內測名單"):
     """內測名單只用來決定內測期間誰能用 bot（F10）；原因寫進稽核日誌，也顯示在清單上。"""
 
-    def __init__(self, panel: AdminPanel) -> None:
+    def __init__(self, panel: AdminPanel, target: Target) -> None:
         super().__init__()
-        self._panel = panel
-        self.kind = _kind_select("admin:beta_add_kind", BETA_KINDS)
-        self.target_id: ui.TextInput[BetaAddModal] = ui.TextInput(label="ID", max_length=40)
+        self._panel, self._target = panel, target
         self.reason: ui.TextInput[BetaAddModal] = ui.TextInput(
             label="原因（會寫進稽核日誌）",
             style=discord.TextStyle.paragraph,
             max_length=REASON_CHARS,
         )
-        self.add_item(ui.Label(text="類型", component=self.kind))
-        self.add_item(self.target_id)
         self.add_item(self.reason)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        kind, target = _beta_kind(self.kind), parse_id(self.target_id.value)
+        kind: BetaKind = "guild" if self._target.kind == "guild" else "user"  # 頻道沒有內測名單
+        target = self._target.id
         reason = self.reason.value.strip()
-        if target is None or not reason:
-            await interaction.response.send_message("請填 ID（數字）和原因。", ephemeral=True)
+        if not reason:
+            await interaction.response.send_message("請填原因。", ephemeral=True)
             return
         access = self._panel.home.access
         if any(e.kind == kind and e.target_id == target for e in await access.beta_list()):
             await interaction.response.send_message(
-                f"{BETA_KINDS[kind]} `{target}` 已經在內測名單上，沒有變更。", ephemeral=True
+                f"{self._target.label} 已經在內測名單上，沒有變更。", ephemeral=True
             )
             return
         await access.add_beta(kind, target, actor_id=interaction.user.id, note=reason)
@@ -2537,30 +2632,24 @@ class BetaAddModal(_StaffOnly, ui.Modal, title="加入內測名單"):
 
 
 class BetaRemoveModal(_StaffOnly, ui.Modal, title="移出內測名單"):
-    def __init__(self, panel: AdminPanel) -> None:
+    def __init__(self, panel: AdminPanel, target: Target) -> None:
         super().__init__()
-        self._panel = panel
-        self.kind = _kind_select("admin:beta_remove_kind", BETA_KINDS)
-        self.target_id: ui.TextInput[BetaRemoveModal] = ui.TextInput(label="ID", max_length=40)
+        self._panel, self._target = panel, target
         self.reason: ui.TextInput[BetaRemoveModal] = ui.TextInput(
             label="原因（會寫進稽核日誌，可以不填）",
             style=discord.TextStyle.paragraph,
             required=False,
             max_length=REASON_CHARS,
         )
-        self.add_item(ui.Label(text="類型", component=self.kind))
-        self.add_item(self.target_id)
         self.add_item(self.reason)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        kind, target = _beta_kind(self.kind), parse_id(self.target_id.value)
-        if target is None:
-            await interaction.response.send_message("請填 ID（數字）。", ephemeral=True)
-            return
+        kind: BetaKind = "guild" if self._target.kind == "guild" else "user"  # 頻道沒有內測名單
+        target = self._target.id
         access = self._panel.home.access
         if not any(e.kind == kind and e.target_id == target for e in await access.beta_list()):
             await interaction.response.send_message(
-                f"{BETA_KINDS[kind]} `{target}` 不在內測名單上，沒有變更。", ephemeral=True
+                f"{self._target.label} 不在內測名單上，沒有變更。", ephemeral=True
             )
             return
         await access.remove_beta(
@@ -2572,11 +2661,9 @@ class BetaRemoveModal(_StaffOnly, ui.Modal, title="移出內測名單"):
 class BlockModal(_StaffOnly, ui.Modal, title="封鎖 / 冷卻"):
     """新增黑名單：冷卻分鐘數留空 = 永久封鎖。送出後還要再按一次確認（02 §3.0）。"""
 
-    def __init__(self, panel: AdminPanel) -> None:
+    def __init__(self, panel: AdminPanel, target: Target) -> None:
         super().__init__()
-        self._panel = panel
-        self.kind = _kind_select("admin:block_kind")
-        self.target_id: ui.TextInput[BlockModal] = ui.TextInput(label="ID", max_length=40)
+        self._panel, self._target = panel, target
         self.reason: ui.TextInput[BlockModal] = ui.TextInput(
             label="原因（會寫進稽核日誌）",
             style=discord.TextStyle.paragraph,
@@ -2585,21 +2672,19 @@ class BlockModal(_StaffOnly, ui.Modal, title="封鎖 / 冷卻"):
         self.minutes: ui.TextInput[BlockModal] = ui.TextInput(
             label="冷卻分鐘數（留空 = 永久封鎖）", required=False, max_length=7
         )
-        self.add_item(ui.Label(text="類型", component=self.kind))
-        self.add_item(self.target_id)
         self.add_item(self.reason)
         self.add_item(self.minutes)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        kind, target = _block_kind(self.kind), parse_id(self.target_id.value)
+        kind, target = self._target.kind, self._target.id
         reason = self.reason.value.strip()
         try:
             minutes = parse_minutes(self.minutes.value)
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
-        if target is None or not reason:
-            await interaction.response.send_message("請填 ID（數字）和原因。", ephemeral=True)
+        if not reason:
+            await interaction.response.send_message("請填原因。", ephemeral=True)
             return
         # 不能封鎖 Developer，免得被鎖在外面
         if kind == "user" and await self._panel.home.access.role(target) != AccessRole.USER:
@@ -2612,30 +2697,23 @@ class BlockModal(_StaffOnly, ui.Modal, title="封鎖 / 冷卻"):
 
 
 class UnblockModal(_StaffOnly, ui.Modal, title="解除封鎖"):
-    def __init__(self, panel: AdminPanel) -> None:
+    def __init__(self, panel: AdminPanel, target: Target) -> None:
         super().__init__()
-        self._panel = panel
-        self.kind = _kind_select("admin:unblock_kind")
-        self.target_id: ui.TextInput[UnblockModal] = ui.TextInput(label="ID", max_length=40)
+        self._panel, self._target = panel, target
         self.reason: ui.TextInput[UnblockModal] = ui.TextInput(
             label="原因（會寫進稽核日誌，可以不填）",
             style=discord.TextStyle.paragraph,
             required=False,
             max_length=REASON_CHARS,
         )
-        self.add_item(ui.Label(text="類型", component=self.kind))
-        self.add_item(self.target_id)
         self.add_item(self.reason)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        kind, target = _block_kind(self.kind), parse_id(self.target_id.value)
-        if target is None:
-            await interaction.response.send_message("請填 ID（數字）。", ephemeral=True)
-            return
+        kind, target = self._target.kind, self._target.id
         access = self._panel.home.access
         if not any(b.kind == kind and b.target_id == target for b in await access.blocks()):
             await interaction.response.send_message(
-                f"{BLOCK_KINDS[kind]} `{target}` 不在目前的黑名單上。", ephemeral=True
+                f"{self._target.label} 不在目前的黑名單上。", ephemeral=True
             )
             return
         await access.remove_blacklist(
@@ -2674,7 +2752,7 @@ class BlockConfirm(_StaffOnly, ui.LayoutView):
             f"### ⛔ 確定要封鎖嗎？\n"
             f"{BLOCK_KINDS[pending.kind]} {_ref(pending.kind, pending.target_id)}：**{how}**\n"
             f"原因：{_clip(pending.reason, REASON_CHARS)}\n"
-            "-# 他會立刻收到「已被停止使用」，直到冷卻結束或在 /admin 存取頁解除。"
+            "-# 他會立刻收到「已被停止使用」，直到冷卻結束或在 /admin 解除。"
         )
         self.add_item(
             ui.Container(
@@ -2806,7 +2884,7 @@ class SanctionConfirm(_StaffOnly, ui.LayoutView):
         else:
             title = "### ⛔ 確定要永久封鎖嗎？"
             how = "永久封鎖"
-            tail = "他會立刻收到「已被停止使用」，直到在 /admin 存取頁解除。"
+            tail = "他會立刻收到「已被停止使用」，直到在 /admin 解除。"
             label = "⛔ 確定封鎖"
         confirm = ui.Button[SanctionConfirm](
             label=label, style=discord.ButtonStyle.danger, custom_id="admin:sanction:confirm"
@@ -3527,7 +3605,7 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
 def make_admin_command(
     catalog: Catalog, discover: Discover, home: Home
 ) -> app_commands.Command[Any, ..., None]:
-    @app_commands.command(name="admin", description="開發者面板：狀態、緊急停止、存取、模型目錄")
+    @app_commands.command(name="admin", description="開發者面板：狀態、緊急停止、使用者、模型")
     @app_commands.guild_only()
     async def admin(interaction: discord.Interaction) -> None:
         role = await role_of(interaction, home.access)

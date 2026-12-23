@@ -64,14 +64,9 @@ QUOTA_KEYS = (
 _BY_KEY = {k.key: k for k in QUOTA_KEYS}
 
 
-def choice_value(scope: QuotaScope, key: str) -> str:
-    return f"{scope}:{key}"
-
-
-QUOTA_CHOICES: dict[str, tuple[QuotaScope, QuotaKey]] = {
-    choice_value(scope, k.key): (scope, k) for k in QUOTA_KEYS for scope in ("global", k.scope)
-}
-"""Modal 選單的值 → `(對象種類, 配額 key)`；全域與這個 key 支援的對象各一個。"""
+def quota_items(scope: QuotaScope) -> list[QuotaKey]:
+    """這種對象能設定哪幾項；全域每一項都能設。"""
+    return [k for k in QUOTA_KEYS if scope in ("global", k.scope)]
 
 
 def choice_label(scope: QuotaScope, item: QuotaKey) -> str:
@@ -145,6 +140,23 @@ def _override_line(scope: QuotaScope, target_id: int, item: QuotaKey, value: flo
         f"- {SCOPE_LABELS[scope]} {_ref(scope, target_id)} · {item.label}："
         f"{format_value(item, value)}"
     )
+
+
+def target_quota_lines(
+    scope: QuotaScope, target_id: int, view: QuotaView, defaults: Mapping[str, float]
+) -> list[str]:
+    """這個對象每一項的上限，和它是自己的設定還是沿用全域。"""
+    lines = []
+    for item in quota_items(scope):
+        own = view.overrides.get((scope, target_id, item.key))
+        if own is not None:
+            lines.append(f"- {item.label}：**{format_value(item, own)}** · 自己的設定")
+        elif item.kind == "budget":  # 伺服器預算沒有預設，全域預算是另外算的
+            lines.append(f"- {item.label}：不限（沒有設定）")
+        else:
+            value = view.overrides.get(("global", 0, item.key), defaults[item.key])
+            lines.append(f"- {item.label}：{format_value(item, value)} · 沿用全域")
+    return lines
 
 
 def quota_text(view: QuotaView, defaults: Mapping[str, float], note: str = "") -> str:

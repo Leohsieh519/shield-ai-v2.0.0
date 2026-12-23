@@ -105,12 +105,12 @@
                 }
               },
               {
-                "label": "存取",
+                "label": "使用者與伺服器",
                 "value": "access",
                 "default": false,
                 "emoji": {
                   "id": null,
-                  "name": "🔑"
+                  "name": "👤"
                 }
               },
               {
