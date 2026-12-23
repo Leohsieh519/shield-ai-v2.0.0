@@ -1493,7 +1493,7 @@ class AgentLoop:
             moderator=self._moderator,
             violations=self._violations,
         )
-        # 共用同一個回合，不能再扣一次回合數或每分鐘請求數。
+        # 共用同一個回合，不能再扣一次點數或每分鐘請求數。
         messages = [Message("system", child._system), Message("user", task)]
         async for event in child._steps(Turn(inbound, messages, None), ctx.session_id, parent=self):
             if isinstance(event, ToolCallStarted | ToolCallFinished) and event.name in child._tools:

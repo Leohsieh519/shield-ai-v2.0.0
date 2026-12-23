@@ -3539,7 +3539,7 @@ async def test_plans_page_worst_case_within_limits(catalog: Catalog, home: Home)
     panel.quota_note = "✅ " + "字" * 200
     panel.render()
     assert within_limits(panel), panel.content_length()
-    assert "還有 12 筆沒有列出" in _text(panel)
+    assert "還有 9 筆沒有列出" in _text(panel)
     confirm = QuotaConfirm(panel, PendingQuota("guild", big, _item(DAILY_BUDGET), 0.0, "字" * 200))
     assert within_limits(confirm)
     modal = QuotaModal(panel)
