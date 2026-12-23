@@ -10,6 +10,7 @@ from shield_ai.adapters.discord.inbound import parse
 from shield_ai.adapters.discord.skills import (
     CLOSED,
     NO_SKILLS,
+    SHARE_NEEDS_GUILD,
     make_skills_command,
     parse_run,
     skills_text,
@@ -77,13 +78,14 @@ class FakeFollowup:
         self.sent.append((content, kwargs))
 
 
-def make_interaction(user_id: int = 1) -> Any:
+def make_interaction(user_id: int = 1, guild_id: int | None = 7, installed: bool = True) -> Any:
     return SimpleNamespace(
         response=FakeResponse(),
         followup=FakeFollowup(),
         user=SimpleNamespace(id=user_id),
-        guild_id=7,
+        guild_id=guild_id,
         channel_id=8,
+        is_guild_integration=lambda: installed,
     )
 
 
@@ -259,3 +261,62 @@ async def test_cannot_open_someone_elses_skill(db_sessions: Sessions) -> None:
     interaction = make_interaction()
     await commands(skills)["edit"].callback(interaction, "週報")
     assert interaction.response.sent == [(MISSING, {"ephemeral": True})]
+
+
+# ── 分享到伺服器 ──
+
+
+async def share(skills: UserSkills, *, name: str = "週報", user_id: int = 1, **where: Any) -> str:
+    interaction = make_interaction(user_id, **where)
+    await commands(skills)["share"].callback(interaction, name)
+    [(text, kwargs)] = interaction.response.sent
+    assert kwargs == {"ephemeral": True}
+    return str(text)
+
+
+async def listed(skills: UserSkills, flags: Any = None, **who: Any) -> str:
+    interaction = make_interaction(**who)
+    await commands(skills, flags)["list"].callback(interaction)
+    return str(interaction.response.sent[0][0])
+
+
+async def test_share_then_everyone_in_the_guild_sees_it(db_sessions: Sessions) -> None:
+    skills = user_skills(db_sessions)
+    await add(skills)
+    assert "已送審" in await share(skills)
+    [waiting] = await skills.pending(7)
+    assert "（審核中）" in await listed(skills)
+    assert "週報" not in await listed(skills, user_id=2)
+
+    assert await skills.approve(7, waiting.id, actor_id=9) is None
+    assert "（已分享）" in await listed(skills)
+    assert "### 這個伺服器\n- **週報**" in await listed(skills, user_id=2)
+    assert await complete(commands(skills)["run"], user_id=2) == ["translate", "週報"]
+    assert await complete(commands(skills)["share"], user_id=2) == []
+    for elsewhere in (8, None):
+        assert "週報" not in await listed(skills, user_id=2, guild_id=elsewhere)
+    assert "週報" not in await listed(skills, Closed(), user_id=2)
+
+
+async def test_share_refusals(db_sessions: Sessions) -> None:
+    skills = user_skills(db_sessions)
+    await add(skills)
+    assert await share(skills, guild_id=None) == SHARE_NEEDS_GUILD
+    assert await share(skills, installed=False) == SHARE_NEEDS_GUILD
+    assert await share(skills, user_id=2) == MISSING
+    closed = make_interaction()
+    await commands(skills, Closed())["share"].callback(closed, "週報")
+    assert closed.response.sent == [(CLOSED, {"ephemeral": True})]
+    assert await skills.pending(7) == []
+
+
+def test_full_list_fits_in_one_message() -> None:
+    from shield_ai.storage.skill_shares import Share
+    from shield_ai.storage.skills import StoredSkill
+
+    mine = [StoredSkill(i, "_" * 32, "說" * 100, "b") for i in range(10)]
+    shared = [Share(i, i, 2, "approved", "_" * 32, "明" * 100, "b") for i in range(20)]
+    statuses = {i: ["approved", "pending"] for i in range(10)}
+    builtin = load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES)
+    text = skills_text(builtin, mine, shared, statuses)
+    assert len(text) <= 4000 and "### 這個伺服器" in text and "明" not in text

@@ -130,7 +130,7 @@ config/default.yaml（進版控的預設）
     - **⏳ 冷卻**：Modal 填分鐘數（1 到 525600，預設 60）與原因（必填）。寫 `blacklist(kind=user, until=現在+N)`，原因是「審查事件 #id：原因」，稽核 `moderation.resolve`（原因）+ `blacklist.add`。人工冷卻會**蓋掉**既有的黑名單；目前是永久封鎖時先另開訊息問「目前是永久封鎖，確定改成冷卻？」；現有冷卻比新的長（會縮短）時問「目前的冷卻比較長，確定縮短？」並列出原本的結束時間（Leo 2026-12-12 決定），按了才寫入（自動冷卻不會蓋，見 §4.4）。
     - **⛔ 封鎖**：Modal 填原因（必填），再另開訊息**二次確認**，按「確定封鎖」才寫入 `blacklist(until=NULL)`，稽核同冷卻。
     - **解除**冷卻 / 封鎖用 👤 使用者與伺服器頁；把事件標成誤判**不會**解除已經生效的處置。
-  - 還沒做：**Skill 與市集審核**分頁屬於 06 文件（P3）。
+  - 還沒做：**Skill 與市集審核**分頁，等市集（P5）一起做；伺服器內的分享由伺服器管理員審核（#322）。
 
 ### 3.1 系統層級
 
@@ -157,7 +157,7 @@ config/default.yaml（進版控的預設）
 | Agent 步數上限 | `max_steps`（預設 12）、單回合逾時 |
 | 子 Agent | 啟用 / 停用、可用模型、可同時派出幾個 |
 | System prompt 版本 | Prompt 存成 `config/prompts/system.v3.md`，可指定使用版本、在單一伺服器 A/B 測試 |
-| Skills / 擴充 / 連接器 | 啟用範圍、審核使用者提交的 Skill（見 [`06-skills-extensions-tools.md`](06-skills-extensions-tools.md)） |
+| Skills / 擴充 / 連接器 | 啟用範圍、審核使用者提交的 Skill（分享到伺服器的由有「管理伺服器」權限的人在 `/伺服器設定` →「🧩 技能」核准、拒絕或下架，寫稽核 `skill_share.*`，#322；見 [`06-skills-extensions-tools.md`](06-skills-extensions-tools.md) |
 
 ### 3.3 工具
 
