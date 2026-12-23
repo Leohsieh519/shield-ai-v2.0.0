@@ -141,6 +141,22 @@
         ]
       },
       {
+        "type": 10,
+        "content": "### 審查 fail-open\n- 目前：fail-closed（預設）：審查服務無法使用時，拒絕處理並告知使用者\n- 開啟後，**所有審查模型都無法使用**時改成放行（輸入、回答、生圖提示詞、圖片），最長 24 小時，到期自動恢復；審查正常判定擋下的內容照擋。每次放行都記在日誌，開啟與提前恢復寫進稽核。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 4,
+            "disabled": false,
+            "label": "⚠️ 暫時 fail-open…",
+            "custom_id": "sa:1:panel:admin:moderation.fail_open"
+          }
+        ]
+      },
+      {
         "type": 14,
         "divider": true,
         "spacing": 1
@@ -158,21 +174,12 @@
             "placeholder": "切換頁面…",
             "options": [
               {
-                "label": "首頁",
+                "label": "總覽",
                 "value": "home",
                 "default": false,
                 "emoji": {
                   "id": null,
                   "name": "🏠"
-                }
-              },
-              {
-                "label": "狀態",
-                "value": "status",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "📊"
                 }
               },
               {

@@ -6,19 +6,37 @@
     "components": [
       {
         "type": 10,
-        "content": "## 📊 狀態\n### 模型（最近 1 小時）\n- **Gemini**：40 次 · 錯誤 10（25%） · 平均延遲 1500 ms\n- **DeepSeek**：12 次 · 錯誤 0（0%） · 平均延遲 812 ms\n- **壞掉的模型**：3 次 · 錯誤 3（100%） · 平均延遲 —\n### 今日費用（台灣時間）\n合計 **$0.3750**\n- `gemini-2.5-flash`：$0.2500\n- `deepseek-chat`：$0.1250\n### 主機\n- 記憶體：300 MiB / 512 MiB（59%）\n- 磁碟：3.0 GiB / 10.0 GiB（30%）\n-# 延遲是成功呼叫到第一個字的平均；模型統計只存在記憶體，重啟後歸零。費用依模型 ID 加總，不含工具。"
+        "content": "## 🏠 總覽\n### 狀態\n- 🛑 緊急停止：關閉\n- 🛠️ 維護模式：關閉\n- 🔒 內測模式：關閉\n- 🛡️ 審查佇列：沒有待處理的事件\n### 費用（全域，台灣時間）\n- 今天：$0.0000 / $5（0%）\n- 本月：$0.0000 / $100（0%）"
       },
       {
         "type": 1,
         "components": [
           {
             "type": 2,
+            "style": 4,
+            "disabled": false,
+            "label": "🛑 緊急停止",
+            "custom_id": "sa:1:panel:admin:home.kill"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🛠️ 開啟維護模式",
+            "custom_id": "sa:1:panel:admin:home.maintenance"
+          },
+          {
+            "type": 2,
             "style": 2,
             "disabled": false,
             "label": "🔄 重新整理",
-            "custom_id": "sa:1:panel:admin:status.refresh"
+            "custom_id": "sa:1:panel:admin:home.reload"
           }
         ]
+      },
+      {
+        "type": 10,
+        "content": "### 模型（最近 1 小時）\n- **Gemini**：40 次 · 錯誤 10（25%） · 平均延遲 1500 ms\n- **DeepSeek**：12 次 · 錯誤 0（0%） · 平均延遲 812 ms\n- **壞掉的模型**：3 次 · 錯誤 3（100%） · 平均延遲 —\n### 今日各模型的費用\n合計 **$0.3750**\n- `gemini-2.5-flash`：$0.2500\n- `deepseek-chat`：$0.1250\n### 主機\n- 記憶體：300 MiB / 512 MiB（59%）\n- 磁碟：3.0 GiB / 10.0 GiB（30%）\n-# 延遲是成功呼叫到第一個字的平均；模型統計只存在記憶體，重啟後歸零。費用依模型 ID 加總，不含工具。"
       },
       {
         "type": 14,
@@ -30,7 +48,7 @@
         "components": [
           {
             "type": 3,
-            "custom_id": "sa:1:panel:admin:status.page",
+            "custom_id": "sa:1:panel:admin:home.page",
             "min_values": 1,
             "max_values": 1,
             "disabled": false,
@@ -38,21 +56,12 @@
             "placeholder": "切換頁面…",
             "options": [
               {
-                "label": "首頁",
+                "label": "總覽",
                 "value": "home",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "🏠"
-                }
-              },
-              {
-                "label": "狀態",
-                "value": "status",
                 "default": true,
                 "emoji": {
                   "id": null,
-                  "name": "📊"
+                  "name": "🏠"
                 }
               },
               {

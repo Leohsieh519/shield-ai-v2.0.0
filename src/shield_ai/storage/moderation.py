@@ -167,7 +167,7 @@ class ModerationRepo:
         return events, int(total or 0)
 
     async def pending_count(self) -> int:
-        """待處理的事件數（`/admin` 首頁，#207）。"""
+        """待處理的事件數（`/admin` 總覽，#207）。"""
         async with self._sessions() as session:
             total = await session.scalar(
                 select(func.count()).where(ModerationEvent.status == "pending")

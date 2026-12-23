@@ -70,6 +70,7 @@ from shield_ai.adapters.discord.admin import (
     VendorPick,
     access_text,
     capability_summary,
+    developers_text,
     flags_text,
     home_text,
     make_admin_command,
@@ -102,6 +103,7 @@ from shield_ai.adapters.discord.system_admin import (
     MESSAGE_CHARS,
     debug_text,
     fail_open_line,
+    fail_open_text,
     parse_hours,
     system_text,
 )
@@ -1116,11 +1118,7 @@ REPORT = StatusReport(
 
 
 def _status_panel(catalog: Catalog, home: Home, report: StatusReport) -> AdminPanel:
-    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    panel.report = report
-    panel.page = ADMIN.page("status", "developer")  # type: ignore[assignment]
-    panel.render()
-    return panel
+    return AdminPanel(catalog, no_discover, "developer", home, replace(IDLE, report=report))
 
 
 def test_status_text() -> None:
@@ -1149,11 +1147,11 @@ def test_status_text_campaigns() -> None:
     assert "試用活動" not in status_text(REPORT)
 
 
-def test_status_page_snapshot(catalog: Catalog, home: Home) -> None:
+def test_home_with_report_snapshot(catalog: Catalog, home: Home) -> None:
     _snapshot(_status_panel(catalog, home, REPORT), "admin_status.json")
 
 
-def test_status_page_within_limits(catalog: Catalog, home: Home) -> None:
+def test_home_page_within_limits(catalog: Catalog, home: Home) -> None:
     # 模型很多、名稱很長時也不超過 Components V2 的字數與元件數
     many = StatusReport(
         {str(i): ModelHealth("模" * 100 + str(i), 1, 0, 1.0) for i in range(200)},
@@ -1162,14 +1160,21 @@ def test_status_page_within_limits(catalog: Catalog, home: Home) -> None:
         None,
         None,
     )
-    panel = _status_panel(catalog, home, many)
-    assert within_limits(panel) and status_text(many).endswith("…")
+    status = Status(
+        {KILL_SWITCH: True, MAINTENANCE: True, BETA_MODE: True},
+        {"daily": (99999.9999, 100_000.0), "monthly": (99999.9999, 100_000.0)},
+        FailOpen(NOW, "字" * 200),
+        10**6,
+        many,
+    )
+    panel = AdminPanel(catalog, no_discover, "developer", home, status)
+    assert within_limits(panel), panel.content_length()
+    assert status_text(many).endswith("…")
 
 
 def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
     # 每一頁：一列最多 5 個按鈕、字數與元件數在上限內
-    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    panel.report = REPORT
+    panel = AdminPanel(catalog, no_discover, "developer", home, replace(IDLE, report=REPORT))
     panel.lists = AccessLists([], [])
     panel.queue = ModerationQueue([], 0)
     for page in ADMIN.pages_for("developer"):
@@ -1180,9 +1185,9 @@ def test_admin_pages_within_limits(catalog: Catalog, home: Home) -> None:
         assert all(len(r.children) <= 5 for r in rows), page.key
 
 
-def test_status_page_visible_to_staff_only() -> None:
-    assert ADMIN.page("status", "developer")
-    assert ADMIN.page("status", "guild_admin") is None and ADMIN.page("status", "user") is None
+def test_home_page_visible_to_staff_only() -> None:
+    assert ADMIN.page("home", "developer")
+    assert ADMIN.page("home", "guild_admin") is None and ADMIN.page("home", "user") is None
 
 
 # ── 🛡️ 審查（#138）──
@@ -1234,6 +1239,9 @@ async def _moderation_panel(
     return panel.render()  # type: ignore[return-value]
 
 
+FAIL_OPEN = "⚠️ 暫時 fail-open…"
+
+
 def test_moderation_page_visible_to_staff_only() -> None:
     assert ADMIN.page("moderation", "developer")
     assert ADMIN.page("moderation", "guild_admin") is None
@@ -1278,7 +1286,7 @@ async def test_moderation_queue_truncates(catalog: Catalog, home: Home) -> None:
     assert len(panel.queue.events) == 8 and panel.queue.total == 11  # type: ignore[union-attr]
     assert "### 待處理（11）" in _text(panel) and "第 1 / 2 頁" in _text(panel)
     # 沒選事件時沒有處置按鈕
-    assert set(_buttons(panel)) == {"▶ 下一頁", "🔍 指定使用者", "🔄 重新整理"}
+    assert set(_buttons(panel)) == {"▶ 下一頁", "🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
 
 
 async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> None:
@@ -1307,6 +1315,7 @@ async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> Non
         "⛔ 封鎖",
         "🔍 指定使用者",
         "🔄 重新整理",
+        FAIL_OPEN,
     }
     assert "狀態：待處理" in text and "判定：擋下" in text
     # 私訊沒有頻道；永久封鎖
@@ -1340,6 +1349,8 @@ async def test_moderation_page_within_limits(catalog: Catalog, home: Home) -> No
     ]
     block = Block("user", big, "字" * 200, NOW + timedelta(hours=1))
     panel = await _moderation_panel(catalog, home)
+    panel.status = replace(IDLE, fail_open=FailOpen(NOW, "字" * 200))
+    panel.fail_open_note = "✅ " + "字" * 100
     panel.queue = ModerationQueue(
         events, 10**6, events[0], (999, 9999), block, "字" * 300, same=10**6
     )
@@ -1908,7 +1919,7 @@ async def test_moderation_actions_snapshot(catalog: Catalog, home: Home) -> None
     )
 
 
-async def test_switch_to_status_and_refresh(
+async def test_home_shows_status_and_refresh(
     catalog: Catalog, home: Home, stats: ModelStats, usage_repo: UsageRepo, tmp_path: Path
 ) -> None:
     cgroup = tmp_path / "sys/fs/cgroup"
@@ -1917,13 +1928,7 @@ async def test_switch_to_status_and_refresh(
     (cgroup / "memory.max").write_text(str(512 * MiB))
     stats.record("1:deepseek-chat", "DeepSeek", ok=True, latency_s=0.5)
     await usage_repo.add(UsageRecord(1, None, "s", "deepseek-chat", "chat", 1, 1, 0, 0, 0.5, NOW))
-    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    assert panel.report is None  # 開面板時不讀，切到狀態頁才讀
-
-    # 從首頁切到狀態頁：先讀統計再畫
-    switch = FakeInteraction(values=["status"])
-    await panel._switch(switch)  # type: ignore[arg-type]
-    assert panel.page.key == "status" and switch.response.edited == [panel]
+    panel = AdminPanel(catalog, no_discover, "developer", home, await home.status())
     text = _text(panel)
     assert "**DeepSeek**：1 次 · 錯誤 0（0%） · 平均延遲 500 ms" in text
     assert "`deepseek-chat`：$0.5000" in text and "記憶體：256 MiB / 512 MiB（50%）" in text
@@ -1931,14 +1936,17 @@ async def test_switch_to_status_and_refresh(
     # 🔄 重新整理：重新讀統計
     stats.record("1:deepseek-chat", "DeepSeek", ok=False)
     refresh = FakeInteraction()
-    await panel._refresh_status(refresh)  # type: ignore[arg-type]
+    await panel._reload(refresh)  # type: ignore[arg-type]
     assert "**DeepSeek**：2 次 · 錯誤 1（50%）" in _text(panel)
     assert refresh.response.edited == [panel]
 
-    # 切回首頁
+    # 從別頁切回總覽：也重新讀
+    await panel._switch(FakeInteraction(values=["plans"]))  # type: ignore[arg-type]
+    stats.record("1:deepseek-chat", "DeepSeek", ok=False)
     back = FakeInteraction(values=["home"])
     await panel._switch(back)  # type: ignore[arg-type]
-    assert panel.page.key == "home" and "## 🏠 首頁" in _text(panel)
+    assert panel.page.key == "home" and "## 🏠 總覽" in _text(panel)
+    assert "**DeepSeek**：3 次 · 錯誤 2（67%）" in _text(panel)
 
 
 # ── 開放 Developer 使用 /admin（#132）──
@@ -2076,7 +2084,8 @@ def test_access_text_lists_and_truncates() -> None:
         ],
     )
     text = access_text(lists)
-    assert "### 👥 Developer（1）\n- <@8> `8`" in text
+    assert "Developer（" not in text
+    assert "### 👥 Developer（1）\n- <@8> `8`" in developers_text(lists.developers)
     assert "### ⛔ 永久封鎖（1）\n- 頻道 <#300> `300` · 垃圾 訊息" in text
     assert "### ⏳ 冷卻中（2）" in text
     assert f"- 使用者 <@3> `3` · 到 {NOW_TW} · " in text and "洗版洗…\n" in text
@@ -2086,7 +2095,8 @@ def test_access_text_lists_and_truncates() -> None:
         list(range(20)), [Block("user", i, "r", None if i % 2 else until) for i in range(100, 160)]
     )
     text = access_text(many)
-    assert text.count("還有 12 筆沒有列出") == 1  # Developer：20 筆列 8 筆
+    # Developer：20 筆列 8 筆
+    assert developers_text(many.developers).count("還有 12 筆沒有列出") == 1
     assert text.count("還有 22 筆沒有列出") == 2  # 永久、冷卻各 30 筆列 8 筆
     assert access_text(AccessLists([], [])).count("沒有") >= 2
 
@@ -2122,7 +2132,7 @@ async def test_switch_to_access_reads_lists(catalog: Catalog, home: Home) -> Non
     await panel._switch(switch)  # type: ignore[arg-type]
     assert panel.page.key == "access" and switch.response.edited == [panel]
     text = _text(panel)
-    assert "<@8> `8`" in text and f"到 {NOW_TW} · 洗版" in text
+    assert f"到 {NOW_TW} · 洗版" in text
     assert "內測模式：**開啟中**" in text and "內測使用者（1）\n- <@5> `5` · 朋友" in text
     assert "內測伺服器（1）\n- `100`\n" in text
     _snapshot(panel, "admin_access.json")
@@ -2137,8 +2147,7 @@ async def test_assigned_developer_can_assign_but_not_remove_builtin(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     await make_developer(home)
-    panel = _access_panel(catalog, home)
-    panel.render()
+    panel = _system_panel(catalog, home)
     buttons = _buttons(panel)
     assert not buttons["➕ 指派 Developer"].disabled and not buttons["➖ 取消 Developer"].disabled
     click = FakeInteraction(user_id=DEV)
@@ -2161,7 +2170,7 @@ async def test_assigned_developer_can_assign_but_not_remove_builtin(
 async def test_assign_and_unassign_developer(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = _access_panel(catalog, home)
+    panel = _system_panel(catalog, home)
     modal = DeveloperModal(panel, assign=True)
     assert modal.reason.required and modal.title == "指派 Developer"
 
@@ -3418,12 +3427,13 @@ async def test_plans_page_worst_case_within_limits(catalog: Catalog, home: Home)
     assert len(modal.children) <= 5 and len(modal.choice.options) <= 25
 
 
-# ── ⚙️ 系統：審查 fail-open（#132）──
+# ── 🛡️ 審查：fail-open（#132、#464）──
 
 
 def _system_panel(catalog: Catalog, home: Home, role: Any = "developer") -> AdminPanel:
     panel = AdminPanel(catalog, no_discover, role, home, IDLE)
     panel.origin = FakeInteraction()  # type: ignore[assignment]
+    panel.lists = AccessLists([], [])
     panel.page = ADMIN.page("system", role)  # type: ignore[assignment]
     return panel.render()  # type: ignore[return-value]
 
@@ -3452,24 +3462,24 @@ def test_parse_hours() -> None:
             parse_hours(bad)
 
 
-def test_home_and_system_text_show_fail_open() -> None:
+def test_home_and_fail_open_text() -> None:
     until = datetime(2026, 12, 11, 10, 30, tzinfo=UTC)  # 台灣時間 18:30
     status = replace(IDLE, fail_open=FailOpen(until, "NIM 當機"))
     assert "⚠️ 審查 fail-open 中，到 12-11 18:30（台灣時間）" in home_text(status)
     assert "fail-open" not in home_text(IDLE)
-    on = system_text(status.fail_open)
+    on = fail_open_text(status.fail_open)
     assert fail_open_line(status.fail_open) in on and "原因：NIM 當機" in on  # type: ignore[arg-type]
-    assert "目前：fail-closed" in system_text(None)
-    assert "還沒做" in on  # 重新載入 YAML、除錯模式、Trace 查詢
+    assert "目前：fail-closed" in fail_open_text(None)
+    assert "還沒做" in system_text([])  # 重新載入 YAML、除錯模式、Trace 查詢
 
 
-async def test_system_page_snapshots(catalog: Catalog, home: Home) -> None:
-    panel = _system_panel(catalog, home)
-    _snapshot(panel, "admin_system.json")
+async def test_fail_open_snapshots(catalog: Catalog, home: Home) -> None:
+    panel = await _moderation_panel(catalog, home)
+    _snapshot(panel, "admin_moderation_empty.json")
     await home.fail_open.enable(2, actor_id=OWNER, reason="NIM 當機")
     panel.status = await home.status()
     panel.render()
-    _snapshot(panel, "admin_system_fail_open.json")
+    _snapshot(panel, "admin_moderation_fail_open.json")
     _snapshot(
         FailOpenConfirm(panel, PendingFailOpen(2, "NIM 當機")), "admin_fail_open_confirm.json"
     )
@@ -3478,7 +3488,7 @@ async def test_system_page_snapshots(catalog: Catalog, home: Home) -> None:
 async def test_fail_open_flow_needs_confirmation_and_is_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    panel = _system_panel(catalog, home)
+    panel = await _moderation_panel(catalog, home)
     assert not _button(panel, "暫時 fail-open").disabled
     click = FakeInteraction()
     await panel._fail_open(click)  # type: ignore[arg-type]
@@ -3534,7 +3544,7 @@ async def test_fail_closed_restores_early_and_is_audited(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     await home.fail_open.enable(5, actor_id=OWNER, reason="NIM 當機")
-    panel = _system_panel(catalog, home)
+    panel = await _moderation_panel(catalog, home)
     panel.status = await home.status()
     panel.render()
     click = FakeInteraction()
@@ -3557,14 +3567,14 @@ async def test_assigned_developer_can_use_fail_open(
     catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
 ) -> None:
     await make_developer(home)
-    off = _system_panel(catalog, home)
+    off = await _moderation_panel(catalog, home)
     assert not _button(off, "暫時 fail-open").disabled
     click = FakeInteraction(user_id=DEV)
     await off._fail_open(click)  # type: ignore[arg-type]
     assert isinstance(click.response.modals[0], FailOpenModal)
     assert await _fail_open_state(home) is None  # 還沒填原因、沒確認
     await home.fail_open.enable(5, actor_id=DEV, reason="NIM 當機")
-    panel = _system_panel(catalog, home)
+    panel = await _moderation_panel(catalog, home)
     panel.status = await home.status()
     panel.render()
     assert not _button(panel, "恢復 fail-closed").disabled
@@ -3576,13 +3586,13 @@ async def test_assigned_developer_can_use_fail_open(
     ]
 
 
-async def test_switching_to_system_page_reads_the_current_state(
+async def test_switching_to_moderation_page_reads_the_fail_open_state(
     catalog: Catalog, home: Home
 ) -> None:
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     await home.fail_open.enable(1, actor_id=OWNER, reason="NIM 當機")  # 別人在別處開的
-    await panel._switch(FakeInteraction(user_id=DEV, values=["system"]))  # type: ignore[arg-type]
-    assert panel.page.key == "system" and "fail-open 中" in _text(panel)
+    await panel._switch(FakeInteraction(user_id=DEV, values=["moderation"]))  # type: ignore[arg-type]
+    assert panel.page.key == "moderation" and "fail-open 中" in _text(panel)
 
 
 async def test_fail_open_expires_on_the_panel_clock(
@@ -3593,12 +3603,12 @@ async def test_fail_open_expires_on_the_panel_clock(
     assert await later.status() is None  # 到期自動恢復，面板重新讀就看不到
 
 
-async def test_system_page_within_limits(catalog: Catalog, home: Home) -> None:
+async def test_fail_open_views_within_limits(catalog: Catalog, home: Home) -> None:
     long = "字" * 200
     await home.fail_open.enable(MAX_HOURS, actor_id=OWNER, reason=long)
-    panel = _system_panel(catalog, home)
+    panel = await _moderation_panel(catalog, home)
     panel.status = await home.status()
-    panel.system_note = "✅ " + "字" * 200
+    panel.fail_open_note = "✅ " + "字" * 200
     panel.render()
     assert within_limits(panel)
     rows = [c for c in panel.walk_children() if isinstance(c, discord.ui.ActionRow)]
@@ -3693,6 +3703,9 @@ async def test_system_page_lists_at_most_ten(catalog: Catalog, home: Home) -> No
     for i in range(12):
         await home.debug.enable(1000 + i, 1 + i % 3, actor_id=OWNER, reason="原因" * 50)
     panel = await _debug_panel(catalog, home)
+    panel.lists = AccessLists([2**62 + i for i in range(50)], [])
+    panel.system_note = "✅ " + "字" * 200
+    panel.render()
     assert "還有 2 位沒有列出" in _text(panel) and within_limits(panel)
     [pick] = _debug_selects(panel)
     assert len(pick.options) == 10
@@ -4038,7 +4051,7 @@ async def test_handled_event_can_be_viewed_but_not_acted_on(catalog: Catalog, ho
     await panel._mod_pick(FakeInteraction(values=[str(done)]))  # type: ignore[arg-type]
     text = _text(panel)
     assert f"### #{done} 詳情" in text and "狀態：⚠️ 確認" in text and "✅ 誤判：" not in text
-    assert set(_buttons(panel)) == {"👁 顯示原文", "🔍 指定使用者", "🔄 重新整理"}
+    assert set(_buttons(panel)) == {"👁 顯示原文", "🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
     # 按鈕不畫出來之外，伺服器端也擋：不會把確認改成誤判
     for press in ("_mod_false", "_mod_confirm", "_mod_warn", "_mod_cooldown", "_mod_block"):
         tap = FakeInteraction()
@@ -4053,7 +4066,7 @@ async def test_logged_event_has_no_excerpt_button(catalog: Catalog, home: Home) 
     await panel._mod_filter(FakeInteraction(values=["logged"]))  # type: ignore[arg-type]
     await panel._mod_pick(FakeInteraction(values=[str(logged)]))  # type: ignore[arg-type]
     assert "判定：警告" in _text(panel) and "狀態：只記錄" in _text(panel)
-    assert set(_buttons(panel)) == {"🔍 指定使用者", "🔄 重新整理"}
+    assert set(_buttons(panel)) == {"🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
 
 
 # ── 🛡️ 要核准的工具（#279 PR C2b）──

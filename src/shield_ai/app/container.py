@@ -168,7 +168,7 @@ class AgentServices:
     violations: ViolationRecorder
     """審查事件（#138）：每日清理過期的原文片段。"""
     status: StatusBoard
-    """`/admin` 狀態頁：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
+    """`/admin` 總覽：各模型延遲與錯誤率、今日費用、記憶體與磁碟（#139）。"""
     conversations: ConversationRepo
     """每日清理超過保留期限的對話（09 §4、`/設定` 的保留天數）。"""
     moderation: ModerationRepo
@@ -178,7 +178,7 @@ class AgentServices:
     quota_repo: QuotaRepo
     """`/admin` 方案與額度頁列出配額覆寫（#132）。"""
     fail_open: ModerationFailOpen
-    """`/admin` 系統頁的審查 fail-open 開關與首頁狀態（#132）。"""
+    """`/admin` 審查頁的 fail-open 開關與總覽的狀態（#132）。"""
     debug_mode: DebugMode
     """`/admin` 系統頁的除錯模式：Developer 在時效內查看單一使用者的對話（#132）。"""
     episodes: EpisodeStore
@@ -408,7 +408,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             session_repo = SessionRepo(sessions)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
-            # 回答與記憶擷取的 Router 共用統計：狀態頁看的是所有模型呼叫
+            # 回答與記憶擷取的 Router 共用統計：總覽看的是所有模型呼叫
             stats = ModelStats()
             # 自動擷取記憶與對話滾動摘要共用 `fast` 角色（#259）
             extraction = _extraction(catalog, recorder, stats)

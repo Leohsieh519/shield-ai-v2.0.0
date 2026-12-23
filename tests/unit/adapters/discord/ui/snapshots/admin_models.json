@@ -111,21 +111,12 @@
             "placeholder": "切換頁面…",
             "options": [
               {
-                "label": "首頁",
+                "label": "總覽",
                 "value": "home",
                 "default": false,
                 "emoji": {
                   "id": null,
                   "name": "🏠"
-                }
-              },
-              {
-                "label": "狀態",
-                "value": "status",
-                "default": false,
-                "emoji": {
-                  "id": null,
-                  "name": "📊"
                 }
               },
               {
