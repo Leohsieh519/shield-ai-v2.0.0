@@ -27,6 +27,7 @@ from shield_ai.tools.taiwan.cwa_observation import (
     CwaObservationArgs,
     format_observation,
     make_cwa_observation,
+    match_stations,
 )
 
 KEY = "CWA-FAKE-0000-TEST"  # 測試用的假金鑰；gitleaks:allow
@@ -224,6 +225,10 @@ def test_match_regions_follows_v1() -> None:
         ("hsinchu county", ["新竹縣"]),
         ("Hsinchu", ["新竹市", "新竹縣"]),
         ("台中市", ["臺中市"]),
+        ("新北市板橋區", ["新北市"]),  # 預報只到縣市（#542）
+        ("台北中山區", ["臺北市"]),
+        ("花蓮市", ["花蓮縣"]),
+        ("板橋區", []),
         ("台湾", []),  # 簡體字轉換後仍然不是縣市
     ],
 )
@@ -413,3 +418,15 @@ def test_spec_metadata() -> None:
             True,
             timeout,
         )
+
+
+@pytest.mark.parametrize("region", ["新北淡水", "新北淡水區", "新北市淡水", "台北北投區"])
+def test_match_stations_county_with_town_in_short(region: str) -> None:
+    stations = OBSERVATION["records"]["Station"]  # type: ignore[index]
+    found = match_stations(stations, region, None)
+    assert [s["StationName"] for s in found] == ["鞍部" if "北投" in region else "淡水"]
+
+
+def test_match_stations_town_must_be_in_the_county() -> None:
+    stations = OBSERVATION["records"]["Station"]  # type: ignore[index]
+    assert match_stations(stations, "台北淡水區", None) == []
