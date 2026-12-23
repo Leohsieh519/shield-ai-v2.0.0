@@ -52,7 +52,13 @@ from discord import app_commands, ui
 from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
-from shield_ai.adapters.discord.billing_admin import BillingView, PriceModal, price_text, when
+from shield_ai.adapters.discord.billing_admin import (
+    BillingView,
+    PriceModal,
+    TargetBilling,
+    price_text,
+    when,
+)
 from shield_ai.adapters.discord.campaign_admin import CampaignView
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
@@ -1176,6 +1182,7 @@ class AdminPanel(_StaffOnly, PanelView):
                     ("reload_access", "🔄 重新整理", style.secondary, self._reload_access),
                 ),
             ]
+        tier = "💳 等級與重置…" if self.target.kind == "user" else "💳 等級…"
         actions = [("block", "⛔ 封鎖 / 冷卻…", style.danger, self._block)]
         if _block_of(self.lists, self.target) is not None:
             actions.append(("unblock", "解除封鎖…", style.secondary, self._unblock))
@@ -1187,6 +1194,8 @@ class AdminPanel(_StaffOnly, PanelView):
                     ("beta_remove", "➖ 移出內測名單…", style.secondary, self._beta_remove)
                 )
         actions.append(("target_quota", "✏️ 設定配額…", style.secondary, self._target_quota))
+        if self.target.kind != "channel":
+            actions.append(("target_billing", tier, style.secondary, self._target_billing))
         text = target_text(
             self.target, self.lists, self.quota, self.home.quota_defaults, self.quota_note
         )
@@ -1227,6 +1236,14 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _target_quota(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(QuotaModal(self, self.target))
+
+    async def _target_billing(self, interaction: discord.Interaction) -> None:
+        target = self._target()
+        assert target.kind != "channel"  # 頻道沒有這個按鈕
+        view = await TargetBilling(
+            target.kind, target.id, self.home.billing, self.interaction_check
+        ).load()
+        await interaction.response.send_message(view=view, ephemeral=True)
 
     async def _assign_developer(self, interaction: discord.Interaction) -> None:
         await self._developer_modal(interaction, assign=True)

@@ -1,4 +1,4 @@
-"""`/admin` 的「💳 計費」與模型的倍率、最低等級（05 §4、P3-7 PR C、#318）。"""
+"""`/admin` 的「💳 計費」「💳 等級與重置」與模型的倍率、最低等級（05 §4、P3-7 PR C、#318）。"""
 
 import os
 from datetime import UTC, datetime, timedelta
@@ -16,6 +16,7 @@ from shield_ai.adapters.discord.billing_admin import (
     ModeModal,
     PriceModal,
     ResetModal,
+    TargetBilling,
     TierModal,
     parse_multiplier,
     parse_time,
@@ -85,6 +86,10 @@ async def view(billing: Billing) -> BillingView:
     await billing.save_tier(TierInfo("free", "免費", 0, 20, True), actor_id=DEV)
     await billing.save_tier(TierInfo("plus", "進階", 10, 0, False), actor_id=DEV)
     return await BillingView(billing, allow, clock=lambda: NOW).load()
+
+
+async def target(billing: Billing, kind: Any = "user", target_id: int = 123) -> TargetBilling:
+    return await TargetBilling(kind, target_id, billing, allow, clock=lambda: NOW).load()
 
 
 def text(view: Any) -> str:
@@ -173,52 +178,43 @@ async def test_paid_without_tiers_is_refused(billing: Billing) -> None:
 # ── 重置 ──
 
 
-async def test_reset_one_user(view: BillingView, db_sessions: Sessions) -> None:
-    await submit(ResetModal(view), target="<@123456789012345678>", reason="補償")
-    assert "✅ 已重置使用者 `123456789012345678` 今天的用量" in text(view)
+async def test_reset_one_user(billing: Billing, view: BillingView, db_sessions: Sessions) -> None:
+    one = await target(billing)
+    await submit(ResetModal(one), reason="補償")
+    assert "✅ 已重置使用者 `123` 今天的用量" in text(one)
     [row] = await AuditRepo(db_sessions).recent(1)
-    assert (row.action, row.target, row.reason) == (
-        "usage.reset",
-        "user:123456789012345678",
-        "補償",
-    )
+    assert (row.action, row.target, row.reason) == ("usage.reset", "user:123", "補償")
 
 
 async def test_reset_everyone_needs_confirmation(view: BillingView, db_sessions: Sessions) -> None:
-    await submit(ResetModal(view), target="", reason="")
+    await submit(ResetModal(view), reason="")
     assert "確定要重置所有人" in text(view)
     assert "usage.reset" not in await actions(db_sessions)
     await button(view, "cancel").callback(click())
     assert "usage.reset" not in await actions(db_sessions)
-    await submit(ResetModal(view), target="", reason="")
+    await submit(ResetModal(view), reason="")
     confirm = button(view, "confirm")
     for _ in range(2):  # 連按兩次
         await confirm.callback(click())
     assert (await actions(db_sessions)).count("usage.reset") == 1 and "所有人今天" in text(view)
 
 
-async def test_mistyped_id_does_not_reset_everyone(view: BillingView) -> None:
-    await submit(ResetModal(view), target="小明", reason="")
-    assert "⛔ 使用者的 ID" in text(view) and view.pending is None
+async def test_give_cards(billing: Billing, view: BillingView) -> None:
+    one = await target(billing)
+    assert "**重置卡**：0 張" in text(one)
+    await submit(CardModal(one), count="2", days="7", reason="")
+    assert "✅ 已送 2 張重置卡" in text(one)
+    assert "**重置卡**：2 張，最近一張 2026-12-29 12:00 到期" in text(one)
+    assert [c.expires_at for c in await billing.cards(123)] == [NOW + timedelta(days=7)] * 2
 
 
-async def test_give_cards(view: BillingView, billing: Billing) -> None:
-    await submit(CardModal(view), target="123456789012345678", count="2", days="7", reason="")
-    assert "✅ 已送 2 張重置卡" in text(view)
-    cards = await billing.cards(123456789012345678)
-    assert [c.expires_at for c in cards] == [NOW + timedelta(days=7)] * 2
-
-
-@pytest.mark.parametrize(
-    "changed",
-    [{"target": "小明"}, {"target": " "}, {"count": "0"}, {"count": "101"}, {"days": "0"}],
-)
+@pytest.mark.parametrize("changed", [{"count": "0"}, {"count": "101"}, {"days": "0"}])
 async def test_bad_cards_are_refused(
-    view: BillingView, db_sessions: Sessions, changed: dict[str, str]
+    billing: Billing, view: BillingView, db_sessions: Sessions, changed: dict[str, str]
 ) -> None:
-    values = {"target": "123456789012345678", "count": "1", "days": "", "reason": ""} | changed
-    await submit(CardModal(view), **values)
-    assert "⛔" in text(view) and "reset_card.give" not in await actions(db_sessions)
+    one = await target(billing)
+    await submit(CardModal(one), **({"count": "1", "days": "", "reason": ""} | changed))
+    assert "⛔" in text(one) and "reset_card.give" not in await actions(db_sessions)
 
 
 # ── 等級 ──
@@ -271,33 +267,53 @@ async def test_bad_tier_is_refused(
 
 
 async def test_grant_and_revoke(view: BillingView, billing: Billing, db_sessions: Sessions) -> None:
-    await submit(GrantModal(view), kind="user", target="<@123>", tier="plus", days="30")
-    await submit(GrantModal(view), kind="role", target=str(ROLE), tier="plus", days="")
-    role, user = await billing.grants()
+    one, guild = await target(billing), await target(billing, "guild", GUILD)
+    await submit(GrantModal(one, "user", 123), tier="plus", days="30")
+    assert "- 進階，2027-01-21 12:00 到期" in text(one)
+    await submit(GrantModal(guild, "guild", GUILD), tier="plus", days="")
+    await submit(GrantModal(view, "role", None), target=f"<@&{ROLE}>", tier="plus", days="")
+    role, server, user = await billing.grants()
     assert (user.target_id, user.guild_id) == (123, None)
     assert user.expires_at == NOW + timedelta(days=30)
+    assert (server.target_type, server.target_id, server.expires_at) == ("guild", GUILD, None)
     assert (role.target_id, role.guild_id, role.expires_at) == (ROLE, GUILD, None)
+    # 計費畫面列出全部；對象的畫面只有自己的
     assert "使用者 <@123> `123` → 進階，2027-01-21 12:00 到期" in text(view)
+    assert [g.id for g in (await one.load()).grants] == [user.id]
+    assert [g.id for g in guild.grants] == [server.id]
 
-    assert button(view, "grant_del").disabled
-    await button(view, "grant").callback(click(str(user.id)))
-    await button(view, "grant_del").callback(click())
-    assert [g.id for g in await billing.grants()] == [role.id]
-    assert (await actions(db_sessions))[0] == "tier.revoke"
+    for shown, grant in ((one, user), (view, role)):
+        assert button(shown, "grant_del").disabled
+        await button(shown, "grant").callback(click(str(grant.id)))
+        await button(shown, "grant_del").callback(click())
+        assert (await actions(db_sessions))[0] == "tier.revoke"
+    assert [g.id for g in await billing.grants()] == [server.id]
+    assert "- 沒有；預設是「免費」" in text(one)
+
+
+async def test_target_without_tiers(billing: Billing) -> None:
+    one = await target(billing)
+    assert "還沒有建立等級" in text(one) and button(one, "grant_add").disabled
+
+
+async def test_guild_has_no_reset_or_cards(view: BillingView, billing: Billing) -> None:
+    guild = await target(billing, "guild", GUILD)
+    ids = {getattr(c, "custom_id", None) for c in guild.walk_children()}
+    assert not ids & {"admin:billing:reset", "admin:billing:cards"} and "重置卡" not in text(guild)
 
 
 @pytest.mark.parametrize(
-    ("kind", "target", "days", "error"),
+    ("role", "days", "error"),
     [
-        ("user", "Leo", "", "請填對象的 ID"),
-        ("role", "999", "", "沒有這個角色"),
-        ("user", "123", "0", "「幾天後到期」"),
+        ("Leo", "", "請填對象的 ID"),
+        ("999", "", "沒有這個角色"),
+        (str(ROLE), "0", "「幾天後到期」"),
     ],
 )
 async def test_bad_grant_is_refused(
-    view: BillingView, billing: Billing, kind: str, target: str, days: str, error: str
+    view: BillingView, billing: Billing, role: str, days: str, error: str
 ) -> None:
-    await submit(GrantModal(view), kind=kind, target=target, tier="plus", days=days)
+    await submit(GrantModal(view, "role", None), target=role, tier="plus", days=days)
     assert error in text(view) and await billing.grants() == []
 
 
@@ -316,9 +332,10 @@ async def test_everything_rechecks_permission(view: BillingView, catalog: Catalo
         view,
         ModeModal(view),
         TierModal(view, None),
-        GrantModal(view),
+        TargetBilling("user", 123, view.billing, deny),
+        GrantModal(view, "role", None),
         ResetModal(view),
-        CardModal(view),
+        CardModal(TargetBilling("user", 123, view.billing, deny)),
         PriceModal(catalog, model, view.tiers, deny, saved),
     ):
         assert not await item.interaction_check(click())
@@ -330,6 +347,10 @@ async def test_full_view_fits_discord_limits(view: BillingView, billing: Billing
         await billing.grant("user", 10**18 + n, "plus", actor_id=DEV)
     assert within_limits(await view.load())
     assert "還有 20 筆沒有列出" in text(view)
+    for n in range(30):
+        await billing.grant("user", 123, f"t{n}", actor_id=DEV)
+    one = await target(billing)
+    assert within_limits(one) and "**授予的等級**（30）" in text(one)
 
 
 # ── 模型的倍率與最低等級 ──

@@ -38,6 +38,13 @@
             "disabled": false,
             "label": "✏️ 設定配額…",
             "custom_id": "sa:1:panel:admin:access.target_quota"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "💳 等級與重置…",
+            "custom_id": "sa:1:panel:admin:access.target_billing"
           }
         ]
       },
