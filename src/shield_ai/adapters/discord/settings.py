@@ -411,6 +411,7 @@ EXPORTED_ZIP = "📤 這是你的所有資料，只有你看得到。檔案比�
 CONFIRM_DELETE = (
     "## ⚠️ 確定要刪除你的所有資料嗎？\n"
     "會刪掉：記憶、所有對話與附件文字、設定（含只套用在伺服器的設定）、選的模型、關掉的功能。\n"
+    "進行中的回答會先停止。\n"
     "**刪除後不能復原。**想先留一份，可以先按「匯出我的所有資料」。"
 )
 DELETED = "🗑 已刪除你的所有資料。之後再使用時會從頭開始。"
@@ -504,12 +505,23 @@ def _done(text: str) -> ui.LayoutView:
     return view
 
 
+StopTasks = Callable[[int], Awaitable[None]]
+"""停止這位使用者進行中的回答，等它們停下來。"""
+
+
 class ConfirmDelete(ui.LayoutView):
     """刪除我的所有資料的二次確認（ephemeral）。"""
 
-    def __init__(self, data: UserData, user_id: int, incognito: Incognito | None = None) -> None:
+    def __init__(
+        self,
+        data: UserData,
+        user_id: int,
+        incognito: Incognito | None = None,
+        stop_tasks: StopTasks | None = None,
+    ) -> None:
         super().__init__(timeout=panel.TIMEOUT_S)
         self._data, self._user_id, self._incognito = data, user_id, incognito
+        self._stop_tasks = stop_tasks
         confirm = ui.Button[ConfirmDelete](
             label="確定刪除",
             emoji="🗑",
@@ -530,8 +542,11 @@ class ConfirmDelete(ui.LayoutView):
         )
 
     async def _confirm(self, interaction: discord.Interaction) -> None:
-        # 要先等背景的記憶寫入結束（可能在呼叫模型）：先回應，避免超過 Discord 的 3 秒期限
+        # 要先等進行中的回答與背景的記憶寫入結束：先回應，避免超過 Discord 的 3 秒期限
         await interaction.response.defer()
+        if self._stop_tasks is not None:
+            # 回答完成時會寫對話與記憶，不先停下來，剛刪掉的資料又會出現（#563）
+            await self._stop_tasks(self._user_id)
         await self._data.delete(self._user_id)
         if self._incognito is not None:
             self._incognito.drop_default(self._user_id)
@@ -601,6 +616,7 @@ class SettingsPanel(panel.PanelView):
         place: tuple[int | None, int | None] = (None, None),
         data: UserData | None = None,
         incognito: Incognito | None = None,
+        stop_tasks: StopTasks | None = None,
         reasoning: str = "none",
     ) -> None:
         """`flags` 是 None 時「🧰 功能」頁沒有按鈕；`place` 是 `(guild_id, channel_id)`；
@@ -617,6 +633,7 @@ class SettingsPanel(panel.PanelView):
         """「寫入前先問我」（`require_approval:@write`，10 §3）；沒有 `overrides` 時是 None。"""
         self.data = data
         self._incognito = incognito
+        self._stop_tasks = stop_tasks
         self.reasoning = reasoning
         self.guild_scope = False
         """👤 基本、💬 回答切到「只套用在這個伺服器」（只有在伺服器裡開的面板能切）。"""
@@ -640,7 +657,8 @@ class SettingsPanel(panel.PanelView):
     async def confirm_delete(self, interaction: discord.Interaction) -> None:
         assert self.data is not None
         await interaction.response.send_message(
-            view=ConfirmDelete(self.data, self._user_id, self._incognito), ephemeral=True
+            view=ConfirmDelete(self.data, self._user_id, self._incognito, self._stop_tasks),
+            ephemeral=True,
         )
 
     async def load_features(self) -> None:
@@ -827,10 +845,12 @@ def make_settings_opener(
     overrides: ApprovalOverrides | None = None,
     data: UserData | None = None,
     incognito: Incognito | None = None,
+    stop_tasks: StopTasks | None = None,
     reasoning: Callable[[int], Awaitable[str]] | None = None,
 ) -> SettingsOpener:
     """`screen` 審查自訂指令；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）；
-    `flags` 是「🧰 功能」頁讀寫的分層旗標；`data` 是「🔒 隱私」頁的匯出 / 刪除；
+    `flags` 是「🧰 功能」頁讀寫的分層旗標；`data` 是「🔒 隱私」頁的匯出 / 刪除，
+    `stop_tasks` 在刪除前停止進行中的回答；
     `reasoning` 查使用者目前模型的能力 `reasoning`（思考強度）。"""
 
     async def open_settings(interaction: discord.Interaction) -> None:
@@ -848,6 +868,7 @@ def make_settings_opener(
             place=(interaction.guild_id, interaction.channel_id),
             data=data,
             incognito=incognito,
+            stop_tasks=stop_tasks,
             reasoning=await reasoning(user_id) if reasoning else "none",
         )
         await view.load_features()

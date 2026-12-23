@@ -249,6 +249,8 @@ class UserData:
             skills = select(UserSkill.id).where(UserSkill.owner_id == user_id)
             await run("skill_shares", delete(SkillShare).where(SkillShare.skill_id.in_(skills)))
             await run("skills", delete(UserSkill).where(UserSkill.owner_id == user_id))
+        if self._learner is not None:
+            self._learner.forget_user(user_id)
         # 審查事件保留，只清原文片段（#138）
         counts["moderation_excerpts"] = await self._moderation.forget_user(user_id)
         return counts

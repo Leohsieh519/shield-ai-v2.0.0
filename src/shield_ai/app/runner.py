@@ -116,6 +116,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         overrides=overrides,
         data=services.user_data,
         incognito=services.incognito,
+        stop_tasks=lambda user_id: tasks.stop_running(user_id),
         reasoning=services.agent.reasoning,
     )
     handler = make_inbound_handler(

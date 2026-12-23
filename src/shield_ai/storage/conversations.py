@@ -197,9 +197,21 @@ class ConversationRepo:
     ) -> int:
         """保存一輪問答與這輪的附件文字（同一個交易）；`conversation_id` 是 None 時先建立新對話。
 
-        回傳對話 id。
+        開始時沒有對話、保存時卻有了：同時問的另一題先回答完，接在它的對話後面（#569），
+        不然兩題各開一段對話，之後只接得上其中一段。回傳對話 id。
         """
         async with self._sessions.begin() as session:
+            if conversation_id is None:
+                conversation_id = await session.scalar(
+                    select(Conversation.id)
+                    .where(
+                        Conversation.user_id == user_id,
+                        Conversation.place_id == place_id,
+                        Conversation.ended_at.is_(None),
+                    )
+                    .order_by(Conversation.id.desc())
+                    .limit(1)
+                )
             if conversation_id is None:
                 conversation = Conversation(
                     user_id=user_id,

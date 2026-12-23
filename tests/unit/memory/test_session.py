@@ -64,6 +64,18 @@ async def test_continues_with_history_and_reasoning(conversation_repo: Conversat
     )
 
 
+async def test_two_first_questions_share_one_conversation(
+    conversation_repo: ConversationRepo,
+) -> None:
+    # 在沒有對話的地方連續問兩題，第二題開始時第一題還沒回答完：之後兩題都要接得上
+    memory = make(conversation_repo)
+    first, second = await memory.load(1, CHANNEL), await memory.load(1, CHANNEL)
+    await memory.save_turn(first, "台中天氣？", "晴天", None)
+    await memory.save_turn(second, "台北呢？", "下雨", None)
+    history = (await memory.load(1, CHANNEL)).history
+    assert [m.content for m in history] == ["台中天氣？", "晴天", "台北呢？", "下雨"]
+
+
 async def test_users_and_places_are_isolated(conversation_repo: ConversationRepo) -> None:
     memory = make(conversation_repo)
     await ask(memory, 1, CHANNEL, "A 的問題", "A 的回答")
