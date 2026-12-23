@@ -188,7 +188,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         settings=open_settings,
         prefixes=servers.prefixes,
         banners=make_banners(services.billing),
-        server=make_server_command(servers, overrides),
+        server=make_server_command(servers, overrides, services.user_skills),
         skills=make_skills_command(services.skills, handler, services.user_skills, services.flags),
         reply_channels=servers.reply_channels,
         mention_hint=servers.mention_hint,
