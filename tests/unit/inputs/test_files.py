@@ -302,6 +302,38 @@ def test_pdf_form_field_inherits_from_its_parent() -> None:
     assert "地址：臺北市\n地址：臺北市" in file.text
 
 
+def _with_links(pdf: bytes, *urls: str) -> bytes:
+    writer = PdfWriter(clone_from=io.BytesIO(pdf))
+    links = ArrayObject()
+    for url in urls:
+        action = _pdf_dict({"/S": NameObject("/URI"), "/URI": url})
+        links.append(writer._add_object(_pdf_dict({"/Subtype": NameObject("/Link"), "/A": action})))
+    writer.pages[0][NameObject("/Annots")] = links
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_pdf_links_not_written_on_the_page_are_listed(make_pdf: Callable[..., bytes]) -> None:
+    data = _with_links(
+        make_pdf("Sign up here or see www.a.tw/news"),
+        "https://forms.gle/abc",
+        "https://www.a.tw/news/",
+        "https://forms.gle/abc",
+        "mailto:a@example.com",
+    )
+    file = to_input_file(1, "a.pdf", data)
+    assert file.text == (
+        "〔第 1 頁〕\nSign up here or see www.a.tw/news\n"
+        "〔這一頁的連結〕\nhttps://forms.gle/abc\n\n"
+    )
+
+
+def test_scanned_pdf_with_only_links_has_no_text(make_pdf: Callable[..., bytes]) -> None:
+    file = to_input_file(1, "a.pdf", _with_links(make_pdf(""), "https://a.tw/"))
+    assert (file.kind, file.note) == ("unsupported", PDF_NO_TEXT)
+
+
 def test_broken_pdf_form_keeps_the_page_text(make_pdf: Callable[..., bytes]) -> None:
     writer = PdfWriter(clone_from=io.BytesIO(make_pdf("Hello")))
     writer.pages[0][NameObject("/Annots")] = ArrayObject([NumberObject(1)])
