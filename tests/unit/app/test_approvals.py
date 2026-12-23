@@ -13,6 +13,7 @@ from shield_ai.adapters.discord.approval import (
     approval_not_owner,
 )
 from shield_ai.adapters.discord.server import ServerSettings
+from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.agent.events import (
     AgentEvent,
     ApprovalRequested,
@@ -30,6 +31,13 @@ from shield_ai.control.access import Role
 from shield_ai.storage.guild_settings import GuildSettingsRepo
 from shield_ai.storage.sessions import APPROVAL, SessionRepo
 from shield_ai.tools.base import Risk
+
+
+def kept_files(running: RunningAnswers) -> tuple[FileProduced, ...]:
+    state = AnswerState()
+    running.restore("s1", state)
+    return state.files
+
 
 INBOUND = InboundMessage("discord", UserRef(1, "Leo"), Scope(channel_id=10), "跑一下")
 
@@ -242,7 +250,7 @@ async def test_continues_with_plan_and_files_and_finishes(session_repo: SessionR
         notifier=notifier,  # type: ignore[arg-type]
         inputs=inputs,
     )
-    running.keep_files("s1", (image,))
+    running.keep("s1", AnswerState(files=(image,)))
     await save_approval(session_repo, plan=(PlanItem("畫貓", "done"),))
     message = FakeMessage()
     await handler.press(press(1, message), "s1", "once")
@@ -250,7 +258,7 @@ async def test_continues_with_plan_and_files_and_finishes(session_repo: SessionR
     assert "### ✅ 完成" in final and "https://cdn.example.com/cat.png" in final
     assert notifier.done == [(1, 10)]
     inputs.drop.assert_called_once_with("s1")
-    assert running.take_files("s1") == ()
+    assert kept_files(running) == ()
 
 
 async def test_waiting_again_keeps_files_and_inputs(session_repo: SessionRepo) -> None:
@@ -270,7 +278,7 @@ async def test_waiting_again_keeps_files_and_inputs(session_repo: SessionRepo) -
     await save_approval(session_repo)
     await handler.press(press(1, FakeMessage()), "s1", "once")
     inputs.drop.assert_not_called()
-    assert running.take_files("s1") == (image,)
+    assert kept_files(running) == (image,)
 
 
 async def test_blocked_user_cannot_approve(session_repo: SessionRepo) -> None:

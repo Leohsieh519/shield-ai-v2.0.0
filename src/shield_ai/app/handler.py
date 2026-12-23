@@ -71,7 +71,7 @@ from shield_ai.adapters.discord.skills import (
 from shield_ai.adapters.discord.tasks_panel import open_prompt as tasks_prompt
 from shield_ai.adapters.discord.ui.cards.answer import AnswerState
 from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
-from shield_ai.agent.events import AgentEvent, FileProduced, Question, TurnCompleted, TurnFailed
+from shield_ai.agent.events import AgentEvent, Question, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
 from shield_ai.agent.turn import load
@@ -207,20 +207,28 @@ async def track_card(
 
 
 MAX_HALTED = 16
-"""最多記得幾個停下來的回合產生的檔案，超過丟最舊的。"""
+"""最多記得幾個停下來的回合，超過丟最舊的。"""
+CARRIED = ("files", "incognito", "unprocessed", "learned", "forget_id", "welcome_owner")
+"""回答完成時才顯示、接著做的時候要還給新卡片的 `AnswerState` 欄位。"""
+
+Learn = Callable[[str], None]
+"""`(回答)` → 在背景從這一輪問答擷取記憶（`AutoLearner.schedule`）。"""
 
 
 class RunningAnswers:
     """這個行程裡進行中的回答（停止按鈕用）。bot 重啟後的卡片由 `app/tasks.py` 改成暫停。
 
-    也記得停下來等人（提問、核准、暫停）的回合已經產生的檔案：檔案在回答完成時才附上，
-    接著做的時候要還給新的 renderer（#357）。只在記憶體，bot 重啟後就沒有了。
+    也記得停下來等人（提問、核准、暫停）的回合要在完成時才顯示的東西（`CARRIED`）：
+    已經產生的檔案（#357）、無痕標示、沒處理的附件、自動記住的事…（#557），
+    接著做的時候要還給新的 renderer；還有回答完成後的自動擷取（#561）。
+    只在記憶體，bot 重啟後就沒有了。
     """
 
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
         self._sessions: dict[str, asyncio.Event] = {}
-        self._files: OrderedDict[str, tuple[FileProduced, ...]] = OrderedDict()
+        self._halted: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._learn: OrderedDict[str, Learn] = OrderedDict()
 
     async def stop(self, session_id: str) -> bool:
         """停止按鈕：回答已經結束時回傳 False。"""
@@ -238,14 +246,22 @@ class RunningAnswers:
         if (done := self._sessions.get(session_id)) is not None:
             await done.wait()
 
-    def keep_files(self, session_id: str, files: tuple[FileProduced, ...]) -> None:
-        if files:
-            self._files[session_id] = files
-            while len(self._files) > MAX_HALTED:
-                self._files.popitem(last=False)
+    def keep(self, session_id: str, state: AnswerState) -> None:
+        self._halted[session_id] = {name: getattr(state, name) for name in CARRIED}
+        while len(self._halted) > MAX_HALTED:
+            self._halted.popitem(last=False)
 
-    def take_files(self, session_id: str) -> tuple[FileProduced, ...]:
-        return self._files.pop(session_id, ())
+    def restore(self, session_id: str, state: AnswerState) -> None:
+        for name, value in self._halted.pop(session_id, {}).items():
+            setattr(state, name, value)
+
+    def keep_learn(self, session_id: str, learn: Learn) -> None:
+        self._learn[session_id] = learn
+        while len(self._learn) > MAX_HALTED:
+            self._learn.popitem(last=False)
+
+    def take_learn(self, session_id: str) -> Learn | None:
+        return self._learn.pop(session_id, None)
 
     @contextmanager
     def track(self, session_id: str) -> Iterator[None]:
@@ -267,12 +283,23 @@ async def finish_turn(
     inputs: Inputs | None,
     writes: TurnWrites | None,
     notifier: Notifier | None,
+    learn: Learn | None = None,
 ) -> None:
-    """卡片停下來之後的收尾；新的回合和接著做的回合（回答、核准、繼續）都要呼叫。"""
+    """卡片停下來之後的收尾；新的回合和接著做的回合（回答、核准、繼續）都要呼叫。
+
+    `learn` 只有新的回合要給；接著做的回合用停下來時記住的那一個。
+    """
     state = renderer.state
+    learn = learn or running.take_learn(session_id)
     if state.waiting or state.paused:
-        running.keep_files(session_id, state.files)
+        running.keep(session_id, state)
+        if learn is not None:
+            running.keep_learn(session_id, learn)
         return
+    # 這回合已經明確記住了就不再擷取，避免同一件事記兩次。要在下面清掉
+    # 「讀過外部內容」的標記之前
+    if learn is not None and state.done and not state.remembered:
+        learn(state.text)
     if inputs is not None:
         inputs.drop(session_id)
     if writes is not None:
@@ -464,10 +491,11 @@ def make_inbound_handler(
         if state.deleted:
             # 使用者刪掉了卡片：不要讓 Agent 在背景繼續花錢。
             await agent.cancel(session_id)
-        # 這回合已經明確記住了就不再擷取，避免同一件事記兩次。要在 `finish_turn` 清掉
-        # 「讀過外部內容」的標記之前
-        if learner is not None and state.done and not state.remembered:
-            learner.schedule(session_id, inbound.user.id, inbound.scope, own_text, state.text)
+
+        def learn(answer: str) -> None:
+            if learner is not None and not hidden:
+                learner.schedule(session_id, inbound.user.id, inbound.scope, own_text, answer)
+
         await finish_turn(
             session_id,
             inbound.user.id,
@@ -477,6 +505,7 @@ def make_inbound_handler(
             inputs=inputs,
             writes=writes,
             notifier=notifier,
+            learn=learn,
         )
 
     return handle
@@ -605,9 +634,11 @@ class PendingQuestions:
                 renderer.sink.allow_dm = await self._notifier.allows_dm(owner_id)
             if isinstance(renderer.sink, ChannelSink):
                 renderer.state.task_id = session_id
-            renderer.state.unprocessed = unprocessed
             renderer.state.plan = turn.plan
-            renderer.state.files = self._running.take_files(session_id)
+            self._running.restore(session_id, renderer.state)
+            # `unprocessed` 也包含提問之前就有的附件，不要列兩次
+            shown = (*renderer.state.unprocessed, *unprocessed)
+            renderer.state.unprocessed = tuple(dict.fromkeys(shown))
             resumed = track_card(
                 self._agent.resume(session_id, answers), renderer, self._sessions, session_id
             )

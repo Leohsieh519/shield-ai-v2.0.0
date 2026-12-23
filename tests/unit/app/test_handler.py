@@ -951,6 +951,70 @@ async def test_files_made_before_a_question_are_attached_at_the_end(
     assert "https://cdn.example.com/cat.png" in final
 
 
+async def test_footer_notes_survive_a_question(session_repo: SessionRepo) -> None:
+    # 提問前就決定的頁尾：無痕、沒處理的附件。少了「🕶」使用者會以為無痕已經關閉（11 §3.9）
+    views: list[Any] = []
+
+    class RecordingMessage(FakeMessage):
+        async def edit(self, *, view: Any) -> None:
+            views.append(view)
+            await super().edit(view=view)
+
+    channel = FakeChannel()
+    agent = ResumingAgent([QuestionAsked((PERIOD,))])
+    running = RunningAnswers(agent)  # type: ignore[arg-type]
+    inputs, incognito = FakeInputs(), Incognito([1])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        running,
+        inputs,  # type: ignore[arg-type]
+        incognito=incognito,
+    )
+    await handle(inbound(Scope(channel_id=10)))
+    (session_id,) = agent.sessions
+    await waiting(session_repo, session_id)
+    agent.events = [TurnCompleted(text="好了", model="m")]
+    pending = PendingQuestions(agent, session_repo, running, inputs=inputs)  # type: ignore[arg-type]
+    await pending.answer(session_id, 1, (PERIOD,), {"period": "全年"}, RecordingMessage(channel))  # type: ignore[arg-type]
+    final = json.dumps(views[-1].to_components(), ensure_ascii=False)
+    assert "🕶 無痕模式" in final
+    assert final.count("附件 2 未處理：無法辨識的檔案格式") == 1
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_learns_after_an_answered_question(session_repo: SessionRepo, hidden: bool) -> None:
+    # 中途提問的回合也要自動擷取，問題只用使用者自己打的字；無痕開始的回合不擷取
+    channel = FakeChannel()
+    agent = ResumingAgent([QuestionAsked((PERIOD,))])
+    running, writes = RunningAnswers(agent), TurnWrites()  # type: ignore[arg-type]
+    learner, incognito = MagicMock(), Incognito([1] if hidden else [])
+    learner.take.return_value = []
+    await make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        running,
+        writes=writes,
+        learner=learner,
+        incognito=incognito,
+    )(inbound(Scope(channel_id=10)))
+    learner.schedule.assert_not_called()
+    (session_id,) = agent.sessions
+    await waiting(session_repo, session_id)
+    if hidden:
+        incognito.toggle(1)  # 等待期間關掉無痕，不影響已經開始的回合
+    agent.events = [TurnCompleted(text="全年", model="m")]
+    pending = PendingQuestions(agent, session_repo, running, writes)  # type: ignore[arg-type]
+    await pending.answer(session_id, 1, (PERIOD,), {"period": "全年"}, FakeMessage(channel))  # type: ignore[arg-type]
+    if hidden:
+        learner.schedule.assert_not_called()
+    else:
+        asked = inbound(Scope(channel_id=10))
+        learner.schedule.assert_called_once_with(session_id, 1, asked.scope, asked.text, "全年")
+
+
 async def test_answer_only_once_and_stoppable_while_running(session_repo: SessionRepo) -> None:
     channel = FakeChannel()
     agent = ResumingAgent([TextDelta(str(i)) for i in range(5)], delay=0.05)
