@@ -242,6 +242,19 @@ def _checkbox(element: Element) -> str:
     return "☑" if checked else "☐"
 
 
+def _append(parts: list[str], text: str, struck: bool, crossed: int) -> int:
+    """接上一段文字，刪除線的用 `~~` 包起來。`crossed` 是上一段刪除線文字之後 `parts` 的長度：
+    中間沒有別的內容時併成同一段。回傳新的 `crossed`。"""
+    if not struck or not text.strip():
+        parts.append(text)
+        return crossed
+    if crossed and crossed == len(parts):
+        parts[-1] = f"{parts[-1][:-2]}{text}~~"
+    else:
+        parts.append(f"~~{text}~~")
+    return len(parts)
+
+
 _OFF = ("0", "false", "off")
 
 
@@ -254,7 +267,7 @@ def _docx_text(paragraph: Element, numbering: Numbering) -> str:
     parts: list[str] = []
     boxes: list[str] = []
     raised = struck = False
-    crossed = 0  # 前 `crossed` 個部分的最後一個是刪除線文字：接著的也是時併在一起
+    crossed = 0
     for element in _walk(paragraph, _BOX, EQUATION):
         if element.tag == _BOX:
             boxes += (
@@ -269,13 +282,7 @@ def _docx_text(paragraph: Element, numbering: Numbering) -> str:
         elif element.tag == f"{_W}t":
             text = element.text or ""
             text = superscript(text) if raised else text
-            if not struck or not text.strip():
-                parts.append(text)
-            elif crossed and crossed == len(parts):
-                parts[-1] = f"{parts[-1][:-2]}{text}~~"
-            else:
-                parts.append(f"~~{text}~~")
-                crossed = len(parts)
+            crossed = _append(parts, text, struck, crossed)
         elif element.tag == EQUATION:
             parts.append(equation(element))
         elif element.tag == f"{_W}noBreakHyphen":
@@ -607,10 +614,19 @@ def _placeholder(shape: Element) -> str | None:
 def _paragraphs(body: Element) -> list[str]:
     lines = []
     for paragraph in body.iter(f"{_A}p"):
-        parts = []
+        parts: list[str] = []
+        raised = struck = False
+        crossed = 0
         for element in paragraph.iter():
-            if element.tag == f"{_A}t":
-                parts.append(element.text or "")
+            if element.tag in (f"{_A}r", f"{_A}fld"):
+                raised = struck = False
+            elif element.tag == f"{_A}rPr":
+                raised = element.get("baseline", "0")[:1] not in ("0", "-")  # 上移的百分比
+                struck = element.get("strike", "noStrike") != "noStrike"
+            elif element.tag == f"{_A}t":
+                text = element.text or ""
+                text = superscript(text) if raised else text
+                crossed = _append(parts, text, struck, crossed)
             elif element.tag == f"{_A}br":
                 parts.append("\n")
             elif element.tag == EQUATION:

@@ -516,22 +516,13 @@ def test_docx_non_breaking_hyphen() -> None:
     assert text.strip() == "02-2345"
 
 
-def test_pptx_text_box_with_an_equation() -> None:
-    """有公式的文字方塊，PowerPoint 整個包在 `mc:AlternateContent` 裡。"""
+def _slide(shapes: str) -> str:
     a = "http://schemas.openxmlformats.org/drawingml/2006/main"
     p = "http://schemas.openxmlformats.org/presentationml/2006/main"
     a14 = "http://schemas.microsoft.com/office/drawing/2010/main"
-
-    def shape(body: str) -> str:
-        return f"<p:sp><p:txBody><a:p>{body}</a:p></p:txBody></p:sp>"
-
-    math = f"<a14:m><m:oMath {_M_NS}>{_m('a=')}{_SQUARE}</m:oMath></a14:m>"
     slide = (
         f'<p:sld xmlns:a="{a}" xmlns:p="{p}" xmlns:a14="{a14}" {_MC_NS}><p:cSld><p:spTree>'
-        '<mc:AlternateContent><mc:Choice Requires="a14">'
-        f"{shape(f'<a:r><a:t>面積 </a:t></a:r>{math}')}</mc:Choice>"
-        f"<mc:Fallback>{shape('<a:r><a:t>備用</a:t></a:r>')}</mc:Fallback></mc:AlternateContent>"
-        "</p:spTree></p:cSld></p:sld>"
+        f"{shapes}</p:spTree></p:cSld></p:sld>"
     )
     data = _zip(
         {
@@ -543,7 +534,39 @@ def test_pptx_text_box_with_an_equation() -> None:
             "ppt/slides/slide1.xml": slide.encode(),
         }
     )
-    assert to_input_file(1, "a.pptx", data).text == "〔投影片 1〕\n面積 a=b^2\n\n"
+    return to_input_file(1, "a.pptx", data).text
+
+
+def _shape(body: str) -> str:
+    return f"<p:sp><p:txBody><a:p>{body}</a:p></p:txBody></p:sp>"
+
+
+def test_pptx_text_box_with_an_equation() -> None:
+    """有公式的文字方塊，PowerPoint 整個包在 `mc:AlternateContent` 裡。"""
+    math = f"<a14:m><m:oMath {_M_NS}>{_m('a=')}{_SQUARE}</m:oMath></a14:m>"
+    shapes = (
+        '<mc:AlternateContent><mc:Choice Requires="a14">'
+        f"{_shape(f'<a:r><a:t>面積 </a:t></a:r>{math}')}</mc:Choice>"
+        f"<mc:Fallback>{_shape('<a:r><a:t>備用</a:t></a:r>')}</mc:Fallback></mc:AlternateContent>"
+    )
+    assert _slide(shapes) == "〔投影片 1〕\n面積 a=b^2\n\n"
+
+
+def test_pptx_superscript_and_struck_text() -> None:
+    def run(text: str, style: str = "") -> str:
+        return f"<a:r><a:rPr {style}/><a:t>{text}</a:t></a:r>"
+
+    body = (
+        run("10")
+        + run("3", 'baseline="30000"')
+        + run(" H")
+        + run("2", 'baseline="-25000"')
+        + run("O 原價 ")
+        + run("1,0", 'strike="sngStrike"')
+        + run("00", 'strike="dblStrike"')
+        + run(" 特價 800", 'strike="noStrike"')
+    )
+    assert _slide(_shape(body)) == "〔投影片 1〕\n10³ H2O 原價 ~~1,000~~ 特價 800\n\n"
 
 
 def test_xlsx_superscript_phonetic_and_long_decimals() -> None:
