@@ -31,6 +31,8 @@ class NewModel:
     price_in: float = 0.0
     price_out: float = 0.0
     price_cache_hit: float = 0.0
+    vision: bool = False
+    """能不能看圖。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +171,7 @@ class CatalogRepo:
                 "price_in": m.price_in,
                 "price_out": m.price_out,
                 "price_cache_hit": m.price_cache_hit,
+                "vision": m.vision,
             }
             add_audit(session, change, None, new, now)
             return model_id
@@ -262,23 +265,24 @@ class CatalogRepo:
     ) -> bool:
         """設定全域角色，回傳有沒有實際變更；和稽核在同一個交易裡，沒有變更就不寫。
 
-        `chain` 是 `models.id`，第一個是主要模型，其餘依序是備援。
+        `chain` 是 `models.id`，第一個是主要模型，其餘依序是備援；空的是清掉設定。
         稽核的舊值 / 新值是 `供應商/模型 ID` 的清單（和稽核的對象同樣的寫法）。
         """
-        first, *rest = chain
         async with self._sessions.begin() as session:
             row = await session.get(ModelRole, (role, GLOBAL, 0))
             old = [] if row is None else [row.model_id, *row.fallback_ids]
             if old == list(chain):
                 return False
-            if row is None:
+            if row is not None:
+                await session.delete(row)
+                await session.flush()
+            if chain:
+                first, *rest = chain
                 session.add(
                     ModelRole(
                         role=role, scope_type=GLOBAL, scope_id=0, model_id=first, fallback_ids=rest
                     )
                 )
-            else:
-                row.model_id, row.fallback_ids = first, rest
             refs = await _model_refs(session, [*old, *chain])
             add_audit(session, change, [refs[i] for i in old], [refs[i] for i in chain], now)
             return True
@@ -361,6 +365,7 @@ async def _add_model(session: AsyncSession, provider_id: int, m: NewModel, order
         price_in=m.price_in,
         price_out=m.price_out,
         price_cache_hit=m.price_cache_hit,
+        capabilities_json={"vision": True} if m.vision else {},
         sort_order=order,
     )
     session.add(model)

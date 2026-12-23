@@ -113,8 +113,13 @@ async def test_set_role(catalog_repo: CatalogRepo) -> None:
     await catalog.set_role("fast", [flash], actor_id=1)
     assert [m.model_id for m in catalog.role("default")] == ["pro", "flash"]
     assert [m.model_id for m in catalog.role("fast")] == ["flash"]
-    with pytest.raises(ValueError):
-        await catalog.set_role("fast", [], actor_id=1)
+    # 只有 `fast` 可以清掉（跟著 `default`，#464）；審查清掉會擋下所有訊息
+    for role in ("default", "moderation", "image"):
+        with pytest.raises(ValueError):
+            await catalog.set_role(role, [], actor_id=1)
+    assert await catalog.set_role("fast", [], actor_id=1)
+    assert catalog.role_ids("fast") == ()
+    assert not await catalog.set_role("fast", [], actor_id=1)  # 本來就是空的
 
 
 async def test_add_provider(catalog_repo: CatalogRepo) -> None:
@@ -236,6 +241,7 @@ async def test_provider_and_model_adds_are_audited(
                 "price_in": 0.3,
                 "price_out": 1.2,
                 "price_cache_hit": 0.006,
+                "vision": False,
             },
             None,
             NOW,
@@ -299,6 +305,7 @@ async def test_role_changes_are_audited_only_when_changed(
     assert await catalog.set_role("default", [pro, flash], actor_id=9)  # 換順序
     assert await catalog.set_role("fast", [flash], actor_id=9)  # 新角色
     assert await catalog.set_role("moderation", [guard], actor_id=9) is False
+    assert await catalog.set_role("fast", [], actor_id=9)  # 清掉
     assert [m.model_id for m in catalog.role("default")] == ["pro", "flash"]
 
     assert await audit_rows(db_sessions) == [
@@ -312,6 +319,7 @@ async def test_role_changes_are_audited_only_when_changed(
             NOW,
         ),
         (9, "model.role", "role:fast", [], ["deepseek/flash"], None, NOW),
+        (9, "model.role", "role:fast", ["deepseek/flash"], [], None, NOW),
     ]
 
 
