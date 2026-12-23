@@ -28,6 +28,10 @@ class Incognito:
         else:
             self._defaults.discard(user_id)
 
+    def drop_default(self, user_id: int) -> None:
+        """刪除我的所有資料：設定刪掉了，預設無痕也跟著取消；自己用 `/無痕` 切換的不動（#551）。"""
+        self._defaults.discard(user_id)
+
     def __contains__(self, user_id: object) -> bool:
         if not isinstance(user_id, int):
             return False
