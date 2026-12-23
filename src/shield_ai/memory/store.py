@@ -177,7 +177,13 @@ class MemoryStore:
                 )
             if replaced is None and (count or 0) >= self._max_facts:
                 raise MemoryFull
+            # 編號不重複使用：SQLite 會重用刪掉的最後一個編號，舊卡片上的「復原」「不要記」
+            # 就會刪到之後才記住的另一件事。刪掉的記憶還留著事件，從事件也看得到用過的編號。
+            # 和 INSERT 寫在同一句，同時新增兩條才不會拿到同一個編號
+            used = select(Memory.id).union_all(select(MemoryEvent.memory_id)).subquery()
+            next_id = select(func.coalesce(func.max(used.c.id), 0) + 1).scalar_subquery()
             memory = Memory(
+                id=next_id,
                 owner_type=USER,
                 owner_id=user_id,
                 category=category,
