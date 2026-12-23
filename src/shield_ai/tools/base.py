@@ -32,6 +32,7 @@ class ToolContext:
     scope: Scope
 
 
+UNTRUSTED_END = "</untrusted_content>"
 _TAG_RE = re.compile(r"<(\s*/?\s*untrusted_content)", re.IGNORECASE)
 
 
@@ -39,7 +40,7 @@ def wrap_untrusted(content: str, *, source: str) -> str:
     """把外部內容包進 `<untrusted_content>`（01 §6.3）；內容裡的標記會被跳脫，無法提早結束區塊。"""
     body = _TAG_RE.sub(r"&lt;\1", content)
     attr = html.escape(source, quote=True)
-    return f'<untrusted_content source="{attr}">\n{body}\n</untrusted_content>'
+    return f'<untrusted_content source="{attr}">\n{body}\n{UNTRUSTED_END}'
 
 
 @dataclass(frozen=True, slots=True)

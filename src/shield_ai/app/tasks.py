@@ -20,6 +20,7 @@ import structlog
 from shield_ai.adapters.discord.branch import follow_custom_id
 from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.adapters.discord.interactions import stop_custom_id
+from shield_ai.adapters.discord.quote import own_words
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.task import (
     INSTRUCT,
@@ -286,7 +287,7 @@ class PausedTasks:
 
 def _row(record: TaskRecord, bot_dm: bool) -> TaskRow:
     turn = load(record.state)
-    question: str | None = turn.inbound.text if turn is not None else ""
+    question: str | None = own_words(turn.inbound.text) if turn is not None else ""
     if turn is not None and turn.inbound.scope.bot_dm and not bot_dm:
         question = None
     url = None
