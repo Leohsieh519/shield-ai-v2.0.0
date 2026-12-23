@@ -177,6 +177,8 @@ async def test_big5_page_decoded(session: aiohttp.ClientSession, server: Any) ->
         ("宏碁電腦", '<meta charset="big5">', "cp950"),  # Python 的 big5 沒有「碁」
         ("朱镕基", '<meta charset="GB2312">', "gbk"),
         ("台灣的舊網站", "", "cp950"),  # 沒有在網頁裡宣告編碼
+        ("简体中文的网页，请大家阅读，这是我们的公告。", "", "gbk"),
+        ("これは日本語のページです。お知らせをご覧ください。", "", "cp932"),
         ("一般網頁", "", "utf-8"),
     ],
 )
@@ -319,6 +321,16 @@ def test_list_numbers_ruby_and_options(html: str, expected: str) -> None:
     assert text.replace("\n\n", "\n") == expected.replace("\n\n", "\n")
 
 
+def test_task_lists_show_what_is_done() -> None:
+    html = (
+        '<ol><li><input type="checkbox" disabled checked> 訂餐廳</li>'
+        '<li><input type="checkbox" disabled=""> 買票</li></ul>'
+        '<p><input type="checkbox" checked> 記住我<input disabled></p>'
+    )
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["1. ☑ 訂餐廳", "2. ☐ 買票", "記住我"]
+
+
 def test_struck_text_is_marked() -> None:
     html = (
         "<p>原價<del>NT$1,000</del><ins>NT$800</ins>、<s> 已\n取消 </s>的活動</p>"
@@ -342,8 +354,72 @@ def test_line_breaks_in_short_cells_keep_the_row() -> None:
     ]
 
 
+def test_paragraphs_in_short_cells_keep_the_row() -> None:
+    html = (
+        "<table><tr><td><p>時段</p></td><td><p>週一</p></td><td><p>週二</p></td></tr>"
+        "<tr><td><p>下午</p></td><td></td>"
+        "<td><div>門診</div><div>李醫師</div><p>205 診</p></td></tr></table>"
+    )
+    lines = [line for line in html_to_text(html)[1].split("\n") if line]
+    assert lines == ["時段 | 週一 | 週二", "下午 | | 門診 李醫師 205 診"]
+
+
+def test_line_breaks_in_a_single_cell_stay() -> None:
+    html = "<table><tr><td><p>第一段</p><p>第二段</p>第三段<br>第四段</td></tr></table>"
+    lines = [line for line in html_to_text(html)[1].splitlines() if line]
+    assert lines == ["第一段", "第二段", "第三段", "第四段"]
+
+
 def test_line_breaks_in_long_cells_stay() -> None:
     article = "內文" * 60
     html = f"<table><tr><td>首頁<br>關於</td><td>{article}<br>第二段</td></tr></table>"
     lines = [line for line in html_to_text(html)[1].splitlines() if line]
     assert lines == ["首頁", "關於", article, "第二段"]
+
+
+_KATEX = (
+    '<span class="katex"><span class="katex-mathml"><math><semantics><mrow><msup><mi>x</mi>'
+    '<mn>2</mn></msup></mrow><annotation encoding="application/x-tex">x^2</annotation></semantics>'
+    '</math></span><span class="katex-html" aria-hidden="true"><span class="base">'
+    "<span>x</span><span>2</span></span></span></span>"
+)
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        ("<math><mfrac><mn>1</mn><mn>2</mn></mfrac></math>杯", "1/2杯"),
+        (
+            "<math><mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mn>10</mn></mfrac></math>",
+            "(a+b)/10",
+        ),
+        ("<math> <msup> <mi>x</mi> <mn>2</mn> </msup> </math>", "x^2"),
+        ("<math><msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup></math>", "x_i^2"),
+        ("<math><msqrt><mi>x</mi><mo>+</mo><mn>1</mn></msqrt></math>", "√(x+1)"),
+        (
+            "<math><mi>f</mi><mo>&#8289;</mo><mi>x</mi><mtext> 或 </mtext><mn>0</mn></math>",
+            "fx 或 0",
+        ),
+        (
+            '<math alttext="\\frac {1}{2}"><semantics><mfrac><mn>1</mn><mn>2</mn></mfrac>'
+            '<annotation encoding="application/x-tex">\\frac {1}{2}</annotation></semantics>'
+            "</math>",
+            "\\frac {1}{2}",
+        ),
+        (f"因為{_KATEX}，所以", "因為x^2，所以"),
+        # 只有畫面用的內容時照樣讀
+        ('<span class="katex-html"><span>x</span></span>後', "x後"),
+        # 沒有寫結束標籤
+        ("<p><math><mi>x</mi><p>下一段</p>", "x\n下一段"),
+        ("<table><tr><td><math><mi>x</mi><td>乙</table>", "x | 乙"),
+        ("<math><mi>x</mi>", "x"),
+    ],
+)
+def test_equations_keep_their_structure(html: str, expected: str) -> None:
+    assert html_to_text(html)[1] == expected
+
+
+def test_deeply_nested_equations_keep_text() -> None:
+    depth = 5_000
+    html = "<math>" + "<msqrt>" * depth + "<mi>x</mi>" + "</msqrt>" * depth + "</math>後面"
+    assert html_to_text(html)[1].endswith("後面")

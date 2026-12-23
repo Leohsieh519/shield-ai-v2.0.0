@@ -162,6 +162,11 @@ def _legacy_chinese(data: bytes) -> str | None:
     return max(found, key=lambda text: sum(c in _COMMON for c in text), default=None)
 
 
+def decode_legacy(data: bytes) -> str | None:
+    """沒有宣告編碼、也不是 UTF-8 的文字：Shift-JIS、Big5 或 GBK；都不是就回傳 None。"""
+    return _japanese(data) or _legacy_chinese(data)
+
+
 def _decode(data: bytes) -> str | None:
     """UTF-8（可以有 BOM）、有 BOM 的 UTF-16，或 Shift-JIS、Big5、GBK；都不是就回傳 None。
 
@@ -178,7 +183,7 @@ def _decode(data: bytes) -> str | None:
         return data.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
-    if (text := _japanese(data) or _legacy_chinese(data)) is not None:
+    if (text := decode_legacy(data)) is not None:
         return text
     text = data.decode("utf-8-sig", errors="replace")
     return text if text.count("\ufffd") <= len(text) * MAX_DAMAGED else None
