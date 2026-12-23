@@ -13,7 +13,7 @@ def _join(elements: list[Element]) -> str:
     return "".join(equation(element) for element in elements)
 
 
-def _group(text: str) -> str:
+def group(text: str) -> str:
     """不只一個數或一個字母時加括號，分子、分母和次方才看得出範圍；本來就有括號的不重複加。"""
     if len(text) <= 1 or text.isdecimal():
         return text
@@ -39,24 +39,24 @@ def equation(element: Element) -> str:
         return "" if found is None else _join(list(found))
 
     sub, sup = part("sub"), part("sup")
-    scripts = (f"_{_group(sub)}" if sub else "") + (f"^{_group(sup)}" if sup else "")
+    scripts = (f"_{group(sub)}" if sub else "") + (f"^{group(sup)}" if sup else "")
     if kind == "f":
-        return f"{_group(part('num'))}/{_group(part('den'))}"
+        return f"{group(part('num'))}/{group(part('den'))}"
     if kind in ("sSup", "sSub", "sSubSup"):
-        return _group(part("e")) + scripts
+        return group(part("e")) + scripts
     if kind == "sPre":
-        return scripts + _group(part("e"))
+        return scripts + group(part("e"))
     if kind == "rad":
         degree = part("deg")
-        return (f"{_group(degree)}√" if degree else "√") + _group(part("e"))
+        return (f"{group(degree)}√" if degree else "√") + group(part("e"))
     if kind == "nary":
         return f"{_property(element, 'chr', '∫')}{scripts} {part('e')}"
     if kind == "limLow":
-        return f"{part('e')}_{_group(part('lim'))} "
+        return f"{part('e')}_{group(part('lim'))} "
     if kind == "limUpp":
-        return f"{part('e')}^{_group(part('lim'))} "
+        return f"{part('e')}^{group(part('lim'))} "
     if kind == "func":
-        return f"{part('fName').strip()} {_group(part('e'))}"
+        return f"{part('fName').strip()} {group(part('e'))}"
     if kind == "d":
         inner = _property(element, "sepChr", "|").join(
             _join(list(e)) for e in element.findall(f"{MATH}e")

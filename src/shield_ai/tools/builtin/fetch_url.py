@@ -15,9 +15,11 @@ from typing import TYPE_CHECKING
 import aiohttp
 from pydantic import BaseModel, Field
 
+from shield_ai.inputs.files import decode_legacy
 from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.builtin.mathml import MathReader
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -49,7 +51,8 @@ MAX_FILLED_CHARS = 100_000
 _KEEP_SPACE = "\0"
 """`<pre>` 裡的空白先換成這個字元，收合連續空白時才不會被拿掉。"""
 _CELL_BREAK = "\1"
-"""儲存格裡的 `<br>` 先換成這個字元，一列結束時才決定是空格還是換行。"""
+"""儲存格裡 `_CELL_BREAK_TAGS` 的換行先換成這個字元，一列結束時才決定。"""
+_CELL_BREAK_TAGS = {"br", "div", "p"}
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_\-]+)""", re.IGNORECASE)
 _CHARSET_ALIASES = {"big5": "cp950", "gb2312": "gb18030", "gbk": "gb18030"}
 """網頁宣告的編碼和瀏覽器一樣用擴充的版本解讀：Python 的 `big5` 沒有「碁」，`gb2312` 沒有「镕」。"""
@@ -107,6 +110,11 @@ class _TextExtractor(HTMLParser):
         self._struck = 0
         self._ruby = False
         """在注音裡；`</rt>` 可以省略。"""
+        self._math: MathReader | None = None
+        self._after_math = False
+        """上一個內容是公式。"""
+        self._katex = 0
+        """在 KaTeX 給畫面用的重複公式裡，`<span>` 的層數。"""
         self._lists: list[int | None] = []
         """外層到內層的清單，下一項的編號；沒有編號的清單是 None。"""
         self._marker = ""
@@ -124,19 +132,23 @@ class _TextExtractor(HTMLParser):
 
     def _break(self, tag: str) -> None:
         in_cell = any(table.row for table in self._tables)
-        self._emit(_CELL_BREAK if tag == "br" and in_cell and not self._pre else "\n")
+        self._emit(_CELL_BREAK if tag in _CELL_BREAK_TAGS and in_cell and not self._pre else "\n")
 
     def _end_row(self) -> None:
         """一列結束：單行的儲存格排成一行；格子裡有段落的（排版用的表格）照樣分行。
 
-        格子都很短、只用 `<br>` 換行的（課表、門診表）也排成一行，欄位才對得到標題（#513）。
+        格子都很短、只用 `_CELL_BREAK_TAGS` 換行的（課表、門診表）也排成一行，
+        欄位才對得到標題（#513、#516）。
         """
         if not self._tables or not self._tables[-1].row:
             return
         table = self._tables[-1]
         row, table.row = table.row, []
         texts = ["".join(cell.parts).strip() for cell in row]
-        short = all(len(text) <= MAX_REPEATED_CHARS and "\n" not in text for text in texts)
+        # 整列只有一格時沒有欄位要對，保留原本的換行
+        short = (len(row) > 1 or bool(table.above)) and all(
+            len(text) <= MAX_REPEATED_CHARS and "\n" not in text for text in texts
+        )
         texts = [text.replace(_CELL_BREAK, " " if short else "\n").strip() for text in texts]
         aligned = self._align(table, row, texts)
         if any("\n" in text for text in texts):
@@ -172,6 +184,12 @@ class _TextExtractor(HTMLParser):
             return texts
         return filled
 
+    def _end_math(self) -> None:
+        if self._math is not None:
+            math, self._math = self._math, None
+            self.handle_data(math.result())
+            self._after_math = True
+
     def _start_item(self, attrs: list[tuple[str, str | None]]) -> None:
         self._marker = ""
         if self._lists and (following := self._lists[-1]) is not None:
@@ -180,7 +198,18 @@ class _TextExtractor(HTMLParser):
             self._marker = f"{number}. "
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "title":
+        if tag in _BLOCK_TAGS or tag in ("td", "th"):
+            self._end_math()  # 沒有寫 `</math>`、`</span>` 時，後面的內容照樣要讀
+            self._katex = 0
+        if self._math is not None:
+            self._math.start(tag, attrs)
+        elif tag == "math":
+            self._math = MathReader(attrs)
+        elif tag == "span":
+            repeated = self._after_math and "katex-html" in (dict(attrs).get("class") or "").split()
+            if self._katex or repeated:
+                self._katex += 1
+        elif tag == "title":
             self._in_title = not self._skip  # 內嵌 SVG 圖示也有 `<title>`，不是網頁的標題
         elif tag in _SKIP_TAGS:
             self._skip += 1
@@ -224,7 +253,13 @@ class _TextExtractor(HTMLParser):
                 self._start_item(attrs)
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "title":
+        if tag == "math" or tag in _BLOCK_TAGS:
+            self._end_math()
+        if self._math is not None:
+            self._math.end(tag)
+        elif tag == "span":
+            self._katex = max(0, self._katex - 1)
+        elif tag == "title":
             self._in_title = False
         elif tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)
@@ -250,6 +285,12 @@ class _TextExtractor(HTMLParser):
             self._break(tag)
 
     def handle_data(self, data: str) -> None:
+        if self._math is not None:
+            self._math.data(data)
+            return
+        if self._katex:
+            return
+        self._after_math = False
         if self._in_title:
             self.title += data
             return
@@ -275,6 +316,7 @@ class _TextExtractor(HTMLParser):
 
     def close(self) -> None:
         super().close()
+        self._end_math()
         while self._tables:  # 沒有寫 `</table>`
             self._end_row()
             self._tables.pop()
@@ -302,11 +344,9 @@ def decode_text(body: bytes) -> str:
             return body.decode(_CHARSET_ALIASES.get(charset, charset), errors="replace")
         except LookupError:
             pass
-    try:
-        return body.decode("cp950")  # 沒有宣告編碼的台灣舊網站，和附件一樣試 Big5
-    except UnicodeDecodeError:
-        pass
-    return body.decode("utf-8", errors="replace")
+    # 沒有宣告編碼的舊網站，和附件一樣從內容分辨 Shift-JIS、Big5、GBK
+    text = decode_legacy(body)
+    return body.decode("utf-8", errors="replace") if text is None else text
 
 
 def read_page(body: bytes) -> tuple[str, str]:
