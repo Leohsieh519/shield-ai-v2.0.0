@@ -507,6 +507,8 @@ class UserProfile(Base):
     notify_mode: Mapped[str | None] = mapped_column(Text)
     """長任務完成時：`card`（預設）、`mention` 或 `dm`。"""
     allow_dm: Mapped[bool | None] = mapped_column(Boolean)
+    quiet_hours: Mapped[str | None] = mapped_column(Text)
+    """監看的勿擾時段，例如 `22-7`（`memory.profile.QUIET_HOURS`）；NULL = 沒有（#586）。"""
     retention_days: Mapped[int | None] = mapped_column(Integer)
     """對話保留天數：7、30（預設）或 0（不保存）；不能超過系統上限。"""
     incognito_default: Mapped[bool | None] = mapped_column(Boolean)

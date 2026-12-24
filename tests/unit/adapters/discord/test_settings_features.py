@@ -29,8 +29,9 @@ class FakeResponse:
 
 
 class FakeInteraction:
-    def __init__(self) -> None:
+    def __init__(self, values: list[str] | None = None) -> None:
         self.user = type("U", (), {"id": 1})()
+        self.data = {"values": values or []}
         self.response = FakeResponse()
 
 
@@ -178,5 +179,12 @@ async def test_proactive_switch_on_notify_page(
     await button(view, "proactive").callback(FakeInteraction())
     assert not await runs(flags, 1) and await runs(flags, 2)
     assert "關（全部暫停）" in json.dumps(view.to_components(), ensure_ascii=False)
+    # 監看的勿擾時段
+    await button(view, "quiet").callback(FakeInteraction(values=["22-7"]))
+    assert (await profile_store.get(1)).quiet_hours == "22-7"
+    assert "・監看的勿擾時段：22:00–07:00" in json.dumps(view.to_components(), ensure_ascii=False)
+    await button(view, "quiet").callback(FakeInteraction(values=["off"]))
+    assert (await profile_store.get(1)).quiet_hours is None
+    await button(view, "quiet").callback(FakeInteraction(values=["0-8"]))
     await button(view, "reset").callback(FakeInteraction())
-    assert await runs(flags, 1)
+    assert await runs(flags, 1) and (await profile_store.get(1)).quiet_hours is None
