@@ -25,7 +25,7 @@ from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
-from typing import Any, get_args
+from typing import Any
 
 import aiohttp
 import structlog
@@ -52,12 +52,10 @@ from shield_ai.app.settings import CONFIG_DIR
 from shield_ai.providers.base import (
     ChatProvider,
     ChatRequest,
-    Effort,
-    GenParams,
     Message,
     ProviderError,
 )
-from shield_ai.providers.router import Router
+from shield_ai.providers.router import Choice, Router
 from shield_ai.safety import netguard
 from shield_ai.tools.base import ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.registry import ToolDeps, build_tools
@@ -101,20 +99,26 @@ def counted(tool: ToolSpec, calls: list[str]) -> ToolSpec:
     return replace(tool, func=run)
 
 
-async def respond(
-    chat: ChatProvider, model: str, effort: Effort, deps: ToolDeps, sample: Sample
-) -> Answer:
+def router(chat: ChatProvider, model: str) -> Router:
+    """固定用這個模型；標成能調思考強度，才會送出 `/設定` 的預設值「高」。"""
+    choice = Choice(model, model, model, chat, reasoning="toggle")
+
+    async def source(user_id: int) -> Sequence[Choice]:
+        return (choice,)
+
+    return Router(source)
+
+
+async def respond(chat: ChatProvider, model: str, deps: ToolDeps, sample: Sample) -> Answer:
     """和正式環境相同的系統提示、工具、Skill 與子 Agent，跑完一個回合。"""
     answer = Answer()
     built = build_tools(deps)
     loop = AgentLoop(
-        chat,
-        model=model,
+        router(chat, model),
         tools=[counted(t, answer.calls) for t in built],
         agents=list(load_agents(CONFIG_DIR / "agents", {t.name for t in built}).values()),
-        agent_router=lambda role: Router.fixed(chat, model, model),
+        agent_router=lambda role: router(chat, model),
         system_prompt=SYSTEM_PROMPT,
-        params=GenParams(reasoning_effort=effort),
         planner=Planner(),
         sessions=NoSessions(),  # type: ignore[arg-type]
         skills=tool_eval.SKILLS,
@@ -182,7 +186,7 @@ async def evaluate(args: argparse.Namespace, targets: Sequence[Any], keys: dict[
 
         async def one(sample: Sample) -> dict[str, Any]:
             async with gate:
-                answer = await respond(chat, writer.model, args.effort, deps, sample)
+                answer = await respond(chat, writer.model, deps, sample)
                 found = None
                 if answer.text:
                     found = await judge(critic, judge_target.model, sample, answer)
@@ -199,7 +203,7 @@ async def evaluate(args: argparse.Namespace, targets: Sequence[Any], keys: dict[
         rows = await asyncio.gather(*(one(s) for s in samples))
     path = save({"model": writer.label, "judge": judge_target.label, "rows": rows})
     print(summary(rows))
-    print(f"\n回答：{writer.label}（思考強度 {args.effort}）　評審：{judge_target.label}")
+    print(f"\n回答：{writer.label}　評審：{judge_target.label}")
     print(f"完整回答：{path}")
     return 0
 
@@ -230,7 +234,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", default="aither:aither-nova", help="回答的模型，`廠商:模型`")
     parser.add_argument("--judge", default="aither:aither-titan", help="評審模型，`廠商:模型`")
-    parser.add_argument("--effort", default="high", choices=get_args(Effort))
     parser.add_argument("--concurrency", type=int, default=3)
     parser.add_argument("--tier", nargs="+", choices=TIERS, help="只跑這幾級（空格分隔）")
     args = parser.parse_args()

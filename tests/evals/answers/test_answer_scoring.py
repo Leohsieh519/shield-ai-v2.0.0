@@ -87,7 +87,11 @@ def test_samples_are_valid():
 class FakeChat:
     """第一步搜尋，第二步回答；評審的請求回固定的分數。"""
 
+    def __init__(self) -> None:
+        self.efforts: list[str | None] = []
+
     async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        self.efforts.append(request.params.reasoning_effort)
         if not request.tools:
             yield ChatChunk(text_delta=json.dumps(dict.fromkeys(CRITERIA, True)))
         elif request.messages[-1].role == "tool":
@@ -110,8 +114,9 @@ async def test_respond_runs_the_real_loop_and_counts_tools(monkeypatch):
         ],
     )
     chat = FakeChat()
-    answer = await run.respond(chat, "m", "high", run.tool_eval.tool_deps(), _sample("look"))
+    answer = await run.respond(chat, "m", run.tool_eval.tool_deps(), _sample("look"))
     assert (answer.text, answer.calls, answer.error) == ("重點在這裡", ["web_search"], None)
+    assert chat.efforts == ["high", "high"]  # 和正式環境的預設相同
     assert await run.judge(chat, "m", _sample("look"), answer) == (
         dict.fromkeys(CRITERIA, True),
         "",
