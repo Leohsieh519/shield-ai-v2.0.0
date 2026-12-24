@@ -10,11 +10,14 @@ from typing import Any
 
 import pytest
 
+from shield_ai.agent.delegate import load_agents
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.container import SYSTEM_PROMPT
+from shield_ai.app.settings import CONFIG_DIR
 from shield_ai.providers.base import ChatChunk, ChatRequest, Usage
+from shield_ai.providers.router import Router
 
 NOW = datetime(2026, 12, 17, 3, tzinfo=UTC)
 
@@ -45,10 +48,14 @@ class Capture:
 
 async def _first_request(defer: tuple[str, ...]) -> ChatRequest:
     provider = Capture()
+    specs = run.specs(defer)
     loop = AgentLoop(
         provider,
         model="m",
-        tools=[t for t in run.specs(defer) if t.name not in ("plan", "ask_user")],
+        tools=[t for t in specs if t.name not in ("plan", "ask_user", "delegate")],
+        agents=list(load_agents(CONFIG_DIR / "agents", {t.name for t in specs}).values()),
+        agent_router=lambda role: Router.fixed(provider, "m", "m"),
+        skills=run.SKILLS,
         system_prompt=SYSTEM_PROMPT,
         planner=Planner(),
         sessions=object(),  # type: ignore[arg-type]  # 只在提問時用到
@@ -68,6 +75,7 @@ async def test_eval_sends_the_same_tools_and_system_prompt(defer: tuple[str, ...
     later = {t.name for t in run.deferred(defer)}
     assert names[-1] == "tool_search" and not later & set(names)
     assert set(defer) <= later
+    assert {"use_skill", "delegate"} <= set(names)
 
 
 def test_disabled_tools_are_not_offered_or_searchable() -> None:
