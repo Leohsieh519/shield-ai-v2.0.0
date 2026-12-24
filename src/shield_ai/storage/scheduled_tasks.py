@@ -1,6 +1,6 @@
 """`scheduled_tasks` 的 repository（01 §5.10、#586）。"""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -25,6 +25,8 @@ class ScheduledTask:
     timezone: str
     next_run_at: datetime
     failures: int
+    source: dict[str, Any] | None = None
+    seen: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,7 @@ class TaskInfo:
     next_run_at: datetime | None
     """None 是一次性的任務正在做，或做到一半停下來。"""
     renew_by: datetime | None
+    source: dict[str, Any] | None = None
 
 
 class ScheduledTaskRepo:
@@ -65,6 +68,8 @@ class ScheduledTaskRepo:
         next_run_at: datetime,
         now: datetime,
         renew_by: datetime | None = None,
+        source: dict[str, Any] | None = None,
+        seen: str | None = None,
     ) -> int:
         async with self._sessions.begin() as session:
             row = ScheduledTaskRow(
@@ -77,6 +82,8 @@ class ScheduledTaskRepo:
                 failures=0,
                 next_run_at=next_run_at,
                 renew_by=renew_by,
+                source_json=source,
+                seen_text=seen,
                 created_at=now,
             )
             session.add(row)
@@ -102,16 +109,17 @@ class ScheduledTaskRepo:
                     r.pause_reason,
                     r.next_run_at,
                     r.renew_by,
+                    r.source_json,
                 )
                 for r in rows
             ]
 
-    async def count(self, user_id: int, kind: str) -> int:
+    async def count(self, user_id: int, kinds: Collection[str]) -> int:
         async with self._sessions() as session:
             found = await session.scalar(
                 select(func.count())
                 .select_from(ScheduledTaskRow)
-                .where(ScheduledTaskRow.user_id == user_id, ScheduledTaskRow.kind == kind)
+                .where(ScheduledTaskRow.user_id == user_id, ScheduledTaskRow.kind.in_(kinds))
             )
             return found or 0
 
@@ -160,6 +168,8 @@ class ScheduledTaskRepo:
                     r.timezone,
                     r.next_run_at,
                     r.failures,
+                    r.source_json,
+                    r.seen_text,
                 )
                 for r in rows
                 if r.next_run_at is not None
@@ -192,6 +202,12 @@ class ScheduledTaskRepo:
                 .where(ScheduledTaskRow.id == task_id)
                 .values(last_run_at=now, failures=0)
             )
+
+    async def seen(self, task_id: int, text: str) -> None:
+        """監看：這次的內容已經處理過。"""
+        await self._update(
+            update(ScheduledTaskRow).where(ScheduledTaskRow.id == task_id).values(seen_text=text)
+        )
 
     async def failed(self, task_id: int, now: datetime) -> None:
         """做了但沒有成功：等下一次，不重試。"""

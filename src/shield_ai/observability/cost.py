@@ -85,7 +85,7 @@ class UsageRecorder:
     ) -> None:
         """`price` / `is_peak` 是這次呼叫的模型的價格；沒給時用建構時的設定。
 
-        `purpose` 是呼叫的用途：回答是 `chat`，記憶的自動擷取是 `memory`。
+        `purpose` 是呼叫的用途：回答是 `chat`，記憶的自動擷取是 `memory`，監看的判斷是 `watch`。
         `points` 是正式計費扣的點數（單位 0.1 點）。
         """
         now = self._clock()

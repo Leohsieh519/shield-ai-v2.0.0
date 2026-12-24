@@ -50,7 +50,10 @@ class World:
             self.repo,
             self,
             FakeFlags(self),
-            {REMIND: self.remind, RUN: self.auto_run},
+            {
+                REMIND: lambda t, late: self.remind(t.user_id, t.prompt, late),
+                RUN: lambda t, late: self.auto_run(t.user_id, t.prompt, late),
+            },
             self.notice,
             self.ask,
             self.limit,

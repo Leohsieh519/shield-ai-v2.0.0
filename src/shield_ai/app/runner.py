@@ -35,7 +35,8 @@ from shield_ai.app.settings import Settings
 from shield_ai.app.tasks import PausedTasks
 from shield_ai.control.moderation import ViolationRecorder
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore, keeps_history
-from shield_ai.scheduler import REMIND, RUN, Scheduler, TaskManager
+from shield_ai.scheduler import REMIND, RUN, WATCH, Scheduler, TaskManager
+from shield_ai.scheduler.watch import Watcher
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import reclaim_space
 
@@ -154,11 +155,23 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
     )
     auto_run = AutoRun(services.agent, running, services.sessions, services.writes, notifier)
+    watcher = Watcher(
+        services.scheduled_tasks,
+        services.read_source,
+        services.judge,
+        services.moderator,
+        services.quota.budget_left,
+        notifier.notice,
+    )
     scheduler = Scheduler(
         services.scheduled_tasks,
         services.access,
         services.flags,
-        {REMIND: notifier.remind, RUN: auto_run.run},
+        {
+            REMIND: lambda t, late: notifier.remind(t.user_id, t.prompt, late),
+            RUN: lambda t, late: auto_run.run(t.user_id, t.prompt, late),
+            WATCH: lambda t, late: watcher.check(t),
+        },
         notifier.notice,
         notifier.ask_renewal,
         services.quota.task_limit,

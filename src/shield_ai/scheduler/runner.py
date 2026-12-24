@@ -6,6 +6,7 @@
 - bot 停機錯過的：一次性的一律補做並註明原本的時間；重複的超過 1 小時就跳過，等下一次。
 - 功能關閉、維護、不能使用 bot 的人：不動任務，恢復後照上一條處理。
 - 重複的排程每 30 天要續一次：到期前 3 天問，沒續就暫停、不刪除。
+- 監看晚了照樣做一次；連續讀不到或判斷不了 10 次才暫停，來源暫時停擺很常見。
 - 日誌只記編號與種類，不記內容。
 """
 
@@ -28,6 +29,9 @@ FLAG = "proactive"
 REMIND = "remind"
 RUN = "run"
 """排程：時間到讓 Agent 做一次。"""
+WATCH = "watch"
+"""監看：定期讀一個來源，有變化才判斷要不要通知（`watch.py`）。"""
+MAX_WATCH_FAILURES = 10
 
 INTERVAL_S = 20
 LATE = timedelta(minutes=5)
@@ -42,6 +46,7 @@ ASK_BEFORE = timedelta(days=3)
 REFUSED = "傳不了私訊給你"
 FAILED = "連續 3 次傳送失敗"
 ERRORS = "連續 3 次執行失敗"
+WATCH_ERRORS = "連續 10 次讀不到來源或沒辦法判斷"
 ERROR = "執行失敗，原因寫在那次的卡片上"
 CAPPED = "當天自動執行的次數已經到上限"
 EXPIRED = "超過 30 天沒有續期"
@@ -58,8 +63,8 @@ class Delivery(StrEnum):
     """做了但沒有成功，原因已經告訴使用者：等下一次，不重試（重試要再花一次模型的錢）。"""
 
 
-Handler = Callable[[int, str, datetime | None], Awaitable[Delivery]]
-"""`(使用者, 內容, 原本的時間)`；準時的時候沒有原本的時間。"""
+Handler = Callable[[ScheduledTask, datetime | None], Awaitable[Delivery]]
+"""`(任務, 原本的時間)`；準時的時候沒有原本的時間。"""
 Notice = Callable[[int, str], Awaitable[Delivery]]
 """`(使用者, 內容)`：私訊一段說明。"""
 AskRenewal = Callable[[int, int, str, datetime], Awaitable[Delivery]]
@@ -154,7 +159,7 @@ class Scheduler:
         upcoming = Rule.model_validate(task.rule).next_after(now, zone(task.timezone))
         if not await self._repo.claim(task, upcoming):
             return  # 剛剛被使用者刪除或暫停
-        if upcoming is not None and late > SKIP_AFTER:
+        if upcoming is not None and late > SKIP_AFTER and task.kind != WATCH:
             log.info("scheduled_task_skipped", task=task.id, kind=task.kind)
             return
         if task.kind == RUN and await self._capped(task, now):
@@ -163,9 +168,7 @@ class Scheduler:
             if upcoming is None:
                 await self._repo.pause(task.id, CAPPED)
             return
-        result = await self._handlers[task.kind](
-            task.user_id, task.prompt, task.next_run_at if late > LATE else None
-        )
+        result = await self._handlers[task.kind](task, task.next_run_at if late > LATE else None)
         log.info("scheduled_task_ran", task=task.id, kind=task.kind, result=result.value)
         if result is Delivery.SENT:
             await self._repo.finish(task.id, now)
@@ -192,11 +195,13 @@ class Scheduler:
         await self._repo.failed(task.id, now)
         if once:
             await self._repo.pause(task.id, ERROR)
-        elif task.failures + 1 >= MAX_FAILURES:
-            await self._repo.pause(task.id, ERRORS)
-            await self._notice(
-                task.user_id, f"⏸️ 這個排程{ERRORS}，已經暫停。\n{_quoted(task.prompt)}"
-            )
+            return
+        watching = task.kind == WATCH
+        most = MAX_WATCH_FAILURES if watching else MAX_FAILURES
+        why = WATCH_ERRORS if watching else ERRORS
+        if task.failures + 1 >= most:
+            await self._repo.pause(task.id, why)
+            await self._notice(task.user_id, f"⏸️ 這個任務{why}，已經暫停。\n{_quoted(task.prompt)}")
 
 
 def _quoted(prompt: str) -> str:

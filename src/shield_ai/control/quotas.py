@@ -239,6 +239,10 @@ class TrialQuota:
             hits.append(now)
         return None
 
+    async def budget_left(self) -> bool:
+        """全站今天與這個月的預算都還有剩（背景工作呼叫模型前檢查，不算請求數）。"""
+        return all(spent < budget for spent, budget in (await self.global_spend()).values())
+
     async def task_limit(self, user_id: int, key: str) -> int:
         """`MAX_REMINDERS`、`MAX_SCHEDULES`、`DAILY_RUNS` 對這個人的上限；0 = 不限制。"""
         values = await self._limits([("user", user_id)])

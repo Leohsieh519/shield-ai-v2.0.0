@@ -83,6 +83,7 @@ from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
 from shield_ai.scheduler.booking import Booking
+from shield_ai.scheduler.watch import Read
 from shield_ai.skills import BUILTIN_DIR, Skill, UserSkills, load_skills
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
@@ -103,6 +104,7 @@ from shield_ai.storage.skills import SkillRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
+from shield_ai.tools.watching import SourceReader
 
 log = structlog.get_logger(__name__)
 
@@ -205,6 +207,9 @@ class AgentServices:
     scheduled_tasks: ScheduledTaskRepo
     """時間到自動執行的任務（#586）：`scheduler` 的背景迴圈用。"""
     booking: Booking
+    read_source: Read
+    judge: Complete
+    """監看用（#586）：讀來源、判斷要不要通知。"""
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -252,10 +257,12 @@ def _secret(value: SecretStr | None) -> str | None:
     return None if value is None else value.get_secret_value()
 
 
-def _extraction(catalog: Catalog, recorder: UsageRecorder, stats: ModelStats) -> Complete:
+def _extraction(
+    catalog: Catalog, recorder: UsageRecorder, stats: ModelStats, purpose: str = "memory"
+) -> Complete:
     """自動擷取用 `fast` 角色（10 §8）。還沒設定 `fast` 時用 `default` 角色（`catalog_source`）：
     F5 要求自動擷取從上線第一天就開啟，而第一次啟動只會建 `default`（DeepSeek Flash，
-    就是文件指定的擷取模型）。不用使用者自己選的模型，費用記成 `memory`。
+    就是文件指定的擷取模型）。不用使用者自己選的模型，費用記成 `purpose`。監看的判斷（#586）也用它。
     """
     router = Router(catalog_source(catalog, role=BACKGROUND), stats=stats)
 
@@ -276,7 +283,7 @@ def _extraction(catalog: Catalog, recorder: UsageRecorder, stats: ModelStats) ->
                 usage=usage,
                 price=used.price,
                 is_peak=used.is_peak,
-                purpose="memory",
+                purpose=purpose,
             )
         return "".join(text)
 
@@ -540,6 +547,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 conversations=memory,
             )
             tools = build_tools(tool_deps)
+            sources = SourceReader(flags)
+            sources.tools = {t.name: t for t in tools}
             # 內建 Skill 從檔案載入、啟動時讀一次；宣告的工具對照所有內建工具（#280）
             skills = tuple(load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES))
             user_skills = UserSkills(
@@ -627,6 +636,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 lambda: _guards(catalog, http, review_limits),
                 scheduled_tasks,
                 booking,
+                sources.read,
+                _extraction(catalog, recorder, stats, "watch"),
                 skills=skills,
             )
     finally:
