@@ -3,6 +3,7 @@
 - 沒變就結束，不呼叫模型。有變時只把差異交給 `fast` 角色，差異是不可信的外部內容；
   模型沒有任何工具，只回答要不要通知與一段摘要，摘要送出前經過輸出審查。
 - 通知送出（或判斷不用通知）之後才更新「上次的內容」：中途失敗時下次重新判斷，不會漏掉。
+- 勿擾時段（`/設定`）裡不檢查，延到結束時再做：期間的變化那時一起判斷。
 - 日誌只記編號與結果，不記內容與網址。
 """
 
@@ -10,14 +11,17 @@ import asyncio
 import difflib
 import json
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 
 import structlog
 from pydantic import BaseModel, Field, ValidationError
 
 from shield_ai.memory.extract import Complete
+from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.providers.base import Message
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.scheduler.rule import TAIPEI, zone
 from shield_ai.scheduler.runner import Delivery, Notice
 from shield_ai.scheduler.source import Source, SourceError
 from shield_ai.storage.scheduled_tasks import ScheduledTask, ScheduledTaskRepo
@@ -68,6 +72,19 @@ def difference(old: str, new: str) -> str:
     return text if len(text) <= MAX_DIFF else text[:MAX_DIFF] + "\n（後面還有，已省略）"
 
 
+def quiet_until(profile: Profile, now: datetime) -> datetime | None:
+    """現在是勿擾時段時回傳結束的時間（UTC），否則是 None。"""
+    if profile.quiet_hours is None:
+        return None
+    start, end = (int(hour) for hour in profile.quiet_hours.split("-"))
+    local = now.astimezone(zone(profile.timezone or TAIPEI))
+    quiet = start <= local.hour < end if start < end else not end <= local.hour < start
+    if not quiet:
+        return None
+    until = local.replace(hour=end, minute=0, second=0, microsecond=0)
+    return (until if until > local else until + timedelta(days=1)).astimezone(UTC)
+
+
 class Watcher:
     def __init__(
         self,
@@ -77,6 +94,9 @@ class Watcher:
         moderator: Moderator | None,
         budget_left: Callable[[], Awaitable[bool]],
         notice: Notice,
+        profiles: ProfileStore,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`moderator` 是 None 時不審查（沒有設定審查的開發環境，和回答一樣）。"""
         self._repo = repo
@@ -85,8 +105,13 @@ class Watcher:
         self._moderator = moderator
         self._budget_left = budget_left
         self._notice = notice
+        self._profiles = profiles
+        self._clock = clock
 
     async def check(self, task: ScheduledTask) -> Delivery:
+        if until := quiet_until(await self._profiles.get(task.user_id), self._clock()):
+            await self._repo.postpone(task.id, until)
+            return Delivery.SENT
         source = Source.model_validate(task.source)
         try:
             current = await self._read(task.user_id, source)

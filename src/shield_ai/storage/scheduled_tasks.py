@@ -224,6 +224,12 @@ class ScheduledTaskRepo:
             .values(next_run_at=at, failures=ScheduledTaskRow.failures + 1)
         )
 
+    async def postpone(self, task_id: int, at: datetime) -> None:
+        """改到 `at` 再做，不算失敗。"""
+        await self._update(
+            update(ScheduledTaskRow).where(ScheduledTaskRow.id == task_id).values(next_run_at=at)
+        )
+
     async def pause(self, task_id: int, reason: str) -> None:
         await self._update(
             update(ScheduledTaskRow)

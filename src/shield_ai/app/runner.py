@@ -162,6 +162,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.moderator,
         services.quota.budget_left,
         notifier.notice,
+        services.profiles,
     )
     scheduler = Scheduler(
         services.scheduled_tasks,

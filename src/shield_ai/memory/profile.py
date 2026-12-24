@@ -39,10 +39,12 @@ PRIVACY = ("retention_days", "incognito_default", "allow_quote")
 """🔒 隱私分頁的開關。"""
 GUILD = ("display_name", "tone", "length", "emoji", "cite_sources", "custom_style")
 """可以「只套用在這個伺服器」的欄位（10 §3 套用範圍）。"""
-NOTIFY = ("notify_mode", "allow_dm")
+NOTIFY = ("notify_mode", "allow_dm", "quiet_hours")
 """🔔 通知分頁的欄位。"""
 DEFAULT_NOTIFY = "dm"
 """長任務完成時，沒有設定過的人用私訊通知（#579）：編輯卡片不會跳 Discord 通知。"""
+QUIET_HOURS = {"22-7": "22:00–07:00", "23-7": "23:00–07:00", "0-8": "00:00–08:00"}
+"""監看的勿擾時段（#586）：`開始-結束` 的整點，照個人時區；沒設定是不使用。"""
 EFFORTS = {"off": "關", "low": "低", "medium": "中", "high": "高"}
 """思考強度（#115）：上限 high，不開放 xhigh / max。"""
 DEFAULT_EFFORT = "high"
@@ -76,6 +78,7 @@ class Profile:
     allow_quote: bool | None = None
     notify_mode: str | None = None
     allow_dm: bool | None = None
+    quiet_hours: str | None = None
     reasoning_effort: str | None = None
 
 

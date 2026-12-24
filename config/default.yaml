@@ -40,7 +40,7 @@ proactive_daily_runs: 10
 #   flags:
 #     tools.image_gen: false
 flags:
-  # 主動型功能（提醒、排程、監看，#586）：還沒做完，先關閉；關閉時已經建立的也不執行
+  # 主動型功能（提醒、排程、監看，#586）：驗收前先關閉；關閉時已經建立的也不執行
   proactive: false
 
 # ── 內容審查（02 §4.4）──

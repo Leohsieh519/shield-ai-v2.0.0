@@ -2,12 +2,13 @@
 
 import json
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from test_runner import AT, World
 
+from shield_ai.memory.profile import QUIET_HOURS, Profile, ProfileStore
 from shield_ai.providers.base import Message
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
@@ -15,7 +16,7 @@ from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.scheduler import WATCH, Delivery, Rule
 from shield_ai.scheduler.runner import MAX_WATCH_FAILURES, WATCH_ERRORS
 from shield_ai.scheduler.source import Source, SourceError
-from shield_ai.scheduler.watch import MAX_DIFF, Watcher, difference, parse
+from shield_ai.scheduler.watch import MAX_DIFF, Watcher, difference, parse, quiet_until
 
 Sessions = async_sessionmaker[AsyncSession]
 SOURCE = Source(kind="alerts", target="臺中市")
@@ -46,8 +47,16 @@ class Watching(World):
         self.budget = True
         self.prompts: list[Sequence[Message]] = []
         self.guard = FakeGuard()
+        self.profiles = ProfileStore(sessions)
         watcher = Watcher(
-            self.repo, self.read, self.complete, Moderator([self.guard]), self.left, self.notice
+            self.repo,
+            self.read,
+            self.complete,
+            Moderator([self.guard]),
+            self.left,
+            self.notice,
+            self.profiles,
+            clock=lambda: self.now,
         )
         self.scheduler._handlers = {WATCH: lambda task, late: watcher.check(task)}
 
@@ -184,3 +193,38 @@ def test_difference_keeps_only_changes() -> None:
     text = difference(old, old.replace("第 50 行", "新的一行"))
     assert "+新的一行" in text and "-第 50 行" in text and "第 10 行" not in text
     assert len(difference("", "字" * 20_000)) < MAX_DIFF + 50
+
+
+@pytest.mark.parametrize(
+    ("hours", "now", "until"),
+    [
+        (None, (24, 15), None),
+        ("22-7", (24, 13), None),  # 台灣 21:00
+        ("22-7", (24, 14), (24, 23)),  # 22:00 → 隔天 07:00
+        ("22-7", (24, 22), (24, 23)),  # 06:00 → 當天 07:00
+        ("22-7", (24, 23), None),  # 07:00
+        ("0-8", (24, 15), None),  # 23:00
+        ("0-8", (24, 16), (25, 0)),  # 00:00 → 08:00
+    ],
+)
+def test_quiet_until(
+    hours: str | None, now: tuple[int, int], until: tuple[int, int] | None
+) -> None:
+    def at(day_hour: tuple[int, int]) -> datetime:
+        return datetime(2026, 12, *day_hour, tzinfo=UTC)
+
+    found = quiet_until(Profile(quiet_hours=hours), at(now))
+    assert found == (None if until is None else at(until))
+    assert hours is None or hours in QUIET_HOURS
+
+
+async def test_quiet_hours_postpone_the_check(world: Watching) -> None:
+    await world.profiles.update(1, quiet_hours="22-7")
+    world.content = "大雨特報"
+    await world.tick(datetime(2026, 12, 24, 15, tzinfo=UTC), WATCH)  # 台灣 23:00
+    assert world.prompts == [] and world.notices == []
+    morning = datetime(2026, 12, 24, 23, tzinfo=UTC)
+    [row] = await world.rows()
+    assert row.next_run_at == morning and row.seen_text == "沒有警報"
+    await world.tick(morning, WATCH)
+    assert len(world.notices) == 1

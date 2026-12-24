@@ -54,6 +54,7 @@ from shield_ai.memory.profile import (
     MEMORY,
     NOTIFY,
     PRIVACY,
+    QUIET_HOURS,
     RETENTION_CHOICES,
     TONES,
     Profile,
@@ -421,6 +422,7 @@ DELETED = "🗑 已刪除你的所有資料。之後再使用時會從頭開始�
 CANCELLED = "已取消，沒有刪除任何資料。"
 
 
+OFF = "off"
 NOTIFY_MODES = {"dm": "私訊我", "mention": "在頻道 @我", "card": "只更新卡片"}
 """值和 `app.notify` 一致（adapters 不 import app）。"""
 
@@ -437,13 +439,27 @@ def _notify(view: "SettingsPanel") -> list[ui.Item[Any]]:
         "-# 關掉後，回答超過 13 分鐘、需要改用私訊交給你時會直接停止；「私訊我」也不會送。",
     ]
     buttons: list[ui.Item[Any]] = [view.toggle_button("allow_dm", "允許私訊", dm)]
+    quiet: list[ui.Item[Any]] = []
     if view.proactive is not None:
         shown = "開" if view.proactive.on else "關（全部暫停）"
         lines += [
             f"・提醒與排程：{shown}",
             "-# 結果都用私訊送。關掉後不執行、也不能建立新的，已經建立的會留著；"
             "個別暫停或刪除用 `/任務`。",
+            f"・監看的勿擾時段：{QUIET_HOURS.get(p.quiet_hours or '', '不使用')}",
+            "-# 這段時間不檢查，結束時再看有沒有變化；提醒與排程照設定的時間送。",
         ]
+        quiet.append(
+            _select(
+                view,
+                "quiet",
+                "監看的勿擾時段",
+                {OFF: "監看的勿擾時段：不使用"}
+                | {k: f"監看的勿擾時段：{v}" for k, v in QUIET_HOURS.items()},
+                p.quiet_hours or OFF,
+                lambda v: view.save(quiet_hours=None if v == OFF else v),
+            )
+        )
         buttons.append(view.feature_button(view.proactive))
     return [
         ui.TextDisplay("\n".join(lines)),
@@ -455,6 +471,7 @@ def _notify(view: "SettingsPanel") -> list[ui.Item[Any]]:
             mode,
             lambda v: view.save(notify_mode=None if v == DEFAULT_NOTIFY else v),
         ),
+        *quiet,
         ui.ActionRow(*buttons, view.reset_button(NOTIFY, (PROACTIVE,))),
     ]
 
