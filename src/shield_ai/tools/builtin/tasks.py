@@ -9,10 +9,14 @@ from datetime import datetime
 from shield_ai.scheduler import REMIND, RUN, WATCH, Rule, zone
 from shield_ai.scheduler.booking import NAMES
 from shield_ai.scheduler.rule import TAIPEI
+from shield_ai.scheduler.source import Source
 from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
 
 GROUP = "tasks"
-KEYWORDS = ("提醒", "排程", "定時", "鬧鐘", "取消提醒", "我的提醒", "reminder", "schedule")
+KEYWORDS = (
+    "提醒", "排程", "定時", "鬧鐘", "取消提醒", "我的提醒", "監看", "通知我",
+    "reminder", "schedule", "watch",
+)  # fmt: skip
 MAX_TEXT = 500
 ICONS = {REMIND: "⏰", RUN: "🗓", WATCH: "👀"}
 
@@ -40,6 +44,8 @@ def line(task: TaskInfo, *, private: bool) -> str:
     parts = [f"[#{task.id}] {ICONS[task.kind]} {NAMES[task.kind]}"]
     if private:
         parts.append(task.prompt)
+        if task.source is not None:
+            parts.append(Source.model_validate(task.source).label)
     if task.next_run_at is not None:
         parts.append(when(Rule.model_validate(task.rule), task.next_run_at, task.timezone))
     if task.status == PAUSED:

@@ -1,4 +1,4 @@
-"""建立提醒與排程（#586）：`schedule_task` 工具與 `/任務` 的每日簡報範本共用同一套檢查。
+"""建立提醒、排程與監看（#586）：`schedule_task` 工具與 `/任務` 的每日簡報範本共用同一套檢查。
 
 不能建立的原因同時給模型和使用者看，所以寫成兩邊都讀得懂的說明。
 """
@@ -21,7 +21,7 @@ LIMIT_KEYS = {REMIND: MAX_REMINDERS, RUN: MAX_SCHEDULES, WATCH: MAX_SCHEDULES}
 TOGETHER = {REMIND: (REMIND,), RUN: (RUN, WATCH), WATCH: (RUN, WATCH)}
 """排程和監看合計（F15）。"""
 
-INCOGNITO = "無痕模式開啟中，不能保存提醒或排程。先用 `/無痕` 關閉再試。"
+INCOGNITO = "無痕模式開啟中，不能保存提醒、排程或監看。先用 `/無痕` 關閉再試。"
 NO_DM = "目前不允許 bot 私訊，結果送不到。先到 `/設定` →「🔔 通知」允許私訊。"
 NO_ACCESS = "目前不能在私訊使用 bot，結果送不到，所以不能建立。"
 PAST = "那個時間已經過了。請確認日期與時間。"

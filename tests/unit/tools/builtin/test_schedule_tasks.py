@@ -13,7 +13,8 @@ from shield_ai.control.access import Decision
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.writes import TurnWrites
-from shield_ai.scheduler import REMIND, RENEW_EVERY, RUN, Booking, Rule, booking, zone
+from shield_ai.scheduler import REMIND, RENEW_EVERY, RUN, WATCH, Booking, Rule, booking, zone
+from shield_ai.scheduler.source import Source, SourceError
 from shield_ai.storage.models import ScheduledTaskRow
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import ToolContext
@@ -34,6 +35,15 @@ ONCE = {
 }
 DAILY = {"kind": "remind", "text": "吃藥", "repeat": "daily", "time": "08:00"}
 BRIEF = DAILY | {"kind": "run", "text": "整理台中天氣"}
+FULL = "已經到上限了。先取消不需要的（`/任務`）。"
+WATCHING = {
+    "kind": "watch",
+    "text": "有大雨特報就通知",
+    "repeat": "interval",
+    "every_minutes": 30,
+    "source": "alerts",
+    "target": "臺中市",
+}
 
 
 class World:
@@ -53,8 +63,17 @@ class World:
                 self.profiles,
                 self.limit,
                 clock=lambda: self.now,
-            )
+            ),
+            self.read,
         )
+        self.content: str | None = "沒有警報"
+        self.reads: list[tuple[int, Source]] = []
+
+    async def read(self, user_id: int, source: Source) -> str:
+        self.reads.append((user_id, source))
+        if self.content is None:
+            raise SourceError("網站回應 HTTP 404。")
+        return self.content
 
     async def limit(self, user_id: int, key: str) -> int:
         return self.limits[booking.LIMIT_KEYS[REMIND] == key]
@@ -247,3 +266,60 @@ async def test_zero_limit_means_unlimited(world: World) -> None:
     world.limits[False] = 0
     for _ in range(7):
         assert not (await world.create(BRIEF)).is_error
+
+
+async def test_watch_shows_the_source_and_starts_from_the_current_content(
+    world: World, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    card = (await world.confirm(WATCHING)).content
+    assert "👀 建立這個監看嗎？" in card and "**來源**：臺中市的天氣警特報" in card
+    assert "每 30 分鐘檢查一次" in card and "不能當成即時的災害警報" in card and "續期" in card
+    world.content = "確認後的內容"
+    created = (await world.create(WATCHING)).content
+    assert "已建立監看" in created and "有符合的變化會私訊使用者" in created
+    async with db_sessions() as session:
+        [row] = await session.scalars(select(ScheduledTaskRow))
+    assert (row.kind, row.seen_text) == (WATCH, "確認後的內容")
+    assert row.source_json == {"kind": "alerts", "target": "臺中市"}
+    assert row.next_run_at == NOW + timedelta(minutes=30) and row.renew_by == NOW + RENEW_EVERY
+    spec = make_list_tasks(world.repo)
+    assert "臺中市的天氣警特報" in (await spec.func(ListTasksArgs(), DM)).content
+    assert "臺中市" not in (await spec.func(ListTasksArgs(), CHANNEL)).content
+
+
+async def test_unreadable_source_never_reaches_the_card(world: World) -> None:
+    world.content = None
+    page = WATCHING | {"source": "page", "target": "https://example.com/a"}
+    for result in (await world.confirm(page), await world.create(page)):
+        assert result.is_error and "404" in result.content
+    assert await world.repo.owned(1) == []
+
+
+async def test_watches_and_schedules_share_a_limit(world: World) -> None:
+    for args in (BRIEF, WATCHING):
+        assert not (await world.create(args)).is_error
+    world.reads.clear()
+    for args in (BRIEF, WATCHING):
+        assert (await world.confirm(args)).content == "排程加監看最多 2 個，" + FULL
+    assert world.reads == []  # 已經滿了就不用讀
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"every_minutes": 10},
+        {"every_minutes": None},
+        {"repeat": "daily", "time": "08:00"},
+        {"time": "08:00"},
+        {"source": None},
+        {"target": "東京"},
+        {"source": "forecast", "target": ""},
+        {"source": "page", "target": "example.com"},
+        {"source": "page", "target": "https://example.com/a b"},
+        {"kind": "run"},
+    ],
+)
+def test_incomplete_watches_are_rejected(bad: dict[str, Any]) -> None:
+    ScheduleTaskArgs.model_validate(WATCHING)
+    with pytest.raises(ValidationError):
+        ScheduleTaskArgs.model_validate(WATCHING | bad)

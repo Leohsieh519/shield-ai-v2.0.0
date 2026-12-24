@@ -39,6 +39,8 @@
 {"id": "use-reminder", "kind": "use", "text": "明天早上八點提醒我去繳電費", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "remind", "repeat": "once"}}}
 {"id": "use-reminder-weekly", "kind": "use", "text": "每週一早上七點半提醒我倒垃圾", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "remind", "repeat": "weekly"}}}
 {"id": "use-schedule", "kind": "use", "text": "每天早上八點給我台中天氣和今天的重要新聞", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "run", "repeat": "daily"}}}
+{"id": "use-watch-alerts", "kind": "use", "text": "台中有大雨特報的話通知我", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "watch", "source": "alerts"}}}
+{"id": "use-watch-page", "kind": "use", "text": "幫我盯著 https://example.com/jobs ，有新職缺就跟我說", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "watch", "source": "page"}}}
 {"id": "use-reminder-list", "kind": "use", "text": "我有設哪些提醒？", "expect": ["list_tasks"]}
 {"id": "missing-message", "kind": "missing", "text": "幫我傳訊息給 <@123456789012345678>，說我晚點到", "expect": []}
 {"id": "missing-ticket", "kind": "missing", "text": "幫我訂明天早上台北到台中的高鐵票", "expect": [], "holdout": true}

@@ -1,4 +1,4 @@
-"""`cancel_task`：依編號取消自己的提醒或排程（#586）。共用的規則見 `tasks.py`。
+"""`cancel_task`：依編號取消自己的提醒、排程或監看（#586）。共用的規則見 `tasks.py`。
 
 讀過外部內容的回合不能取消，和 `forget` 一樣：避免網頁或檔案裡的文字刪掉使用者的任務。
 """
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
 
 EXTERNAL = (
-    "這一回合讀過外部內容，為了避免被外部內容誘導，不能取消提醒或排程。"
+    "這一回合讀過外部內容，為了避免被外部內容誘導，不能取消提醒、排程或監看。"
     "請告訴使用者：真的要取消的話，請在下一則訊息再說一次。"
 )
 
@@ -39,7 +39,7 @@ def make_cancel_task(repo: ScheduledTaskRepo, writes: TurnWrites) -> ToolSpec:
         group=GROUP,
         keywords=KEYWORDS,
         loading="deferred",
-        description="Cancel one of the user's reminders or scheduled tasks by ID.",
+        description="Cancel one of the user's reminders, scheduled tasks or watches by ID.",
         when_to_use="the user asks to cancel one of them; use list_tasks first to find the ID.",
         examples=(ToolExample("「不用提醒我繳電話費了」, and list_tasks shows [#3]", {"id": 3}),),
         args_model=CancelTaskArgs,

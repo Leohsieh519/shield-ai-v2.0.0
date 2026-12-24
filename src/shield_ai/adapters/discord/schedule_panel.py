@@ -16,6 +16,7 @@ from discord import ui
 from shield_ai.adapters.discord.ui import panel, theme
 from shield_ai.scheduler import RUN, Resumed, Rule, TaskManager
 from shield_ai.scheduler.booking import NAMES
+from shield_ai.scheduler.source import Source
 from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
 from shield_ai.tools.builtin.tasks import ICONS, MAX_TEXT, when
 
@@ -23,7 +24,10 @@ PAGE = "schedule"
 PAGE_SIZE = 10
 MAX_PROMPT = 80
 
-EMPTY = "還沒有提醒或排程。跟我說「明天下午三點提醒我…」或「每天早上八點給我…」就能建立。"
+EMPTY = (
+    "還沒有提醒、排程或監看。跟我說「明天下午三點提醒我…」「每天早上八點給我…」"
+    "或「台中有大雨特報就通知我」就能建立。"
+)
 HIDDEN = "（在和我的私訊裡開 `/任務` 才會顯示內容）"
 OFF = "⚠️ 提醒與排程目前關閉，下面的都不會執行；重新開啟後會繼續。"
 PAUSED_NOTICE = "⏸ 已暫停。"
@@ -76,6 +80,9 @@ def _detail(task: TaskInfo, *, dm: bool) -> str:
         content,
         f"**時間**：{_when(task)}",
     ]
+    if task.source is not None and dm:
+        label = discord.utils.escape_markdown(Source.model_validate(task.source).label)
+        lines.insert(2, f"**來源**：{label}")
     if task.status == PAUSED:
         lines.append(f"**狀態**：⏸ 已暫停（{task.pause_reason}）")
     elif task.next_run_at is not None:
