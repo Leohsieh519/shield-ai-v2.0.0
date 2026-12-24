@@ -1557,7 +1557,9 @@ async def test_moderation_resolve(
     ]
 
 
-async def test_moderation_resolve_already_resolved(catalog: Catalog, home: Home) -> None:
+async def test_moderation_resolve_already_resolved(
+    catalog: Catalog, home: Home, dm: "FakeUser"
+) -> None:
     event_id = await _add_event(home)
     panel = await _moderation_panel(catalog, home)
     await panel._mod_pick(FakeInteraction(values=[str(event_id)]))  # type: ignore[arg-type]
@@ -1571,8 +1573,8 @@ async def test_moderation_resolve_already_resolved(catalog: Catalog, home: Home)
     )
     click = FakeInteraction()
     await panel._mod_false(click)  # type: ignore[arg-type]
-    assert click.response.sent[0][0] == RESOLVED_ELSEWHERE and not click.response.edited
-    assert panel.origin.original == [panel]  # type: ignore[attr-defined]
+    assert dm.sent == [] and click.original == [panel]
+    assert RESOLVED_ELSEWHERE in _text(panel)
     assert panel.queue.total == 0  # type: ignore[union-attr]
     stored = await home.moderation.get(event_id)
     assert stored is not None and stored.status == "confirmed"  # 沒有被蓋掉
@@ -2031,7 +2033,10 @@ async def test_false_positive_dm_only_has_what_he_wrote(
 async def test_false_positive_undelivered_dm_is_only_noted(
     catalog: Catalog, home: Home, dm: FakeUser
 ) -> None:
-    dm.error = discord.Forbidden(FakeHTTPResponse(403), "Cannot send messages")  # type: ignore[arg-type]
+    dm.error = discord.Forbidden(
+        SimpleNamespace(status=403, reason="Forbidden"),  # type: ignore[arg-type]
+        "Cannot send messages to this user",
+    )
     panel, event_id = await _picked(catalog, home)
     with capture_logs() as logs:
         await _press(panel, "_mod_false")
@@ -4301,7 +4306,9 @@ async def test_moderation_pages(catalog: Catalog, home: Home) -> None:
     assert panel.queue.page == 0  # type: ignore[union-attr]
 
 
-async def test_moderation_last_page_shrinks_after_handling(catalog: Catalog, home: Home) -> None:
+async def test_moderation_last_page_shrinks_after_handling(
+    catalog: Catalog, home: Home, dm: FakeUser
+) -> None:
     """最後一頁的事件都處理完：回到新的最後一頁，不停在空白頁。"""
     ids = [await _add_event(home) for _ in range(9)]
     panel = await _moderation_panel(catalog, home)

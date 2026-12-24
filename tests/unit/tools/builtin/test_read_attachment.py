@@ -134,6 +134,12 @@ async def test_blocked_page_is_recorded_as_input() -> None:
     await _read(inputs, Guard(), violations=allowed, id=1)
     assert allowed.events == []
 
+    # 人工標成誤判的同一段內容：可以讀，不再寫事件（#598）
+    log.released = "一般內容 壞東西"
+    inputs = _inputs(InputFile(1, "a.txt", "text", 10, text="一般內容 壞東西"))
+    read = await _read(inputs, Guard("壞東西"), violations=log, id=1)
+    assert not read.is_error and len(log.events) == 1
+
 
 async def test_blocked_attachment_stops_for_this_turn() -> None:
     """同一回合某個附件有一頁被擋下後不再讀它：每個附件每回合最多一筆事件、算一次（#138）。"""
