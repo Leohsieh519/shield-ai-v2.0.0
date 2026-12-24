@@ -195,6 +195,9 @@ LAST_STEP = Message(
     "不完整的地方說明還缺什麼，不要再說接下來要做什麼。",
 )
 """附在最後一次請求的尾端；不寫進 `messages`（#581）。"""
+LOW_STEPS = 3
+"""剩幾步時開始提醒模型收尾（含不能用工具的最後一步）。"""
+FOUND = "以下是這次用工具查到的資料，工具已經用完了，根據它們回答上面的問題。"
 NO_ANSWER = "這次沒有整理出答案。可以把問題拆小一點再問一次。"
 DENIED = "使用者拒絕了這個操作，沒有執行。不要再呼叫同一個操作；換別的方法，或直接回答。"
 """拒絕時交回模型的工具結果（07 §7）。"""
@@ -252,6 +255,23 @@ def _merge(calls: dict[int, _PartialCall], delta: ToolCallDelta) -> None:
     call.arguments += delta.arguments_delta
     if delta.provider_meta is not None:
         call.provider_meta = delta.provider_meta
+
+
+def _steps_left(left: int) -> Message:
+    return Message(
+        "system",
+        f"還剩 {left} 步，最後一步不能使用工具。只補查真的還缺的資料，夠了就直接寫出回答；"
+        "需要附檔案時，現在就建立。",
+    )
+
+
+def _without_calls(messages: Sequence[Message]) -> tuple[Message, ...]:
+    """拿掉工具呼叫的往來，查到的資料改成接在最後的一則訊息（不可信標記照原樣留著）。"""
+    found = [m.content for m in messages if m.role == "tool"]
+    if not found:
+        return tuple(messages)
+    kept = (m for m in messages if m.role != "tool" and not m.tool_calls)
+    return (*kept, Message("user", "\n\n".join((FOUND, *found))))
 
 
 def _add(total: Usage | None, usage: Usage) -> Usage:
@@ -718,9 +738,12 @@ class AgentLoop:
                 yield StateChanged("limit")
             # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
             recitation = self._planner.recitation(session_id) if self._planner is not None else None
-            tail = [
-                m for m in (recitation, LAST_STEP if last and (step > 0 or retried) else None) if m
-            ]
+            closing = None
+            if last and (step > 0 or retried):
+                closing = LAST_STEP
+            elif 0 < step >= self._max_steps - LOW_STEPS:
+                closing = _steps_left(self._max_steps - step)
+            tail = [m for m in (recitation, closing) if m]
             choices = await self._choices(turn)
             tools = offered(
                 self._tools.values(),
@@ -731,7 +754,8 @@ class AgentLoop:
             )
             request = ChatRequest(
                 model="",  # Router 換成實際模型的 ID
-                messages=(*messages, *tail),
+                # 有些模型看到前面都是工具呼叫就會照著繼續呼叫，不給工具也一樣（#581）
+                messages=(*(_without_calls(messages) if retried else messages), *tail),
                 tools=()
                 if retried
                 else tuple(
@@ -811,7 +835,14 @@ class AgentLoop:
             # 最後一步只看這一步寫的：前面的「我先查一下」不算答案
             answer = "".join(text if last else turn.answer)
             if not calls and not turn.files and not answer.strip():
-                log.warning("blank_answer", step=step, model=used.model_id if used else None)
+                log.warning(
+                    "blank_answer",
+                    step=step,
+                    model=used.model_id if used else None,
+                    retried=retried,
+                    asked=[c.name for _, c in sorted(partial.items())],
+                    output_tokens=step_usage.output_tokens if step_usage else None,
+                )
                 if retried:
                     yield TurnFailed(NO_ANSWER, retryable=True)
                     return

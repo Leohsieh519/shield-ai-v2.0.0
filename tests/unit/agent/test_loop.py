@@ -368,6 +368,37 @@ async def test_blank_last_step_asks_again_without_tools(empty: list[ChatChunk]) 
     assert events.count(StateChanged("limit")) == 1
 
 
+async def test_asking_again_hides_the_tool_calls_but_keeps_the_results() -> None:
+    """模型看到前面都是工具呼叫就照著繼續呼叫，不給工具也一樣，重問還是空白（#581）。"""
+
+    class Copycat(FakeProvider):
+        """歷史裡有工具呼叫就再呼叫一次（2026-12-25 評測時 Nova 的行為）。"""
+
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            self.requests.append(request)
+            seen = any(m.tool_calls or m.role == "tool" for m in request.messages)
+            first = len(self.requests) == 1
+            for chunk in calls(("c", "a", {"value": "1"})) if seen or first else text("總結"):
+                yield chunk
+
+    provider = Copycat()
+    events = await run(provider, [make_tool("a")], max_steps=3)
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == "總結"
+    before, again = provider.requests[-2:]
+    results = [m.content for m in before.messages if m.role == "tool"]
+    assert len(results) == 2 and all(r in again.messages[-2].content for r in results)
+    assert again.messages[-1] == LAST_STEP
+    assert any(m.role == "user" and m.content == INBOUND.text for m in again.messages)
+
+
+async def test_model_is_told_when_few_steps_are_left() -> None:
+    provider = FakeProvider(*[calls((f"c{i}", "a", {"value": "1"})) for i in range(4)], text("好"))
+    await run(provider, [make_tool("a")], max_steps=5)
+    ends = [r.messages[-1].content for r in provider.requests]
+    assert ["還剩" in e for e in ends] == [False, False, True, True, False]
+    assert "還剩 3 步" in ends[2] and "還剩 2 步" in ends[3] and ends[4] == LAST_STEP.content
+
+
 async def test_blank_twice_fails_with_reason() -> None:
     provider = FakeProvider(calls(("c0", "a", {"value": "1"})), text(""), text(""))
     events = await run(provider, [make_tool("a")], max_steps=2)
