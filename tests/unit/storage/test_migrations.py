@@ -326,3 +326,25 @@ def test_task_renewal_keeps_rows_and_ids(tmp_path: Path) -> None:
         assert conn.execute("SELECT id, prompt FROM scheduled_tasks").fetchall() == [(1, "x")]
         [(sql,)] = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'scheduled_tasks'")
         assert "AUTOINCREMENT" in sql and "renew" not in sql
+
+
+def test_task_watch_keeps_rows_and_ids(tmp_path: Path) -> None:
+    """0024 只加監看的兩個欄位；升級與退回都留住任務，編號照樣不重複使用（#586）。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+    command.upgrade(config, "0023")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO scheduled_tasks (user_id, kind, prompt, rule_json, timezone, status,"
+            " failures, created_at) VALUES (1, 'run', 'x', '{}', 'Asia/Taipei', 'active', 0,"
+            " '2026-12-24 00:00:00')"
+        )
+    command.upgrade(config, "0024")
+    with sqlite3.connect(db_path) as conn:
+        query = "SELECT prompt, source_json, seen_text FROM scheduled_tasks"
+        assert conn.execute(query).fetchall() == [("x", None, None)]
+    command.downgrade(config, "0023")
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT id, prompt FROM scheduled_tasks").fetchall() == [(1, "x")]
+        [(sql,)] = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'scheduled_tasks'")
+        assert "AUTOINCREMENT" in sql and "seen_text" not in sql

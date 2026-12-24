@@ -66,7 +66,7 @@ QUOTA_KEYS = (
     QuotaKey(SEARCH_POINTS, "每次搜尋扣的點數", "points", "global"),
     QuotaKey(IMAGE_POINTS, "每次生圖扣的點數", "points", "global"),
     QuotaKey(MAX_REMINDERS, "每人最多幾個提醒", "count", "user"),
-    QuotaKey(MAX_SCHEDULES, "每人最多幾個排程", "count", "user"),
+    QuotaKey(MAX_SCHEDULES, "每人最多幾個排程加監看", "count", "user"),
     QuotaKey(DAILY_RUNS, "每人每天自動執行幾次排程", "count", "user"),
 )
 _BY_KEY = {k.key: k for k in QUOTA_KEYS}

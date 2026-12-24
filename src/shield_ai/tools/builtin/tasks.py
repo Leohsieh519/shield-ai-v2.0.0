@@ -6,7 +6,7 @@
 
 from datetime import datetime
 
-from shield_ai.scheduler import REMIND, RUN, Rule, zone
+from shield_ai.scheduler import REMIND, RUN, WATCH, Rule, zone
 from shield_ai.scheduler.booking import NAMES
 from shield_ai.scheduler.rule import TAIPEI
 from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
@@ -14,7 +14,7 @@ from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
 GROUP = "tasks"
 KEYWORDS = ("提醒", "排程", "定時", "鬧鐘", "取消提醒", "我的提醒", "reminder", "schedule")
 MAX_TEXT = 500
-ICONS = {REMIND: "⏰", RUN: "🗓"}
+ICONS = {REMIND: "⏰", RUN: "🗓", WATCH: "👀"}
 
 _WEEKDAYS = "一二三四五六日"
 
@@ -22,6 +22,10 @@ _WEEKDAYS = "一二三四五六日"
 def when(rule: Rule, at: datetime, timezone: str) -> str:
     """給人看的時間，例如「每週一、三 08:00」；`at` 是下一次。"""
     note = "" if timezone == TAIPEI else f"（{timezone} 時間）"
+    if rule.every is not None:
+        hours, minutes = divmod(rule.every, 60)
+        return f"每 {f'{hours} 小時' if not minutes else f'{rule.every} 分鐘'}檢查一次"
+    assert rule.time is not None  # `Rule` 檢查過：時間和間隔剛好一個
     if rule.date is not None:
         local = at.astimezone(zone(timezone))
         return f"{local:%Y-%m-%d}（星期{_WEEKDAYS[local.weekday()]}）{local:%H:%M}，只有一次{note}"

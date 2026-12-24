@@ -135,6 +135,14 @@ async def test_global_spend(usage_repo: UsageRepo, make: MakeQuota) -> None:
     assert spend["monthly"] == pytest.approx((2.75, 20.0))
 
 
+async def test_budget_left(usage_repo: UsageRepo, make: MakeQuota) -> None:
+    """背景工作（監看，#586）：任一個全域預算用完就不呼叫模型。"""
+    quota = make()
+    assert await quota.budget_left()
+    await usage_repo.add(event(1, "a", 1.0))
+    assert not await quota.budget_left()
+
+
 async def test_guild_budget(usage_repo: UsageRepo, make: MakeQuota) -> None:
     quota = make(daily_budget_usd=100.0, monthly_budget_usd=100.0)
     await usage_repo.add(event(2, "x", 0.5, guild=GUILD))

@@ -12,11 +12,14 @@ from shield_ai.control.quotas import MAX_REMINDERS, MAX_SCHEDULES, NO_LIMIT
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.scheduler.rule import TAIPEI, Rule, zone
-from shield_ai.scheduler.runner import REMIND, RENEW_EVERY, RUN
+from shield_ai.scheduler.runner import REMIND, RENEW_EVERY, RUN, WATCH
+from shield_ai.scheduler.source import Source
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 
-NAMES = {REMIND: "提醒", RUN: "排程"}
-LIMIT_KEYS = {REMIND: MAX_REMINDERS, RUN: MAX_SCHEDULES}
+NAMES = {REMIND: "提醒", RUN: "排程", WATCH: "監看"}
+LIMIT_KEYS = {REMIND: MAX_REMINDERS, RUN: MAX_SCHEDULES, WATCH: MAX_SCHEDULES}
+TOGETHER = {REMIND: (REMIND,), RUN: (RUN, WATCH), WATCH: (RUN, WATCH)}
+"""排程和監看合計（F15）。"""
 
 INCOGNITO = "無痕模式開啟中，不能保存提醒或排程。先用 `/無痕` 關閉再試。"
 NO_DM = "目前不允許 bot 私訊，結果送不到。先到 `/設定` →「🔔 通知」允許私訊。"
@@ -28,7 +31,8 @@ TaskLimit = Callable[[int, str], Awaitable[int]]
 
 
 def full(kind: str, limit: int) -> str:
-    return f"{NAMES[kind]}最多 {limit} 個，已經到上限了。先取消不需要的（`/任務`）。"
+    names = "加".join(NAMES[k] for k in TOGETHER[kind])
+    return f"{names}最多 {limit} 個，已經到上限了。先取消不需要的（`/任務`）。"
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,12 +73,23 @@ class Booking:
         if not (await self._access.check(user_id, None, 0)).allowed:
             return NO_ACCESS
         limit = await self._limit(user_id, LIMIT_KEYS[kind])
-        if limit != NO_LIMIT and await self._repo.count(user_id, kind) >= limit:
+        if limit != NO_LIMIT and await self._repo.count(user_id, TOGETHER[kind]) >= limit:
             return full(kind, limit)
         return None
 
-    async def create(self, user_id: int, kind: str, text: str, rule: Rule) -> Booked | str:
-        """建立並回傳編號；不能建立時回傳原因。時區用個人設定的。"""
+    async def create(
+        self,
+        user_id: int,
+        kind: str,
+        text: str,
+        rule: Rule,
+        *,
+        source: Source | None = None,
+        seen: str | None = None,
+    ) -> Booked | str:
+        """建立並回傳編號；不能建立時回傳原因。時區用個人設定的。
+
+        監看要給 `source` 和目前的內容 `seen`：從這裡開始比對。"""
         if reason := await self.refusal(user_id, kind):
             return reason
         timezone = (await self.profile(user_id)).timezone or TAIPEI
@@ -84,10 +99,21 @@ class Booking:
             return PAST
         renew_by = now + RENEW_EVERY if renews(kind, rule) else None
         data = rule.model_dump(mode="json")
-        task_id = await self._repo.add(user_id, kind, text, data, timezone, at, now, renew_by)
+        task_id = await self._repo.add(
+            user_id,
+            kind,
+            text,
+            data,
+            timezone,
+            at,
+            now,
+            renew_by,
+            source.model_dump() if source else None,
+            seen,
+        )
         return Booked(task_id, at)
 
 
 def renews(kind: str, rule: Rule) -> bool:
-    """重複的排程要續期（F15）：忘記取消的不會一直花錢。"""
-    return kind == RUN and rule.date is None
+    """重複的排程與監看要續期（F15）：忘記取消的不會一直花錢。"""
+    return kind != REMIND and rule.date is None

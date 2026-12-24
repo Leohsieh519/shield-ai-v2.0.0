@@ -207,6 +207,7 @@ class UserData:
                     "kind",
                     "prompt",
                     "rule_json",
+                    "source_json",
                     "timezone",
                     "status",
                     "pause_reason",

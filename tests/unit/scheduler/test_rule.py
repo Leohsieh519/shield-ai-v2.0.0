@@ -63,3 +63,10 @@ def test_rejects_bad_rules(bad: dict[str, object]) -> None:
 def test_round_trips_through_json() -> None:
     rule = Rule(time=time(8), weekdays=(0, 2))
     assert Rule.model_validate(rule.model_dump(mode="json")) == rule
+
+
+def test_every_counts_from_now_and_has_a_minimum() -> None:
+    assert Rule(every=90).next_after(NOW, TAIPEI) == NOW + timedelta(minutes=90)
+    for bad in ({"every": 29}, {"every": 30, "time": time(8)}, {"every": 30, "weekdays": (1,)}, {}):
+        with pytest.raises(ValidationError):
+            Rule.model_validate(bad)

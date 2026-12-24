@@ -700,7 +700,7 @@ class ScheduledTaskRow(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
     kind: Mapped[str] = mapped_column(Text)
-    """`remind`（提醒）或 `run`（排程）；監看之後加。"""
+    """`remind`（提醒）、`run`（排程）或 `watch`（監看）。"""
     prompt: Mapped[str] = mapped_column(Text)
     rule_json: Mapped[dict[str, Any]] = mapped_column(JSON)
     """`scheduler.Rule`：日期、時間、星期幾。"""
@@ -717,4 +717,8 @@ class ScheduledTaskRow(Base):
     """這之前沒有續期就暫停；NULL 是不用續（提醒、一次性的排程）。"""
     renew_asked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     """這一期問過要不要續的時間；沒問過的不會因為到期而暫停。"""
+    source_json: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    """監看的來源（`scheduler.source.Source`）；其他種類是 NULL。"""
+    seen_text: Mapped[str | None] = mapped_column(Text)
+    """監看上次讀到的內容，用來比對有沒有變。"""
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
