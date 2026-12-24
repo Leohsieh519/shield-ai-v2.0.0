@@ -180,6 +180,14 @@ PREVIEW_CHARS = 1000
 """核准卡參數預覽的長度上限（#269）。"""
 REASON_CHARS = 300
 """核准卡上模型寫的理由的長度上限。"""
+UNATTENDED = (
+    "這是使用者事先排定、時間到自動執行的任務，使用者現在不在場：不能提問，也不用等確認，"
+    "直接做完並給出結果。缺少資料或查不到時，做能做的部分並說明缺了什麼。"
+)
+"""自動執行的回合附加的說明（#586）。"""
+UNATTENDED_WRITES = frozenset({"create_file"})
+"""沒有人在場時也能用的 `WRITE` 工具：只產生檔案附在卡片上，不改動任何東西。"""
+
 LAST_STEP = Message(
     "system",
     "這是最後一步，不能再使用工具。用目前查到的資料直接寫出完整的回答；"
@@ -507,7 +515,7 @@ class AgentLoop:
             settings = Message("system", block) if block else None
             recalls = not incognito and reads_memory(profile, bot_dm=inbound.scope.bot_dm)
             remembered = await self._recall(inbound) if recalls else None
-            keeps = not incognito and keeps_history(profile)
+            keeps = not incognito and not inbound.unattended and keeps_history(profile)
             loaded = await self._load(self._memory, inbound) if self._memory and keeps else None
             history = loaded.history if loaded else ()
             turn = Turn(inbound, [], loaded, charge=charge, skills=available)
@@ -526,6 +534,7 @@ class AgentLoop:
             turn.messages = [
                 # 日期接在固定的 system prompt 最後：前面的部分和工具清單仍然命中快取（05 §7）
                 Message("system", f"{self._system}\n\n{today_block(self._clock())}"),
+                *([Message("system", UNATTENDED)] if inbound.unattended else []),
                 *([settings] if settings else []),
                 *([remembered] if remembered else []),
                 *([_summary_message(loaded.summary)] if loaded and loaded.summary else []),
@@ -669,6 +678,8 @@ class AgentLoop:
         inbound = turn.inbound
         try:
             visible = await self._visible(inbound)
+            if inbound.unattended:
+                visible = await self._unattended(visible, inbound)
         except Exception as exc:
             # 讀不到旗標時拒絕（fail-closed）：放行等於被關閉的工具又能用
             log.error("flags_check_failed", error=type(exc).__name__)
@@ -1438,6 +1449,16 @@ class AgentLoop:
                 user_id=inbound.user.id,
             ):
                 names.add(spec.name)
+        return frozenset(names)
+
+    async def _unattended(self, visible: frozenset[str], inbound: InboundMessage) -> frozenset[str]:
+        """沒有人在場時能用的工具（#586）：唯讀的與 `create_file`；要提問、要核准的都不給。"""
+        names = set()
+        for name in visible - {ASK_USER}:
+            spec = self._tools[name]
+            harmless = spec.risk in (Risk.NONE, Risk.READ_EXTERNAL) or name in UNATTENDED_WRITES
+            if harmless and not await self._needs_approval(spec, inbound):
+                names.add(name)
         return frozenset(names)
 
     @staticmethod

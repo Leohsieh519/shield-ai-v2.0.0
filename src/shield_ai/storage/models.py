@@ -700,7 +700,7 @@ class ScheduledTaskRow(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
     kind: Mapped[str] = mapped_column(Text)
-    """`remind`；排程與監看之後加。"""
+    """`remind`（提醒）或 `run`（排程）；監看之後加。"""
     prompt: Mapped[str] = mapped_column(Text)
     rule_json: Mapped[dict[str, Any]] = mapped_column(JSON)
     """`scheduler.Rule`：日期、時間、星期幾。"""

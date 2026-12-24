@@ -111,12 +111,31 @@ class ScheduledTaskRepo:
             )
         )
 
-    async def due(self, now: datetime) -> Sequence[ScheduledTask]:
+    async def ran_since(self, user_id: int, kind: str, since: datetime) -> int:
+        """`since` 之後執行過的任務數。每個任務一天最多一次，所以就是次數；做完刪掉的一次性任務
+        不算（每個都是本人按過確認的）。"""
+        async with self._sessions() as session:
+            found = await session.scalar(
+                select(func.count())
+                .select_from(ScheduledTaskRow)
+                .where(
+                    ScheduledTaskRow.user_id == user_id,
+                    ScheduledTaskRow.kind == kind,
+                    ScheduledTaskRow.last_run_at >= since,
+                )
+            )
+            return found or 0
+
+    async def due(self, kind: str, now: datetime) -> Sequence[ScheduledTask]:
         """到期的任務，先到期的在前。"""
         async with self._sessions() as session:
             rows = await session.scalars(
                 select(ScheduledTaskRow)
-                .where(ScheduledTaskRow.status == ACTIVE, ScheduledTaskRow.next_run_at <= now)
+                .where(
+                    ScheduledTaskRow.kind == kind,
+                    ScheduledTaskRow.status == ACTIVE,
+                    ScheduledTaskRow.next_run_at <= now,
+                )
                 .order_by(ScheduledTaskRow.next_run_at, ScheduledTaskRow.id)
             )
             return [
@@ -162,6 +181,14 @@ class ScheduledTaskRepo:
                 .values(last_run_at=now, failures=0)
             )
 
+    async def failed(self, task_id: int, now: datetime) -> None:
+        """做了但沒有成功：等下一次，不重試。"""
+        await self._update(
+            update(ScheduledTaskRow)
+            .where(ScheduledTaskRow.id == task_id)
+            .values(last_run_at=now, failures=ScheduledTaskRow.failures + 1)
+        )
+
     async def retry(self, task_id: int, at: datetime) -> None:
         await self._update(
             update(ScheduledTaskRow)
@@ -176,12 +203,16 @@ class ScheduledTaskRepo:
             .values(status=PAUSED, pause_reason=reason)
         )
 
-    async def pause_interrupted(self, reason: str) -> int:
+    async def pause_interrupted(self, kind: str, reason: str) -> int:
         """上次做到一半就出錯或停機的一次性任務改成暫停，讓本人看得到。"""
         async with self._sessions.begin() as session:
             result = await session.execute(
                 update(ScheduledTaskRow)
-                .where(ScheduledTaskRow.status == ACTIVE, ScheduledTaskRow.next_run_at.is_(None))
+                .where(
+                    ScheduledTaskRow.kind == kind,
+                    ScheduledTaskRow.status == ACTIVE,
+                    ScheduledTaskRow.next_run_at.is_(None),
+                )
                 .values(status=PAUSED, pause_reason=reason)
             )
             assert isinstance(result, CursorResult)

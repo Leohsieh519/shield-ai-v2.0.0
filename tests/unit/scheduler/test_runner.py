@@ -8,8 +8,16 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.control.access import Decision
-from shield_ai.scheduler import REMIND, Delivery, Rule, Scheduler, zone
-from shield_ai.scheduler.runner import FAILED, INTERRUPTED, REFUSED
+from shield_ai.scheduler import REMIND, RUN, Delivery, Rule, Scheduler, zone
+from shield_ai.scheduler.runner import (
+    CAPPED,
+    ERROR,
+    ERRORS,
+    FAILED,
+    INTERRUPTED,
+    MAX_DAILY_RUNS,
+    REFUSED,
+)
 from shield_ai.storage.models import ScheduledTaskRow
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 
@@ -32,9 +40,16 @@ class World:
         self.results: list[Delivery | Exception] = []
         """接下來每次傳送的結果；用完就是成功。"""
         self.sent: list[tuple[int, str, datetime | None]] = []
+        self.runs: list[tuple[int, str, datetime | None]] = []
+        self.notices: list[tuple[int, str]] = []
         # 假的存取控制就是自己（`check`）
         self.scheduler = Scheduler(
-            self.repo, self, FakeFlags(self), self.remind, clock=lambda: self.now
+            self.repo,
+            self,
+            FakeFlags(self),
+            {REMIND: self.remind, RUN: self.auto_run},
+            self.notice,
+            clock=lambda: self.now,
         )
 
     async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> Decision:
@@ -48,20 +63,32 @@ class World:
             raise result
         return result
 
-    async def add(self, rule: Rule, user_id: int = 1, text: str = "繳費") -> int:
+    async def auto_run(self, user_id: int, text: str, planned: datetime | None) -> Delivery:
+        self.runs.append((user_id, text, planned))
+        result = self.results.pop(0) if self.results else Delivery.SENT
+        assert isinstance(result, Delivery)
+        return result
+
+    async def notice(self, user_id: int, text: str) -> Delivery:
+        self.notices.append((user_id, text))
+        return Delivery.SENT
+
+    async def add(
+        self, rule: Rule, user_id: int = 1, text: str = "繳費", kind: str = REMIND
+    ) -> int:
         at = rule.next_after(self.now, zone("Asia/Taipei"))
         assert at is not None
         return await self.repo.add(
-            user_id, REMIND, text, rule.model_dump(mode="json"), "Asia/Taipei", at, self.now
+            user_id, kind, text, rule.model_dump(mode="json"), "Asia/Taipei", at, self.now
         )
 
     async def rows(self) -> list[ScheduledTaskRow]:
         async with self.sessions() as session:
             return list(await session.scalars(select(ScheduledTaskRow)))
 
-    async def tick(self, now: datetime) -> None:
+    async def tick(self, now: datetime, kind: str = REMIND) -> None:
         self.now = now
-        await self.scheduler.tick()
+        await self.scheduler.tick(kind)
 
 
 class FakeFlags:
@@ -174,7 +201,7 @@ async def test_success_resets_failures(world: World) -> None:
 
 async def test_deleted_after_reading_is_not_run(world: World) -> None:
     await world.add(ONCE)
-    [task] = await world.repo.due(AT)
+    [task] = await world.repo.due(REMIND, AT)
     async with world.sessions.begin() as session:
         await session.delete(await session.get_one(ScheduledTaskRow, task.id))
     assert not await world.repo.claim(task, None)
@@ -186,3 +213,79 @@ async def test_log_has_no_content(world: World) -> None:
     with structlog.testing.capture_logs() as logs:
         await world.tick(AT)
     assert logs and "私人的事" not in str(logs)
+
+
+async def test_run_uses_its_own_handler_and_loop(world: World) -> None:
+    await world.add(DAILY, text="整理新聞", kind=RUN)
+    await world.tick(AT)  # 提醒的迴圈不碰排程
+    assert world.runs == [] and world.sent == []
+    await world.tick(AT, RUN)
+    await world.tick(AT + timedelta(seconds=20), RUN)
+    assert world.runs == [(1, "整理新聞", None)] and world.sent == []
+    [row] = await world.rows()
+    assert row.next_run_at == AT + timedelta(days=1) and row.last_run_at == AT
+
+
+async def test_reminder_loop_does_not_pause_a_running_run(world: World) -> None:
+    """一次性的排程正在做（`next_run_at` 是 NULL）時，提醒的迴圈不能當成中斷。"""
+    await world.add(ONCE, kind=RUN)
+    [task] = await world.repo.due(RUN, AT)
+    assert await world.repo.claim(task, None)
+    await world.tick(AT)
+    assert [r.status for r in await world.rows()] == ["active"]
+    await world.tick(AT, RUN)
+    assert [(r.status, r.pause_reason) for r in await world.rows()] == [("paused", INTERRUPTED)]
+
+
+async def test_failed_run_waits_for_next_time_and_pauses_after_three(world: World) -> None:
+    await world.add(DAILY, text="整理新聞", kind=RUN)
+    for day in range(3):
+        world.results = [Delivery.ERROR]
+        at = AT + timedelta(days=day)
+        await world.tick(at, RUN)
+        await world.tick(at + timedelta(minutes=10), RUN)  # 不重試
+        assert len(world.runs) == day + 1
+    [row] = await world.rows()
+    assert (row.status, row.pause_reason) == ("paused", ERRORS)
+    [(user_id, text)] = world.notices
+    assert user_id == 1 and "已經暫停" in text and "> 整理新聞" in text
+
+
+async def test_successful_run_resets_failures(world: World) -> None:
+    await world.add(DAILY, kind=RUN)
+    world.results = [Delivery.ERROR, Delivery.ERROR, Delivery.SENT, Delivery.ERROR]
+    for day in range(4):
+        await world.tick(AT + timedelta(days=day), RUN)
+    [row] = await world.rows()
+    assert (row.status, row.failures) == ("active", 1)
+
+
+async def test_failed_once_run_is_kept_as_paused(world: World) -> None:
+    await world.add(ONCE, kind=RUN)
+    world.results = [Delivery.ERROR]
+    await world.tick(AT, RUN)
+    assert [(r.status, r.pause_reason) for r in await world.rows()] == [("paused", ERROR)]
+
+
+async def test_daily_cap_is_per_user_and_resets_at_local_midnight(world: World) -> None:
+    for n in range(MAX_DAILY_RUNS + 1):
+        await world.add(DAILY, text=f"第 {n} 個", kind=RUN)
+    await world.add(DAILY, user_id=2, text="別人的", kind=RUN)
+    await world.tick(AT, RUN)
+    assert len([r for r in world.runs if r[0] == 1]) == MAX_DAILY_RUNS
+    assert (2, "別人的", None) in world.runs
+    [(user_id, text)] = world.notices
+    assert user_id == 1 and CAPPED in text and f"> 第 {MAX_DAILY_RUNS} 個" in text
+    # 隔天重新計算
+    world.runs.clear()
+    await world.tick(AT + timedelta(days=1), RUN)
+    assert len([r for r in world.runs if r[0] == 1]) == MAX_DAILY_RUNS
+
+
+async def test_capped_once_run_is_paused(world: World) -> None:
+    for _ in range(MAX_DAILY_RUNS):
+        await world.add(DAILY, kind=RUN)
+    await world.add(ONCE, kind=RUN)
+    await world.tick(AT, RUN)
+    paused = [r.pause_reason for r in await world.rows() if r.status == "paused"]
+    assert paused == [CAPPED]
