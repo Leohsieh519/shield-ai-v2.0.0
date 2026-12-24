@@ -234,7 +234,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", default="aither:aither-nova", help="回答的模型，`廠商:模型`")
     parser.add_argument("--judge", default="aither:aither-titan", help="評審模型，`廠商:模型`")
-    parser.add_argument("--concurrency", type=int, default=3)
+    parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--tier", nargs="+", choices=TIERS, help="只跑這幾級（空格分隔）")
     args = parser.parse_args()
     # Agent 迴圈每一步都會印日誌；評測只看警告

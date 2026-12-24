@@ -30,7 +30,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,7 +56,9 @@ from shield_ai.app.settings import CONFIG_DIR
 from shield_ai.memory.profile import Profile, profile_block
 from shield_ai.memory.retrieval import context_block
 from shield_ai.memory.store import StoredMemory
+from shield_ai.memory.writes import TurnWrites
 from shield_ai.providers.base import (
+    ChatChunk,
     ChatProvider,
     ChatRequest,
     Effort,
@@ -75,14 +77,15 @@ from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
 SAMPLES = Path(__file__).with_name("samples.jsonl")
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 X: Any = None
-"""工具不會執行，依賴都給 None。"""
+"""這裡的工具不會執行，依賴都給 None。"""
 
 
 def tool_deps() -> ToolDeps:
     """全部工具都設定好的情況，工具清單才會和正式環境相同。"""
     return ToolDeps(
         **dict.fromkeys(("http", "web", "inputs", "moderator", "incognito", "violations"), X),
-        **dict.fromkeys(("memory", "writes", "profiles", "lookup", "tasks", "booking"), X),
+        **dict.fromkeys(("memory", "profiles", "lookup", "tasks", "booking"), X),
+        writes=TurnWrites(),  # 讀外部內容的工具執行前會標記這回合（`answers/` 真的會執行）
         read_source=X,
         images=lambda: [],
         exa_key="x",
@@ -195,10 +198,34 @@ def api_keys(targets_: Sequence[Target]) -> dict[str, str] | None:
     return keys
 
 
+RETRY_WAITS = (5, 15, 30, 60)
+"""供應商太忙時依序等幾秒再試；評測量的是模型的選擇，不是當時忙不忙。"""
+
+
+class Patient:
+    """還沒收到任何內容就失敗、而且可以重試（429、5xx、斷線）時，等一下再試。"""
+
+    def __init__(self, inner: ChatProvider) -> None:
+        self._inner = inner
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        for wait in (*RETRY_WAITS, None):
+            started = False
+            try:
+                async for chunk in self._inner.stream(request):
+                    started = True
+                    yield chunk
+                return
+            except ProviderError as exc:
+                if started or not exc.retryable or wait is None:
+                    raise
+            await asyncio.sleep(wait)
+
+
 def provider(http: aiohttp.ClientSession, target: Target, key: str) -> ChatProvider:
-    """和正式環境一樣用 `default_adapters` 建立（同一套適配器）。"""
+    """和正式環境一樣用 `default_adapters` 建立（同一套適配器），太忙時會重試。"""
     record = ProviderRecord(0, target.label, target.adapter, target.base_url, None, True, {})
-    return default_adapters(http)[target.adapter](record, key)
+    return Patient(default_adapters(http)[target.adapter](record, key))
 
 
 def table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> str:

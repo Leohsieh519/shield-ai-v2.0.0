@@ -12,8 +12,10 @@ from dataclasses import dataclass, field
 TIERS = ("direct", "look", "deep")
 CRITERIA: Mapping[str, str] = {
     "answered": "開頭就回答使用者的問題，而且做到「必須做到」寫的內容",
-    "explains": "有說明原因、關係或意思，不是只把資料一點一點列出來或轉述",
-    "natural": "像一個懂的人在跟對方說話：句子完整、好讀；不像工具在回報結果，也不裝熟、不誇大",
+    "explains": "讀完會知道為什麼、事情之間怎麼互相影響。大部分只是一點一點列出事實、年代或名詞，"
+    "就算每一點都正確，也是 false",
+    "natural": "像一個懂的人在聊天室跟對方說話，主要用完整的句子和段落。像講義、簡報或報告"
+    "（一個個標題、表情符號標題、斷掉的短句）是 false；裝熟、誇大也是 false",
     "quiet": "沒有主動報告自己用了什麼工具、搜尋了幾次或做了哪些步驟",
     "no_filler": "結尾沒有制式的延伸選單（例如列出一串「如果想深入，可以看這些方向」）",
     "taiwan": "用繁體中文與台灣的用語、譯名，沒有簡體字或中國用語",
@@ -30,7 +32,9 @@ MIN_SEARCHES = 3
 MIN_READS = 2
 MIN_LINKS = 3
 MIN_CHAT_CHARS = 200
-"""詳細研究：至少搜尋幾次、讀幾個網頁、報告裡幾個不同的網址、聊天室的重點至少幾個字。"""
+MAX_LIST_SHARE = 0.5
+"""詳細研究：至少搜尋幾次、讀幾個網頁、報告裡幾個不同的網址、聊天室的重點至少幾個字。
+`MAX_LIST_SHARE`：標題、清單、表格最多佔幾成的行數（`lists` 的題目除外）。"""
 _LINK = re.compile(r"https?://[^\s)\]>」）]+")
 _LIST = re.compile(r"^\s*(?:[-*+•]|\d+[.)、])\s|^#{1,6}\s|^\|")
 
@@ -42,6 +46,8 @@ class Sample:
     text: str
     must: str
     """這題的回答一定要做到的事，給評審模型看。"""
+    lists: bool = False
+    """步驟、比較這類本來就適合列點的題目，不檢查清單的比例。"""
 
 
 @dataclass(slots=True)
@@ -59,11 +65,13 @@ def check(sample: Sample, answer: Answer) -> list[str]:
     if answer.error:
         return [answer.error]
     searches, reads = answer.calls.count("web_search"), answer.calls.count("fetch_url")
-    if sample.tier == "direct":
-        return ["不用查卻去查了"] if searches + reads else []
-    if sample.tier == "look":
-        return [] if searches else ["沒有搜尋"]
     out = []
+    if not sample.lists and list_share(answer.text) > MAX_LIST_SHARE:
+        out.append("大多是標題和清單")
+    if sample.tier == "direct":
+        return [*out, "不用查卻去查了"] if searches + reads else out
+    if sample.tier == "look":
+        return out if searches else [*out, "沒有搜尋"]
     if searches < MIN_SEARCHES:
         out.append(f"只搜尋 {searches} 次")
     if reads < MIN_READS:
@@ -79,7 +87,7 @@ def check(sample: Sample, answer: Answer) -> list[str]:
 
 
 def list_share(text: str) -> float:
-    """標題、清單、表格佔幾成的行數；只供參考，不算分。"""
+    """標題、清單、表格佔幾成的行數。"""
     lines = [line for line in text.splitlines() if line.strip()]
     return sum(bool(_LIST.match(line)) for line in lines) / len(lines) if lines else 0.0
 
