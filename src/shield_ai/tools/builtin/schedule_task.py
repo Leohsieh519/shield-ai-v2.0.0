@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 from shield_ai.control.access import AccessGate
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
-from shield_ai.scheduler import FLAG, REMIND, RUN, Rule, zone
+from shield_ai.scheduler import FLAG, REMIND, RENEW_EVERY, RUN, Rule, zone
 from shield_ai.scheduler.rule import TAIPEI
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
@@ -93,6 +93,11 @@ class ScheduleTaskArgs(BaseModel):
         return self
 
 
+def _renews(args: ScheduleTaskArgs) -> bool:
+    """重複的排程要續期（F15）：忘記取消的不會一直花錢。"""
+    return args.kind == RUN and args.repeat != "once"
+
+
 @dataclass(frozen=True, slots=True)
 class _Plan:
     rule: Rule
@@ -145,15 +150,17 @@ def make_schedule_task(
             time = f"按下確認後 {args.after_minutes} 分鐘，只有一次"
         else:
             time = f"{when(planned.rule, planned.at, planned.timezone)}\n**下一次**：<t:{stamp}:R>"
+        renewal = "\n-# 每 30 天要按一次續期，沒按會暫停。" if _renews(args) else ""
         return ToolResult(
             f"### {ICONS[args.kind]} 建立這個{NAMES[args.kind]}嗎？\n{quoted}\n**時間**：{time}\n"
-            f"{KEPT[args.kind]}"
+            f"{KEPT[args.kind]}{renewal}"
         )
 
     async def schedule_task(args: ScheduleTaskArgs, ctx: ToolContext) -> ToolResult:
         planned = await plan(args, ctx)
         if isinstance(planned, str):
             return ToolResult(planned, is_error=True)
+        now = clock()
         task_id = await repo.add(
             ctx.user.id,
             args.kind,
@@ -161,7 +168,8 @@ def make_schedule_task(
             planned.rule.model_dump(mode="json"),
             planned.timezone,
             planned.at,
-            clock(),
+            now,
+            now + RENEW_EVERY if _renews(args) else None,
         )
         text = when(planned.rule, planned.at, planned.timezone)
         return ToolResult(f"已建立{NAMES[args.kind]} [#{task_id}]：{text}。時間到會私訊使用者。")

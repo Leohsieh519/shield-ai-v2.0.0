@@ -4,6 +4,6 @@
 """
 
 from shield_ai.scheduler.rule import Rule, zone
-from shield_ai.scheduler.runner import FLAG, REMIND, RUN, Delivery, Scheduler
+from shield_ai.scheduler.runner import FLAG, REMIND, RENEW_EVERY, RUN, Delivery, Scheduler
 
-__all__ = ["FLAG", "REMIND", "RUN", "Delivery", "Rule", "Scheduler", "zone"]
+__all__ = ["FLAG", "REMIND", "RENEW_EVERY", "RUN", "Delivery", "Rule", "Scheduler", "zone"]

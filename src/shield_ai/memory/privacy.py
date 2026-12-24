@@ -212,6 +212,7 @@ class UserData:
                     "pause_reason",
                     "next_run_at",
                     "last_run_at",
+                    "renew_by",
                     "created_at",
                 )
                 for t in tasks

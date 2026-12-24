@@ -160,6 +160,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.flags,
         {REMIND: notifier.remind, RUN: auto_run.run},
         notifier.notice,
+        notifier.ask_renewal,
     )
     logged_in = asyncio.Event()
 
@@ -219,6 +220,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         reply_channels=servers.reply_channels,
         mention_hint=servers.mention_hint,
         on_task=tasks.press,
+        on_renew=scheduler.renew,
         on_approve=PendingApprovals(
             services.agent,
             services.sessions,

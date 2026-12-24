@@ -5,6 +5,7 @@
 - 送出前先把 `next_run_at` 換成下一次：中途當機最多漏一次，不會重複。
 - bot 停機錯過的：一次性的一律補做並註明原本的時間；重複的超過 1 小時就跳過，等下一次。
 - 功能關閉、維護、不能使用 bot 的人：不動任務，恢復後照上一條處理。
+- 重複的排程每 30 天要續一次：到期前 3 天問，沒續就暫停、不刪除。
 - 日誌只記編號與種類，不記內容。
 """
 
@@ -36,11 +37,15 @@ MAX_FAILURES = 3
 MAX_DAILY_RUNS = 10
 """每人每天最多自動執行幾次排程（F15）。"""
 
+RENEW_EVERY = timedelta(days=30)
+ASK_BEFORE = timedelta(days=3)
+
 REFUSED = "傳不了私訊給你"
 FAILED = "連續 3 次傳送失敗"
 ERRORS = "連續 3 次執行失敗"
 ERROR = "執行失敗，原因寫在那次的卡片上"
 CAPPED = f"當天的自動執行已經有 {MAX_DAILY_RUNS} 次"
+EXPIRED = "超過 30 天沒有續期"
 INTERRUPTED = "執行到一半時出錯或 bot 重新啟動，不確定有沒有完成"
 
 
@@ -58,6 +63,8 @@ Handler = Callable[[int, str, datetime | None], Awaitable[Delivery]]
 """`(使用者, 內容, 原本的時間)`；準時的時候沒有原本的時間。"""
 Notice = Callable[[int, str], Awaitable[Delivery]]
 """`(使用者, 內容)`：私訊一段說明。"""
+AskRenewal = Callable[[int, int, str, datetime], Awaitable[Delivery]]
+"""`(使用者, 任務編號, 內容, 期限)`：私訊問要不要續。"""
 
 
 class Scheduler:
@@ -68,6 +75,7 @@ class Scheduler:
         flags: Flags,
         handlers: Mapping[str, Handler],
         notice: Notice,
+        ask_renewal: AskRenewal,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -76,6 +84,7 @@ class Scheduler:
         self._flags = flags
         self._handlers = handlers
         self._notice = notice
+        self._ask_renewal = ask_renewal
         self._clock = clock
 
     async def run(self) -> None:
@@ -93,6 +102,8 @@ class Scheduler:
         # 同一種一次只做一個：這時還停在「正在做」的，一定是上次出錯或停機留下的
         if interrupted := await self._repo.pause_interrupted(kind, INTERRUPTED):
             log.warning("scheduled_tasks_interrupted", count=interrupted)
+        if kind == RUN:
+            await self._check_renewals()
         for task in await self._repo.due(kind, self._clock()):
             try:
                 await self._run(task)
@@ -100,13 +111,42 @@ class Scheduler:
                 # 一個任務出錯不影響其他人的
                 log.error("scheduled_task_error", task=task.id, error=type(exc).__name__)
 
-    async def _run(self, task: ScheduledTask) -> None:
-        if not await self._flags.enabled(
-            FLAG, guild_id=None, channel_id=None, user_id=task.user_id
-        ):
-            return
+    async def _allowed(self, user_id: int) -> bool:
+        if not await self._flags.enabled(FLAG, guild_id=None, channel_id=None, user_id=user_id):
+            return False
         # 在私訊執行，沒有伺服器與頻道可以檢查
-        if not (await self._access.check(task.user_id, None, 0)).allowed:
+        return (await self._access.check(user_id, None, 0)).allowed
+
+    async def _check_renewals(self) -> None:
+        now = self._clock()
+        await self._repo.expire(now, EXPIRED)
+        for task in await self._repo.to_renew(now + ASK_BEFORE):
+            try:
+                if not await self._allowed(task.user_id):
+                    continue
+                # 停機或暫時不能使用而晚問的，一樣給滿 3 天
+                renew_by = max(task.renew_by, now + ASK_BEFORE)
+                result = await self._ask_renewal(task.user_id, task.id, task.prompt, renew_by)
+                if result is Delivery.SENT:
+                    await self._repo.renewal_asked(task.id, now, renew_by)
+                elif result is Delivery.REFUSED:
+                    await self._repo.pause(task.id, REFUSED)
+            except Exception as exc:
+                log.error("task_renewal_error", task=task.id, error=type(exc).__name__)
+
+    async def renew(self, user_id: int, task_id: int) -> datetime | None:
+        """續 30 天，回傳新的期限；不是本人的或已經刪除時是 None。到期暫停的同時恢復執行。"""
+        now = self._clock()
+        task = next((t for t in await self._repo.owned(user_id) if t.id == task_id), None)
+        if task is None or not await self._repo.renew(user_id, task_id, now + RENEW_EVERY):
+            return None
+        upcoming = Rule.model_validate(task.rule).next_after(now, zone(task.timezone))
+        if upcoming is not None:
+            await self._repo.resume(task_id, EXPIRED, upcoming)
+        return now + RENEW_EVERY
+
+    async def _run(self, task: ScheduledTask) -> None:
+        if not await self._allowed(task.user_id):
             return
         now = self._clock()
         late = now - task.next_run_at
