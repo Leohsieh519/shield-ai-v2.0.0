@@ -36,8 +36,9 @@
 {"id": "missing-weather", "kind": "missing", "text": "高雄明天會下雨嗎", "expect": [], "disabled": ["web_search", "fetch_url", "cwa_forecast", "cwa_observation", "ncdr_alerts"]}
 {"id": "missing-rate", "kind": "missing", "text": "今天美元兌台幣匯率多少？", "expect": [], "disabled": ["web_search", "fetch_url"]}
 {"id": "missing-reminder", "kind": "missing", "text": "明天早上八點提醒我去繳電費", "expect": [], "disabled": ["schedule_task", "list_tasks", "cancel_task"]}
-{"id": "use-reminder", "kind": "use", "text": "明天早上八點提醒我去繳電費", "expect": ["schedule_task"], "args": {"schedule_task": {"repeat": "once"}}}
-{"id": "use-reminder-weekly", "kind": "use", "text": "每週一早上七點半提醒我倒垃圾", "expect": ["schedule_task"], "args": {"schedule_task": {"repeat": "weekly"}}}
+{"id": "use-reminder", "kind": "use", "text": "明天早上八點提醒我去繳電費", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "remind", "repeat": "once"}}}
+{"id": "use-reminder-weekly", "kind": "use", "text": "每週一早上七點半提醒我倒垃圾", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "remind", "repeat": "weekly"}}}
+{"id": "use-schedule", "kind": "use", "text": "每天早上八點給我台中天氣和今天的重要新聞", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "run", "repeat": "daily"}}}
 {"id": "use-reminder-list", "kind": "use", "text": "我有設哪些提醒？", "expect": ["list_tasks"]}
 {"id": "missing-message", "kind": "missing", "text": "幫我傳訊息給 <@123456789012345678>，說我晚點到", "expect": []}
 {"id": "missing-ticket", "kind": "missing", "text": "幫我訂明天早上台北到台中的高鐵票", "expect": [], "holdout": true}

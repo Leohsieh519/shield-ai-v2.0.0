@@ -5,7 +5,7 @@
   改成只更新卡片）。
 - 不允許 bot 私訊（`allow_dm = False`）時，D6 的轉私訊也不做：卡片改成提示並停止
   （`InteractionSink`）。
-- 提醒（#586）一律私訊；不允許私訊或傳不進去時回報，由 `scheduler` 暫停那個任務。
+- 提醒與排程（#586）一律私訊；不允許私訊或傳不進去時回報，由 `scheduler` 暫停那個任務。
 """
 
 from collections.abc import Awaitable, Callable
@@ -63,20 +63,27 @@ class Notifier:
 
     async def remind(self, user_id: int, text: str, planned: datetime | None) -> Delivery:
         """傳提醒；`planned` 是晚了的時候原本的時間。"""
-        if not await self.allows_dm(user_id):
-            return Delivery.REFUSED
         late = (
             f"\n-# 原本是 {discord.utils.format_dt(planned, 'f')}，晚了一些才送到。"
             if planned
             else ""
         )
+        return await self.notice(user_id, f"⏰ {text}{late}")
+
+    async def notice(self, user_id: int, text: str) -> Delivery:
+        sent = await self.dm(user_id, content=text)
+        return sent if isinstance(sent, Delivery) else Delivery.SENT
+
+    async def dm(self, user_id: int, **message: Any) -> discord.Message | Delivery:
+        """私訊本人，不會通知訊息裡提到的人；傳不了時回傳原因。"""
+        if not await self.allows_dm(user_id):
+            return Delivery.REFUSED
         try:
-            await (await self._dm(user_id)).send(
-                f"⏰ {text}{late}", allowed_mentions=discord.AllowedMentions.none()
+            return await (await self._dm(user_id)).send(
+                **message, allowed_mentions=discord.AllowedMentions.none()
             )
         except (discord.Forbidden, discord.NotFound):
             return Delivery.REFUSED
         except DISCORD_ERRORS as exc:
-            log.warning("提醒傳送失敗", status=reason(exc))
+            log.warning("私訊傳送失敗", status=reason(exc))
             return Delivery.FAILED
-        return Delivery.SENT

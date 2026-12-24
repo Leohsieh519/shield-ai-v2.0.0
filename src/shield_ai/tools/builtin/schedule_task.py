@@ -1,4 +1,4 @@
-"""`schedule_task`：建立提醒（#586）。共用的規則見 `tasks.py`。
+"""`schedule_task`：建立提醒或排程（#586）。共用的規則見 `tasks.py`。
 
 建立前一定要本人確認（`ToolSpec.confirm`，F15）：避免模型聽錯時間，也避免網頁或檔案裡的文字
 替使用者建立長期任務。確認卡和真的建立時各算一次時間。
@@ -14,12 +14,20 @@ from pydantic import BaseModel, Field, model_validator
 from shield_ai.control.access import AccessGate
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
-from shield_ai.scheduler import FLAG, REMIND, Rule, zone
+from shield_ai.scheduler import FLAG, REMIND, RUN, Rule, zone
 from shield_ai.scheduler.rule import TAIPEI
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.builtin.memory import profile_of
-from shield_ai.tools.builtin.tasks import GROUP, KEYWORDS, MAX_REMINDERS, MAX_TEXT, when
+from shield_ai.tools.builtin.tasks import (
+    GROUP,
+    ICONS,
+    KEYWORDS,
+    MAX_TASKS,
+    MAX_TEXT,
+    NAMES,
+    when,
+)
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -27,19 +35,32 @@ if TYPE_CHECKING:
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MAX_MINUTES = 60 * 24 * 7
 
-INCOGNITO = "使用者開啟了無痕模式，不能保存提醒。請告訴使用者先用 /無痕 關閉再試。"
-NO_DM = "使用者不允許 bot 私訊，提醒送不到。請告訴使用者先到 /設定 →「🔔 通知」允許私訊。"
-NO_ACCESS = "使用者目前不能在私訊使用 bot，提醒送不到，所以不能建立。"
-FULL = f"提醒已經有 {MAX_REMINDERS} 個，到上限了。請使用者先取消不需要的。"
+INCOGNITO = "使用者開啟了無痕模式，不能保存提醒或排程。請告訴使用者先用 /無痕 關閉再試。"
+NO_DM = "使用者不允許 bot 私訊，結果送不到。請告訴使用者先到 /設定 →「🔔 通知」允許私訊。"
+NO_ACCESS = "使用者目前不能在私訊使用 bot，結果送不到，所以不能建立。"
 PAST = "那個時間已經過了。請確認日期與時間後再呼叫。"
-KEPT = "-# 時間到會私訊你。內容會保存到送出或你取消為止。"
+KEPT = {
+    REMIND: "-# 時間到會私訊你。內容會保存到送出或你取消為止。",
+    RUN: "-# 時間到會自動執行，結果私訊給你。執行時只查資料和產生檔案，不能問你問題，"
+    "扣點和一般提問相同。內容會保存到做完或你取消為止。",
+}
+
+
+def full(kind: str) -> str:
+    return f"{NAMES[kind]}已經有 {MAX_TASKS[kind]} 個，到上限了。請使用者先取消不需要的。"
 
 
 class ScheduleTaskArgs(BaseModel):
+    kind: Literal["remind", "run"] = Field(
+        description="remind: send `text` as is. run: you carry out `text` at that time and send "
+        "the result (needs looking up or writing something new each time)"
+    )
     text: str = Field(
         min_length=1,
         max_length=MAX_TEXT,
-        description="What to remind the user about, in their language, without the time",
+        description="In the user's language, without the time. remind: what to remind them about. "
+        "run: the full instruction, understandable without this conversation (include the city, "
+        "topic, language or format they asked for)",
     )
     repeat: Literal["once", "daily", "weekly"]
     after_minutes: int | None = Field(
@@ -98,8 +119,8 @@ def make_schedule_task(
         # 時間到時用同一個條件檢查（`scheduler/runner.py`）：現在就過不了的不要建立
         if not (await access.check(user_id, None, 0)).allowed:
             return NO_ACCESS
-        if await repo.count(user_id, REMIND) >= MAX_REMINDERS:
-            return FULL
+        if await repo.count(user_id, args.kind) >= MAX_TASKS[args.kind]:
+            return full(args.kind)
         timezone = profile.timezone or TAIPEI
         tz = zone(timezone)
         now = clock()
@@ -124,7 +145,10 @@ def make_schedule_task(
             time = f"按下確認後 {args.after_minutes} 分鐘，只有一次"
         else:
             time = f"{when(planned.rule, planned.at, planned.timezone)}\n**下一次**：<t:{stamp}:R>"
-        return ToolResult(f"### ⏰ 建立這個提醒嗎？\n{quoted}\n**時間**：{time}\n{KEPT}")
+        return ToolResult(
+            f"### {ICONS[args.kind]} 建立這個{NAMES[args.kind]}嗎？\n{quoted}\n**時間**：{time}\n"
+            f"{KEPT[args.kind]}"
+        )
 
     async def schedule_task(args: ScheduleTaskArgs, ctx: ToolContext) -> ToolResult:
         planned = await plan(args, ctx)
@@ -132,7 +156,7 @@ def make_schedule_task(
             return ToolResult(planned, is_error=True)
         task_id = await repo.add(
             ctx.user.id,
-            REMIND,
+            args.kind,
             args.text,
             planned.rule.model_dump(mode="json"),
             planned.timezone,
@@ -140,32 +164,56 @@ def make_schedule_task(
             clock(),
         )
         text = when(planned.rule, planned.at, planned.timezone)
-        return ToolResult(f"已建立提醒 [#{task_id}]：{text}。時間到會私訊使用者。")
+        return ToolResult(f"已建立{NAMES[args.kind]} [#{task_id}]：{text}。時間到會私訊使用者。")
 
     return ToolSpec(
         name="schedule_task",
         group=GROUP,
         keywords=KEYWORDS,
-        description="Set a reminder that the bot sends to the user by DM at a set time.",
+        description="Set a reminder, or a task you carry out at a set time; the user gets a DM.",
         when_to_use=(
-            "the user asks to be reminded of something later. The user confirms on a card before "
+            "the user asks to be reminded of something later, or wants something done at a later "
+            "time or regularly (e.g. a daily news brief). The user confirms on a card before "
             "it is created, so do not ask for confirmation yourself."
         ),
         when_not_to_use=(
-            "the user did not ask for a reminder, or the time is unclear: ask first. It only sends "
-            "a fixed text: it cannot look things up, run tasks, or watch for changes."
+            "the user did not ask for it, or the time is unclear: ask first. It cannot watch for "
+            "changes ('tell me when...'), and a run cannot ask questions, save memories, make "
+            "images or post anywhere else."
         ),
         examples=(
             ToolExample(
                 "「明天下午三點提醒我繳電話費」, and today is 2026-12-24",
-                {"text": "繳電話費", "repeat": "once", "date": "2026-12-25", "time": "15:00"},
+                {
+                    "kind": "remind",
+                    "text": "繳電話費",
+                    "repeat": "once",
+                    "date": "2026-12-25",
+                    "time": "15:00",
+                },
             ),
             ToolExample(
-                "「半小時後叫我關火」", {"text": "關火", "repeat": "once", "after_minutes": 30}
+                "「半小時後叫我關火」",
+                {"kind": "remind", "text": "關火", "repeat": "once", "after_minutes": 30},
             ),
             ToolExample(
                 "「每週一和週四早上八點提醒我倒垃圾」",
-                {"text": "倒垃圾", "repeat": "weekly", "time": "08:00", "weekdays": ["mon", "thu"]},
+                {
+                    "kind": "remind",
+                    "text": "倒垃圾",
+                    "repeat": "weekly",
+                    "time": "08:00",
+                    "weekdays": ["mon", "thu"],
+                },
+            ),
+            ToolExample(
+                "「每天早上七點給我台中天氣跟三則科技新聞」",
+                {
+                    "kind": "run",
+                    "text": "整理台中今天的天氣和三則最新科技新聞，附上來源",
+                    "repeat": "daily",
+                    "time": "07:00",
+                },
             ),
         ),
         args_model=ScheduleTaskArgs,

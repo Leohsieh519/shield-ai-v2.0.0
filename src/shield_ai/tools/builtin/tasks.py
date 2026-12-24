@@ -6,14 +6,17 @@
 
 from datetime import datetime
 
-from shield_ai.scheduler.rule import TAIPEI, Rule, zone
+from shield_ai.scheduler import REMIND, RUN, Rule, zone
+from shield_ai.scheduler.rule import TAIPEI
 from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
 
 GROUP = "tasks"
 KEYWORDS = ("提醒", "排程", "定時", "鬧鐘", "取消提醒", "我的提醒", "reminder", "schedule")
 MAX_TEXT = 500
-MAX_REMINDERS = 20
-"""每人最多幾個提醒，含暫停的（F15）。"""
+MAX_TASKS = {REMIND: 20, RUN: 5}
+"""每人最多幾個，含暫停的（F15）。"""
+NAMES = {REMIND: "提醒", RUN: "排程"}
+ICONS = {REMIND: "⏰", RUN: "🗓"}
 
 _WEEKDAYS = "一二三四五六日"
 
@@ -32,7 +35,7 @@ def when(rule: Rule, at: datetime, timezone: str) -> str:
 
 def line(task: TaskInfo, *, private: bool) -> str:
     """清單的一行；`private` 是 False 時不寫內容。"""
-    parts = [f"[#{task.id}] ⏰ 提醒"]
+    parts = [f"[#{task.id}] {ICONS[task.kind]} {NAMES[task.kind]}"]
     if private:
         parts.append(task.prompt)
     if task.next_run_at is not None:

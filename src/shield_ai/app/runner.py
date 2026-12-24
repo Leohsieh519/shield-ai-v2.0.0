@@ -20,6 +20,7 @@ from shield_ai.adapters.discord.settings import make_screen, make_settings_opene
 from shield_ai.adapters.discord.skills import make_skills_command
 from shield_ai.adapters.discord.tasks_panel import make_panel_opener as make_tasks_opener
 from shield_ai.app.approvals import Approvers, PendingApprovals
+from shield_ai.app.auto_run import AutoRun
 from shield_ai.app.backup import daily_backup, seconds_until_next
 from shield_ai.app.container import AgentServices, agent_services, quota_defaults
 from shield_ai.app.handler import (
@@ -34,7 +35,7 @@ from shield_ai.app.settings import Settings
 from shield_ai.app.tasks import PausedTasks
 from shield_ai.control.moderation import ViolationRecorder
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore, keeps_history
-from shield_ai.scheduler import Scheduler
+from shield_ai.scheduler import REMIND, RUN, Scheduler
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import reclaim_space
 
@@ -152,8 +153,13 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     handler = guard_inbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
     )
+    auto_run = AutoRun(services.agent, running, services.sessions, services.writes, notifier)
     scheduler = Scheduler(
-        services.scheduled_tasks, services.access, services.flags, notifier.remind
+        services.scheduled_tasks,
+        services.access,
+        services.flags,
+        {REMIND: notifier.remind, RUN: auto_run.run},
+        notifier.notice,
     )
     logged_in = asyncio.Event()
 

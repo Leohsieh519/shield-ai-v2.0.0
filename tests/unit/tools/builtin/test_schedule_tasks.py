@@ -12,21 +12,28 @@ from shield_ai.control.access import Decision
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.writes import TurnWrites
-from shield_ai.scheduler import REMIND, Rule, zone
+from shield_ai.scheduler import REMIND, RUN, Rule, zone
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import ToolContext
 from shield_ai.tools.builtin import schedule_task as module
 from shield_ai.tools.builtin.cancel_task import EXTERNAL, CancelTaskArgs, make_cancel_task
 from shield_ai.tools.builtin.list_tasks import EMPTY, HIDDEN, ListTasksArgs, make_list_tasks
 from shield_ai.tools.builtin.schedule_task import ScheduleTaskArgs, make_schedule_task
-from shield_ai.tools.builtin.tasks import MAX_REMINDERS
+from shield_ai.tools.builtin.tasks import MAX_TASKS
 
 NOW = datetime(2026, 12, 24, 1, 0, tzinfo=UTC)
 """台灣時間 12/24（星期四）09:00。"""
 CHANNEL = ToolContext("s", UserRef(1, "u"), Scope(channel_id=2, guild_id=3))
 DM = ToolContext("s", UserRef(1, "u"), Scope(channel_id=2, bot_dm=True))
-ONCE = {"text": "繳電話費", "repeat": "once", "date": "2026-12-25", "time": "15:00"}
-DAILY = {"text": "吃藥", "repeat": "daily", "time": "08:00"}
+ONCE = {
+    "kind": "remind",
+    "text": "繳電話費",
+    "repeat": "once",
+    "date": "2026-12-25",
+    "time": "15:00",
+}
+DAILY = {"kind": "remind", "text": "吃藥", "repeat": "daily", "time": "08:00"}
+BRIEF = DAILY | {"kind": "run", "text": "整理台中天氣"}
 
 
 class World:
@@ -78,7 +85,13 @@ async def test_multiline_text_stays_in_the_quote(world: World) -> None:
         (ONCE, "2026-12-25（星期五）15:00，只有一次", datetime(2026, 12, 25, 7, tzinfo=UTC)),
         (DAILY, "每天 08:00", datetime(2026, 12, 25, 0, tzinfo=UTC)),
         (
-            {"text": "倒垃圾", "repeat": "weekly", "time": "08:00", "weekdays": ["thu", "mon"]},
+            {
+                "kind": "remind",
+                "text": "倒垃圾",
+                "repeat": "weekly",
+                "time": "08:00",
+                "weekdays": ["thu", "mon"],
+            },
             "每週一、四 08:00",
             datetime(2026, 12, 28, 0, tzinfo=UTC),
         ),
@@ -92,7 +105,7 @@ async def test_creates(world: World, args: dict[str, Any], shown: str, expected:
 
 
 async def test_after_minutes_counts_from_the_confirmation(world: World) -> None:
-    args = {"text": "關火", "repeat": "once", "after_minutes": 30}
+    args = {"kind": "remind", "text": "關火", "repeat": "once", "after_minutes": 30}
     assert "按下確認後 30 分鐘" in (await world.confirm(args)).content
     world.now = NOW + timedelta(minutes=10)
     await world.create(args)
@@ -126,10 +139,12 @@ async def test_refuses_before_asking(world: World) -> None:
     world.incognito.toggle(1)
     assert (await world.confirm(DAILY)).content == module.INCOGNITO
     world.incognito.toggle(1)
-    for _ in range(MAX_REMINDERS):
+    for _ in range(MAX_TASKS[REMIND]):
         await world.create(DAILY)
     result = await world.confirm(DAILY)
-    assert result.is_error and result.content == module.FULL
+    assert result.is_error and result.content == module.full(REMIND)
+    # 提醒和排程分開算
+    assert not (await world.confirm(BRIEF)).is_error
 
 
 @pytest.mark.parametrize(
@@ -147,7 +162,7 @@ async def test_refuses_before_asking(world: World) -> None:
 )
 def test_incomplete_times_are_rejected(bad: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
-        ScheduleTaskArgs.model_validate({"text": "x"} | bad)
+        ScheduleTaskArgs.model_validate({"kind": "remind", "text": "x"} | bad)
 
 
 async def add(world: World, user_id: int, text: str) -> int:
@@ -189,3 +204,16 @@ async def test_ids_are_not_reused(world: World) -> None:
     first = await add(world, 1, "a")
     await world.repo.delete(1, first)
     assert await add(world, 1, "b") > first
+
+
+async def test_run_is_confirmed_as_a_schedule(world: World) -> None:
+    card = (await world.confirm(BRIEF)).content
+    assert "🗓 建立這個排程嗎？" in card and "> 整理台中天氣" in card and "扣點" in card
+    assert "已建立排程" in (await world.create(BRIEF)).content
+    [task] = await world.repo.owned(1)
+    assert task.kind == RUN
+    for _ in range(MAX_TASKS[RUN] - 1):
+        await world.create(BRIEF)
+    assert (await world.confirm(BRIEF)).content == module.full(RUN)
+    listed = (await make_list_tasks(world.repo).func(ListTasksArgs(), DM)).content
+    assert "🗓 排程｜整理台中天氣" in listed

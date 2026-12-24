@@ -186,6 +186,7 @@ class InboundMessage:            # agent/inbound.py
     model: str | None        # -m / 模型: 參數
     assistant: str | None    # -a / 助理: 參數
     skill: str | None = None # /技能 執行、&技能 執行 指定的 Skill：回合一開始就載入（#280，兩邊確認）；其他入口是 None
+    unattended: bool = False # 排程自動執行，使用者不在場（#586）：只給唯讀工具與 create_file，不讀寫對話紀錄
 
 # Agent 以 async generator 往外吐事件，Renderer 決定怎麼呈現（agent/events.py）
 AgentEvent = (TextDelta | ToolCallStarted | ToolCallFinished | PlanUpdated
@@ -351,9 +352,9 @@ scheduler/
   └─ 監看任務：「颱風警報發布就通知我」→ 定期查來源 → 內容有變才用 `fast` 模型判斷「值不值得通知」
 ```
 
-- 無人值守時，`DANGEROUS` 工具**一律不執行**，暫停並等使用者核准（參考 Claude Duet 的「動手前先問」）。
+- 無人值守時只提供唯讀工具與 `create_file`；要提問、要核准的工具都不提供（`InboundMessage.unattended`）。之後有 `DANGEROUS` 工具時，再做「暫停並等使用者核准」（參考 Claude Duet 的「動手前先問」）。
 - 每位使用者的主動訊息頻率有上限，可以在 `/設定` 的「主動通知」分頁暫停。
-- 任務存在 `scheduled_tasks`，一個背景迴圈一次做一個；規模變大時再換 Redis / arq。
+- 任務存在 `scheduled_tasks`，背景迴圈每種任務一次做一個；規模變大時再換 Redis / arq。
 - 規則與上限見 F15、#586。「背景長任務」由任務卡、重啟後繼續（#255）與完成通知（#579）達成，不另外做佇列。
 
 > **目前進度（#586）**：有資料表、時間規則（`scheduler/rule.py`，下一次時間由程式算）、背景迴圈（`scheduler/runner.py`）與提醒的傳送（`app/notify.py`）。旗標 `proactive` 預設關閉，還沒有建立任務的工具與介面。
@@ -362,11 +363,18 @@ scheduler/
 > - 傳不了私訊就暫停；暫時的錯誤 5 分鐘後再試，連續 3 次就暫停。
 > - 旗標關閉、維護模式、黑名單、內測名單外：任務不動，恢復後照上面的規則處理。
 >
-> 工具（PR B）：`schedule_task`（目前只有提醒）、`list_tasks`、`cancel_task`。
+> 工具（PR B）：`schedule_task`（提醒 `remind`、排程 `run`）、`list_tasks`、`cancel_task`。
 > - 建立前一定要**本人**在確認卡按下確認（`ToolSpec.confirm`，07 §7）；時間由程式算出來顯示在卡片上，按下時再算一次。
-> - 時區用個人設定的時區，沒設定時是台灣時間。每人最多 20 個提醒、每個最多 500 字；在 `/admin` 調整上限是之後的 PR。
+> - 時區用個人設定的時區，沒設定時是台灣時間。每人最多 20 個提醒、5 個排程，每個最多 500 字；在 `/admin` 調整上限是之後的 PR。
 > - 建立時先檢查收不收得到：不允許私訊、不能在私訊使用 bot、`/無痕` 期間都不建立，並說明原因。
 > - 不在和 bot 的私訊時，`list_tasks` 只列編號與時間，不列內容；讀過外部內容的回合不能取消。
+>
+> 排程（PR C，`app/auto_run.py`）：時間到自動跑一個 Agent 回合，結果私訊本人。
+> - 和一般提問走同一條路：審查、配額、扣點、預算都照舊；不讀寫對話紀錄、不自動學習，長期記憶照個人設定讀取。
+> - 先送出卡片再呼叫模型，私訊傳不進去就不花錢。執行失敗時原因寫在卡片上、不重試；連續 3 次就暫停並通知。
+> - 每人每天最多自動執行 10 次（以任務的時區算），超過的那次不執行並通知。
+> - 提醒和排程各有自己的迴圈：排程跑很久時，提醒照樣準時。
+> - 重複的排程 30 天續期是下一個 PR。
 
 ### 5.11 自訂助理（參考 Grok Bot 的「多個 Bot」）
 

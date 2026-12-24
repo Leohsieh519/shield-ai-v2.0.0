@@ -134,6 +134,8 @@ def _inbound(d: dict[str, Any]) -> InboundMessage:
         model=d["model"],
         assistant=d["assistant"],
         skill=d.get("skill"),
+        # `.get`：#586 之前存的狀態沒有這一項
+        unattended=d.get("unattended", False),
     )
 
 

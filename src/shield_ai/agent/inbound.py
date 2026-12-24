@@ -68,3 +68,5 @@ class InboundMessage:
 
     其他入口一律是 `None`。
     """
+    unattended: bool = False
+    """排程自動執行，使用者不在場（#586）：只給唯讀工具與 `create_file`，不讀寫對話紀錄。"""
