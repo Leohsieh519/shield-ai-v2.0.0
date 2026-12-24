@@ -38,7 +38,7 @@ def deps(writes: TurnWrites | None = None, **fields: Any) -> ToolDeps:
     base: dict[str, Any] = dict.fromkeys(
         ("http", "web", "inputs", "moderator", "incognito", "violations"), X
     )
-    base |= dict.fromkeys(("memory", "profiles", "lookup", "tasks", "access"), X)
+    base |= dict.fromkeys(("memory", "profiles", "lookup", "tasks", "booking"), X)
     return ToolDeps(writes=writes or TurnWrites(), **(base | fields))
 
 

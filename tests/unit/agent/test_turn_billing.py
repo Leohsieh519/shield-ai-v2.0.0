@@ -434,6 +434,7 @@ def paid_agent(
             monthly_budget_usd=1,
             rate_per_minute={"user": 0, "channel": 0, "guild": 0},
             tool_points={SEARCH_POINTS: 0.1, IMAGE_POINTS: 1.0},
+            task_limits={},
             clock=lambda: NOW,
         ),
         agents=[

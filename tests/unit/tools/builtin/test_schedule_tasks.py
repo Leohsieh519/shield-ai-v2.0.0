@@ -13,15 +13,13 @@ from shield_ai.control.access import Decision
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.writes import TurnWrites
-from shield_ai.scheduler import REMIND, RENEW_EVERY, RUN, Rule, zone
+from shield_ai.scheduler import REMIND, RENEW_EVERY, RUN, Booking, Rule, booking, zone
 from shield_ai.storage.models import ScheduledTaskRow
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import ToolContext
-from shield_ai.tools.builtin import schedule_task as module
 from shield_ai.tools.builtin.cancel_task import EXTERNAL, CancelTaskArgs, make_cancel_task
 from shield_ai.tools.builtin.list_tasks import EMPTY, HIDDEN, ListTasksArgs, make_list_tasks
 from shield_ai.tools.builtin.schedule_task import ScheduleTaskArgs, make_schedule_task
-from shield_ai.tools.builtin.tasks import MAX_TASKS
 
 NOW = datetime(2026, 12, 24, 1, 0, tzinfo=UTC)
 """台灣時間 12/24（星期四）09:00。"""
@@ -44,10 +42,22 @@ class World:
         self.profiles = ProfileStore(sessions)
         self.incognito = Incognito()
         self.allowed = True
+        self.limits = {True: 3, False: 2}
+        """提醒、排程各最多幾個。"""
         self.now = NOW
         self.spec = make_schedule_task(
-            self.repo, self, self.incognito, self.profiles, clock=lambda: self.now
+            Booking(
+                self.repo,
+                self,
+                self.incognito,
+                self.profiles,
+                self.limit,
+                clock=lambda: self.now,
+            )
         )
+
+    async def limit(self, user_id: int, key: str) -> int:
+        return self.limits[booking.LIMIT_KEYS[REMIND] == key]
 
     async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> Decision:
         assert guild_id is None  # 提醒送到私訊，所以檢查私訊能不能用
@@ -127,24 +137,24 @@ async def test_time_passed_while_waiting(world: World) -> None:
     assert not (await world.confirm(args)).is_error
     world.now = NOW + timedelta(minutes=20)
     result = await world.create(args)
-    assert result.is_error and result.content == module.PAST
+    assert result.is_error and result.content == booking.PAST
     assert await world.repo.owned(1) == []
 
 
 async def test_refuses_before_asking(world: World) -> None:
     world.allowed = False
-    assert (await world.confirm(DAILY)).content == module.NO_ACCESS
+    assert (await world.confirm(DAILY)).content == booking.NO_ACCESS
     world.allowed = True
     await world.profiles.update(1, allow_dm=False)
-    assert (await world.confirm(DAILY)).content == module.NO_DM
+    assert (await world.confirm(DAILY)).content == booking.NO_DM
     await world.profiles.update(1, allow_dm=True)
     world.incognito.toggle(1)
-    assert (await world.confirm(DAILY)).content == module.INCOGNITO
+    assert (await world.confirm(DAILY)).content == booking.INCOGNITO
     world.incognito.toggle(1)
-    for _ in range(MAX_TASKS[REMIND]):
+    for _ in range(3):
         await world.create(DAILY)
     result = await world.confirm(DAILY)
-    assert result.is_error and result.content == module.full(REMIND)
+    assert result.is_error and result.content == booking.full(REMIND, 3)
     # 提醒和排程分開算
     assert not (await world.confirm(BRIEF)).is_error
 
@@ -214,9 +224,9 @@ async def test_run_is_confirmed_as_a_schedule(world: World) -> None:
     assert "已建立排程" in (await world.create(BRIEF)).content
     [task] = await world.repo.owned(1)
     assert task.kind == RUN
-    for _ in range(MAX_TASKS[RUN] - 1):
+    for _ in range(1):
         await world.create(BRIEF)
-    assert (await world.confirm(BRIEF)).content == module.full(RUN)
+    assert (await world.confirm(BRIEF)).content == booking.full(RUN, 2)
     listed = (await make_list_tasks(world.repo).func(ListTasksArgs(), DM)).content
     assert "🗓 排程｜整理台中天氣" in listed
 
@@ -231,3 +241,9 @@ async def test_only_repeating_runs_need_renewal(
         rows = await session.scalars(select(ScheduledTaskRow).order_by(ScheduledTaskRow.id))
         assert [r.renew_by for r in rows] == [NOW + RENEW_EVERY, None, None]
     assert "續期" not in (await world.confirm(DAILY)).content
+
+
+async def test_zero_limit_means_unlimited(world: World) -> None:
+    world.limits[False] = 0
+    for _ in range(7):
+        assert not (await world.create(BRIEF)).is_error

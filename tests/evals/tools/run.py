@@ -76,7 +76,7 @@ def tools() -> list[ToolSpec]:
     """和 `app/container.py` 組出來的相同（全部工具都設定好的情況），再加上 Agent 迴圈的工具。"""
     deps = ToolDeps(
         **dict.fromkeys(("http", "web", "inputs", "moderator", "incognito", "violations"), X),
-        **dict.fromkeys(("memory", "writes", "profiles", "lookup", "tasks", "access"), X),
+        **dict.fromkeys(("memory", "writes", "profiles", "lookup", "tasks", "booking"), X),
         images=lambda: [],
         exa_key="x",
         cwa_key="x",

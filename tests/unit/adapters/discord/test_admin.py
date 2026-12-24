@@ -118,7 +118,10 @@ from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import counts
 from shield_ai.control.quotas import (
     DAILY_BUDGET,
+    DAILY_RUNS,
     IMAGE_POINTS,
+    MAX_REMINDERS,
+    MAX_SCHEDULES,
     MONTHLY_BUDGET,
     RATE_KEYS,
     SEARCH_POINTS,
@@ -162,6 +165,9 @@ QUOTA_DEFAULTS = {
     RATE_KEYS["guild"]: 0.0,
     SEARCH_POINTS: 0.1,
     IMAGE_POINTS: 1.0,
+    MAX_REMINDERS: 20.0,
+    MAX_SCHEDULES: 5.0,
+    DAILY_RUNS: 10.0,
 }
 ENV = {"DS_KEYS": "sk-secret-1,sk-secret-2"}
 MOD_KEY = os.urandom(32)
@@ -215,6 +221,7 @@ def home(
         monthly_budget_usd=100.0,
         rate_per_minute={"user": 0, "channel": 0, "guild": 0},
         tool_points={SEARCH_POINTS: 0.1, IMAGE_POINTS: 1.0},
+        task_limits={MAX_REMINDERS: 20, MAX_SCHEDULES: 5, DAILY_RUNS: 10},
         clock=lambda: NOW,
     )
     board = StatusBoard(
@@ -3303,10 +3310,15 @@ async def _submit_quota(
 
 def test_quota_choices_follow_what_quotas_py_reads() -> None:
     # `control/quotas.py` 讀的對象：預算只有伺服器（和全域）、
-    # 速率各自對應自己的對象；全域都能設，工具扣的點數只有全域
+    # 速率各自對應自己的對象，提醒與排程的上限是使用者；全域都能設，工具扣的點數只有全域
     assert quota_items("global") == list(QUOTA_KEYS)
     assert {scope: [k.key for k in quota_items(scope)] for scope in BLOCK_KINDS} == {
-        "user": ["user_rate_per_minute"],
+        "user": [
+            "user_rate_per_minute",
+            "proactive_max_reminders",
+            "proactive_max_schedules",
+            "proactive_daily_runs",
+        ],
         "guild": [
             "daily_budget_usd",
             "monthly_budget_usd",
@@ -3606,7 +3618,7 @@ async def test_plans_page_worst_case_within_limits(catalog: Catalog, home: Home)
     panel.quota_note = "✅ " + "字" * 200
     panel.render()
     assert within_limits(panel), panel.content_length()
-    assert "還有 3 筆沒有列出" in _text(panel)
+    assert "還有 12 筆沒有列出" in _text(panel)
     confirm = QuotaConfirm(panel, PendingQuota("guild", big, _item(DAILY_BUDGET), 0.0, "字" * 200))
     assert within_limits(confirm)
     modal = QuotaModal(panel)

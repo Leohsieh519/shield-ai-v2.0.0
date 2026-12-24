@@ -161,6 +161,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         {REMIND: notifier.remind, RUN: auto_run.run},
         notifier.notice,
         notifier.ask_renewal,
+        services.quota.task_limit,
     )
     logged_in = asyncio.Event()
 
@@ -213,7 +214,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         tasks_panel=make_tasks_opener(
             tasks.listed,
             tasks.stop_listed,
-            TaskManager(services.scheduled_tasks, services.flags),
+            TaskManager(services.scheduled_tasks, services.flags, services.booking),
         ),
         profiles=services.profiles,
         settings=open_settings,

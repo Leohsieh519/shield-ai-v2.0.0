@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from enum import Enum
 
 from shield_ai.control.flags import Flags
+from shield_ai.scheduler.booking import Booking
 from shield_ai.scheduler.rule import Rule, zone
 from shield_ai.scheduler.runner import FLAG, RENEW_EVERY
 from shield_ai.storage.scheduled_tasks import PAUSED, ScheduledTaskRepo, TaskInfo
@@ -28,11 +29,13 @@ class TaskManager:
         self,
         repo: ScheduledTaskRepo,
         flags: Flags,
+        booking: Booking,
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._repo = repo
         self._flags = flags
+        self.booking = booking
         self._clock = clock
 
     async def enabled(self, user_id: int) -> bool:

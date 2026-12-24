@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.control.access import Decision
+from shield_ai.control.quotas import DAILY_RUNS
 from shield_ai.scheduler import REMIND, RUN, Delivery, Rule, Scheduler, zone
 from shield_ai.scheduler.runner import (
     CAPPED,
@@ -15,12 +16,12 @@ from shield_ai.scheduler.runner import (
     ERRORS,
     FAILED,
     INTERRUPTED,
-    MAX_DAILY_RUNS,
     REFUSED,
 )
 from shield_ai.storage.models import ScheduledTaskRow
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 
+MAX_DAILY_RUNS = 3
 Sessions = async_sessionmaker[AsyncSession]
 START = datetime(2026, 12, 24, 1, 0, tzinfo=UTC)
 """台灣時間 09:00。"""
@@ -36,6 +37,7 @@ class World:
         self.repo = ScheduledTaskRepo(sessions)
         self.now = START
         self.enabled = True
+        self.daily_runs = MAX_DAILY_RUNS
         self.blocked: set[int] = set()
         self.results: list[Delivery | Exception] = []
         """接下來每次傳送的結果；用完就是成功。"""
@@ -51,6 +53,7 @@ class World:
             {REMIND: self.remind, RUN: self.auto_run},
             self.notice,
             self.ask,
+            self.limit,
             clock=lambda: self.now,
         )
 
@@ -74,6 +77,10 @@ class World:
     async def notice(self, user_id: int, text: str) -> Delivery:
         self.notices.append((user_id, text))
         return Delivery.SENT
+
+    async def limit(self, user_id: int, key: str) -> int:
+        assert key == DAILY_RUNS
+        return self.daily_runs
 
     async def ask(self, user_id: int, task_id: int, text: str, by: datetime) -> Delivery:
         self.asked.append((user_id, task_id, text, by))
@@ -297,3 +304,11 @@ async def test_capped_once_run_is_paused(world: World) -> None:
     await world.tick(AT, RUN)
     paused = [r.pause_reason for r in await world.rows() if r.status == "paused"]
     assert paused == [CAPPED]
+
+
+async def test_zero_daily_limit_means_unlimited(world: World) -> None:
+    world.daily_runs = 0
+    for n in range(MAX_DAILY_RUNS + 2):
+        await world.add(DAILY, text=f"第 {n} 個", kind=RUN)
+    await world.tick(AT, RUN)
+    assert len(world.runs) == MAX_DAILY_RUNS + 2

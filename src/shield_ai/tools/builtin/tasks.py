@@ -7,15 +7,13 @@
 from datetime import datetime
 
 from shield_ai.scheduler import REMIND, RUN, Rule, zone
+from shield_ai.scheduler.booking import NAMES
 from shield_ai.scheduler.rule import TAIPEI
 from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
 
 GROUP = "tasks"
 KEYWORDS = ("提醒", "排程", "定時", "鬧鐘", "取消提醒", "我的提醒", "reminder", "schedule")
 MAX_TEXT = 500
-MAX_TASKS = {REMIND: 20, RUN: 5}
-"""每人最多幾個，含暫停的（F15）。"""
-NAMES = {REMIND: "提醒", RUN: "排程"}
 ICONS = {REMIND: "⏰", RUN: "🗓"}
 
 _WEEKDAYS = "一二三四五六日"

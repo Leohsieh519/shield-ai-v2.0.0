@@ -90,7 +90,7 @@ config/default.yaml（進版控的預設）
     - 有人領取之後不能再改優惠（伺服器端也擋），其他設定可以改；已經領的人照領取當時的結束時間。「⏸️ 停用」只停止新的領取。
     - 每個互動都重查角色，每個變更都寫進稽核（`campaign.set`、`campaign.enable`）。
   - **配額與預算**：
-    - 列出每個配額 key 的**目前值**與來源（預設 = `config/default.yaml`，或「全域覆寫（預設 …）」）：每日 / 每月預算、使用者 / 頻道 / 伺服器每分鐘請求數、每次搜尋與生圖扣的點數。預算那兩列另外顯示**今天 / 本月已用的費用與百分比**（`TrialQuota.global_spend`）。下面再列**個別對象的覆寫**（伺服器、頻道、使用者，最多 12 筆，其餘寫「還有 N 筆沒有列出」）。次數類 0 = 不限制，預算 0 = 停止服務。
+    - 列出每個配額 key 的**目前值**與來源（預設 = `config/default.yaml`，或「全域覆寫（預設 …）」）：每日 / 每月預算、使用者 / 頻道 / 伺服器每分鐘請求數、每次搜尋與生圖扣的點數、每人最多幾個提醒與排程、每天自動執行幾次排程（#586）。預算那兩列另外顯示**今天 / 本月已用的費用與百分比**（`TrialQuota.global_spend`）。下面再列**個別對象的覆寫**（伺服器、頻道、使用者，最多 12 筆，其餘寫「還有 N 筆沒有列出」）。次數類 0 = 不限制，預算 0 = 停止服務。
     - 「✏️ 設定配額…」Modal：選項目、數值、原因（選填，最多 200 字）。這一頁設的是**全域**；個別對象在「👤 使用者與伺服器」選好對象後設定，只列這種對象能設的項目（以 `control/quotas.py` 讀的範圍為準）。**數值留空 = 刪除覆寫、改回預設**。
     - 輸入驗證：次數要 0 到 1,000,000 的整數；預算要 0 到 100,000 美元，最多 4 位小數（可帶 `$`）；負數、小數（次數）、科學記號、`nan` / `inf`、全形數字都擋下，用 ephemeral 說明，不寫入。
     - **預算設成 0（停止服務）要二次確認**（Leo 2026-12-12 決定；全域與伺服器預算都一樣）：另開確認訊息，按「確定設成 0」才寫入；其他（數值、次數 0、清空）直接套用。
@@ -183,7 +183,7 @@ config/default.yaml（進版控的預設）
 
 實作（`control/quotas.py` 的 `TrialQuota`，#131）：
 
-- 預設值在 `config/default.yaml`；`/admin` 的覆寫存在 DB 的 `quotas`：`global` 那一列改所有人的預設，`user` / `channel` / `guild` 那一列只改那一個對象（對象自己的覆寫 → 全域覆寫 → 預設）。key：`daily_budget_usd` / `monthly_budget_usd`（全域；伺服器沒有預設，要設定了才有上限）、`user_rate_per_minute` / `channel_rate_per_minute` / `guild_rate_per_minute`、`tool_points_search` / `tool_points_image`（每次扣的點數，只有全域）。每次寫入都和稽核日誌在同一個交易裡。
+- 預設值在 `config/default.yaml`；`/admin` 的覆寫存在 DB 的 `quotas`：`global` 那一列改所有人的預設，`user` / `channel` / `guild` 那一列只改那一個對象（對象自己的覆寫 → 全域覆寫 → 預設）。key：`daily_budget_usd` / `monthly_budget_usd`（全域；伺服器沒有預設，要設定了才有上限）、`user_rate_per_minute` / `channel_rate_per_minute` / `guild_rate_per_minute`、`tool_points_search` / `tool_points_image`（每次扣的點數，只有全域）、`proactive_max_reminders` / `proactive_max_schedules` / `proactive_daily_runs`（提醒與排程的上限，全域或個別使用者，0 = 不限制，#586）。每次寫入都和稽核日誌在同一個交易裡。
 - **速率限制設成 0 表示不限制**。預設、全域覆寫、個別對象的覆寫都可以設，例如只替某位測試人員關掉，其他層的上限照樣有效。要禁止使用改用維護模式或功能旗標。**預算不適用**：預算設成 0 就是停止服務。
 - 回合開始前依序檢查：全域預算 → 伺服器預算 → 速率限制，第一個超過的就回覆原因、不呼叫模型。速率限制只放記憶體（最近 60 秒），被擋下的請求不計入，重啟後重新計算。
 - 預算達 80% 時每個預算每個期間通知一次（目前記 warning；私訊 Developer 之後做），達 100% 停止服務（降級為 `fast` 之後做）。

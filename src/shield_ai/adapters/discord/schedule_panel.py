@@ -2,9 +2,11 @@
 
 - 清單每頁 10 個；從選單選一個才看得到完整內容與按鈕，刪除不會一按就誤刪。
 - 內容和私訊裡的任務一樣，在和 bot 的私訊以外不顯示（10 §6.1）。
+- 「📰 每日簡報」是現成的排程範本：填好的內容可以改，送出就建立（本人自己填的，等於已經確認）。
 - 每次操作都由 `TaskManager` 在伺服器端確認本人。
 """
 
+import datetime as dt
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
@@ -12,9 +14,10 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ui import panel, theme
-from shield_ai.scheduler import Resumed, Rule, TaskManager
+from shield_ai.scheduler import RUN, Resumed, Rule, TaskManager
+from shield_ai.scheduler.booking import NAMES
 from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
-from shield_ai.tools.builtin.tasks import ICONS, NAMES, when
+from shield_ai.tools.builtin.tasks import ICONS, MAX_TEXT, when
 
 PAGE = "schedule"
 PAGE_SIZE = 10
@@ -28,6 +31,22 @@ RESUMED = "▶ 已繼續，從下一次開始執行。"
 DELETED = "🗑 已刪除。"
 PAST = "這個只執行一次，時間已經過了。需要的話請刪除後重新建立。"
 GONE = "這個任務已經結束或刪除了。"
+CREATED = "✅ 已建立，時間到會私訊你。扣點和一般提問相同；不需要時按「刪除」。"
+BAD_TIME = "看不懂這個時間，請用 24 小時制，例如 `08:00`。"
+EVERY_DAY, WORKDAYS = "daily", "workdays"
+
+
+def brief(city: str | None) -> str:
+    """每日簡報的預設內容。"""
+    place = f"{city}今天的天氣" if city else "台灣各地今天的天氣"
+    return (
+        "幫我整理今天的簡報：\n"
+        f"1. {place}，有警特報時寫在最前面\n"
+        "2. 台灣今天最重要的三則新聞，每則一句話，附來源\n"
+        "3. 今天適合注意的一件事（例如要帶傘、氣溫變化大）\n"
+        "用條列，簡短就好。"
+    )
+
 
 Back = Callable[[], Awaitable[ui.LayoutView]]
 Callback = Callable[[discord.Interaction], Coroutine[Any, Any, None]]
@@ -66,6 +85,39 @@ def _detail(task: TaskInfo, *, dm: bool) -> str:
     return "\n".join(lines)
 
 
+class BriefModal(ui.Modal, title="每日簡報"):
+    def __init__(self, view: "SchedulePanel", city: str | None) -> None:
+        super().__init__()
+        self._view = view
+        self.time: ui.TextInput[BriefModal] = ui.TextInput(
+            label="幾點（24 小時制）", default="08:00", max_length=5
+        )
+        self.days: ui.Select[BriefModal] = ui.Select(
+            options=[
+                discord.SelectOption(label="每天", value=EVERY_DAY, default=True),
+                discord.SelectOption(label="週一到週五", value=WORKDAYS),
+            ]
+        )
+        self.text: ui.TextInput[BriefModal] = ui.TextInput(
+            label="要整理什麼（可以改）",
+            style=discord.TextStyle.paragraph,
+            default=brief(city),
+            max_length=MAX_TEXT,
+        )
+        self.add_item(self.time)
+        self.add_item(ui.Label(text="哪幾天", component=self.days))
+        self.add_item(self.text)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        try:
+            time = dt.datetime.strptime(self.time.value.strip(), "%H:%M").time()
+        except ValueError:
+            await interaction.response.send_message(BAD_TIME, ephemeral=True)
+            return
+        weekdays = (0, 1, 2, 3, 4) if self.days.values == [WORKDAYS] else ()
+        await self._view.book(interaction, self.text.value, Rule(time=time, weekdays=weekdays))
+
+
 class SchedulePanel(ui.LayoutView):
     """按的人自己的提醒與排程。"""
 
@@ -93,7 +145,8 @@ class SchedulePanel(ui.LayoutView):
         self._page = min(self._page, pages - 1)
         shown = tasks[self._page * PAGE_SIZE :][:PAGE_SIZE]
         items: list[ui.Item[Any]] = [ui.TextDisplay(f"## 🗓 提醒與排程（{len(tasks)} 個）")]
-        if not await self._tasks.enabled(self._user_id):
+        enabled = await self._tasks.enabled(self._user_id)
+        if not enabled:
             items.append(ui.TextDisplay(OFF))
         items.append(ui.TextDisplay("\n".join(_line(t, dm=self._dm) for t in shown) or EMPTY))
         if shown and not self._dm:
@@ -115,6 +168,8 @@ class SchedulePanel(ui.LayoutView):
             select.callback = self._pick  # type: ignore[method-assign]
             items.append(ui.ActionRow(select))
         bottom = [self._button("back", "進行中的任務", "📋", self._leave)]
+        if enabled:
+            bottom.append(self._button("brief", "每日簡報", "📰", self._brief))
         if pages > 1:
             last = pages - 1
             bottom += [
@@ -175,6 +230,23 @@ class SchedulePanel(ui.LayoutView):
 
     async def _leave(self, interaction: discord.Interaction) -> None:
         await interaction.response.edit_message(view=await self._back())
+
+    async def _brief(self, interaction: discord.Interaction) -> None:
+        booking = self._tasks.booking
+        if reason := await booking.refusal(self._user_id, RUN):
+            await self._update(interaction, reason)
+            return
+        city = (await booking.profile(self._user_id)).city
+        await interaction.response.send_modal(BriefModal(self, city))
+
+    async def book(self, interaction: discord.Interaction, text: str, rule: Rule) -> None:
+        """建立後顯示那一個，讓本人看到內容與下一次的時間。"""
+        booked = await self._tasks.booking.create(self._user_id, RUN, text, rule)
+        if isinstance(booked, str):
+            await self._update(interaction, booked)
+            return
+        self._selected = booked.id
+        await self._update(interaction, CREATED)
 
     def _turn(self, step: int) -> Callback:
         async def turn(interaction: discord.Interaction) -> None:

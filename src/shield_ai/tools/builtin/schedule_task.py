@@ -5,29 +5,16 @@
 """
 
 import datetime as dt
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
-from shield_ai.control.access import AccessGate
-from shield_ai.memory.incognito import Incognito
-from shield_ai.memory.profile import ProfileStore
-from shield_ai.scheduler import FLAG, REMIND, RENEW_EVERY, RUN, Rule, zone
+from shield_ai.scheduler import FLAG, REMIND, RUN, Booking, Rule, zone
+from shield_ai.scheduler.booking import NAMES, PAST, renews
 from shield_ai.scheduler.rule import TAIPEI
-from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
-from shield_ai.tools.builtin.memory import profile_of
-from shield_ai.tools.builtin.tasks import (
-    GROUP,
-    ICONS,
-    KEYWORDS,
-    MAX_TASKS,
-    MAX_TEXT,
-    NAMES,
-    when,
-)
+from shield_ai.tools.builtin.tasks import GROUP, ICONS, KEYWORDS, MAX_TEXT, when
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -35,19 +22,12 @@ if TYPE_CHECKING:
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MAX_MINUTES = 60 * 24 * 7
 
-INCOGNITO = "使用者開啟了無痕模式，不能保存提醒或排程。請告訴使用者先用 /無痕 關閉再試。"
-NO_DM = "使用者不允許 bot 私訊，結果送不到。請告訴使用者先到 /設定 →「🔔 通知」允許私訊。"
-NO_ACCESS = "使用者目前不能在私訊使用 bot，結果送不到，所以不能建立。"
-PAST = "那個時間已經過了。請確認日期與時間後再呼叫。"
+RENEWAL = "\n-# 每 30 天要按一次續期，沒按會暫停。"
 KEPT = {
     REMIND: "-# 時間到會私訊你。內容會保存到送出或你取消為止。",
     RUN: "-# 時間到會自動執行，結果私訊給你。執行時只查資料和產生檔案，不能問你問題，"
     "扣點和一般提問相同。內容會保存到做完或你取消為止。",
 }
-
-
-def full(kind: str) -> str:
-    return f"{NAMES[kind]}已經有 {MAX_TASKS[kind]} 個，到上限了。請使用者先取消不需要的。"
 
 
 class ScheduleTaskArgs(BaseModel):
@@ -93,11 +73,6 @@ class ScheduleTaskArgs(BaseModel):
         return self
 
 
-def _renews(args: ScheduleTaskArgs) -> bool:
-    """重複的排程要續期（F15）：忘記取消的不會一直花錢。"""
-    return args.kind == RUN and args.repeat != "once"
-
-
 @dataclass(frozen=True, slots=True)
 class _Plan:
     rule: Rule
@@ -105,30 +80,14 @@ class _Plan:
     at: dt.datetime
 
 
-def make_schedule_task(
-    repo: ScheduledTaskRepo,
-    access: AccessGate,
-    incognito: Incognito,
-    profiles: ProfileStore | None = None,
-    *,
-    clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
-) -> ToolSpec:
+def make_schedule_task(booking: Booking) -> ToolSpec:
     async def plan(args: ScheduleTaskArgs, ctx: ToolContext) -> _Plan | str:
         """算出時間；不能建立時回傳原因。"""
-        user_id = ctx.user.id
-        if user_id in incognito:
-            return INCOGNITO
-        profile = await profile_of(profiles, user_id)
-        if profile.allow_dm is False:
-            return NO_DM
-        # 時間到時用同一個條件檢查（`scheduler/runner.py`）：現在就過不了的不要建立
-        if not (await access.check(user_id, None, 0)).allowed:
-            return NO_ACCESS
-        if await repo.count(user_id, args.kind) >= MAX_TASKS[args.kind]:
-            return full(args.kind)
-        timezone = profile.timezone or TAIPEI
+        if reason := await booking.refusal(ctx.user.id, args.kind):
+            return reason
+        timezone = (await booking.profile(ctx.user.id)).timezone or TAIPEI
         tz = zone(timezone)
-        now = clock()
+        now = booking.clock()
         if args.after_minutes is not None:
             local = (now + dt.timedelta(minutes=args.after_minutes)).astimezone(tz)
             rule = Rule(date=local.date(), time=local.time().replace(microsecond=0))
@@ -150,7 +109,7 @@ def make_schedule_task(
             time = f"按下確認後 {args.after_minutes} 分鐘，只有一次"
         else:
             time = f"{when(planned.rule, planned.at, planned.timezone)}\n**下一次**：<t:{stamp}:R>"
-        renewal = "\n-# 每 30 天要按一次續期，沒按會暫停。" if _renews(args) else ""
+        renewal = RENEWAL if renews(args.kind, planned.rule) else ""
         return ToolResult(
             f"### {ICONS[args.kind]} 建立這個{NAMES[args.kind]}嗎？\n{quoted}\n**時間**：{time}\n"
             f"{KEPT[args.kind]}{renewal}"
@@ -160,19 +119,11 @@ def make_schedule_task(
         planned = await plan(args, ctx)
         if isinstance(planned, str):
             return ToolResult(planned, is_error=True)
-        now = clock()
-        task_id = await repo.add(
-            ctx.user.id,
-            args.kind,
-            args.text,
-            planned.rule.model_dump(mode="json"),
-            planned.timezone,
-            planned.at,
-            now,
-            now + RENEW_EVERY if _renews(args) else None,
-        )
-        text = when(planned.rule, planned.at, planned.timezone)
-        return ToolResult(f"已建立{NAMES[args.kind]} [#{task_id}]：{text}。時間到會私訊使用者。")
+        booked = await booking.create(ctx.user.id, args.kind, args.text, planned.rule)
+        if isinstance(booked, str):
+            return ToolResult(booked, is_error=True)
+        text = when(planned.rule, booked.at, planned.timezone)
+        return ToolResult(f"已建立{NAMES[args.kind]} [#{booked.id}]：{text}。時間到會私訊使用者。")
 
     return ToolSpec(
         name="schedule_task",
@@ -234,4 +185,4 @@ def make_schedule_task(
 
 
 def build(deps: "ToolDeps") -> ToolSpec:
-    return make_schedule_task(deps.tasks, deps.access, deps.incognito, deps.profiles)
+    return make_schedule_task(deps.booking)
