@@ -125,6 +125,8 @@ class ApprovalRequested:
     risk: "Risk"
     reason: str
     """模型在這一步寫的文字（截斷）；沒寫時是空字串。"""
+    confirm: str | None = None
+    """要本人確認的說明（`ToolSpec.confirm`，#586）；有值時卡片顯示它，不顯示參數。"""
 
 
 TaskState = Literal[

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import aiohttp
 
+from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.episodes import EpisodeStore
 from shield_ai.memory.incognito import Incognito
@@ -17,9 +18,11 @@ from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ViolationLog
+from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin import (
     calculate,
+    cancel_task,
     create_file,
     current_time,
     discord_lookup,
@@ -27,9 +30,11 @@ from shield_ai.tools.builtin import (
     forget,
     image_edit,
     image_gen,
+    list_tasks,
     read_attachment,
     recall,
     remember,
+    schedule_task,
     web_search,
 )
 from shield_ai.tools.builtin.discord_lookup import Lookup
@@ -54,6 +59,8 @@ class ToolDeps:
     writes: TurnWrites
     profiles: ProfileStore | None
     lookup: Lookup
+    tasks: ScheduledTaskRepo
+    access: AccessGate
     images: ImageChain | None = None
     """`image` 角色的模型；沒有設定這個角色時是 None。"""
     exa_key: str | None = None
@@ -81,6 +88,9 @@ BUILDERS: tuple[Builder, ...] = (
     recall.build,
     forget.build,
     discord_lookup.build,
+    schedule_task.build,
+    list_tasks.build,
+    cancel_task.build,
 )
 """順序固定：工具清單是 prompt 前綴的一部分，順序變了快取就不會命中（05 §7）。"""
 
@@ -100,6 +110,9 @@ TOOL_NAMES: tuple[str, ...] = (
     "recall",
     "forget",
     "discord_lookup",
+    "schedule_task",
+    "list_tasks",
+    "cancel_task",
 )
 """所有內建工具的名稱，不管有沒有設定金鑰（依賴都齊全時 `build_tools` 的結果，測試檢查）。"""
 

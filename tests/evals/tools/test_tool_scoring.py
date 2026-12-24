@@ -77,7 +77,8 @@ def test_samples_are_valid():
     names = {
         "web_search", "fetch_url", "calculate", "current_time", "create_file", "read_attachment",
         "ncdr_alerts", "cwa_forecast", "cwa_observation", "image_gen", "image_edit",
-        "remember", "recall", "forget", "discord_lookup", "plan", "ask_user",
+        "remember", "recall", "forget", "discord_lookup", "schedule_task",
+        "list_tasks", "cancel_task", "plan", "ask_user",
     }  # fmt: skip
     assert len({s.id for s in samples}) == len(samples)
     for s in samples:

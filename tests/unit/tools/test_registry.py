@@ -28,6 +28,9 @@ ALL = [
     "recall",
     "forget",
     "discord_lookup",
+    "schedule_task",
+    "list_tasks",
+    "cancel_task",
 ]
 
 
@@ -35,7 +38,7 @@ def deps(writes: TurnWrites | None = None, **fields: Any) -> ToolDeps:
     base: dict[str, Any] = dict.fromkeys(
         ("http", "web", "inputs", "moderator", "incognito", "violations"), X
     )
-    base |= dict.fromkeys(("memory", "profiles", "lookup"), X)
+    base |= dict.fromkeys(("memory", "profiles", "lookup", "tasks", "access"), X)
     return ToolDeps(writes=writes or TurnWrites(), **(base | fields))
 
 
@@ -102,6 +105,7 @@ def test_deferred_tools_have_keywords_for_tool_search() -> None:
     """延遲載入的工具要 `tool_search` 找得到：有分組和中英文關鍵字（#233）。"""
     full = deps(images=lambda: [], exa_key="k", cwa_key="k", ncdr_proxy_url="http://p")
     deferred = [t for t in build_tools(full) if t.loading == "deferred"]
-    assert [t.name for t in deferred] == ["create_file", "image_edit", "forget", "discord_lookup"]
+    names = ["create_file", "image_edit", "forget", "discord_lookup", "list_tasks", "cancel_task"]
+    assert [t.name for t in deferred] == names
     for spec in deferred:
         assert spec.group and spec.keywords, spec.name

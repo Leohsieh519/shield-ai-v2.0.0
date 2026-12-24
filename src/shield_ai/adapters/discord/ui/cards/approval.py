@@ -30,8 +30,31 @@ def _code(text: str) -> str:
     return "```json\n" + text.replace("```", "`​``") + "\n```"
 
 
+def _render_confirm(text: str, session_id: str) -> ui.Container[ui.LayoutView]:
+    """要本人確認的工具（`ToolSpec.confirm`，#586）：說明是寫給人看的，已經過輸出審查。"""
+    return ui.Container(
+        ui.TextDisplay(text),
+        ui.ActionRow[ui.LayoutView](
+            ui.Button(
+                style=discord.ButtonStyle.success,
+                label="✅ 確認",
+                custom_id=approve_custom_id(session_id, "once"),
+            ),
+            ui.Button(
+                style=discord.ButtonStyle.secondary,
+                label="✖ 取消",
+                custom_id=approve_custom_id(session_id, "deny"),
+            ),
+        ),
+        ui.TextDisplay("-# 只有提問的人可以按 ・ 30 分鐘內沒有確認就不執行"),
+        accent_color=theme.APPROVAL_COLOR,
+    )
+
+
 def render_approval(event: ApprovalRequested, session_id: str) -> ui.Container[ui.LayoutView]:
     """工具名稱、參數預覽（Agent 已經遮罩、截斷）、風險與理由（已經過輸出審查）、三顆按鈕。"""
+    if event.confirm is not None:
+        return _render_confirm(event.confirm, session_id)
     note = f"-# 風險：{event.risk.value.upper()}"
     if event.reason:
         note += f" ・ 原因：{_one_line(event.reason, REASON_CHARS)}"

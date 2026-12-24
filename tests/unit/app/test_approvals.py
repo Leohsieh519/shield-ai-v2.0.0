@@ -80,9 +80,13 @@ class FakeAgent:
 
 
 async def save_approval(
-    repo: SessionRepo, session_id: str = "s1", plan: tuple[PlanItem, ...] = ()
+    repo: SessionRepo,
+    session_id: str = "s1",
+    plan: tuple[PlanItem, ...] = (),
+    *,
+    personal: bool = False,
 ) -> None:
-    turn = Turn(INBOUND, [], None, approval_call_id="c1", plan=plan)
+    turn = Turn(INBOUND, [], None, approval_call_id="c1", approval_personal=personal, plan=plan)
     now = datetime.now(UTC)
     await repo.save(
         session_id,
@@ -214,6 +218,30 @@ async def test_approver_rules_are_checked_on_server(
     await handler.press(developer, "s1", "once")
     developer.response.defer.assert_called_once()
     assert agent.approved == [("s1", "c1", "once")]
+
+
+async def test_personal_confirmation_ignores_server_approver(
+    session_repo: SessionRepo, db_sessions: Any
+) -> None:
+    """要本人確認的（#586）：伺服器設定的核准者不能替別人確認，本人不用是核准者。"""
+    servers = ServerSettings(GuildSettingsRepo(db_sessions))
+    await servers.set_approver(GUILD, "developer", None, actor_id=5)
+    agent = FakeAgent(session_repo)
+    await save_approval(session_repo, personal=True)
+    handler = PendingApprovals(
+        agent,  # type: ignore[arg-type]
+        session_repo,
+        RunningAnswers(agent),  # type: ignore[arg-type]
+        approvers=Approvers(servers, _role_of),
+    )
+    developer = press_in_guild(9)
+    await handler.press(developer, "s1", "once")
+    developer.response.send_message.assert_called_once_with(approval_not_owner(1), ephemeral=True)
+    assert agent.approved == []
+    owner = press_in_guild(1)
+    await handler.press(owner, "s1", "once")
+    assert agent.approved == [("s1", "c1", "once")]
+    assert _texts(owner.message.views[-1])[0] == "-# ✔ 已確認"
 
 
 async def test_role_member_can_approve(session_repo: SessionRepo, db_sessions: Any) -> None:

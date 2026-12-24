@@ -59,3 +59,23 @@ def test_task_card_waits_for_approval() -> None:
     ids = [c.custom_id for c in view.walk_children() if isinstance(c, discord.ui.Button)]
     # 等待核准時沒有在跑：不放暫停 / 停止，只有核准的三顆
     assert ids == ["sa:1:approve:s1:once", "sa:1:approve:s1:session", "sa:1:approve:s1:deny"]
+
+
+def test_confirm_block_is_readable_and_has_no_session_button() -> None:
+    event = ApprovalRequested(
+        "c1",
+        "schedule_task",
+        '{"text": "x"}',
+        Risk.WRITE,
+        "好的",
+        "### ⏰ 建立這個提醒嗎？\n> 繳費",
+    )
+    block = render_approval(event, "s1")
+    texts = _texts(block)
+    assert texts[0] == "### ⏰ 建立這個提醒嗎？\n> 繳費"
+    assert "schedule_task" not in "".join(texts) and "只有提問的人可以按" in texts[1]
+    buttons = [c for c in block.walk_children() if isinstance(c, discord.ui.Button)]
+    assert [(b.label, b.custom_id) for b in buttons] == [
+        ("✅ 確認", "sa:1:approve:s1:once"),
+        ("✖ 取消", "sa:1:approve:s1:deny"),
+    ]

@@ -58,6 +58,8 @@ class Turn:
     questions: tuple[Question, ...] = ()
     # 只在等待核准時有值
     approval_call_id: str | None = None
+    approval_personal: bool = False
+    """只有提問者本人能決定（`ToolSpec.confirm`），不看伺服器的核准者設定（#586）。"""
     # 以下只在記憶體（不存進 DB，#127）
     skills: Mapping[str, Skill] | None = None
     """這位使用者能用的 Skill（內建＋自己的）；恢復的回合是 None，開始跑時重新讀（#322）。"""
@@ -92,6 +94,7 @@ def dump(turn: Turn) -> str:
         "instructions": turn.instructions,
         "approved": turn.approved,
         "approval_call_id": turn.approval_call_id,
+        "approval_personal": turn.approval_personal,
         "files": turn.files,
         "charge": None if turn.charge is None else _dump_charge(turn.charge),
     }
@@ -197,6 +200,8 @@ def load(raw: str) -> Turn | None:
         # `.get`：#269 之前存的狀態沒有這兩項
         approved=list(data.get("approved", [])),
         approval_call_id=data.get("approval_call_id"),
+        # `.get`：#586 之前存的狀態沒有這一項
+        approval_personal=data.get("approval_personal", False),
         # `.get`：#281 之前存的狀態沒有這一項
         files=list(data.get("files", [])),
         charge=None if charge is None else _charge(charge),
