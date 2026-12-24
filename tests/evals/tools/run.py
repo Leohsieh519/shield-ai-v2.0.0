@@ -224,7 +224,8 @@ class Patient:
 
 def provider(http: aiohttp.ClientSession, target: Target, key: str) -> ChatProvider:
     """和正式環境一樣用 `default_adapters` 建立（同一套適配器），太忙時會重試。"""
-    record = ProviderRecord(0, target.label, target.adapter, target.base_url, None, True, {})
+    name = target.label.partition(":")[0]  # 廠商名稱：輸出上限等設定照廠商
+    record = ProviderRecord(0, name, target.adapter, target.base_url, None, True, {})
     return Patient(default_adapters(http)[target.adapter](record, key))
 
 

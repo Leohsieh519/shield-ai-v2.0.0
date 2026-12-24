@@ -159,7 +159,7 @@ async def _error_code(resp: aiohttp.ClientResponse) -> str:
 class OpenAIChatProvider:
     """一個供應商一個實例，共用呼叫端傳入的 `aiohttp.ClientSession`（連線池）。"""
 
-    __slots__ = ("_api_key", "_read_timeout_s", "_session", "_url")
+    __slots__ = ("_api_key", "_max_output", "_read_timeout_s", "_session", "_url")
 
     def __init__(
         self,
@@ -168,17 +168,23 @@ class OpenAIChatProvider:
         base_url: str,
         api_key: str,
         read_timeout_s: float = 120,
+        max_output: int | None = None,
     ) -> None:
+        """`max_output`：請求沒有指定 `max_tokens` 時送這個值；None 是不送。"""
         self._session = session
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._api_key = api_key
         self._read_timeout_s = read_timeout_s
+        self._max_output = max_output
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}(url={self._url!r})"
 
     def _payload(self, request: ChatRequest) -> dict[str, Any]:
-        return build_payload(request)
+        payload = build_payload(request)
+        if self._max_output is not None:
+            payload.setdefault("max_tokens", self._max_output)
+        return payload
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
         headers = {

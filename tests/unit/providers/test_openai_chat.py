@@ -388,6 +388,27 @@ async def test_xai_payload(serve: Any) -> None:
     assert "c2ln" not in json.dumps(body)
 
 
+async def test_max_output_is_sent_only_when_the_request_has_none(serve: Any) -> None:
+    provider, seen = await serve(sse(), max_output=32_768)
+    for params in (GenParams(), GenParams(max_tokens=1)):
+        request = ChatRequest(model="m", messages=(Message("user", "嗨"),), params=params)
+        assert [c async for c in provider.stream(request)] == []
+    assert [body["max_tokens"] for _, body in seen] == [32_768, 1]
+
+
+async def test_only_aither_asks_for_a_larger_output() -> None:
+    """不指定時 Aither 只給 8192，整份報告會寫到一半被切掉（#581）。"""
+    async with aiohttp.ClientSession() as http:
+        make = default_adapters(http)["openai_chat"]
+        sent = {
+            name: make(ProviderRecord(1, name, "openai_chat", "https://x", None, True, {}), KEY)
+            for name in ("aither", "deepseek", "my-own")
+        }
+    request = ChatRequest(model="m", messages=(Message("user", "嗨"),))
+    limits = {n: p._payload(request).get("max_tokens") for n, p in sent.items()}  # type: ignore[attr-defined]
+    assert limits == {"aither": 32_768, "deepseek": None, "my-own": None}
+
+
 async def test_xai_adapter_is_registered() -> None:
     vendor = next(v for v in VENDORS if v.name == "xai")
     assert vendor.adapter == "xai"
