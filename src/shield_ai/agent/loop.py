@@ -205,6 +205,11 @@ CUT_OFF = Message(
     "要附的檔案控制在 2500 字以內，只留最重要的內容。",
 )
 """輸出被切掉、什麼都沒收到時，附在下一次請求的尾端（#581）。"""
+GO_ON = Message(
+    "user",
+    "上面的回答太長，寫到一半被切掉了。從斷掉的地方直接接著寫完，不要重複前面寫過的，也不要說明。",
+)
+"""回答寫到一半被切掉時接在後面（#581）。"""
 NO_ANSWER = "這次沒有整理出答案。可以把問題拆小一點再問一次。"
 DENIED = "使用者拒絕了這個操作，沒有執行。不要再呼叫同一個操作；換別的方法，或直接回答。"
 """拒絕時交回模型的工具結果（07 §7）。"""
@@ -736,6 +741,8 @@ class AgentLoop:
         used: Choice | None = None
         retried = False  # 模型回空白時，不給工具再問一次（#581）
         cut = -1  # 哪一步的輸出被切掉、已經請模型寫短一點；一個回合只給一次機會
+        resumed = False  # 回答寫到一半被切掉，已經請模型接著寫；一個回合一次
+        joining = False  # 這次的文字要直接接在上一次後面
         while (step := turn.step) < self._max_steps:
             if session_id in self._cancelled:
                 yield TurnFailed("已停止")
@@ -794,7 +801,7 @@ class AgentLoop:
                 ):
                     first = time.monotonic() - started
                 if chunk.text_delta:
-                    if not text and turn.answer:
+                    if not text and turn.answer and not joining:
                         # 接在前面步驟的文字後面：空一行，標題、清單才會在行首（#371）
                         turn.answer.append("\n\n")
                         if self._moderator is None:
@@ -814,7 +821,7 @@ class AgentLoop:
                 if chunk.finish_reason:
                     finish = chunk.finish_reason
             model_s = time.monotonic() - started
-            if parent is not None:
+            if parent is not None and not joining:
                 turn.answer.clear()  # 只回傳最後一步的結論
             turn.answer.extend(text)
             if used is not None and used.key != choices[0].key:
@@ -844,7 +851,13 @@ class AgentLoop:
                 )
             )
             # 最後一步只看這一步寫的：前面的「我先查一下」不算答案
-            answer = "".join(text if last else turn.answer)
+            answer = "".join(text if last and not joining else turn.answer)
+            joining = False
+            if finish == "length" and not calls and "".join(text).strip() and not resumed:
+                messages += [Message("assistant", "".join(text)), GO_ON]
+                resumed = joining = True
+                log.info("answer_cut_off", step=step, model=used.model_id if used else None)
+                continue
             if not calls and not turn.files and not answer.strip():
                 log.warning(
                     "blank_answer",
