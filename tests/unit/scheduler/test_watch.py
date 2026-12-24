@@ -16,7 +16,7 @@ from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.scheduler import WATCH, Delivery, Rule
 from shield_ai.scheduler.runner import MAX_WATCH_FAILURES, WATCH_ERRORS
 from shield_ai.scheduler.source import Source, SourceError
-from shield_ai.scheduler.watch import MAX_DIFF, Watcher, difference, parse, quiet_until
+from shield_ai.scheduler.watch import MAX_DIFF, NO_LINK, Watcher, difference, parse, quiet_until
 
 Sessions = async_sessionmaker[AsyncSession]
 SOURCE = Source(kind="alerts", target="臺中市")
@@ -123,6 +123,28 @@ async def test_change_is_judged_once_and_sent(world: Watching) -> None:
     assert str(request.content).count("</untrusted_content>") == 1
     await world.tick(AT + timedelta(minutes=30), WATCH)
     assert len(world.prompts) == 1 and len(world.notices) == 1
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.example/login",
+        "HTTP://evil.example",
+        "[官方公告](https://evil.example)",
+        "[官方公告](<https://evil.example>)",
+        "<https://evil.example>",
+        "discord.gg/evil",
+        "discord://evil",
+    ],
+)
+async def test_links_from_outside_are_removed(world: Watching, link: str) -> None:
+    """外部網頁可以誘導模型寫出釣魚網址，不能由 bot 私訊轉送。"""
+    world.content = "新內容"
+    world.reply = json.dumps({"notify": True, "summary": f"請到{link}，再登入。"})
+    await world.tick(AT, WATCH)
+    [(_, text)] = world.notices
+    assert "evil" not in text and "://" not in text
+    assert NO_LINK in text and "再登入。" in text
 
 
 async def test_irrelevant_change_is_remembered_silently(world: Watching) -> None:

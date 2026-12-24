@@ -10,6 +10,7 @@
 import asyncio
 import difflib
 import json
+import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
@@ -32,6 +33,9 @@ log = structlog.get_logger(__name__)
 MAX_DIFF = 6000
 """交給模型的差異最多幾個字。"""
 MAX_SUMMARY = 600
+LINK = re.compile(r"(?:[a-z][a-z0-9+.-]*://|discord(?:app)?\.(?:gg|com)/)[!-~]*", re.IGNORECASE)
+"""會被 Discord 變成連結或邀請的文字（到空白或中文為止）。"""
+NO_LINK = "（連結已移除）"
 
 PROMPT = """你負責替使用者監看一個來源。內容剛剛有變化，請判斷這次的變化要不要通知使用者。
 
@@ -131,8 +135,8 @@ class Watcher:
             return Delivery.ERROR
         if judged is not None:
             quoted = " ".join(task.prompt.split())
-            # 摘要轉述外部內容：不讓它做出文字和網址對不起來的連結
-            summary = judged.replace("](", "] (")
+            # 摘要轉述外部內容：網頁可以誘導模型寫出釣魚網址，不由 bot 轉送
+            summary = LINK.sub(NO_LINK, judged)
             sent = await self._notice(
                 task.user_id, f"👀 **有新變化**：{quoted}\n{summary}\n-# 來源：{source.label}"
             )
