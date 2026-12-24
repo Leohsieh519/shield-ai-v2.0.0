@@ -37,6 +37,7 @@ from shield_ai.storage.models import Base
 from shield_ai.tools.builtin.discord_lookup import make_discord_lookup
 from shield_ai.tools.builtin.recall import make_recall
 from shield_ai.tools.builtin.remember import make_remember
+from shield_ai.tools.registry import TOOL_NAMES
 
 
 @pytest.fixture(autouse=True)
@@ -356,6 +357,7 @@ def test_tool_guide_names_real_tools() -> None:
     """工具使用準則提到的工具名稱都存在：工具改名時準則要跟著改（#233）。"""
     names = {make_recall(None, None, None).name, make_remember(None, None, None).name}  # type: ignore[arg-type]
     names |= {ask_user_tool().name, make_discord_lookup(None).name}  # type: ignore[arg-type]
+    names |= set(TOOL_NAMES)
     for name in ("recall", "remember", "ask_user", "discord_lookup", "web_search", "fetch_url"):
         assert name in TOOL_GUIDE and name in names
     assert "deep-research" in TOOL_GUIDE and (BUILTIN_DIR / "deep-research").is_dir()
