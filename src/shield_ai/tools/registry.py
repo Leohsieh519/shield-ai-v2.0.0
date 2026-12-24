@@ -9,7 +9,6 @@ from dataclasses import dataclass
 
 import aiohttp
 
-from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.episodes import EpisodeStore
 from shield_ai.memory.incognito import Incognito
@@ -18,6 +17,7 @@ from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ViolationLog
+from shield_ai.scheduler import Booking
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin import (
@@ -60,7 +60,7 @@ class ToolDeps:
     profiles: ProfileStore | None
     lookup: Lookup
     tasks: ScheduledTaskRepo
-    access: AccessGate
+    booking: Booking
     images: ImageChain | None = None
     """`image` 角色的模型；沒有設定這個角色時是 None。"""
     exa_key: str | None = None

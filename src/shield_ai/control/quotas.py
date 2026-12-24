@@ -13,6 +13,7 @@
 - 工具沒有次數上限（#584）。要花外部服務費用的（搜尋、生圖）在正式計費時另外扣點，每次扣幾點
   也存在 `quotas`（只有全域）。工具每次執行寫一筆 `usage_events`（`purpose='tool'`、`model`
   是工具名稱、token 與費用都是 0，不影響預算）。
+- 提醒與排程的個數、每天自動執行幾次也存在 `quotas`（全域或個別使用者，#586），由 `scheduler` 檢查。
 - 速率限制設成 0 = 不限制（`NO_LIMIT`）；預算不適用（預算 0 = 停止服務）。
 """
 
@@ -58,8 +59,13 @@ TOOL_POINTS = {
     "image_edit": IMAGE_POINTS,
 }
 """正式計費時另外扣點的工具 → 每次扣幾點的 key（只有 `global`，0 = 不扣，#584）。"""
+MAX_REMINDERS = "proactive_max_reminders"
+MAX_SCHEDULES = "proactive_max_schedules"
+DAILY_RUNS = "proactive_daily_runs"
+"""每人最多幾個提醒、幾個排程、每天自動執行幾次排程（F15、#586）：`global` 或 `user`。
+試用期也適用：自動執行沒有人在看，不能只靠全站預算擋。"""
 NO_LIMIT = 0
-"""速率限制設成 0 = 不限制。
+"""速率限制與提醒、排程的上限設成 0 = 不限制。
 要禁止使用改用維護模式或功能旗標（02 §2、§3.5）；預算不適用，預算 0 就是停止服務。"""
 TOOL_PURPOSE = "tool"
 
@@ -104,11 +110,13 @@ class TrialQuota:
         monthly_budget_usd: float,
         rate_per_minute: Mapping[RateScope, int],
         tool_points: Mapping[str, float],
+        task_limits: Mapping[str, float],
         on_budget_warning: Callable[[BudgetAlert], None] = _log_alert,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        """`tool_points` 是 `SEARCH_POINTS`、`IMAGE_POINTS` 的預設。
+        """`tool_points` 是 `SEARCH_POINTS`、`IMAGE_POINTS` 的預設；
+        `task_limits` 是 `MAX_REMINDERS`、`MAX_SCHEDULES`、`DAILY_RUNS` 的預設。
 
         `on_budget_warning` 不能拋例外，要做的事（例如私訊 Developer）自己排成背景工作。"""
         self._repo = repo
@@ -118,6 +126,7 @@ class TrialQuota:
             MONTHLY_BUDGET: monthly_budget_usd,
             **{RATE_KEYS[scope]: limit for scope, limit in rate_per_minute.items()},
             **tool_points,
+            **task_limits,
         }
         self._on_warning = on_budget_warning
         self._clock = clock
@@ -229,6 +238,11 @@ class TrialQuota:
         for hits in windows:
             hits.append(now)
         return None
+
+    async def task_limit(self, user_id: int, key: str) -> int:
+        """`MAX_REMINDERS`、`MAX_SCHEDULES`、`DAILY_RUNS` 對這個人的上限；0 = 不限制。"""
+        values = await self._limits([("user", user_id)])
+        return int(self._limit(values, key, "user", user_id))
 
     async def tool_points(self) -> dict[str, float]:
         """另外扣點的工具目前每次扣幾點（還沒套用試用活動的折扣）。"""

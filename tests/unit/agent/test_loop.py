@@ -631,6 +631,7 @@ def trial(usage: UsageRepo, overrides: QuotaRepo) -> TrialQuota:
         monthly_budget_usd=1,
         rate_per_minute={"user": 100, "channel": 100, "guild": 100},
         tool_points={},
+        task_limits={},
     )
 
 
@@ -655,6 +656,7 @@ async def test_quota_check_failure_refuses(usage_repo: UsageRepo, quota_repo: Qu
         monthly_budget_usd=1,
         rate_per_minute={},
         tool_points={},
+        task_limits={},
     )
     provider = FakeProvider(text("不該呼叫"))
     events = await run(provider, quota=quota)

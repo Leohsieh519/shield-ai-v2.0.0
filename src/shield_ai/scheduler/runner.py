@@ -18,6 +18,7 @@ import structlog
 
 from shield_ai.control.access import AccessGate
 from shield_ai.control.flags import Flags
+from shield_ai.control.quotas import DAILY_RUNS, NO_LIMIT
 from shield_ai.scheduler.rule import Rule, zone
 from shield_ai.storage.scheduled_tasks import ScheduledTask, ScheduledTaskRepo
 
@@ -34,8 +35,6 @@ LATE = timedelta(minutes=5)
 SKIP_AFTER = timedelta(hours=1)
 RETRY = timedelta(minutes=5)
 MAX_FAILURES = 3
-MAX_DAILY_RUNS = 10
-"""每人每天最多自動執行幾次排程（F15）。"""
 
 RENEW_EVERY = timedelta(days=30)
 ASK_BEFORE = timedelta(days=3)
@@ -44,7 +43,7 @@ REFUSED = "傳不了私訊給你"
 FAILED = "連續 3 次傳送失敗"
 ERRORS = "連續 3 次執行失敗"
 ERROR = "執行失敗，原因寫在那次的卡片上"
-CAPPED = f"當天的自動執行已經有 {MAX_DAILY_RUNS} 次"
+CAPPED = "當天自動執行的次數已經到上限"
 EXPIRED = "超過 30 天沒有續期"
 INTERRUPTED = "執行到一半時出錯或 bot 重新啟動，不確定有沒有完成"
 
@@ -76,6 +75,7 @@ class Scheduler:
         handlers: Mapping[str, Handler],
         notice: Notice,
         ask_renewal: AskRenewal,
+        limit: Callable[[int, str], Awaitable[int]],
         *,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -85,6 +85,7 @@ class Scheduler:
         self._handlers = handlers
         self._notice = notice
         self._ask_renewal = ask_renewal
+        self._limit = limit
         self._clock = clock
 
     async def run(self) -> None:
@@ -178,11 +179,14 @@ class Scheduler:
             await self._repo.retry(task.id, now + RETRY)
 
     async def _capped(self, task: ScheduledTask, now: datetime) -> bool:
+        limit = await self._limit(task.user_id, DAILY_RUNS)
+        if limit == NO_LIMIT:
+            return False
         midnight = now.astimezone(zone(task.timezone)).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
         ran = await self._repo.ran_since(task.user_id, RUN, midnight.astimezone(UTC))
-        return ran >= MAX_DAILY_RUNS
+        return ran >= limit
 
     async def _errored(self, task: ScheduledTask, now: datetime, *, once: bool) -> None:
         await self._repo.failed(task.id, now)

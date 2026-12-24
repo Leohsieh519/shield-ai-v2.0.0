@@ -30,7 +30,10 @@ from shield_ai.control.flags import LayeredFlags
 from shield_ai.control.moderation import StrikeRules, ViolationRecorder, hash_key
 from shield_ai.control.quotas import (
     DAILY_BUDGET,
+    DAILY_RUNS,
     IMAGE_POINTS,
+    MAX_REMINDERS,
+    MAX_SCHEDULES,
     MONTHLY_BUDGET,
     RATE_KEYS,
     SEARCH_POINTS,
@@ -79,6 +82,7 @@ from shield_ai.safety.moderation.base import ModerationProvider
 from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
 from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
+from shield_ai.scheduler.booking import Booking
 from shield_ai.skills import BUILTIN_DIR, Skill, UserSkills, load_skills
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
@@ -200,6 +204,7 @@ class AgentServices:
     """`/admin` 測試文字審查：目前的主要模型與備援（#575）。"""
     scheduled_tasks: ScheduledTaskRepo
     """時間到自動執行的任務（#586）：`scheduler` 的背景迴圈用。"""
+    booking: Booking
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -213,6 +218,7 @@ def quota_defaults(settings: Settings) -> dict[str, float]:
         RATE_KEYS["channel"]: settings.quota_channel_rate_per_minute,
         RATE_KEYS["guild"]: settings.quota_guild_rate_per_minute,
         **tool_points(settings),
+        **task_limits(settings),
     }
 
 
@@ -220,6 +226,14 @@ def tool_points(settings: Settings) -> dict[str, float]:
     return {
         SEARCH_POINTS: settings.tool_points_search,
         IMAGE_POINTS: settings.tool_points_image,
+    }
+
+
+def task_limits(settings: Settings) -> dict[str, float]:
+    return {
+        MAX_REMINDERS: settings.proactive_max_reminders,
+        MAX_SCHEDULES: settings.proactive_max_schedules,
+        DAILY_RUNS: settings.proactive_daily_runs,
     }
 
 
@@ -454,6 +468,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     "guild": settings.quota_guild_rate_per_minute,
                 },
                 tool_points=tool_points(settings),
+                task_limits=task_limits(settings),
             )
             if settings.google_api_key is None:
                 log.warning("未設定 GOOGLE_API_KEY，Google 雲端連結當成一般連結抓")
@@ -493,6 +508,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             flags = LayeredFlags(flag_repo, defaults=settings.flags)
             directory = Directory()
             scheduled_tasks = ScheduledTaskRepo(sessions)
+            booking = Booking(scheduled_tasks, access, incognito, profiles, quota.task_limit)
             # 工具的順序在 `tools.registry.BUILDERS`，新工具接在最後面（05 §7）。
             # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137），registry 統一套用
             tool_deps = ToolDeps(
@@ -507,7 +523,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 profiles=profiles,
                 lookup=directory.lookup,
                 tasks=scheduled_tasks,
-                access=access,
+                booking=booking,
                 images=functools.partial(_images, catalog) if catalog.role("image") else None,
                 exa_key=_secret(settings.exa_api_key),
                 cwa_key=_secret(settings.cwa_api_key),
@@ -610,6 +626,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 billing,
                 lambda: _guards(catalog, http, review_limits),
                 scheduled_tasks,
+                booking,
                 skills=skills,
             )
     finally:

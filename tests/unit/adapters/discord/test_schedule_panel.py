@@ -10,6 +10,8 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.adapters.discord.schedule_panel import (
+    BAD_TIME,
+    CREATED,
     DELETED,
     EMPTY,
     GONE,
@@ -17,12 +19,16 @@ from shield_ai.adapters.discord.schedule_panel import (
     OFF,
     PAST,
     RESUMED,
+    BriefModal,
     SchedulePanel,
 )
 from shield_ai.adapters.discord.tasks_panel import TasksPanel
 from shield_ai.adapters.discord.ui.budget import within_limits
+from shield_ai.control.access import Decision
 from shield_ai.control.flags import LayeredFlags
-from shield_ai.scheduler import REMIND, RENEW_EVERY, RUN, Rule, TaskManager, zone
+from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore
+from shield_ai.scheduler import REMIND, RENEW_EVERY, RUN, Booking, Rule, TaskManager, zone
 from shield_ai.scheduler.manager import BY_USER
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
@@ -38,7 +44,18 @@ class World:
         self.repo = ScheduledTaskRepo(sessions)
         self.flags = LayeredFlags(FlagRepo(sessions), defaults={})
         self.now = NOW
-        self.manager = TaskManager(self.repo, self.flags, clock=lambda: self.now)
+        self.profiles = ProfileStore(sessions)
+        self.max = 5
+        booking = Booking(
+            self.repo, self, Incognito(), self.profiles, self.limit, clock=lambda: self.now
+        )
+        self.manager = TaskManager(self.repo, self.flags, booking, clock=lambda: self.now)
+
+    async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> Decision:
+        return Decision(True)
+
+    async def limit(self, user_id: int, key: str) -> int:
+        return self.max
 
     async def add(
         self,
@@ -212,3 +229,55 @@ async def test_entry_button_in_tasks_panel(world: World) -> None:
     await button.callback(SimpleNamespace(response=SimpleNamespace(edit_message=edit)))  # type: ignore[attr-defined]
     assert edit.await_args is not None
     assert await press(edit.await_args.kwargs["view"], "back") is main
+
+
+async def open_brief(view: Any) -> BriefModal:
+    send = AsyncMock()
+    await find(view, "brief").callback(SimpleNamespace(response=SimpleNamespace(send_modal=send)))
+    assert send.await_args is not None
+    modal = send.await_args.args[0]
+    assert isinstance(modal, BriefModal)
+    return modal
+
+
+async def submit(modal: BriefModal, time_text: str, days: str, text: str) -> AsyncMock:
+    modal.time._value, modal.text._value = time_text, text
+    modal.days._values = [days]
+    response = AsyncMock()
+    await modal.on_submit(SimpleNamespace(response=response))  # type: ignore[arg-type]
+    return response
+
+
+async def test_brief_template_creates_a_run(world: World) -> None:
+    await world.profiles.update(1, city="台中", timezone="Asia/Tokyo")
+    modal = await open_brief(await world.panel())
+    assert "台中今天的天氣" in str(modal.text.default)
+    assert len(str(modal.text.default)) <= 500
+    response = await submit(modal, " 7:30 ", "workdays", "整理新聞")
+    text = dumped(response.edit_message.await_args.kwargs["view"])
+    assert CREATED in text and "每週一、二、三、四、五 07:30" in text and "整理新聞" in text
+    [task] = await world.repo.owned(1)
+    # 12/24 是星期四，東京 07:30 已經過了：下一次是星期五
+    assert (task.kind, task.next_run_at) == (RUN, datetime(2026, 12, 24, 22, 30, tzinfo=UTC))
+    assert task.renew_by == NOW + RENEW_EVERY
+
+
+async def test_brief_bad_time_creates_nothing(world: World) -> None:
+    modal = await open_brief(await world.panel())
+    response = await submit(modal, "25:00", "daily", "整理新聞")
+    response.send_message.assert_awaited_once_with(BAD_TIME, ephemeral=True)
+    assert not await world.repo.owned(1)
+
+
+async def test_brief_respects_limit_and_switch(world: World) -> None:
+    modal = await open_brief(await world.panel())
+    world.max = 1
+    await world.add(kind=RUN)
+    # 填寫時剛好到上限：送出時再檢查一次
+    response = await submit(modal, "08:00", "daily", "整理新聞")
+    assert "最多 1 個" in dumped(response.edit_message.await_args.kwargs["view"])
+    # 一開始就到上限：不開表單，直接說明
+    assert "最多 1 個" in dumped(await press(await world.panel(), "brief"))
+    assert len(await world.repo.owned(1)) == 1
+    await world.flags.set("user", 1, "proactive", False, actor_id=1, reason=None)
+    assert "每日簡報" not in dumped(await world.panel())

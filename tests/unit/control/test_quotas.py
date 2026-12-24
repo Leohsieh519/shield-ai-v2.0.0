@@ -8,7 +8,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.control.quotas import (
     DAILY_BUDGET,
+    DAILY_RUNS,
     IMAGE_POINTS,
+    MAX_REMINDERS,
+    MAX_SCHEDULES,
     MONTHLY_BUDGET,
     RATE_KEYS,
     SEARCH_POINTS,
@@ -56,6 +59,7 @@ def make(usage_repo: UsageRepo, quota_repo: QuotaRepo) -> MakeQuota:
             "monthly_budget_usd": 5.0,
             "rate_per_minute": {"user": 100, "channel": 100, "guild": 100},
             "tool_points": {SEARCH_POINTS: 0.1, IMAGE_POINTS: 1.0},
+            "task_limits": {MAX_REMINDERS: 20, MAX_SCHEDULES: 5, DAILY_RUNS: 10},
         }
         limits.update(kwargs)
         return TrialQuota(
@@ -320,3 +324,16 @@ async def test_overrides_lists_every_scope(make: MakeQuota, quota_repo: QuotaRep
     }
     await quota.set("user", 1, RATE_KEYS["user"], None, actor_id=DEV, reason=None)
     assert ("user", 1, RATE_KEYS["user"]) not in await quota_repo.overrides()
+
+
+async def test_task_limits_default_global_and_user(make: MakeQuota) -> None:
+    """提醒與排程的上限（#586）：個別使用者 → 全域 → 預設。"""
+    quota = make()
+    assert [await quota.task_limit(1, k) for k in (MAX_REMINDERS, MAX_SCHEDULES, DAILY_RUNS)] == [
+        20,
+        5,
+        10,
+    ]
+    await quota.set("global", 0, DAILY_RUNS, 3, actor_id=DEV, reason=None)
+    await quota.set("user", 1, DAILY_RUNS, 0, actor_id=DEV, reason=None)
+    assert (await quota.task_limit(1, DAILY_RUNS), await quota.task_limit(2, DAILY_RUNS)) == (0, 3)

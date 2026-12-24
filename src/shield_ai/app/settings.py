@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     # 正式計費時，搜尋與生圖（含改圖）每次另外扣幾點（05 §4、#584）；0 = 不扣
     tool_points_search: float = 0.1
     tool_points_image: float = 1.0
+    # 每人最多幾個提醒、幾個排程，每天自動執行幾次排程（F15、#586）；0 = 不限制，試用期也適用
+    proactive_max_reminders: int = 20
+    proactive_max_schedules: int = 5
+    proactive_daily_runs: int = 10
     # 功能旗標與工具開關的預設（02 §2 最上層）：`tools.image_gen: false` 這種格式；
     # 沒列出的 key 預設開啟。執行期的全域 / 伺服器 / 頻道 / 使用者設定存在 DB 的 `flags`
     flags: dict[str, bool] = {}

@@ -17,7 +17,10 @@ from typing import Literal
 
 from shield_ai.control.quotas import (
     DAILY_BUDGET,
+    DAILY_RUNS,
     IMAGE_POINTS,
+    MAX_REMINDERS,
+    MAX_SCHEDULES,
     MONTHLY_BUDGET,
     NO_LIMIT,
     RATE_KEYS,
@@ -27,7 +30,7 @@ from shield_ai.control.quotas import (
 )
 
 MAX_COUNT = 1_000_000
-"""次數類上限的最大值（每分鐘請求數）。"""
+"""次數類上限的最大值。"""
 MAX_POINTS = 100.0
 """工具每次扣的點數的最大值（和模型的倍率相同）。"""
 MAX_BUDGET = 100_000.0
@@ -62,6 +65,9 @@ QUOTA_KEYS = (
     QuotaKey(RATE_KEYS["guild"], "伺服器每分鐘請求數", "count", "guild"),
     QuotaKey(SEARCH_POINTS, "每次搜尋扣的點數", "points", "global"),
     QuotaKey(IMAGE_POINTS, "每次生圖扣的點數", "points", "global"),
+    QuotaKey(MAX_REMINDERS, "每人最多幾個提醒", "count", "user"),
+    QuotaKey(MAX_SCHEDULES, "每人最多幾個排程", "count", "user"),
+    QuotaKey(DAILY_RUNS, "每人每天自動執行幾次排程", "count", "user"),
 )
 _BY_KEY = {k.key: k for k in QUOTA_KEYS}
 

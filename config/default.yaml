@@ -28,6 +28,10 @@ quota_monthly_budget_usd: 50.0
 # 正式計費時，搜尋與生圖（含改圖）每次另外扣幾點（最多 1 位小數）；0 = 不扣，試用期都不扣
 tool_points_search: 0.1
 tool_points_image: 1.0
+# 每人最多幾個提醒、幾個排程，每天自動執行幾次排程；0 = 不限制，試用期也適用（#586）
+proactive_max_reminders: 20
+proactive_max_schedules: 5
+proactive_daily_runs: 10
 
 # ── 功能旗標 ──
 # 功能旗標與工具開關的預設（02 §2 最上層）；沒列出的 key 預設開啟。
