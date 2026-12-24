@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import APPROVAL_TTL, DENIED, AgentLoop
+from shield_ai.agent.turn import load
 from shield_ai.memory.episodes import Finished
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.providers.base import ChatChunk, ChatRequest, ToolCallDelta, Usage
@@ -344,3 +346,79 @@ async def test_files_from_an_approved_tool_go_to_episodes(
     events = await collect(loop.approve("s1", "c1", "once"))
     assert isinstance(events[-1], TurnCompleted)
     assert [task.files for task in finished] == [("a.md",)]
+
+
+def confirmed_agent(
+    provider: FakeProvider, sessions: SessionRepo | None, ran: list[str], **kwargs: Any
+) -> AgentLoop:
+    """`remind` 是要本人確認的工具（#586）；`bad` 開頭的值在確認前就知道不行。"""
+
+    async def confirm(args: Args, ctx: ToolContext) -> ToolResult:
+        assert ctx.user.id == 1
+        if args.value.startswith("bad"):
+            return ToolResult("時間已經過了", is_error=True)
+        return ToolResult(f"建立「{args.value}」嗎？")
+
+    spec = replace(tool("remind", ran, risk=Risk.WRITE), confirm=confirm)
+    return AgentLoop(
+        provider,
+        model="m",
+        model_name="Fake",
+        tools=[spec],
+        system_prompt="你是輝盾",
+        sessions=sessions,
+        clock=Clock(),
+        **kwargs,
+    )
+
+
+async def test_confirm_tool_always_asks_the_owner(session_repo: SessionRepo) -> None:
+    ran: list[str] = []
+    provider = FakeProvider(
+        calls(("c1", "remind", {"value": "a"})), calls(("c2", "remind", {"value": "b"}))
+    )
+    events = await collect(
+        confirmed_agent(provider, session_repo, ran).run_turn(INBOUND, session_id="s1")
+    )
+    event = events[-1]
+    assert isinstance(event, ApprovalRequested) and event.confirm == "建立「a」嗎？"
+    stored = await session_repo.peek_approval("s1")
+    assert stored is not None
+    turn = load(stored.state)
+    assert turn is not None and turn.approval_personal and ran == []
+    # 偽造的「本任務都允許」也只算這一次
+    events = await collect(
+        confirmed_agent(provider, session_repo, ran).approve("s1", "c1", "session")
+    )
+    assert ran == ["remind:a"]
+    assert isinstance(events[-1], ApprovalRequested) and events[-1].call_id == "c2"
+
+
+async def test_confirm_error_goes_back_to_the_model(session_repo: SessionRepo) -> None:
+    ran: list[str] = []
+    provider = FakeProvider(
+        calls(("c1", "remind", {"value": "bad"}), ("c2", "remind", {"value": "b"})), text("x")
+    )
+    events = await collect(
+        confirmed_agent(provider, session_repo, ran).run_turn(INBOUND, session_id="s1")
+    )
+    # 第一個不能做就不問它，改問下一個
+    assert isinstance(events[-1], ApprovalRequested) and events[-1].call_id == "c2"
+    await collect(confirmed_agent(provider, session_repo, ran).approve("s1", "c2", "deny"))
+    assert tool_messages(provider.requests[1]) == {"c1": "時間已經過了", "c2": DENIED}
+    assert ran == []
+
+
+async def test_confirm_tool_never_runs_without_sessions() -> None:
+    ran: list[str] = []
+    provider = FakeProvider(calls(("c1", "remind", {"value": "a"})), text("沒辦法"))
+    await collect(confirmed_agent(provider, None, ran).run_turn(INBOUND, session_id="s1"))
+    assert ran == []
+
+
+async def test_confirm_text_is_moderated(session_repo: SessionRepo) -> None:
+    provider = FakeProvider(calls(("c1", "remind", {"value": "很壞的內容"})))
+    loop = confirmed_agent(provider, session_repo, [], moderator=Moderator([Guard("很壞的內容")]))
+    events = await collect(loop.run_turn(INBOUND, session_id="s1"))
+    assert isinstance(events[-1], TurnFailed)
+    assert await session_repo.peek_approval("s1") is None

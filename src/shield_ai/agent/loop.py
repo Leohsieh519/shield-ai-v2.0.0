@@ -230,6 +230,8 @@ class _Prepared:
     shown_args: dict[str, Any]
     error: str | None
     """還沒執行就失敗的原因（給模型看）。"""
+    confirm: str | None = None
+    """確認卡上的說明（`ToolSpec.confirm`，#586）。"""
 
 
 def _merge(calls: dict[int, _PartialCall], delta: ToolCallDelta) -> None:
@@ -880,7 +882,7 @@ class AgentLoop:
                 p.error = f"每一步最多派出 {self._max_delegates} 個子 Agent"
             ask = self._pick_ask(prepared)
             try:
-                approval = await self._pick_approval(prepared, ask, turn)
+                approval = await self._pick_approval(prepared, ask, turn, ctx)
             except Exception as exc:
                 # 讀不到核准規則時拒絕（fail-closed）：放行等於要核准的工具不經核准就執行
                 log.error("approval_check_failed", error=type(exc).__name__)
@@ -962,7 +964,7 @@ class AgentLoop:
         return asks[0] if asks else None
 
     async def _pick_approval(
-        self, prepared: list[_Prepared], ask: _Prepared | None, turn: Turn
+        self, prepared: list[_Prepared], ask: _Prepared | None, turn: Turn, ctx: ToolContext
     ) -> _Prepared | None:
         """要使用者核准的呼叫（#269、#279）：一次只問一個，其餘當成錯誤交回模型。
 
@@ -982,14 +984,29 @@ class AgentLoop:
         elif ask is not None:
             first, reason = None, "這一步已經在向使用者提問；需要核准的操作請等回答後再呼叫"
         else:
-            first = pending[0] if pending else None
+            first = await self._first_approval(pending, ctx)
             reason = "一次只能請使用者核准一個操作，其他的請等這個核准後再呼叫"
         for p in pending:
-            if p is not first:
+            if p is not first and p.error is None:
                 p.error = reason
         return first
 
+    async def _first_approval(self, pending: list[_Prepared], ctx: ToolContext) -> _Prepared | None:
+        """第一個真的要問的；確認前就知道不能做的（例如時間已經過了）直接交回模型。"""
+        for p in pending:
+            assert p.spec is not None
+            if p.spec.confirm is not None:
+                text = await p.spec.confirm(p.args, ctx)
+                if text.is_error:
+                    p.error = text.content
+                    continue
+                p.confirm = text.content
+            return p
+        return None
+
     async def _needs_approval(self, spec: ToolSpec, inbound: InboundMessage) -> bool:
+        if spec.confirm is not None:
+            return True
         if self._approval is None:
             return spec.risk is Risk.DANGEROUS
         scope = inbound.scope
@@ -1007,14 +1024,20 @@ class AgentLoop:
         """存下等待核准的狀態並送出 `ApprovalRequested`；之後由 `approve` 繼續。"""
         assert p.spec is not None
         event = ApprovalRequested(
-            p.call.id, p.spec.name, _preview(p.shown_args), p.spec.risk, _clip(text, REASON_CHARS)
+            p.call.id,
+            p.spec.name,
+            _preview(p.shown_args),
+            p.spec.risk,
+            _clip(text, REASON_CHARS),
+            p.confirm,
         )
         # 理由與參數是模型寫的、會顯示在核准卡上（#84）。被擋時不存等待狀態，回合結束
         inbound = turn.inbound
-        shown = f"{event.reason}\n{event.preview}".strip()
+        shown = f"{event.reason}\n{event.confirm or event.preview}".strip()
         if blocked := await self._moderate(inbound, session_id, inbound.text, response=shown):
             return blocked
         turn.approval_call_id = p.call.id
+        turn.approval_personal = p.confirm is not None
         if not await self._checkpoint(turn, session_id, APPROVAL, APPROVAL_TTL):
             return TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
         await self._record_request(inbound.user.id, session_id, p.spec.name)
@@ -1065,7 +1088,7 @@ class AgentLoop:
             p = self._prepare(call, tools)
             if decision == "deny":
                 p.error = DENIED
-            elif decision == "session" and p.spec is not None:
+            elif decision == "session" and p.spec is not None and p.spec.confirm is None:
                 turn.approved.append(p.spec.name)
             turn.approval_call_id = None
             if self._planner is not None:

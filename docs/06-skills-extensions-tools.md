@@ -48,7 +48,7 @@
 | | `browser_click` / `type` / `select` / `scroll` | WRITE | P4 |
 | | `browser_submit`（送出、購買、刪除、發布） | DANGEROUS | P4 |
 | | `browser_login`（鑰匙圈登入，模型看不到密碼，見 08 文件 §4.2） | WRITE | P4 |
-| **排程** | `schedule_task`、`list_tasks`、`cancel_task` | WRITE | P4（主動型功能） |
+| **排程** | `schedule_task`（建立前一定要本人確認）、`list_tasks`（NONE）、`cancel_task` | WRITE | P4（主動型功能，旗標 `proactive`，#586） |
 
 **子 Agent（#288）**：至少有一份有效宣告才提供 `delegate(agent, task)`。工具說明列出可選的 `name: description`。在 `/admin` →「🧰 功能與工具」→「🔀 派子 Agent」可關閉 `tools.delegate`，預設開啟。每步並行上限由 `max_delegates` 設定（預設 3，見 01 §5.6）。
 

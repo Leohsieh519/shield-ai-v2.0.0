@@ -117,7 +117,7 @@ TOOL_GUIDE = (
     "<user_memory>, else call ask_user right away (no recall first, no default list of "
     "cities). In the answer name only the place "
     "(e.g. 「臺中市明天…」), never say where the user lives.\n"
-    "- If no tool can do what the user asks (sending messages, reminders, bookings...), "
+    "- If no tool can do what the user asks (sending messages, bookings...), "
     "say so. Do not use another tool as a workaround: remember is not a reminder, "
     "discord_lookup cannot send messages.\n"
     "- Tool arguments for Taiwan places use Chinese names (臺南市, 花蓮縣) even when the "
@@ -492,6 +492,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             flag_repo = FlagRepo(sessions)
             flags = LayeredFlags(flag_repo, defaults=settings.flags)
             directory = Directory()
+            scheduled_tasks = ScheduledTaskRepo(sessions)
             # 工具的順序在 `tools.registry.BUILDERS`，新工具接在最後面（05 §7）。
             # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137），registry 統一套用
             tool_deps = ToolDeps(
@@ -505,6 +506,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 writes=writes,
                 profiles=profiles,
                 lookup=directory.lookup,
+                tasks=scheduled_tasks,
+                access=access,
                 images=functools.partial(_images, catalog) if catalog.role("image") else None,
                 exa_key=_secret(settings.exa_api_key),
                 cwa_key=_secret(settings.cwa_api_key),
@@ -606,7 +609,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 user_skills,
                 billing,
                 lambda: _guards(catalog, http, review_limits),
-                ScheduledTaskRepo(sessions),
+                scheduled_tasks,
                 skills=skills,
             )
     finally:

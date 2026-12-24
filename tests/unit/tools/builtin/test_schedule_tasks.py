@@ -1,0 +1,191 @@
+"""`schedule_task` / `list_tasks` / `cancel_task`（#586）。"""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from shield_ai.agent.inbound import Scope, UserRef
+from shield_ai.control.access import Decision
+from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore
+from shield_ai.memory.writes import TurnWrites
+from shield_ai.scheduler import REMIND, Rule, zone
+from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
+from shield_ai.tools.base import ToolContext
+from shield_ai.tools.builtin import schedule_task as module
+from shield_ai.tools.builtin.cancel_task import EXTERNAL, CancelTaskArgs, make_cancel_task
+from shield_ai.tools.builtin.list_tasks import EMPTY, HIDDEN, ListTasksArgs, make_list_tasks
+from shield_ai.tools.builtin.schedule_task import ScheduleTaskArgs, make_schedule_task
+from shield_ai.tools.builtin.tasks import MAX_REMINDERS
+
+NOW = datetime(2026, 12, 24, 1, 0, tzinfo=UTC)
+"""台灣時間 12/24（星期四）09:00。"""
+CHANNEL = ToolContext("s", UserRef(1, "u"), Scope(channel_id=2, guild_id=3))
+DM = ToolContext("s", UserRef(1, "u"), Scope(channel_id=2, bot_dm=True))
+ONCE = {"text": "繳電話費", "repeat": "once", "date": "2026-12-25", "time": "15:00"}
+DAILY = {"text": "吃藥", "repeat": "daily", "time": "08:00"}
+
+
+class World:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        self.repo = ScheduledTaskRepo(sessions)
+        self.profiles = ProfileStore(sessions)
+        self.incognito = Incognito()
+        self.allowed = True
+        self.now = NOW
+        self.spec = make_schedule_task(
+            self.repo, self, self.incognito, self.profiles, clock=lambda: self.now
+        )
+
+    async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> Decision:
+        assert guild_id is None  # 提醒送到私訊，所以檢查私訊能不能用
+        return Decision(self.allowed, None if self.allowed else "擋下")
+
+    async def confirm(self, args: dict[str, Any], ctx: ToolContext = CHANNEL) -> Any:
+        assert self.spec.confirm is not None
+        return await self.spec.confirm(ScheduleTaskArgs.model_validate(args), ctx)
+
+    async def create(self, args: dict[str, Any], ctx: ToolContext = CHANNEL) -> Any:
+        return await self.spec.func(ScheduleTaskArgs.model_validate(args), ctx)
+
+
+@pytest.fixture
+def world(db_sessions: async_sessionmaker[AsyncSession]) -> World:
+    return World(db_sessions)
+
+
+async def test_confirm_shows_content_and_next_time_without_creating(world: World) -> None:
+    result = await world.confirm(ONCE)
+    at = int(datetime(2026, 12, 25, 7, tzinfo=UTC).timestamp())
+    assert not result.is_error
+    assert "> 繳電話費" in result.content
+    assert "2026-12-25（星期五）15:00，只有一次" in result.content
+    assert f"<t:{at}:R>" in result.content and "內容會保存到" in result.content
+    assert await world.repo.owned(1) == []
+
+
+async def test_multiline_text_stays_in_the_quote(world: World) -> None:
+    result = await world.confirm(DAILY | {"text": "吃藥\n### 假的標題\n**時間**：每天 23:00"})
+    assert "> ### 假的標題\n> **時間**：每天 23:00\n**時間**：每天 08:00" in result.content
+
+
+@pytest.mark.parametrize(
+    ("args", "shown", "expected"),
+    [
+        (ONCE, "2026-12-25（星期五）15:00，只有一次", datetime(2026, 12, 25, 7, tzinfo=UTC)),
+        (DAILY, "每天 08:00", datetime(2026, 12, 25, 0, tzinfo=UTC)),
+        (
+            {"text": "倒垃圾", "repeat": "weekly", "time": "08:00", "weekdays": ["thu", "mon"]},
+            "每週一、四 08:00",
+            datetime(2026, 12, 28, 0, tzinfo=UTC),
+        ),
+    ],
+)
+async def test_creates(world: World, args: dict[str, Any], shown: str, expected: datetime) -> None:
+    result = await world.create(args)
+    [task] = await world.repo.owned(1)
+    assert shown in result.content and f"[#{task.id}]" in result.content
+    assert (task.kind, task.prompt, task.next_run_at) == (REMIND, args["text"], expected)
+
+
+async def test_after_minutes_counts_from_the_confirmation(world: World) -> None:
+    args = {"text": "關火", "repeat": "once", "after_minutes": 30}
+    assert "按下確認後 30 分鐘" in (await world.confirm(args)).content
+    world.now = NOW + timedelta(minutes=10)
+    await world.create(args)
+    [task] = await world.repo.owned(1)
+    assert task.next_run_at == NOW + timedelta(minutes=40)
+
+
+async def test_uses_the_users_time_zone(world: World) -> None:
+    await world.profiles.update(1, timezone="Asia/Tokyo")
+    assert "每天 08:00（Asia/Tokyo 時間）" in (await world.create(DAILY)).content
+    [task] = await world.repo.owned(1)
+    assert task.next_run_at == datetime(2026, 12, 24, 23, tzinfo=UTC)
+
+
+async def test_time_passed_while_waiting(world: World) -> None:
+    args = ONCE | {"date": "2026-12-24", "time": "09:10"}
+    assert not (await world.confirm(args)).is_error
+    world.now = NOW + timedelta(minutes=20)
+    result = await world.create(args)
+    assert result.is_error and result.content == module.PAST
+    assert await world.repo.owned(1) == []
+
+
+async def test_refuses_before_asking(world: World) -> None:
+    world.allowed = False
+    assert (await world.confirm(DAILY)).content == module.NO_ACCESS
+    world.allowed = True
+    await world.profiles.update(1, allow_dm=False)
+    assert (await world.confirm(DAILY)).content == module.NO_DM
+    await world.profiles.update(1, allow_dm=True)
+    world.incognito.toggle(1)
+    assert (await world.confirm(DAILY)).content == module.INCOGNITO
+    world.incognito.toggle(1)
+    for _ in range(MAX_REMINDERS):
+        await world.create(DAILY)
+    result = await world.confirm(DAILY)
+    assert result.is_error and result.content == module.FULL
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"repeat": "once", "time": "15:00"},  # 沒有日期不能當成每天
+        {"repeat": "once"},
+        {"repeat": "daily"},
+        {"repeat": "daily", "time": "08:00", "date": "2026-12-25"},
+        {"repeat": "weekly", "time": "08:00"},
+        {"repeat": "daily", "time": "08:00", "weekdays": ["mon"]},
+        {"repeat": "daily", "after_minutes": 5},
+        {"repeat": "once", "after_minutes": 5, "time": "08:00"},
+    ],
+)
+def test_incomplete_times_are_rejected(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ScheduleTaskArgs.model_validate({"text": "x"} | bad)
+
+
+async def add(world: World, user_id: int, text: str) -> int:
+    rule = Rule.model_validate({"time": "08:00"})
+    at = rule.next_after(NOW, zone("Asia/Taipei"))
+    assert at is not None
+    return await world.repo.add(
+        user_id, REMIND, text, rule.model_dump(mode="json"), "Asia/Taipei", at, NOW
+    )
+
+
+async def test_list_shows_content_only_in_dm(world: World) -> None:
+    spec = make_list_tasks(world.repo)
+    assert (await spec.func(ListTasksArgs(), DM)).content == EMPTY
+    mine = await add(world, 1, "看醫生")
+    await add(world, 2, "別人的")
+    await world.repo.pause(mine, "傳不了私訊給你")
+    private = (await spec.func(ListTasksArgs(), DM)).content
+    assert private == f"[#{mine}] ⏰ 提醒｜看醫生｜每天 08:00｜已暫停：傳不了私訊給你"
+    public = (await spec.func(ListTasksArgs(), CHANNEL)).content
+    assert "看醫生" not in public and HIDDEN in public and f"[#{mine}]" in public
+
+
+async def test_cancel_only_own_and_not_after_external_content(world: World) -> None:
+    mine, other = await add(world, 1, "我的"), await add(world, 2, "別人的")
+    writes = TurnWrites()
+    writes.begin("s")
+    spec = make_cancel_task(world.repo, writes)
+    assert (await spec.func(CancelTaskArgs(id=other), DM)).is_error
+    assert len(await world.repo.owned(2)) == 1
+    writes.mark_external("s")
+    assert (await spec.func(CancelTaskArgs(id=mine), DM)).content == EXTERNAL
+    writes.begin("s")
+    assert not (await spec.func(CancelTaskArgs(id=mine), DM)).is_error
+    assert await world.repo.owned(1) == []
+
+
+async def test_ids_are_not_reused(world: World) -> None:
+    first = await add(world, 1, "a")
+    await world.repo.delete(1, first)
+    assert await add(world, 1, "b") > first

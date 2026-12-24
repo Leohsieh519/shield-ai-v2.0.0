@@ -1,0 +1,42 @@
+"""`schedule_task` / `list_tasks` / `cancel_task` 共用的規則與文字（01 §5.10、#586）。
+
+- 一律用 `ctx.user` 的任務：只看得到、刪得掉本人的。
+- 在和 bot 的一對一私訊以外，不把任務內容交給模型：回答會公開在頻道裡（10 §6.1）。
+"""
+
+from datetime import datetime
+
+from shield_ai.scheduler.rule import TAIPEI, Rule, zone
+from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
+
+GROUP = "tasks"
+KEYWORDS = ("提醒", "排程", "定時", "鬧鐘", "取消提醒", "我的提醒", "reminder", "schedule")
+MAX_TEXT = 500
+MAX_REMINDERS = 20
+"""每人最多幾個提醒，含暫停的（F15）。"""
+
+_WEEKDAYS = "一二三四五六日"
+
+
+def when(rule: Rule, at: datetime, timezone: str) -> str:
+    """給人看的時間，例如「每週一、三 08:00」；`at` 是下一次。"""
+    note = "" if timezone == TAIPEI else f"（{timezone} 時間）"
+    if rule.date is not None:
+        local = at.astimezone(zone(timezone))
+        return f"{local:%Y-%m-%d}（星期{_WEEKDAYS[local.weekday()]}）{local:%H:%M}，只有一次{note}"
+    if rule.weekdays:
+        days = "、".join(_WEEKDAYS[d] for d in sorted(set(rule.weekdays)))
+        return f"每週{days} {rule.time:%H:%M}{note}"
+    return f"每天 {rule.time:%H:%M}{note}"
+
+
+def line(task: TaskInfo, *, private: bool) -> str:
+    """清單的一行；`private` 是 False 時不寫內容。"""
+    parts = [f"[#{task.id}] ⏰ 提醒"]
+    if private:
+        parts.append(task.prompt)
+    if task.next_run_at is not None:
+        parts.append(when(Rule.model_validate(task.rule), task.next_run_at, task.timezone))
+    if task.status == PAUSED:
+        parts.append(f"已暫停：{task.pause_reason}")
+    return "｜".join(parts)

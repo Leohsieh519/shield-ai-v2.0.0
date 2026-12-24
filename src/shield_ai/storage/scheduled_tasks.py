@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -25,6 +25,21 @@ class ScheduledTask:
     timezone: str
     next_run_at: datetime
     failures: int
+
+
+@dataclass(frozen=True, slots=True)
+class TaskInfo:
+    """給本人看的任務。"""
+
+    id: int
+    kind: str
+    prompt: str
+    rule: dict[str, Any]
+    timezone: str
+    status: str
+    pause_reason: str | None
+    next_run_at: datetime | None
+    """None 是一次性的任務正在做，或做到一半停下來。"""
 
 
 class ScheduledTaskRepo:
@@ -56,6 +71,45 @@ class ScheduledTaskRepo:
             session.add(row)
             await session.flush()
             return row.id
+
+    async def owned(self, user_id: int) -> Sequence[TaskInfo]:
+        """這個人的任務，先建立的在前。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(ScheduledTaskRow)
+                .where(ScheduledTaskRow.user_id == user_id)
+                .order_by(ScheduledTaskRow.id)
+            )
+            return [
+                TaskInfo(
+                    r.id,
+                    r.kind,
+                    r.prompt,
+                    r.rule_json,
+                    r.timezone,
+                    r.status,
+                    r.pause_reason,
+                    r.next_run_at,
+                )
+                for r in rows
+            ]
+
+    async def count(self, user_id: int, kind: str) -> int:
+        async with self._sessions() as session:
+            found = await session.scalar(
+                select(func.count())
+                .select_from(ScheduledTaskRow)
+                .where(ScheduledTaskRow.user_id == user_id, ScheduledTaskRow.kind == kind)
+            )
+            return found or 0
+
+    async def delete(self, user_id: int, task_id: int) -> bool:
+        """只刪得掉本人的。"""
+        return await self._update(
+            delete(ScheduledTaskRow).where(
+                ScheduledTaskRow.id == task_id, ScheduledTaskRow.user_id == user_id
+            )
+        )
 
     async def due(self, now: datetime) -> Sequence[ScheduledTask]:
         """到期的任務，先到期的在前。"""

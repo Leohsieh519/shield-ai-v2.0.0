@@ -1,7 +1,8 @@
 """核准區塊的按鈕：允許一次、本任務都允許、拒絕（07 §7，#269）。
 
 誰能按照伺服器的核准者設定（02 §3.3、#279）：觸發者本人（預設）、有指定角色的人、
-只限 Developer；私訊與沒有設定的伺服器一律是觸發者本人。`custom_id` 裡沒有提問者，
+只限 Developer；私訊與沒有設定的伺服器一律是觸發者本人。
+要本人確認的工具（`ToolSpec.confirm`，#586）不看這個設定，只有觸發者能按。`custom_id` 裡沒有提問者，
 從 DB 的等待狀態讀，在伺服器端檢查（不是只停用按鈕）。
 先回應 interaction（3 秒期限）再呼叫 `Agent.approve`，在同一張卡片上接著畫。
 過期的交給 Agent 判斷，卡片上顯示「已經逾時，操作沒有執行」。
@@ -68,6 +69,7 @@ class Approvers:
 
 DECIDED = {"once": "✔ 允許一次", "session": "✔ 本任務都允許", "deny": "✖ 已拒絕"}
 """決定後卡片最上面的一行紀錄。"""
+CONFIRMED = {**DECIDED, "once": "✔ 已確認", "deny": "✖ 已取消"}
 
 
 class PendingApprovals:
@@ -101,7 +103,7 @@ class PendingApprovals:
         if message is None or stored is None or turn is None or turn.approval_call_id is None:
             await interaction.response.send_message(APPROVAL_ENDED, ephemeral=True)
             return
-        if self._approvers is not None:
+        if self._approvers is not None and not turn.approval_personal:
             refusal = await self._approvers.refusal(interaction, stored.user_id)
         elif interaction.user.id != stored.user_id:
             refusal = approval_not_owner(stored.user_id)
@@ -132,7 +134,7 @@ class PendingApprovals:
                 follow_id=follow_custom_id(session_id, owner_id),
                 asker=(session_id, owner_id),
                 handles=[message],
-                answered=DECIDED[decision],
+                answered=(CONFIRMED if turn.approval_personal else DECIDED)[decision],
             )
             if isinstance(sink, ChannelSink):
                 renderer.state.task_id = session_id

@@ -87,6 +87,11 @@ class ToolSpec:
     """對應的功能旗標，例如 `tools.web_search`。"""
     timeout_s: float = 20
     parallel_safe: bool = False
+    confirm: ToolFunc | None = None
+    """執行前一定要**提問者本人**確認（#586）：回傳確認卡上寫給人看的說明，不能做時回錯誤。
+
+    和風險等級的核准不同：伺服器的核准者設定與「本任務都允許」都不適用。
+    """
     when_to_use: str = ""
     """遇到什麼情況用（英文，「Use when…」的內容；不寫「MUST」）。"""
     when_not_to_use: str = ""
