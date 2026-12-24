@@ -16,7 +16,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.container import SYSTEM_PROMPT
 from shield_ai.app.settings import CONFIG_DIR
-from shield_ai.providers.base import ChatChunk, ChatRequest, Usage
+from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError, Usage
 from shield_ai.providers.router import Router
 
 NOW = datetime(2026, 12, 17, 3, tzinfo=UTC)
@@ -114,6 +114,33 @@ def test_missing_keys_are_reported(monkeypatch, capsys):
     assert run.api_keys(both) is None
     assert "ZAI_API_KEYS" in capsys.readouterr().err
     assert run.api_keys(both[:1]) == {"QWEN_API_KEYS": "k1"}
+
+
+async def test_busy_provider_is_retried_but_not_after_output(monkeypatch):
+    waits: list[float] = []
+
+    async def no_wait(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(run.asyncio, "sleep", no_wait)
+
+    class Busy:
+        def __init__(self, failures: int, *, late: bool = False) -> None:
+            self.failures, self.late = failures, late
+
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            if self.late or not self.failures:
+                yield ChatChunk(text_delta="好")
+            if self.failures:
+                self.failures -= 1
+                raise ProviderError("busy", status=429, retryable=True)
+
+    request = ChatRequest(model="m", messages=())
+    assert len([c async for c in run.Patient(Busy(2)).stream(request)]) == 1
+    assert waits == [5, 15]
+    for broken in (Busy(9), Busy(1, late=True)):
+        with pytest.raises(ProviderError):
+            _ = [c async for c in run.Patient(broken).stream(request)]
 
 
 def test_comparison_table_is_markdown():

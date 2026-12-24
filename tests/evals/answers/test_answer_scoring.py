@@ -10,7 +10,8 @@ from types import ModuleType
 from answer_scoring import CRITERIA, TIERS, Answer, Sample, check, judge_prompt, list_share, verdict
 
 from shield_ai.providers.base import ChatChunk, ChatRequest, ToolCallDelta
-from shield_ai.tools.base import ToolContext, ToolResult
+from shield_ai.tools.base import ToolResult
+from shield_ai.tools.builtin import web_search
 
 
 def _load_run() -> ModuleType:
@@ -34,6 +35,12 @@ def _sample(tier: str = "deep") -> Sample:
 def test_direct_should_not_search():
     assert check(_sample("direct"), Answer("好")) == []
     assert check(_sample("direct"), Answer("好", calls=["fetch_url"])) == ["不用查卻去查了"]
+
+
+def test_mostly_lists_is_a_problem_unless_the_question_suits_lists():
+    text = "英國歷史\n- 1066 年\n- 1215 年\n- 1688 年"
+    assert check(_sample("direct"), Answer(text)) == ["大多是標題和清單"]
+    assert check(Sample("t", "direct", "q", "m", lists=True), Answer(text)) == []
 
 
 def test_look_must_search():
@@ -102,17 +109,11 @@ class FakeChat:
 
 
 async def test_respond_runs_the_real_loop_and_counts_tools(monkeypatch):
-    async def fake_search(args: object, ctx: ToolContext) -> ToolResult:
-        return ToolResult("找到了")
+    async def fake_search(*args: object) -> ToolResult:
+        return ToolResult.untrusted("找到了", source="web_search")
 
-    real = run.build_tools
-    monkeypatch.setattr(
-        run,
-        "build_tools",
-        lambda deps: [
-            run.replace(t, func=fake_search) if t.name == "web_search" else t for t in real(deps)
-        ],
-    )
+    # 只換掉打 Exa 的那一段；工具外層（標記讀過外部內容）要照正式的跑
+    monkeypatch.setattr(web_search, "_search", fake_search)
     chat = FakeChat()
     answer = await run.respond(chat, "m", run.tool_eval.tool_deps(), _sample("look"))
     assert (answer.text, answer.calls, answer.error) == ("重點在這裡", ["web_search"], None)

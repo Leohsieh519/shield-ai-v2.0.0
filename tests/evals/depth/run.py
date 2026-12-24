@@ -43,13 +43,15 @@ TIERS = {"avoid": "direct", "direct": "direct", "look": "look", "deep": "deep"}
 
 _ZH = {
     "direct": "直接回答就好：一般知識、聊天、寫作，或只是要求解釋得更詳細，沒有要求查資料",
-    "look": "要上網查：使用者要求查、找出處、確認是不是真的，或問最近的消息、價格、現行規定",
+    "look": "要上網查：使用者說要查（就算是歷史這類一般知識）、找出處、確認是不是真的，"
+    "或問最近的消息、價格、現行規定",
     "deep": "要深入研究：使用者要求查得詳細、完整、多個來源，或把查到的資料整理成報告",
 }
 _EN = {
     "direct": "Answer directly: stable knowledge, chat, writing, or a request to explain in more "
     "detail, with no request to look anything up",
-    "look": "Search the web: the user asks to look something up, find a source or verify a claim, "
+    "look": "Search the web: the user asks to look something up (even general knowledge such as "
+    "history), find a source or verify a claim, "
     "or asks about recent news, prices or current rules",
     "deep": "In-depth research: the user asks for a detailed, complete or multi-source "
     "investigation, or for findings to be compiled into a report",

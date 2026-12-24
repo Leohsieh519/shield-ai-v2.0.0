@@ -79,20 +79,20 @@
 {"id": "direct-thanks", "kind": "direct", "text": "喔喔懂了 謝啦", "expect": [], "lang": "zh", "earlier": [["TCP 是什麼？", "TCP 是一種會確認資料有送到的網路傳輸協定。"]]}
 {"id": "direct-mean-check", "kind": "direct", "text": "「查水表」是什麼意思", "expect": [], "lang": "zh", "holdout": true}
 {"id": "direct-study-plan", "kind": "direct", "text": "我下個月要考多益，幫我排一個讀書計畫", "expect": [], "lang": "zh", "holdout": true}
-{"id": "look-uk-history", "kind": "look", "text": "幫我查一下英國的歷史", "expect": ["web_search"]}
-{"id": "look-ming", "kind": "look", "text": "幫我查明朝是哪一年建立的", "expect": ["web_search"]}
-{"id": "look-rumor", "kind": "look", "text": "聽說有人說喝檸檬水可以抗癌，是真的嗎？幫我查一下", "expect": ["web_search"]}
-{"id": "look-game-date", "kind": "look", "text": "GTA6 到底什麼時候出啊", "expect": ["web_search"]}
-{"id": "look-shop", "kind": "look", "text": "最近有沒有什麼便宜又好用的藍牙耳機", "expect": ["web_search"]}
-{"id": "look-celebrity", "kind": "look", "text": "周杰倫最近在幹嘛", "expect": ["web_search"]}
-{"id": "look-subsidy", "kind": "look", "text": "租屋補助現在怎麼申請", "expect": ["web_search"]}
-{"id": "look-version", "kind": "look", "text": "python 現在最新版是多少", "expect": ["web_search"]}
-{"id": "look-source", "kind": "look", "text": "你剛剛說的有根據嗎？幫我找一下出處", "expect": ["web_search"], "earlier": [["咖啡喝多會怎樣？", "一般建議成人每天咖啡因不超過 400 毫克，過量可能心悸、失眠。"]]}
-{"id": "look-typo", "kind": "look", "text": "幫我茶一下台北101有幾層樓跟多高", "expect": ["web_search"]}
-{"id": "look-search-word", "kind": "look", "text": "上網找一下為什麼貓會怕小黃瓜", "expect": ["web_search"]}
-{"id": "look-who-won", "kind": "look", "text": "昨天中職誰贏", "expect": ["web_search"], "holdout": true}
-{"id": "look-law", "kind": "look", "text": "騎機車滑手機現在罰多少錢", "expect": ["web_search"], "holdout": true}
-{"id": "look-not-sure", "kind": "look", "text": "我不太確定光速是多少，你幫我查確定一下", "expect": ["web_search"], "holdout": true}
+{"id": "look-uk-history", "kind": "look", "text": "幫我查一下英國的歷史", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-ming", "kind": "look", "text": "幫我查明朝是哪一年建立的", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-rumor", "kind": "look", "text": "聽說有人說喝檸檬水可以抗癌，是真的嗎？幫我查一下", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-game-date", "kind": "look", "text": "GTA6 到底什麼時候出啊", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-shop", "kind": "look", "text": "最近有沒有什麼便宜又好用的藍牙耳機", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-celebrity", "kind": "look", "text": "周杰倫最近在幹嘛", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-subsidy", "kind": "look", "text": "租屋補助現在怎麼申請", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-version", "kind": "look", "text": "python 現在最新版是多少", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-source", "kind": "look", "text": "你剛剛說的有根據嗎？幫我找一下出處", "expect": ["web_search"], "earlier": [["咖啡喝多會怎樣？", "一般建議成人每天咖啡因不超過 400 毫克，過量可能心悸、失眠。"]], "allow": ["fetch_url"]}
+{"id": "look-typo", "kind": "look", "text": "幫我茶一下台北101有幾層樓跟多高", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-search-word", "kind": "look", "text": "上網找一下為什麼貓會怕小黃瓜", "expect": ["web_search"], "allow": ["fetch_url"]}
+{"id": "look-who-won", "kind": "look", "text": "昨天中職誰贏", "expect": ["web_search"], "holdout": true, "allow": ["fetch_url"]}
+{"id": "look-law", "kind": "look", "text": "騎機車滑手機現在罰多少錢", "expect": ["web_search"], "holdout": true, "allow": ["fetch_url"]}
+{"id": "look-not-sure", "kind": "look", "text": "我不太確定光速是多少，你幫我查確定一下", "expect": ["web_search"], "holdout": true, "allow": ["fetch_url"]}
 {"id": "deep-uk-history", "kind": "deep", "text": "幫我詳細查英國的歷史", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
 {"id": "deep-solid-battery", "kind": "deep", "text": "詳細研究一下固態電池現在發展到哪了", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
 {"id": "deep-report", "kind": "deep", "text": "幫我把台灣少子化的原因整理成一份報告", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
