@@ -3,7 +3,19 @@
 這裡只決定「什麼時候、要不要做」；傳到 Discord 的部分由 `app` 提供（01 §10）。
 """
 
+from shield_ai.scheduler.manager import Resumed, TaskManager
 from shield_ai.scheduler.rule import Rule, zone
 from shield_ai.scheduler.runner import FLAG, REMIND, RENEW_EVERY, RUN, Delivery, Scheduler
 
-__all__ = ["FLAG", "REMIND", "RENEW_EVERY", "RUN", "Delivery", "Rule", "Scheduler", "zone"]
+__all__ = [
+    "FLAG",
+    "REMIND",
+    "RENEW_EVERY",
+    "RUN",
+    "Delivery",
+    "Resumed",
+    "Rule",
+    "Scheduler",
+    "TaskManager",
+    "zone",
+]

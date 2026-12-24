@@ -28,6 +28,7 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.features import (
     FEATURES,
+    PROACTIVE,
     ApprovalOverrides,
     Feature,
     FeatureState,
@@ -435,6 +436,15 @@ def _notify(view: "SettingsPanel") -> list[ui.Item[Any]]:
         f"・允許 bot 私訊我：{'開' if dm else '關'}",
         "-# 關掉後，回答超過 13 分鐘、需要改用私訊交給你時會直接停止；「私訊我」也不會送。",
     ]
+    buttons: list[ui.Item[Any]] = [view.toggle_button("allow_dm", "允許私訊", dm)]
+    if view.proactive is not None:
+        shown = "開" if view.proactive.on else "關（全部暫停）"
+        lines += [
+            f"・提醒與排程：{shown}",
+            "-# 結果都用私訊送。關掉後不執行、也不能建立新的，已經建立的會留著；"
+            "個別暫停或刪除用 `/任務`。",
+        ]
+        buttons.append(view.feature_button(view.proactive))
     return [
         ui.TextDisplay("\n".join(lines)),
         _select(
@@ -445,7 +455,7 @@ def _notify(view: "SettingsPanel") -> list[ui.Item[Any]]:
             mode,
             lambda v: view.save(notify_mode=None if v == DEFAULT_NOTIFY else v),
         ),
-        ui.ActionRow(view.toggle_button("allow_dm", "允許私訊", dm), view.reset_button(NOTIFY)),
+        ui.ActionRow(*buttons, view.reset_button(NOTIFY, (PROACTIVE,))),
     ]
 
 
@@ -633,6 +643,8 @@ class SettingsPanel(panel.PanelView):
         self._flags, self._place = flags, place
         self._overrides = overrides
         self.features: list[FeatureState] = []
+        self.proactive: FeatureState | None = None
+        """提醒與排程（#586）；系統沒有開放時是 None，不顯示。"""
         self.write_confirm: bool | None = None
         """「寫入前先問我」（`require_approval:@write`，10 §3）；沒有 `overrides` 時是 None。"""
         self.data = data
@@ -672,6 +684,11 @@ class SettingsPanel(panel.PanelView):
         self.features = await load_features(
             self._flags, self._user_id, guild_id=guild_id, channel_id=channel_id
         )
+        # 在私訊執行，只看全域與使用者這兩層
+        [proactive] = await load_features(
+            self._flags, self._user_id, guild_id=None, channel_id=None, features=(PROACTIVE,)
+        )
+        self.proactive = proactive if proactive.blocked is None else None
         if self._overrides is not None:
             self.write_confirm = await self._overrides.write_confirm(self._user_id)
 
@@ -821,7 +838,9 @@ class SettingsPanel(panel.PanelView):
         if self._incognito is not None and "incognito_default" in values:
             self._incognito.set_default(self._user_id, bool(values["incognito_default"]))
 
-    def reset_button(self, names: tuple[str, ...]) -> ui.Button[Any]:
+    def reset_button(
+        self, names: tuple[str, ...], features: tuple[Feature, ...] = ()
+    ) -> ui.Button[Any]:
         button = ui.Button[SettingsPanel](
             label="恢復預設", emoji="🔄", custom_id=self.custom_id("reset")
         )
@@ -833,6 +852,8 @@ class SettingsPanel(panel.PanelView):
             else:
                 self.profile = await self._profiles.reset(self._user_id, names)
                 self._sync_incognito(dict.fromkeys(names))
+            if features and self._flags is not None:
+                await self._set_features(features, True)
             await interaction.response.edit_message(view=self.render())
 
         button.callback = reset  # type: ignore[method-assign]

@@ -35,7 +35,7 @@ from shield_ai.app.settings import Settings
 from shield_ai.app.tasks import PausedTasks
 from shield_ai.control.moderation import ViolationRecorder
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore, keeps_history
-from shield_ai.scheduler import REMIND, RUN, Scheduler
+from shield_ai.scheduler import REMIND, RUN, Scheduler, TaskManager
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import reclaim_space
 
@@ -210,7 +210,11 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
         memory_panel=memory_panel,
-        tasks_panel=make_tasks_opener(tasks.listed, tasks.stop_listed),
+        tasks_panel=make_tasks_opener(
+            tasks.listed,
+            tasks.stop_listed,
+            TaskManager(services.scheduled_tasks, services.flags),
+        ),
         profiles=services.profiles,
         settings=open_settings,
         prefixes=servers.prefixes,

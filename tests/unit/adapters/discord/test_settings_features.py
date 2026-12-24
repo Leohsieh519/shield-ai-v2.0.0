@@ -144,3 +144,39 @@ async def test_write_confirm_toggle(
     assert await policy.required("create_file", Risk.WRITE, user_id=1, **place)
     assert not await policy.required("web_search", Risk.READ_EXTERNAL, user_id=1, **place)
     assert not await policy.required("create_file", Risk.WRITE, user_id=2, **place)
+
+
+async def test_proactive_switch_on_notify_page(
+    db_sessions: async_sessionmaker[AsyncSession], profile_store: ProfileStore
+) -> None:
+    """🔔 通知：全部暫停提醒與排程（#586）；系統沒有開放時不顯示。"""
+
+    async def opened(flags: LayeredFlags) -> SettingsPanel:
+        # 伺服器關掉不影響：提醒與排程在私訊執行
+        await flags.set("guild", GUILD, "proactive", False, actor_id=9, reason=None)
+        view = SettingsPanel(
+            profile_store, 1, await profile_store.get(1), flags=flags, place=(GUILD, CHANNEL)
+        )
+        await view.load_features()
+        view.page = view.panel.page("notify", "user") or view.page
+        view.render()
+        return view
+
+    async def runs(flags: LayeredFlags, user_id: int) -> bool:
+        return await flags.enabled("proactive", guild_id=None, channel_id=None, user_id=user_id)
+
+    def button(view: SettingsPanel, name: str) -> Any:
+        suffix = f"notify.{name}"
+        [found] = [c for c in view.walk_children() if getattr(c, "custom_id", "").endswith(suffix)]
+        return found
+
+    closed = await opened(make_flags(db_sessions, proactive=False))
+    assert "提醒與排程" not in json.dumps(closed.to_components(), ensure_ascii=False)
+
+    flags = make_flags(db_sessions)
+    view = await opened(flags)
+    await button(view, "proactive").callback(FakeInteraction())
+    assert not await runs(flags, 1) and await runs(flags, 2)
+    assert "關（全部暫停）" in json.dumps(view.to_components(), ensure_ascii=False)
+    await button(view, "reset").callback(FakeInteraction())
+    assert await runs(flags, 1)
