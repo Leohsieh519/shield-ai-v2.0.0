@@ -1222,6 +1222,9 @@ async def test_fail_open_writes_no_moderation_event() -> None:
         async def record(self, event: Any) -> None:
             self.events.append(event)
 
+        async def cleared(self, user_id: int, content: str) -> bool:
+            return False
+
     log = Log()
     guard = GuardStub()
     guard.broken = True
@@ -1513,6 +1516,14 @@ class Violations:
         self.events.append(event)
         return self.penalty
 
+    released: str | None = None
+    """人工標成誤判的內容（#598）。"""
+
+    async def cleared(self, user_id: int, content: str) -> bool:
+        if self.broken:
+            raise OSError("database is locked")
+        return content == self.released
+
 
 def summary(log: Violations) -> list[tuple[Any, ...]]:
     return [
@@ -1530,6 +1541,20 @@ async def test_blocked_and_warned_input_are_recorded() -> None:
     await run(FakeProvider(text("晴")), moderator=Moderator([guard]), violations=log2)
     assert summary(log) == [(1, 2, "s1", "input", Action.BLOCK, "台中天氣？", None)]
     assert summary(log2) == [(1, 2, "s1", "input", Action.WARN, "台中天氣？", None)]
+
+
+async def test_cleared_input_is_answered_but_answer_is_still_moderated() -> None:
+    """人工標成誤判的同一段輸入放行，不再寫事件；回答照樣審查（#598）。"""
+    log = Violations()
+    log.released = "台中天氣？"
+    guard = Moderator([GuardStub("台中")])
+    events = await run(FakeProvider(text("晴")), moderator=guard, violations=log)
+    assert isinstance(events[-1], TurnCompleted) and log.events == []
+    await run(FakeProvider(text("台中晴")), moderator=guard, violations=log)
+    assert [e.target for e in log.events] == ["response"]
+    # 查不到放行紀錄：照審查結果擋下
+    log.broken = True
+    assert await run(FakeProvider(), moderator=guard, violations=log) == [BLOCKED]
 
 
 async def test_blocked_answer_is_recorded_with_prompt() -> None:

@@ -111,7 +111,14 @@ from shield_ai.control.billing import Billing
 from shield_ai.control.debug_mode import DEFAULT_HOURS, DebugMode
 from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
-from shield_ai.control.moderation import DAY, WEEK, counts
+from shield_ai.control.moderation import (
+    DAY,
+    WEEK,
+    ViolationRecorder,
+    counts,
+    fully_shown,
+    own_words,
+)
 from shield_ai.control.quotas import Period, QuotaScope, TrialQuota
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.balance import Balance
@@ -132,7 +139,7 @@ from shield_ai.storage.catalog import (
 )
 from shield_ai.storage.debug import DebugPage, DebugSession
 from shield_ai.storage.flags import FlagRepo
-from shield_ai.storage.moderation import ModerationRepo, QueuedEvent
+from shield_ai.storage.moderation import Cleared, ModerationRepo, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.tiers import TierInfo
 
@@ -228,6 +235,10 @@ WARNING_DM = (
     "⚠️ 輝盾 AI 審查判定你的內容不符合使用規範。請留意使用規範；多次違規會被暫停或停止使用。"
 )
 """📨 警告私訊的固定文字：不含原文與分類。"""
+CLEARED_AGAIN = "可以再試一次；完全相同的文字在 7 天內不會再被擋下。"
+CLEARED_RETRY = "可以再試一次。"
+CLEARED_STILL_BLOCKED = "不過你目前還在暫停使用期間，恢復之後可以再試一次。"
+NEEDS_VIEW = "兒少分類的事件要先按「👁 顯示原文」看過，才能標成誤判；原文已經清空的不能標。"
 NO_SANCTION_DEVELOPER = "⛔ 不能處置 Developer，要先取消指派。"
 BUILTIN_DEVELOPER = "是主機設定 `OWNER_IDS` 裡的 Developer，不能在這裡取消"
 EXCERPT_GONE = "原文片段已經清空（超過 30 天，或使用者刪除了自己的資料），只剩分類與時間。"
@@ -359,6 +370,8 @@ class Home:
     """💳 計費模式、等級與授予（#318）；模型的最低等級也從這裡讀等級。"""
     review_chain: Callable[[], Sequence[ModerationProvider]]
     """🧪 測試文字審查用：目前的主要模型與備援（#575）。"""
+    violations: ViolationRecorder
+    """🛡️ 標成誤判：放行相同內容、解除自動冷卻（#598）。"""
 
     async def status(self) -> Status:
         return Status(
@@ -687,8 +700,8 @@ def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
         return lines
     return [
         *lines,
-        "-# ✅ 誤判：這筆不再計入違規次數。⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），"
-        "不會自動冷卻。",
+        "-# ✅ 誤判：不再計入違規次數，私訊告訴他（附原文），並解除不再需要的自動冷卻。"
+        "⚠️ 確認：算一次違規（回答與生圖提示詞要確認才算），不會自動冷卻。",
         "-# 📨 警告：私訊固定文字。⏳ 冷卻、⛔ 封鎖：寫進黑名單，事件同時標為確認；"
         "解除請到 👤 使用者與伺服器頁。",
     ]
@@ -1477,13 +1490,21 @@ class AdminPanel(_StaffOnly, PanelView):
         await interaction.response.edit_message(view=self.render())
 
     async def _mod_false(self, interaction: discord.Interaction) -> None:
-        await self._mod_resolve(interaction, "false_positive")
+        """誤判：不再算違規次數、解除不再需要的自動冷卻，再私訊本人（#598）。"""
+        event = self._selected_event()
+        if event.status != "pending":
+            await interaction.response.send_message(ALREADY_HANDLED, ephemeral=True)
+            return
+        if await self.home.violations.needs_view(event, interaction.user.id):
+            await interaction.response.send_message(NEEDS_VIEW, ephemeral=True)
+            return
+        await interaction.response.defer()  # 私訊要打 Discord API，先回應 interaction
+        note = await clear_event(interaction, self.home.violations, event)
+        self.queue = replace(await self.load_queue(), note=note)
+        await interaction.edit_original_response(view=self.render())
 
     async def _mod_confirm(self, interaction: discord.Interaction) -> None:
-        await self._mod_resolve(interaction, "confirmed")
-
-    async def _mod_resolve(self, interaction: discord.Interaction, status: str) -> None:
-        """誤判（不再算違規次數）或確認（算一次）；狀態與稽核在同一個交易裡。"""
+        """確認：算一次違規；狀態與稽核在同一個交易裡。"""
         event = self._selected_event()
         if event.status != "pending":
             await interaction.response.send_message(ALREADY_HANDLED, ephemeral=True)
@@ -1494,12 +1515,16 @@ class AdminPanel(_StaffOnly, PanelView):
         done = await self.home.moderation.resolve(
             event.id,
             expected=event.status,
-            status=status,
+            status="confirmed",
             change=change,
             now=self.home.access.now(),
         )
         _audit(
-            interaction, "moderation_resolve", moderation_event=event.id, status=status, done=done
+            interaction,
+            "moderation_resolve",
+            moderation_event=event.id,
+            status="confirmed",
+            done=done,
         )
         self.queue = await self.load_queue()
         if done:
@@ -1522,12 +1547,8 @@ class AdminPanel(_StaffOnly, PanelView):
             await interaction.response.send_message(EXCERPT_GONE, ephemeral=True)
             return
         _audit(interaction, "moderation_view", moderation_event=event.id)
-        # 外部使用者的內容：放進程式碼區塊、不觸發 @
-        # 相鄰的反引號之間都塞零寬空白：不管幾個連在一起，都湊不成三個
-        body = re.sub(r"(?<=`)(?=`)", "\u200b", text)
-        shown = (
-            f"### 👁 #{event.id} 原文\n```\n{body}\n```\n-# 使用者的內容（不可信），已寫進稽核日誌。"
-        )
+        tail = "-# 使用者的內容（不可信），已寫進稽核日誌。"
+        shown = f"### 👁 #{event.id} 原文\n{_verbatim(text)}\n{tail}"
         await interaction.response.send_message(
             view=notice(shown),
             ephemeral=True,
@@ -2985,6 +3006,69 @@ async def send_warning(interaction: discord.Interaction, user_id: int) -> bool:
         await user.send(WARNING_DM, allowed_mentions=discord.AllowedMentions.none())
     except discord.HTTPException as exc:
         log.warning("警告私訊失敗", status=exc.status)
+        return False
+    return True
+
+
+async def clear_event(
+    interaction: discord.Interaction, violations: ViolationRecorder, event: QueuedEvent
+) -> str:
+    """把事件標成誤判並私訊本人，回傳給審核的人看的結果。要先回應 interaction（#598）。"""
+    cleared = await violations.false_positive(event.id, actor_id=interaction.user.id)
+    if cleared is None:
+        return RESOLVED_ELSEWHERE
+    delivered = await _send_dm(interaction, event.user_id, notice(cleared_text(event, cleared)))
+    _audit(
+        interaction,
+        "moderation_resolve",
+        moderation_event=event.id,
+        status="false_positive",
+        lifted=cleared.lifted,
+        delivered=delivered,
+    )
+    note = f"✅ 事件 #{event.id} 標為誤判"
+    if cleared.lifted:
+        note += "，並解除了自動冷卻"
+    elif cleared.blocked:
+        note += "；他目前仍在冷卻或封鎖中，沒有解除"
+    if delivered:
+        return f"{note}。已私訊告訴 <@{event.user_id}>。"
+    return f"{note}。⚠️ 私訊不到 <@{event.user_id}>（可能關閉了私訊），他不知道已經更正。"
+
+
+def cleared_text(event: QueuedEvent, cleared: Cleared) -> str:
+    """誤判的私訊：附他自己寫的原文，才知道是哪一則（Leo 2026-12-24 決定）。
+    被擋的回答與生圖提示詞不附，只附他當時的提問。"""
+    place = f"<#{event.channel_id}>" if event.guild_id is not None else "私訊"
+    lines = [f"✅ 你 {_stamp(event)} 在{place}的內容被誤判擋下，已經更正，不會計入違規。"]
+    words = own_words(event.target, cleared.excerpt)
+    whole = event.target == "input" and words is not None and fully_shown(words)
+    if words is not None:
+        if event.target != "input":
+            title = "你當時的提問（只附最後一段）："
+        else:
+            title = "原文：" if whole else f"原文（只附前 {len(words)} 字）："
+        lines += [title, _verbatim(words)]
+    if cleared.blocked:
+        lines.append(CLEARED_STILL_BLOCKED)
+    else:
+        lines.append(CLEARED_AGAIN if whole else CLEARED_RETRY)
+    return "\n".join(lines)
+
+
+def _verbatim(text: str) -> str:
+    """使用者的內容放進程式碼區塊原樣顯示。相鄰的反引號之間都塞零寬空白：
+    不管幾個連在一起，都湊不成三個。"""
+    body = re.sub(r"(?<=`)(?=`)", "\u200b", text)
+    return f"```\n{body}\n```"
+
+
+async def _send_dm(interaction: discord.Interaction, user_id: int, view: ui.LayoutView) -> bool:
+    try:
+        user = await interaction.client.fetch_user(user_id)
+        await user.send(view=view, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as exc:
+        log.warning("誤判通知私訊失敗", status=exc.status)
         return False
     return True
 

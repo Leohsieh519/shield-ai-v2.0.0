@@ -164,6 +164,9 @@ async def test_blocked_prompt_is_recorded() -> None:
                 raise OSError("database is locked")
             events.append(event)
 
+        async def cleared(self, user_id: int, content: str) -> bool:
+            return False
+
     log = Log()
     tool = make_image_gen(lambda: [Painter()], Moderator([Guard("禁")]), log)
     assert (await tool.func(ImageGenArgs(prompt="禁止的東西"), CTX)).is_error

@@ -67,6 +67,12 @@ class Violations:
         self.events.append(event)
         return self.penalty
 
+    released: str | None = None
+    """人工標成誤判的內容（#598）。"""
+
+    async def cleared(self, user_id: int, content: str) -> bool:
+        return content == self.released
+
 
 async def _read(
     inputs: Inputs,

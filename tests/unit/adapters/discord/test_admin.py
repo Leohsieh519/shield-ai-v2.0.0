@@ -27,6 +27,7 @@ from shield_ai.adapters.discord.admin import (
     DENIED,
     EXCERPT_GONE,
     FLAG_NO_TARGET,
+    NEEDS_VIEW,
     NO_SANCTION_DEVELOPER,
     RESOLVED_ELSEWHERE,
     REVIEW_SAMPLE,
@@ -115,7 +116,7 @@ from shield_ai.control.billing import Billing
 from shield_ai.control.debug_mode import DebugMode
 from shield_ai.control.fail_open import MAX_HOURS, FailOpen, ModerationFailOpen
 from shield_ai.control.flags import LayeredFlags
-from shield_ai.control.moderation import counts
+from shield_ai.control.moderation import ViolationRecorder, counts
 from shield_ai.control.quotas import (
     DAILY_BUDGET,
     DAILY_RUNS,
@@ -254,6 +255,12 @@ def home(
             clock=lambda: NOW,
         ),
         lambda: (),
+        ViolationRecorder(
+            ModerationRepo(db_sessions, master_key=MOD_KEY),
+            hash_key=MOD_KEY,
+            role=access.role,
+            clock=lambda: NOW,
+        ),
     )
 
 
@@ -1517,6 +1524,7 @@ async def test_moderation_resolve(
     catalog: Catalog,
     home: Home,
     db_sessions: async_sessionmaker[AsyncSession],
+    dm: "FakeUser",
     press: str,
     status: str,
     counted: bool,
@@ -1528,7 +1536,8 @@ async def test_moderation_resolve(
     click = FakeInteraction()
     await getattr(panel, press)(click)
     # 處理完從佇列消失，沒選事件；其他事件不受影響
-    assert click.response.edited == [panel] and panel.queue.selected is None  # type: ignore[union-attr]
+    assert [panel] in (click.response.edited, click.original)
+    assert panel.queue.selected is None  # type: ignore[union-attr]
     assert [e.id for e in panel.queue.events] == [other]  # type: ignore[union-attr]
     stored = await home.moderation.get(event_id)
     assert stored is not None and stored.status == status
@@ -1641,9 +1650,11 @@ class FakeUser:
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.error: Exception | None = None
 
-    async def send(self, content: str, **kwargs: Any) -> None:
+    async def send(self, content: str = "", **kwargs: Any) -> None:
         if self.error is not None:
             raise self.error
+        if "view" in kwargs:
+            content = _text(kwargs["view"])
         self.sent.append((content, kwargs))
 
 
@@ -1977,6 +1988,86 @@ async def test_warn_already_resolved_sends_nothing(
     await panel._mod_warn(FakeInteraction())  # type: ignore[arg-type]
     assert dm.sent == [] and RESOLVED_ELSEWHERE in _text(panel)
     assert [a[1] for a in await _runtime_audit(db_sessions)] == ["moderation.resolve"]
+
+
+async def test_false_positive_tells_the_user_with_his_words(
+    catalog: Catalog, home: Home, dm: FakeUser
+) -> None:
+    """#598：私訊附原文，才知道放行的是哪一則；原文裡的 ``` 不會跳出程式碼區塊。"""
+    panel, event_id = await _picked(catalog, home, excerpt="正常的```內容")
+    click = await _press(panel, "_mod_false")
+    ((text, kwargs),) = dm.sent
+    assert (
+        "2026-12-11 11:00 在<#20>的內容被誤判擋下" in text and "正常的`\u200b`\u200b`內容" in text
+    )
+    assert "完全相同的文字在 7 天內不會再被擋下" in text and "仇恨" not in text
+    assert kwargs["allowed_mentions"].users is False
+    assert click.original == [panel]
+    assert f"✅ 事件 #{event_id} 標為誤判。已私訊告訴 <@3>。" in _text(panel)
+
+
+@pytest.mark.parametrize(
+    ("fields", "shown", "hidden"),
+    [
+        (
+            {"target": "response", "excerpt": "【提問】\n我問的\n\n【回答】\n被擋的回答"},
+            "我問的",
+            "被擋的回答",
+        ),
+        ({"target": "image_prompt", "excerpt": "模型寫的提示詞"}, "可以再試一次", "模型寫的提示詞"),
+        ({"excerpt": None}, "可以再試一次", "原文"),
+        ({"excerpt": "長" * 1000}, "只附前 1000 字", "7 天內"),
+    ],
+)
+async def test_false_positive_dm_only_has_what_he_wrote(
+    catalog: Catalog, home: Home, dm: FakeUser, fields: dict[str, Any], shown: str, hidden: str
+) -> None:
+    panel, _ = await _picked(catalog, home, **fields)
+    await _press(panel, "_mod_false")
+    ((text, _),) = dm.sent
+    assert shown in text and hidden not in text
+
+
+async def test_false_positive_undelivered_dm_is_only_noted(
+    catalog: Catalog, home: Home, dm: FakeUser
+) -> None:
+    dm.error = discord.Forbidden(FakeHTTPResponse(403), "Cannot send messages")  # type: ignore[arg-type]
+    panel, event_id = await _picked(catalog, home)
+    with capture_logs() as logs:
+        await _press(panel, "_mod_false")
+    stored = await home.moderation.get(event_id)
+    assert stored is not None and stored.status == "false_positive"
+    assert "⚠️ 私訊不到 <@3>" in _text(panel)
+    assert "不能出現在日誌的原文" not in str(logs)
+
+
+async def test_minors_must_be_viewed_before_false_positive(
+    catalog: Catalog, home: Home, dm: FakeUser
+) -> None:
+    """正常內容被誤判成兒少：看過原文後，冷卻馬上解除（Leo 2026-12-24 決定）。"""
+    panel, event_id = await _picked(catalog, home, categories=["minors"])
+    until = NOW + timedelta(hours=23)
+    await home.moderation.cool_down(3, until=until, reason="自動", now=NOW)
+    refused = await _press(panel, "_mod_false")
+    assert refused.response.sent[0][0] == NEEDS_VIEW and dm.sent == []
+    assert len(await _blocked(home)) == 1
+
+    await _press(panel, "_mod_view")
+    await _press(panel, "_mod_false")
+    assert await _blocked(home) == []
+    assert "並解除了自動冷卻" in _text(panel) and len(dm.sent) == 1
+    stored = await home.moderation.get(event_id)
+    assert stored is not None and stored.status == "false_positive"
+
+
+async def test_false_positive_keeps_manual_block(
+    catalog: Catalog, home: Home, dm: FakeUser
+) -> None:
+    await home.access.add_blacklist("user", 3, actor_id=OWNER, reason="人工", until=None)
+    panel, _ = await _picked(catalog, home)
+    await _press(panel, "_mod_false")
+    assert len(await _blocked(home)) == 1
+    assert "沒有解除" in _text(panel) and "還在暫停使用期間" in dm.sent[0][0]
 
 
 async def _press(panel: AdminPanel, action: str, who: int = OWNER) -> FakeInteraction:

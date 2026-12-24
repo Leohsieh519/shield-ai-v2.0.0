@@ -308,6 +308,12 @@ class Violations:
         self.events.append(event)
         return self.penalty
 
+    released: str | None = None
+    """人工標成誤判的內容（#598）。"""
+
+    async def cleared(self, user_id: int, content: str) -> bool:
+        return content == self.released
+
 
 async def test_blocked_custom_instructions_are_recorded(profile_store: ProfileStore) -> None:
     """自訂指令是使用者自己寫的內容：和一般輸入一樣記成 `input` 事件（#138）。"""
@@ -325,6 +331,12 @@ async def test_blocked_custom_instructions_are_recorded(profile_store: ProfileSt
     cooled = await submit_custom(await panel(profile_store, "answer", screen=screen), "壞事", "")
     assert cooled.followup.sent == [(penalty_reply(penalty), True)]
     assert "2026-12-11 13:00" in penalty_reply(penalty)
+
+    # 人工標成誤判的同一段內容：可以儲存（#598）
+    log.released = "壞事"
+    screen = make_screen(Moderator([FakeGuard(0.9)]), log)
+    saved = await submit_custom(await panel(profile_store, "answer", screen=screen), "壞事", "")
+    assert saved.followup.sent == [] and len(log.events) == 1
 
 
 async def test_memory_toggles_and_openers(profile_store: ProfileStore) -> None:

@@ -7,7 +7,7 @@
 `AccessRepo`）：一個對象在 `blacklist` 只有一列，不走自己開交易的 `AccessRepo.add_block`。
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -18,7 +18,7 @@ from sqlalchemy.orm import defer
 
 from shield_ai.storage.access import Block
 from shield_ai.storage.audit import Change, add_audit
-from shield_ai.storage.models import Blacklist, ModerationEvent
+from shield_ai.storage.models import AuditLog, Blacklist, ModerationEvent
 from shield_ai.storage.types import seal, unseal
 
 SYSTEM_ACTOR = 0
@@ -68,6 +68,18 @@ class QueuedEvent:
     provider: str
     status: str
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Cleared:
+    """標成誤判的結果（#598）。"""
+
+    excerpt: str | None
+    """解密的片段；已經清空時是 `None`。"""
+    lifted: bool
+    """一起解除了系統自動加的冷卻。"""
+    blocked: bool
+    """這個人現在還在黑名單上（人工處置，或扣掉這筆仍然達到門檻）。"""
 
 
 def _queued() -> Select[ModerationEvent]:
@@ -120,19 +132,37 @@ class ModerationRepo:
     async def recent(self, user_id: int, *, since: datetime) -> list[Strike]:
         """這個人 `since` 之後的事件，舊的在前；哪些算次數由 `control.moderation` 判斷。"""
         async with self._sessions() as session:
-            rows = await session.execute(
-                select(
-                    ModerationEvent.id,
-                    ModerationEvent.target,
-                    ModerationEvent.verdict,
-                    ModerationEvent.status,
-                    ModerationEvent.categories,
-                    ModerationEvent.created_at,
+            return await _strikes(session, user_id, since)
+
+    async def cleared(self, user_id: int, content_hash: str, *, since: datetime) -> bool:
+        """這個人的這段輸入，`since` 之後有沒有被標成誤判（#598）；只比雜湊，不解密。"""
+        async with self._sessions() as session:
+            found = await session.scalar(
+                select(ModerationEvent.id)
+                .where(
+                    ModerationEvent.user_id == user_id,
+                    ModerationEvent.content_hash == content_hash,
+                    ModerationEvent.target == "input",
+                    ModerationEvent.status == "false_positive",
+                    ModerationEvent.resolved_at > since,
                 )
-                .where(ModerationEvent.user_id == user_id, ModerationEvent.created_at > since)
-                .order_by(ModerationEvent.id)
+                .limit(1)
             )
-        return [Strike(*row) for row in rows]
+        return found is not None
+
+    async def viewed(self, event_id: int, actor_id: int) -> bool:
+        """`actor_id` 有沒有看過這筆的原文（看 `moderation.view` 稽核）。"""
+        async with self._sessions() as session:
+            found = await session.scalar(
+                select(AuditLog.id)
+                .where(
+                    AuditLog.action == "moderation.view",
+                    AuditLog.target == f"moderation_event:{event_id}",
+                    AuditLog.actor_id == actor_id,
+                )
+                .limit(1)
+            )
+        return found is not None
 
     async def events(
         self,
@@ -203,6 +233,42 @@ class ModerationRepo:
         """
         async with self._sessions.begin() as session:
             return await _set_status(session, event_id, expected, status, change, now) is not None
+
+    async def false_positive(
+        self,
+        event_id: int,
+        *,
+        actor_id: int,
+        since: datetime,
+        still_due: Callable[[Sequence[Strike]], bool],
+        now: datetime,
+    ) -> Cleared | None:
+        """標成誤判；現在的冷卻是系統加的、而且不再需要時一起解除，都在同一個交易裡（#598）。
+
+        `still_due` 拿這個人 `since` 之後的事件（這筆已經是誤判），判斷還該不該冷卻。
+        回傳 `None` 代表已經被處理了。
+        """
+        async with self._sessions.begin() as session:
+            change = Change(actor_id, "moderation.resolve", f"moderation_event:{event_id}", None)
+            user_id = await _set_status(session, event_id, "pending", "false_positive", change, now)
+            if user_id is None:
+                return None
+            blob = await session.scalar(
+                select(ModerationEvent.excerpt).where(ModerationEvent.id == event_id)
+            )
+            row = await session.get(Blacklist, ("user", user_id))
+            blocked = row is not None and (row.until is None or row.until > now)
+            lifted = False
+            if row is not None and blocked and row.added_by == SYSTEM_ACTOR:
+                lifted = not still_due(await _strikes(session, user_id, since))
+                if lifted:
+                    old = Block("user", user_id, row.reason, row.until).as_json()
+                    reason = f"審查事件 #{event_id} 標成誤判"
+                    removed = Change(actor_id, "blacklist.remove", f"user:{user_id}", reason)
+                    add_audit(session, removed, old, None, now)
+                    await session.delete(row)
+        excerpt = None if blob is None else unseal(self._key, blob)
+        return Cleared(excerpt, lifted, blocked and not lifted)
 
     async def warn(
         self, event_id: int, *, expected: str, delivered: bool, actor_id: int, now: datetime
@@ -330,6 +396,22 @@ class ModerationRepo:
                 .values(excerpt=None)
             )
         return int(result.rowcount)  # type: ignore[attr-defined]
+
+
+async def _strikes(session: AsyncSession, user_id: int, since: datetime) -> list[Strike]:
+    rows = await session.execute(
+        select(
+            ModerationEvent.id,
+            ModerationEvent.target,
+            ModerationEvent.verdict,
+            ModerationEvent.status,
+            ModerationEvent.categories,
+            ModerationEvent.created_at,
+        )
+        .where(ModerationEvent.user_id == user_id, ModerationEvent.created_at > since)
+        .order_by(ModerationEvent.id)
+    )
+    return [Strike(*row) for row in rows]
 
 
 async def _set_status(

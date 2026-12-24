@@ -21,9 +21,10 @@ from shield_ai.control.moderation import (
 from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, Target
+from shield_ai.storage.audit import Change
 from shield_ai.storage.models import AuditLog, Blacklist
 from shield_ai.storage.models import ModerationEvent as Row
-from shield_ai.storage.moderation import ModerationRepo, Strike
+from shield_ai.storage.moderation import Cleared, ModerationRepo, Strike
 from shield_ai.storage.types import unseal
 
 KEY = os.urandom(32)
@@ -259,3 +260,101 @@ async def test_cooldown_never_shortens_existing_block(
         assert penalty == Penalty(NOW + 24 * HOUR) and row.until == NOW + 24 * HOUR
         [audit] = await audits(db_sessions)
         assert audit.old == {"reason": "人工", "until": existing.isoformat()}  # type: ignore[union-attr]
+
+
+# ── 標成誤判之後（#598）──
+
+MINORS = frozenset({Category.MINORS})
+
+
+async def clear(
+    sessions: async_sessionmaker[AsyncSession], event_id: int, now: datetime = NOW
+) -> Cleared | None:
+    return await recorder(sessions, now).false_positive(event_id, actor_id=9)
+
+
+async def test_cleared_input_passes_for_seven_days(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    rec = recorder(db_sessions)
+    await rec.record(event(Action.BLOCK, "正常的話", categories=MINORS))
+    assert not await rec.cleared(1, "正常的話")  # 還沒審核
+    assert await clear(db_sessions, 1) == Cleared("正常的話", lifted=True, blocked=False)
+    assert await rec.cleared(1, "正常的話")
+    assert not await rec.cleared(1, "正常的話。")  # 改一個字
+    assert not await rec.cleared(2, "正常的話")  # 別人
+    assert await recorder(db_sessions, NOW + timedelta(days=6)).cleared(1, "正常的話")
+    assert not await recorder(db_sessions, NOW + timedelta(days=7)).cleared(1, "正常的話")
+    assert await clear(db_sessions, 1) is None  # 已經處理過
+
+
+async def test_only_fully_reviewed_input_passes(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """片段只存前 1000 字：後面的內容審核的人看不到，不能放行。回答與生圖提示詞也不放行。"""
+    rec = recorder(db_sessions)
+    await rec.record(event(Action.BLOCK, "字" * 1000))
+    await rec.record(event(Action.BLOCK, "字" * 999))
+    await rec.record(event(Action.BLOCK, "回答", target="response", prompt="問"))
+    await rec.record(event(Action.BLOCK, "提示詞", target="image_prompt"))
+    for event_id in (1, 2, 3, 4):
+        await clear(db_sessions, event_id)
+    assert not await rec.cleared(1, "字" * 1000)
+    assert await rec.cleared(1, "字" * 999)
+    assert not await rec.cleared(1, "回答") and not await rec.cleared(1, "提示詞")
+
+
+async def test_false_positive_lifts_cooldown_and_audits(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    rec = recorder(db_sessions)
+    for content in ("一", "二", "三"):
+        await rec.record(event(Action.BLOCK, content))
+    later = NOW + timedelta(minutes=30)
+    assert await clear(db_sessions, 2, later) == Cleared("二", lifted=True, blocked=False)
+    assert await blacklist(db_sessions) == []
+    _, resolved, removed = await audits(db_sessions)
+    assert (resolved.actor_id, resolved.action) == (9, "moderation.resolve")
+    assert (removed.actor_id, removed.action, removed.target) == (9, "blacklist.remove", "user:1")
+    assert removed.reason == "審查事件 #2 標成誤判" and removed.new is None
+    assert removed.old["until"] == (NOW + HOUR).isoformat()
+
+
+async def test_false_positive_keeps_cooldown_still_due(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """扣掉這筆之後，其他違規仍然達到門檻：不解除。"""
+    rec = recorder(db_sessions)
+    for content in ("一", "二", "三", "四"):
+        await rec.record(event(Action.BLOCK, content))
+    assert await clear(db_sessions, 1) == Cleared("一", lifted=False, blocked=True)
+    assert len(await blacklist(db_sessions)) == 1
+
+
+@pytest.mark.parametrize("until", [None, NOW + HOUR])
+async def test_false_positive_never_lifts_manual_block(
+    db_sessions: async_sessionmaker[AsyncSession], until: datetime | None
+) -> None:
+    await recorder(db_sessions).record(event(Action.BLOCK, "一"))
+    async with db_sessions.begin() as session:
+        session.add(
+            Blacklist(
+                kind="user", target_id=1, reason="人工", until=until, added_by=9, added_at=NOW
+            )
+        )
+    assert await clear(db_sessions, 1) == Cleared("一", lifted=False, blocked=True)
+    assert len(await blacklist(db_sessions)) == 1
+
+
+async def test_minors_needs_own_view(db_sessions: async_sessionmaker[AsyncSession]) -> None:
+    rec = recorder(db_sessions)
+    await rec.record(event(Action.BLOCK, "一", categories=MINORS))
+    await rec.record(event(Action.BLOCK, "二"))
+    repo = ModerationRepo(db_sessions, master_key=KEY)
+    [other, minors] = (await repo.events(statuses=None, limit=9))[0]
+    assert await rec.needs_view(minors, 9) and not await rec.needs_view(other, 9)
+    await repo.view_excerpt(
+        1, change=Change(9, "moderation.view", "moderation_event:1", None), now=NOW
+    )
+    assert not await rec.needs_view(minors, 9)
+    assert await rec.needs_view(minors, 8)  # 別人看過不算
