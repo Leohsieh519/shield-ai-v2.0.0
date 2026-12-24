@@ -28,6 +28,14 @@ class ScheduledTask:
 
 
 @dataclass(frozen=True, slots=True)
+class Renewal:
+    id: int
+    user_id: int
+    prompt: str
+    renew_by: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class TaskInfo:
     """給本人看的任務。"""
 
@@ -55,6 +63,7 @@ class ScheduledTaskRepo:
         timezone: str,
         next_run_at: datetime,
         now: datetime,
+        renew_by: datetime | None = None,
     ) -> int:
         async with self._sessions.begin() as session:
             row = ScheduledTaskRow(
@@ -66,6 +75,7 @@ class ScheduledTaskRepo:
                 status=ACTIVE,
                 failures=0,
                 next_run_at=next_run_at,
+                renew_by=renew_by,
                 created_at=now,
             )
             session.add(row)
@@ -217,6 +227,67 @@ class ScheduledTaskRepo:
             )
             assert isinstance(result, CursorResult)
             return result.rowcount
+
+    async def to_renew(self, before: datetime) -> Sequence[Renewal]:
+        """期限在 `before` 之前、這一期還沒問過的。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(ScheduledTaskRow)
+                .where(
+                    ScheduledTaskRow.status == ACTIVE,
+                    ScheduledTaskRow.renew_asked_at.is_(None),
+                    ScheduledTaskRow.renew_by <= before,
+                )
+                .order_by(ScheduledTaskRow.id)
+            )
+            return [
+                Renewal(r.id, r.user_id, r.prompt, r.renew_by)
+                for r in rows
+                if r.renew_by is not None
+            ]
+
+    async def renewal_asked(self, task_id: int, now: datetime, renew_by: datetime) -> None:
+        await self._update(
+            update(ScheduledTaskRow)
+            .where(ScheduledTaskRow.id == task_id)
+            .values(renew_asked_at=now, renew_by=renew_by)
+        )
+
+    async def expire(self, now: datetime, reason: str) -> bool:
+        """問過了、到期還沒續的改成暫停。"""
+        return await self._update(
+            update(ScheduledTaskRow)
+            .where(
+                ScheduledTaskRow.status == ACTIVE,
+                ScheduledTaskRow.renew_asked_at.is_not(None),
+                ScheduledTaskRow.renew_by <= now,
+            )
+            .values(status=PAUSED, pause_reason=reason)
+        )
+
+    async def renew(self, user_id: int, task_id: int, renew_by: datetime) -> bool:
+        """只續得了本人的、需要續期的。"""
+        return await self._update(
+            update(ScheduledTaskRow)
+            .where(
+                ScheduledTaskRow.id == task_id,
+                ScheduledTaskRow.user_id == user_id,
+                ScheduledTaskRow.renew_by.is_not(None),
+            )
+            .values(renew_by=renew_by, renew_asked_at=None)
+        )
+
+    async def resume(self, task_id: int, reason: str, next_run_at: datetime) -> None:
+        """因為 `reason` 暫停的恢復執行；其他原因暫停的不動。"""
+        await self._update(
+            update(ScheduledTaskRow)
+            .where(
+                ScheduledTaskRow.id == task_id,
+                ScheduledTaskRow.status == PAUSED,
+                ScheduledTaskRow.pause_reason == reason,
+            )
+            .values(status=ACTIVE, pause_reason=None, failures=0, next_run_at=next_run_at)
+        )
 
     async def _update(self, statement: Any) -> bool:
         async with self._sessions.begin() as session:

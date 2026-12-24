@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.agent.inbound import Scope, UserRef
@@ -12,7 +13,8 @@ from shield_ai.control.access import Decision
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.writes import TurnWrites
-from shield_ai.scheduler import REMIND, RUN, Rule, zone
+from shield_ai.scheduler import REMIND, RENEW_EVERY, RUN, Rule, zone
+from shield_ai.storage.models import ScheduledTaskRow
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import ToolContext
 from shield_ai.tools.builtin import schedule_task as module
@@ -217,3 +219,15 @@ async def test_run_is_confirmed_as_a_schedule(world: World) -> None:
     assert (await world.confirm(BRIEF)).content == module.full(RUN)
     listed = (await make_list_tasks(world.repo).func(ListTasksArgs(), DM)).content
     assert "🗓 排程｜整理台中天氣" in listed
+
+
+async def test_only_repeating_runs_need_renewal(
+    world: World, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    assert "每 30 天要按一次續期" in (await world.confirm(BRIEF)).content
+    for args in (BRIEF, ONCE | {"kind": "run"}, DAILY):
+        await world.create(args)
+    async with db_sessions() as session:
+        rows = await session.scalars(select(ScheduledTaskRow).order_by(ScheduledTaskRow.id))
+        assert [r.renew_by for r in rows] == [NOW + RENEW_EVERY, None, None]
+    assert "續期" not in (await world.confirm(DAILY)).content

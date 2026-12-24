@@ -42,6 +42,7 @@ class World:
         self.sent: list[tuple[int, str, datetime | None]] = []
         self.runs: list[tuple[int, str, datetime | None]] = []
         self.notices: list[tuple[int, str]] = []
+        self.asked: list[tuple[int, int, str, datetime]] = []
         # 假的存取控制就是自己（`check`）
         self.scheduler = Scheduler(
             self.repo,
@@ -49,6 +50,7 @@ class World:
             FakeFlags(self),
             {REMIND: self.remind, RUN: self.auto_run},
             self.notice,
+            self.ask,
             clock=lambda: self.now,
         )
 
@@ -72,6 +74,12 @@ class World:
     async def notice(self, user_id: int, text: str) -> Delivery:
         self.notices.append((user_id, text))
         return Delivery.SENT
+
+    async def ask(self, user_id: int, task_id: int, text: str, by: datetime) -> Delivery:
+        self.asked.append((user_id, task_id, text, by))
+        result = self.results.pop(0) if self.results else Delivery.SENT
+        assert isinstance(result, Delivery)
+        return result
 
     async def add(
         self, rule: Rule, user_id: int = 1, text: str = "繳費", kind: str = REMIND

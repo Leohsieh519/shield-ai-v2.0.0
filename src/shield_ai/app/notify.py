@@ -16,6 +16,7 @@ import discord
 import structlog
 
 from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
+from shield_ai.adapters.discord.renewal import renewal_card
 from shield_ai.memory.profile import DEFAULT_NOTIFY, ProfileStore
 from shield_ai.scheduler import Delivery
 
@@ -72,6 +73,13 @@ class Notifier:
 
     async def notice(self, user_id: int, text: str) -> Delivery:
         sent = await self.dm(user_id, content=text)
+        return sent if isinstance(sent, Delivery) else Delivery.SENT
+
+    async def ask_renewal(
+        self, user_id: int, task_id: int, prompt: str, renew_by: datetime
+    ) -> Delivery:
+        """問排程要不要續期（#586）。"""
+        sent = await self.dm(user_id, view=renewal_card(task_id, prompt, renew_by))
         return sent if isinstance(sent, Delivery) else Delivery.SENT
 
     async def dm(self, user_id: int, **message: Any) -> discord.Message | Delivery:

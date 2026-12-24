@@ -713,4 +713,8 @@ class ScheduledTaskRow(Base):
     next_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     """NULL 是一次性的任務正在做。"""
     last_run_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    renew_by: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """這之前沒有續期就暫停；NULL 是不用續（提醒、一次性的排程）。"""
+    renew_asked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    """這一期問過要不要續的時間；沒問過的不會因為到期而暫停。"""
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)

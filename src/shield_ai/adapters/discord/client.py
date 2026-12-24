@@ -54,6 +54,7 @@ from shield_ai.adapters.discord.mention import (
     send_hint,
 )
 from shield_ai.adapters.discord.quote import REFUSED_QUOTE, Quote, fetch_quote
+from shield_ai.adapters.discord.renewal import RenewHandler, make_renew_button
 from shield_ai.adapters.discord.settings import (
     SettingsOpener,
     make_settings_command,
@@ -129,6 +130,7 @@ class ShieldBot(commands.Bot):
         mention_hint: MentionHint = hint_on,
         on_task: TaskHandler | None = None,
         on_approve: ApproveHandler | None = None,
+        on_renew: RenewHandler | None = None,
         on_start: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """`admin` 是全域指令（D19，2026-12-12 修改）：誰都看得到，不是 Developer
@@ -149,6 +151,7 @@ class ShieldBot(commands.Bot):
         `reply_channels` 是開放 @ 回覆的頻道（11 §1.4）；`mention_hint` 是其他頻道要不要提示。
         `on_task` 是暫停卡片的「▶ 繼續」「⏹ 停止」；`on_start` 在登入後、連上 gateway 前
         呼叫一次（把上次執行中的任務改成暫停，#255）。`on_approve` 是核准區塊的三顆按鈕（#269）。
+        `on_renew` 是排程續期通知的「再續 30 天」（#586）。
         """
         # 記憶體設定見 docs/09-deployment.md §3.1。
         # message_content 是特權 intent（前綴指令要讀訊息內容），要先在 Developer Portal 打開。
@@ -189,6 +192,7 @@ class ShieldBot(commands.Bot):
         self._mention_hint = mention_hint
         self._on_task = on_task
         self._on_approve = on_approve
+        self._on_renew = on_renew
         self._on_start = on_start
         self._hints = HintLimiter()
 
@@ -219,6 +223,8 @@ class ShieldBot(commands.Bot):
             self.add_dynamic_items(make_task_button(self._on_task))
         if self._on_approve is not None:
             self.add_dynamic_items(make_approve_button(self._on_approve))
+        if self._on_renew is not None:
+            self.add_dynamic_items(make_renew_button(self._on_renew))
         if self._on_undo is not None:
             self.add_dynamic_items(make_undo_button(self._on_undo))
         if self._memory_panel is not None:
