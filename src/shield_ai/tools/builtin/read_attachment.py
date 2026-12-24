@@ -21,6 +21,7 @@ from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import (
     ModerationEvent,
     ViolationLog,
+    cleared,
     penalty_reply,
     report,
 )
@@ -92,7 +93,10 @@ async def _read(
         except ModerationUnavailable:
             return _error("內容審查暫時無法使用，現在不能讀取附件。")
         penalty = None
-        if verdict.action is not Action.ALLOW:
+        blocked = verdict.action is Action.BLOCK
+        if blocked and await cleared(violations, ctx.user.id, page):
+            blocked = False  # 人工標成誤判的同一段內容（#598）
+        elif verdict.action is not Action.ALLOW:
             event = ModerationEvent(
                 user_id=ctx.user.id,
                 guild_id=ctx.scope.guild_id,
@@ -103,12 +107,12 @@ async def _read(
                 content=page,
             )
             penalty = await report(violations, event)
-        if verdict.action is Action.BLOCK:
+        if blocked:
             inputs.block(ctx.session_id, args.id)
-            blocked = "這段附件內容不符合使用規範，已停止讀取這個附件。"
+            refusal = "這段附件內容不符合使用規範，已停止讀取這個附件。"
             if penalty is not None:
-                blocked += f"請轉告使用者：{penalty_reply(penalty)}"
-            return _error(blocked)
+                refusal += f"請轉告使用者：{penalty_reply(penalty)}"
+            return _error(refusal)
     notes = [file.note] if file.note else []
     if preview:
         notes.append(f"這是欄位名稱與前 {CSV_PREVIEW_ROWS} 列")

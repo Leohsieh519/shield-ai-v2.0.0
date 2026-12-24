@@ -18,6 +18,7 @@ from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import (
     ModerationEvent,
     ViolationLog,
+    cleared,
     penalty_reply,
     report,
 )
@@ -208,6 +209,8 @@ class UserSkills:
             return UNAVAILABLE
         if verdict.action is Action.ALLOW:
             return None
+        if verdict.action is Action.BLOCK and await cleared(self._violations, user_id, text):
+            return None  # 人工標成誤判的同一段內容（#598）
         penalty = await report(
             self._violations,
             ModerationEvent(

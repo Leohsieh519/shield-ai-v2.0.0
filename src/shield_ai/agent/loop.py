@@ -121,6 +121,7 @@ from shield_ai.safety.moderation.violations import (
     ModerationEvent,
     Penalty,
     ViolationLog,
+    cleared,
     penalty_reply,
     report,
 )
@@ -1317,6 +1318,12 @@ class AgentLoop:
         except ModerationUnavailable:
             log.error("moderation_unavailable")
             return TurnFailed(unavailable, retryable=True)
+        if (
+            verdict.action is Action.BLOCK
+            and response is None
+            and await cleared(self._violations, inbound.user.id, text)
+        ):
+            return None  # 人工標成誤判的同一段輸入（#598）
         penalty = None
         if verdict.action is not Action.ALLOW:
             event = ModerationEvent(

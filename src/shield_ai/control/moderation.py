@@ -13,6 +13,9 @@
 - **自動冷卻**（取最長的一個）：24 小時內 3 次 → 60 分鐘；7 天內 6 次 → 24 小時；
   任何一次 `minors` → 24 小時。用滑動時間窗，不另外存計數。永久封鎖只能由人決定。
 - Developer 照樣記錄，但不自動冷卻（測試審查時會一直觸發）。
+
+標成誤判之後（#598）：同一個人 7 天內再送完全相同的輸入會放行，系統加的冷卻不再需要時一起解除。
+只放行審核的人看得到全文的內容（短於 `EXCERPT_CHARS`）：不然違規的部分可以藏在片段後面。
 """
 
 import hashlib
@@ -27,11 +30,19 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from shield_ai.control.access import Role
 from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty
-from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent, Strike
+from shield_ai.storage.moderation import (
+    Cleared,
+    ModerationRepo,
+    NewModerationEvent,
+    QueuedEvent,
+    Strike,
+)
 
 EXCERPT_CHARS = 1000
 PROMPT_TAIL_CHARS = 300
 """回答被擋時另外存提問的最後幾個字：只看回答判斷不了是不是使用者故意誘導。"""
+ASKED = "【提問】\n"
+ANSWERED = "\n\n【回答】\n"
 DAY = timedelta(hours=24)
 WEEK = timedelta(days=7)
 
@@ -79,6 +90,16 @@ def grade(strikes: Sequence[Strike], *, now: datetime, rules: StrikeRules) -> Co
     return max(found, key=lambda c: c.length, default=None)
 
 
+def still_due(strikes: Sequence[Strike], *, now: datetime, rules: StrikeRules) -> bool:
+    """重算每一次違規當時該有的冷卻，看有沒有到現在還沒結束的（#598）。舊的在前。"""
+    counted = [s for s in strikes if counts(s)]
+    for i, strike in enumerate(counted, 1):
+        cooldown = grade(counted[:i], now=strike.created_at, rules=rules)
+        if cooldown is not None and strike.created_at + cooldown.length > now:
+            return True
+    return False
+
+
 def hash_key(master_key: bytes) -> bytes:
     """從 `MASTER_KEY` 衍生雜湊用的金鑰，不和加密共用同一把。"""
     hkdf = HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"moderation_hash")
@@ -91,7 +112,23 @@ def excerpt(event: ModerationEvent) -> str | None:
     body = event.content[:EXCERPT_CHARS]
     if event.prompt is None:
         return body
-    return f"【提問】\n{event.prompt[-PROMPT_TAIL_CHARS:]}\n\n【回答】\n{body}"
+    return f"{ASKED}{event.prompt[-PROMPT_TAIL_CHARS:]}{ANSWERED}{body}"
+
+
+def own_words(target: str, excerpt: str | None) -> str | None:
+    """片段裡使用者自己寫的部分（#598 私訊給他看）：被擋的回答與生圖提示詞不包含在內。"""
+    if excerpt is None or target == "image_prompt":
+        return None
+    if target == "input":
+        return excerpt
+    if not excerpt.startswith(ASKED):
+        return None
+    return excerpt.removeprefix(ASKED).split(ANSWERED, 1)[0]
+
+
+def fully_shown(content: str) -> bool:
+    """審核的人看得到全文：片段沒有截斷。"""
+    return len(content) < EXCERPT_CHARS
 
 
 class ViolationRecorder:
@@ -115,7 +152,6 @@ class ViolationRecorder:
 
     async def record(self, event: ModerationEvent) -> Penalty | None:
         verdict = event.verdict
-        digest = hmac.new(self._hash_key, event.content.encode("utf-8"), hashlib.sha256)
         now = self._clock()
         event_id = await self._repo.add(
             NewModerationEvent(
@@ -127,13 +163,38 @@ class ViolationRecorder:
                 verdict=verdict.action.value,
                 categories=sorted(c.value for c in verdict.categories),
                 provider=verdict.provider,
-                content_hash=digest.hexdigest(),
+                content_hash=self._digest(event.content),
                 excerpt=excerpt(event),
                 status="pending" if verdict.action is Action.BLOCK else "logged",
                 created_at=now,
             )
         )
         return await self._penalize(event.user_id, event_id, now)
+
+    def _digest(self, content: str) -> str:
+        return hmac.new(self._hash_key, content.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    async def cleared(self, user_id: int, content: str) -> bool:
+        if not fully_shown(content):
+            return False
+        since = self._clock() - WEEK
+        return await self._repo.cleared(user_id, self._digest(content), since=since)
+
+    async def needs_view(self, event: QueuedEvent, actor_id: int) -> bool:
+        """`minors` 要看過原文才能標成誤判：放行與解除冷卻都以人的判斷為準（#598）。"""
+        minors = Category.MINORS.value in event.categories
+        return minors and not await self._repo.viewed(event.id, actor_id)
+
+    async def false_positive(self, event_id: int, *, actor_id: int) -> Cleared | None:
+        now = self._clock()
+        longest = max(self._rules.cooldown, self._rules.long_cooldown)
+        return await self._repo.false_positive(
+            event_id,
+            actor_id=actor_id,
+            since=now - WEEK - longest,
+            still_due=lambda strikes: still_due(strikes, now=now, rules=self._rules),
+            now=now,
+        )
 
     async def _penalize(self, user_id: int, event_id: int, now: datetime) -> Penalty | None:
         """剛寫入的事件算次數時檢查門檻，到了就自動冷卻。"""

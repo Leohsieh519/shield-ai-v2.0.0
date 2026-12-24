@@ -67,6 +67,7 @@ from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import (
     ModerationEvent,
     ViolationLog,
+    cleared,
     penalty_reply,
     report,
 )
@@ -206,6 +207,8 @@ def make_screen(moderator: Moderator | None, violations: ViolationLog | None = N
             return CUSTOM_UNAVAILABLE
         if verdict.action is Action.ALLOW:
             return None
+        if verdict.action is Action.BLOCK and await cleared(violations, interaction.user.id, text):
+            return None  # 人工標成誤判的同一段內容（#598）
         event = ModerationEvent(
             user_id=interaction.user.id,
             guild_id=interaction.guild_id,

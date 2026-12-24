@@ -219,6 +219,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
                 services.debug_mode,
                 services.billing,
                 services.review_chain,
+                services.violations,
             ),
         ),
         model=make_model_command(services.catalog, services.billing),

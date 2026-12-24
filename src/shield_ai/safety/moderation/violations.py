@@ -52,6 +52,10 @@ def penalty_reply(penalty: Penalty) -> str:
 class ViolationLog(Protocol):
     async def record(self, event: ModerationEvent) -> Penalty | None: ...
 
+    async def cleared(self, user_id: int, content: str) -> bool:
+        """這個人的這段輸入最近有沒有被人工標成誤判，可以放行（#598）。"""
+        ...
+
 
 async def report(violations: ViolationLog | None, event: ModerationEvent) -> Penalty | None:
     """寫入事件並回傳觸發的自動冷卻。擋不擋只看審查結果：寫入或算次數失敗（例如 DB 被鎖住）
@@ -63,3 +67,18 @@ async def report(violations: ViolationLog | None, event: ModerationEvent) -> Pen
     except Exception as exc:
         log.error("moderation_event_record_failed", error=type(exc).__name__)
         return None
+
+
+async def cleared(violations: ViolationLog | None, user_id: int, content: str) -> bool:
+    """使用者的輸入被審查擋下時，看是不是人工標成誤判的同一段內容（#598）。
+    查不到就照審查結果擋下（fail-closed）。"""
+    if violations is None:
+        return False
+    try:
+        found = await violations.cleared(user_id, content)
+    except Exception as exc:
+        log.error("moderation_cleared_check_failed", error=type(exc).__name__)
+        return False
+    if found:
+        log.info("moderation_cleared", user_id=user_id)
+    return found

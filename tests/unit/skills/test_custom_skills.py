@@ -56,6 +56,12 @@ class Violations:
     async def record(self, event: Any) -> None:
         self.events.append(event)
 
+    released: str | None = None
+    """人工標成誤判的內容（#598）。"""
+
+    async def cleared(self, user_id: int, content: str) -> bool:
+        return content == self.released
+
 
 def make(
     sessions: Sessions, moderator: FakeModerator | None = None, violations: Any = None
@@ -122,6 +128,9 @@ async def test_blocked_content_is_not_saved_and_counts_as_violation(db_sessions:
     assert await skills.owned(ME) == []
     [event] = violations.events
     assert (event.user_id, event.guild_id, event.channel_id, event.target) == (ME, 7, 8, "input")
+    violations.released = event.content  # 人工標成誤判的同一段內容（#598）
+    assert await save(skills) is None
+    assert len(await skills.owned(ME)) == 1 and len(violations.events) == 1
 
 
 async def test_warned_content_is_saved_and_recorded(db_sessions: Sessions) -> None:
