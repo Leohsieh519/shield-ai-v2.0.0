@@ -48,6 +48,7 @@ class TaskInfo:
     pause_reason: str | None
     next_run_at: datetime | None
     """None 是一次性的任務正在做，或做到一半停下來。"""
+    renew_by: datetime | None
 
 
 class ScheduledTaskRepo:
@@ -100,6 +101,7 @@ class ScheduledTaskRepo:
                     r.status,
                     r.pause_reason,
                     r.next_run_at,
+                    r.renew_by,
                 )
                 for r in rows
             ]
@@ -211,6 +213,40 @@ class ScheduledTaskRepo:
             update(ScheduledTaskRow)
             .where(ScheduledTaskRow.id == task_id)
             .values(status=PAUSED, pause_reason=reason)
+        )
+
+    async def pause_owned(self, user_id: int, task_id: int, reason: str) -> bool:
+        """本人的、還沒暫停、而且不是正在做的一次性任務。"""
+        return await self._update(
+            update(ScheduledTaskRow)
+            .where(
+                ScheduledTaskRow.id == task_id,
+                ScheduledTaskRow.user_id == user_id,
+                ScheduledTaskRow.status == ACTIVE,
+                ScheduledTaskRow.next_run_at.is_not(None),
+            )
+            .values(status=PAUSED, pause_reason=reason)
+        )
+
+    async def resume_owned(
+        self, user_id: int, task_id: int, next_run_at: datetime, renew_by: datetime | None
+    ) -> bool:
+        """本人按了繼續：不管當初為什麼暫停。"""
+        return await self._update(
+            update(ScheduledTaskRow)
+            .where(
+                ScheduledTaskRow.id == task_id,
+                ScheduledTaskRow.user_id == user_id,
+                ScheduledTaskRow.status == PAUSED,
+            )
+            .values(
+                status=ACTIVE,
+                pause_reason=None,
+                failures=0,
+                next_run_at=next_run_at,
+                renew_by=renew_by,
+                renew_asked_at=None,
+            )
         )
 
     async def pause_interrupted(self, kind: str, reason: str) -> int:

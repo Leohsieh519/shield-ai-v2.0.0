@@ -106,11 +106,16 @@ async def _blocked(
 
 
 async def load_features(
-    flags: LayeredFlags, user_id: int, *, guild_id: int | None, channel_id: int | None
+    flags: LayeredFlags,
+    user_id: int,
+    *,
+    guild_id: int | None,
+    channel_id: int | None,
+    features: tuple[Feature, ...] = FEATURES,
 ) -> list[FeatureState]:
     """每個類別在這個地方的狀態。類別裡的工具全部被上層關掉才算灰色。"""
     states: list[FeatureState] = []
-    for feature in FEATURES:
+    for feature in features:
         reasons = [await _blocked(flags, k, guild_id, channel_id) for k in feature.flags]
         blocked = reasons[0] if all(reasons) else None
         # 只看使用者這一層：全域開著、而且使用者沒有關

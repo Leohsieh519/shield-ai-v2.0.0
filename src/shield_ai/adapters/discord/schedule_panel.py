@@ -1,0 +1,207 @@
+"""`/任務` 的「🗓 提醒與排程」頁：暫停、繼續、刪除自己的（01 §5.10、#586）。
+
+- 清單每頁 10 個；從選單選一個才看得到完整內容與按鈕，刪除不會一按就誤刪。
+- 內容和私訊裡的任務一樣，在和 bot 的私訊以外不顯示（10 §6.1）。
+- 每次操作都由 `TaskManager` 在伺服器端確認本人。
+"""
+
+from collections.abc import Awaitable, Callable, Coroutine
+from typing import Any
+
+import discord
+from discord import ui
+
+from shield_ai.adapters.discord.ui import panel, theme
+from shield_ai.scheduler import Resumed, Rule, TaskManager
+from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
+from shield_ai.tools.builtin.tasks import ICONS, NAMES, when
+
+PAGE = "schedule"
+PAGE_SIZE = 10
+MAX_PROMPT = 80
+
+EMPTY = "還沒有提醒或排程。跟我說「明天下午三點提醒我…」或「每天早上八點給我…」就能建立。"
+HIDDEN = "（在和我的私訊裡開 `/任務` 才會顯示內容）"
+OFF = "⚠️ 提醒與排程目前關閉，下面的都不會執行；重新開啟後會繼續。"
+PAUSED_NOTICE = "⏸ 已暫停。"
+RESUMED = "▶ 已繼續，從下一次開始執行。"
+DELETED = "🗑 已刪除。"
+PAST = "這個只執行一次，時間已經過了。需要的話請刪除後重新建立。"
+GONE = "這個任務已經結束或刪除了。"
+
+Back = Callable[[], Awaitable[ui.LayoutView]]
+Callback = Callable[[discord.Interaction], Coroutine[Any, Any, None]]
+
+
+def _when(task: TaskInfo) -> str:
+    if task.next_run_at is None:
+        return "只有一次" if task.status == PAUSED else "正在執行"
+    return when(Rule.model_validate(task.rule), task.next_run_at, task.timezone)
+
+
+def _line(task: TaskInfo, *, dm: bool) -> str:
+    text = " ".join(task.prompt.split())
+    if len(text) > MAX_PROMPT:
+        text = text[: MAX_PROMPT - 1] + "…"
+    content = f"：{discord.utils.escape_markdown(text)}" if dm else ""
+    paused = " ・ ⏸ 已暫停" if task.status == PAUSED else ""
+    return (
+        f"{ICONS[task.kind]} **#{task.id} {NAMES[task.kind]}**{content}\n-# {_when(task)}{paused}"
+    )
+
+
+def _detail(task: TaskInfo, *, dm: bool) -> str:
+    content = "\n".join(f"> {row}" for row in task.prompt.splitlines()) if dm else HIDDEN
+    lines = [
+        f"## {ICONS[task.kind]} #{task.id} {NAMES[task.kind]}",
+        content,
+        f"**時間**：{_when(task)}",
+    ]
+    if task.status == PAUSED:
+        lines.append(f"**狀態**：⏸ 已暫停（{task.pause_reason}）")
+    elif task.next_run_at is not None:
+        lines.append(f"**下一次**：{discord.utils.format_dt(task.next_run_at, 'R')}")
+    if task.renew_by is not None and task.status != PAUSED:
+        lines.append(f"-# {discord.utils.format_dt(task.renew_by, 'D')} 前要續期，到時會私訊問你。")
+    return "\n".join(lines)
+
+
+class SchedulePanel(ui.LayoutView):
+    """按的人自己的提醒與排程。"""
+
+    def __init__(self, tasks: TaskManager, user_id: int, dm: bool, back: Back) -> None:
+        """`back` 回到「進行中的任務」。"""
+        super().__init__(timeout=panel.TIMEOUT_S)
+        self._tasks, self._user_id, self._dm, self._back = tasks, user_id, dm, back
+        self._page = 0
+        self._selected: int | None = None
+        self._notice: str | None = None
+
+    async def render(self) -> "SchedulePanel":
+        self.clear_items()
+        tasks = list(await self._tasks.listed(self._user_id))
+        chosen = next((t for t in tasks if t.id == self._selected), None)
+        items = await self._list(tasks) if chosen is None else self._one(chosen)
+        if self._notice:
+            items.insert(1, ui.TextDisplay(f"-# {self._notice}"))
+            self._notice = None
+        self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
+        return self
+
+    async def _list(self, tasks: list[TaskInfo]) -> list[ui.Item[Any]]:
+        pages = max(1, -(-len(tasks) // PAGE_SIZE))
+        self._page = min(self._page, pages - 1)
+        shown = tasks[self._page * PAGE_SIZE :][:PAGE_SIZE]
+        items: list[ui.Item[Any]] = [ui.TextDisplay(f"## 🗓 提醒與排程（{len(tasks)} 個）")]
+        if not await self._tasks.enabled(self._user_id):
+            items.append(ui.TextDisplay(OFF))
+        items.append(ui.TextDisplay("\n".join(_line(t, dm=self._dm) for t in shown) or EMPTY))
+        if shown and not self._dm:
+            items.append(ui.TextDisplay(f"-# {HIDDEN}"))
+        if shown:
+            select = ui.Select[SchedulePanel](
+                placeholder="選一個來暫停、繼續或刪除…",
+                custom_id=panel.encode("tasks", PAGE, "pick"),
+                options=[
+                    discord.SelectOption(
+                        label=f"#{t.id} {NAMES[t.kind]}",
+                        value=str(t.id),
+                        description=_when(t)[:100],
+                        emoji=ICONS[t.kind],
+                    )
+                    for t in shown
+                ],
+            )
+            select.callback = self._pick  # type: ignore[method-assign]
+            items.append(ui.ActionRow(select))
+        bottom = [self._button("back", "進行中的任務", "📋", self._leave)]
+        if pages > 1:
+            last = pages - 1
+            bottom += [
+                self._button("prev", "上一頁", "◀", self._turn(-1), disabled=self._page == 0),
+                self._button("next", "下一頁", "▶", self._turn(1), disabled=self._page == last),
+            ]
+        items.append(ui.ActionRow(*bottom))
+        return items
+
+    def _one(self, task: TaskInfo) -> list[ui.Item[Any]]:
+        if task.status == PAUSED:
+            switch = self._button("resume", "繼續", "▶️", self._resume(task.id), style="success")
+        else:
+            running = task.next_run_at is None
+            switch = self._button("pause", "暫停", "⏸️", self._pause(task.id), disabled=running)
+        return [
+            ui.TextDisplay(_detail(task, dm=self._dm)),
+            ui.ActionRow(
+                switch,
+                self._button("delete", "刪除", "🗑", self._delete(task.id), style="danger"),
+                self._button("list", "回清單", "↩️", self._unpick),
+            ),
+        ]
+
+    def _button(
+        self,
+        action: str,
+        label: str,
+        emoji: str,
+        callback: Callback,
+        *,
+        style: str = "secondary",
+        disabled: bool = False,
+    ) -> ui.Button[Any]:
+        button = ui.Button[SchedulePanel](
+            label=label,
+            emoji=emoji,
+            style=discord.ButtonStyle[style],
+            custom_id=panel.encode("tasks", PAGE, action),
+            disabled=disabled,
+        )
+        button.callback = callback  # type: ignore[method-assign,assignment]
+        return button
+
+    async def _update(self, interaction: discord.Interaction, notice: str | None = None) -> None:
+        self._notice = notice
+        await interaction.response.edit_message(view=await self.render())
+
+    async def _pick(self, interaction: discord.Interaction) -> None:
+        data: dict[str, Any] = dict(interaction.data or {})
+        # 不是本人的編號在 `render` 找不到，會留在清單
+        self._selected = int((data.get("values") or ["0"])[0])
+        await self._update(interaction)
+
+    async def _unpick(self, interaction: discord.Interaction) -> None:
+        self._selected = None
+        await self._update(interaction)
+
+    async def _leave(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(view=await self._back())
+
+    def _turn(self, step: int) -> Callback:
+        async def turn(interaction: discord.Interaction) -> None:
+            self._page = max(0, self._page + step)
+            await self._update(interaction)
+
+        return turn
+
+    def _pause(self, task_id: int) -> Callback:
+        async def pause(interaction: discord.Interaction) -> None:
+            done = await self._tasks.pause(self._user_id, task_id)
+            await self._update(interaction, PAUSED_NOTICE if done else GONE)
+
+        return pause
+
+    def _resume(self, task_id: int) -> Callback:
+        async def resume(interaction: discord.Interaction) -> None:
+            result = await self._tasks.resume(self._user_id, task_id)
+            notices = {Resumed.OK: RESUMED, Resumed.PAST: PAST, Resumed.GONE: GONE}
+            await self._update(interaction, notices[result])
+
+        return resume
+
+    def _delete(self, task_id: int) -> Callback:
+        async def delete(interaction: discord.Interaction) -> None:
+            done = await self._tasks.delete(self._user_id, task_id)
+            self._selected = None
+            await self._update(interaction, DELETED if done else GONE)
+
+        return delete

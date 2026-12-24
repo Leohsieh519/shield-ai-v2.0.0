@@ -1,6 +1,6 @@
 """`/任務` 面板：自己進行中的任務，可以跳到卡片、停止（07 §10、11 §1.6，#290）。
 
-- 列出執行中、等你回答、等你核准、已暫停的任務，新的在前；排程任務等 scheduler（F1）再加。
+- 列出執行中、等你回答、等你核准、已暫停的任務，新的在前；提醒與排程在 `schedule_panel.py`。
 - 「⏹ 停止」由 app 層重新讀 DB 確認狀態與本人（伺服器端檢查），再照狀態停止。
 - 和 bot 私訊裡的任務，在私訊以外開面板時不顯示問題內容（10 §6.1，和 `/記憶` 一樣）。
 - 前綴指令 `&任務` 不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
@@ -18,7 +18,9 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
+from shield_ai.adapters.discord.schedule_panel import SchedulePanel
 from shield_ai.adapters.discord.ui import ids, panel, theme
+from shield_ai.scheduler import TaskManager
 from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING
 
 PANEL = "tasks"
@@ -82,10 +84,18 @@ def _line(row: TaskRow) -> str:
 class TasksPanel(ui.LayoutView):
     """按的人自己的任務。"""
 
-    def __init__(self, lister: TaskLister, stopper: TaskStopper, user_id: int, dm: bool) -> None:
+    def __init__(
+        self,
+        lister: TaskLister,
+        stopper: TaskStopper,
+        user_id: int,
+        dm: bool,
+        scheduled: TaskManager | None = None,
+    ) -> None:
         super().__init__(timeout=panel.TIMEOUT_S)
         self._lister, self._stopper = lister, stopper
         self._user_id, self._dm = user_id, dm
+        self._scheduled = scheduled
         self._notice: str | None = None
         self._stopping: set[str] = set()
         """這個面板上按過停止的執行中任務：做完目前這一步前 DB 還有紀錄，不要再列出來。"""
@@ -113,8 +123,31 @@ class TasksPanel(ui.LayoutView):
             items.append(ui.TextDisplay(f"-# 還有 {len(rows) - MAX_ROWS} 個較早的任務沒有列出"))
         if not rows:
             items.append(ui.TextDisplay(EMPTY))
+        items += await self._schedule_row()
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
+
+    async def _schedule_row(self) -> list[ui.Item[Any]]:
+        """到「提醒與排程」頁的按鈕；功能關閉而且沒有任何任務時不顯示。"""
+        manager = self._scheduled
+        if manager is None:
+            return []
+        count = len(await manager.listed(self._user_id))
+        if not count and not await manager.enabled(self._user_id):
+            return []
+        button = ui.Button[TasksPanel](
+            label=f"提醒與排程（{count}）",
+            emoji="🗓",
+            custom_id=panel.encode(PANEL, "list", "schedule"),
+        )
+
+        async def show(interaction: discord.Interaction) -> None:
+            self._notice = None
+            view = SchedulePanel(manager, self._user_id, self._dm, self.render)
+            await interaction.response.edit_message(view=await view.render())
+
+        button.callback = show  # type: ignore[method-assign]
+        return [ui.ActionRow(button)]
 
     def _stopper_for(self, row: TaskRow) -> Callback:
         async def stop(interaction: discord.Interaction) -> None:
@@ -131,10 +164,12 @@ class TasksPanel(ui.LayoutView):
         return stop
 
 
-def make_panel_opener(lister: TaskLister, stopper: TaskStopper) -> PanelOpener:
+def make_panel_opener(
+    lister: TaskLister, stopper: TaskStopper, scheduled: TaskManager | None = None
+) -> PanelOpener:
     async def open_panel(interaction: discord.Interaction) -> None:
         dm = interaction.context.dm_channel
-        view = TasksPanel(lister, stopper, interaction.user.id, dm)
+        view = TasksPanel(lister, stopper, interaction.user.id, dm, scheduled)
         await interaction.response.send_message(view=await view.render(), ephemeral=True)
 
     return open_panel
@@ -191,7 +226,7 @@ def make_open_button(open_panel: PanelOpener) -> type[ui.DynamicItem[ui.Button[A
 
 def make_tasks_command(open_panel: PanelOpener) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(
-        name=locale_str("tasks", zh_TW="任務"), description="查看、停止你進行中的任務"
+        name=locale_str("tasks", zh_TW="任務"), description="查看、停止你的任務，管理提醒與排程"
     )
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
