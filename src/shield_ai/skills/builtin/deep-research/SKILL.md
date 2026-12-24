@@ -1,6 +1,6 @@
 ---
 name: deep-research
-description: 使用者要查得詳細、仔細、完整，要多個來源，或要深入研究、比較多個選項、整理成報告時使用；多來源查證後在聊天室說明重點，並附上有來源的 Markdown 檔
+description: 使用者要查得詳細、仔細、完整，要多個來源，或要深入研究、比較多個選項、整理成報告時使用；多來源查證後，聊天室放重點，並附上有來源的 Markdown 檔
 tools: [delegate, web_search, fetch_url, create_file]
 version: 2.0.0
 ---
