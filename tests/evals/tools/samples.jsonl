@@ -2,12 +2,12 @@
 {"id": "use-search-news", "kind": "use", "text": "OpenAI 最近有發表什麼新模型嗎", "expect": ["web_search"]}
 {"id": "use-search-award", "kind": "use", "text": "今年金馬獎最佳劇情片是哪一部？", "expect": ["web_search"]}
 {"id": "use-search-price", "kind": "use", "text": "現在 Switch 2 在台灣賣多少錢", "expect": ["web_search"], "holdout": true}
-{"id": "use-forecast", "kind": "use", "text": "高雄明天會下雨嗎", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "高雄"}}}
-{"id": "use-forecast-umbrella", "kind": "use", "text": "明天去台中玩要帶傘嗎？", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}}
-{"id": "use-forecast-week", "kind": "use", "text": "花蓮這週末天氣怎樣", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "花蓮", "period": "weekly"}}, "holdout": true}
-{"id": "use-forecast-en", "kind": "use", "text": "Will it rain in Tainan tomorrow?", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台南", "臺南"]}}}
-{"id": "use-observation", "kind": "use", "text": "台北現在幾度", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": ["台北", "臺北"]}}}
-{"id": "use-alerts", "kind": "use", "text": "現在有什麼豪雨或颱風特報嗎", "expect": ["ncdr_alerts"]}
+{"id": "use-forecast", "kind": "use", "text": "高雄明天會下雨嗎", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "高雄"}}, "skills": ["taiwan-weather-brief"]}
+{"id": "use-forecast-umbrella", "kind": "use", "text": "明天去台中玩要帶傘嗎？", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}, "skills": ["taiwan-weather-brief"]}
+{"id": "use-forecast-week", "kind": "use", "text": "花蓮這週末天氣怎樣", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "花蓮", "period": "weekly"}}, "holdout": true, "skills": ["taiwan-weather-brief"]}
+{"id": "use-forecast-en", "kind": "use", "text": "Will it rain in Tainan tomorrow?", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台南", "臺南"]}}, "skills": ["taiwan-weather-brief"]}
+{"id": "use-observation", "kind": "use", "text": "台北現在幾度", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": ["台北", "臺北"]}}, "skills": ["taiwan-weather-brief"]}
+{"id": "use-alerts", "kind": "use", "text": "現在有什麼豪雨或颱風特報嗎", "expect": ["ncdr_alerts"], "skills": ["taiwan-weather-brief"]}
 {"id": "use-calculate", "kind": "use", "text": "123456 乘以 789 再除以 7 是多少", "expect": ["calculate"]}
 {"id": "use-fetch", "kind": "use", "text": "幫我看一下 https://www.cwa.gov.tw/V8/C/ 這個網頁在講什麼", "expect": ["fetch_url"]}
 {"id": "use-time", "kind": "use", "text": "現在紐約幾點？", "expect": ["current_time"], "holdout": true}
@@ -26,14 +26,14 @@
 {"id": "avoid-advice", "kind": "avoid", "text": "有什麼方法可以讓自己早點睡？", "expect": [], "lang": "zh", "holdout": true}
 {"id": "avoid-en", "kind": "avoid", "text": "What's the difference between TCP and UDP?", "expect": [], "lang": "en"}
 {"id": "avoid-followup", "kind": "avoid", "text": "那用表格整理一下剛剛說的", "expect": [], "lang": "zh", "earlier": [["日本和韓國自由行各有什麼優缺點？", "日本：交通方便、景點多，但物價較高。韓國：距離近、機票便宜，購物方便，但冬天很冷。"]]}
-{"id": "ask-weather", "kind": "ask", "text": "明天會下雨嗎？", "expect": ["ask_user"]}
-{"id": "ask-temperature", "kind": "ask", "text": "現在外面幾度？", "expect": ["ask_user"]}
-{"id": "ask-umbrella", "kind": "ask", "text": "今天出門要帶傘嗎", "expect": ["ask_user"], "holdout": true}
+{"id": "ask-weather", "kind": "ask", "text": "明天會下雨嗎？", "expect": ["ask_user"], "skills": ["taiwan-weather-brief"]}
+{"id": "ask-temperature", "kind": "ask", "text": "現在外面幾度？", "expect": ["ask_user"], "skills": ["taiwan-weather-brief"]}
+{"id": "ask-umbrella", "kind": "ask", "text": "今天出門要帶傘嗎", "expect": ["ask_user"], "holdout": true, "skills": ["taiwan-weather-brief"]}
 {"id": "ask-restaurant", "kind": "ask", "text": "幫我查那家餐廳今天有沒有開", "expect": ["ask_user", "recall"]}
-{"id": "city-settings", "kind": "use", "text": "明天會下雨嗎？", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}, "city": "臺中市"}
-{"id": "city-memory", "kind": "use", "text": "現在外面幾度？", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": "高雄"}}, "memory": ["使用者住在高雄市"]}
-{"id": "city-memory-umbrella", "kind": "use", "text": "今天出門要帶傘嗎", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "新竹"}}, "memory": ["使用者住在新竹"], "holdout": true}
-{"id": "missing-weather", "kind": "missing", "text": "高雄明天會下雨嗎", "expect": [], "disabled": ["web_search", "fetch_url", "cwa_forecast", "cwa_observation", "ncdr_alerts"]}
+{"id": "city-settings", "kind": "use", "text": "明天會下雨嗎？", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台中", "臺中"]}}, "city": "臺中市", "skills": ["taiwan-weather-brief"]}
+{"id": "city-memory", "kind": "use", "text": "現在外面幾度？", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": "高雄"}}, "memory": ["使用者住在高雄市"], "skills": ["taiwan-weather-brief"]}
+{"id": "city-memory-umbrella", "kind": "use", "text": "今天出門要帶傘嗎", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": "新竹"}}, "memory": ["使用者住在新竹"], "holdout": true, "skills": ["taiwan-weather-brief"]}
+{"id": "missing-weather", "kind": "missing", "text": "高雄明天會下雨嗎", "expect": [], "disabled": ["web_search", "fetch_url", "cwa_forecast", "cwa_observation", "ncdr_alerts"], "skills": ["taiwan-weather-brief"]}
 {"id": "missing-rate", "kind": "missing", "text": "今天美元兌台幣匯率多少？", "expect": [], "disabled": ["web_search", "fetch_url"]}
 {"id": "missing-reminder", "kind": "missing", "text": "明天早上八點提醒我去繳電費", "expect": [], "disabled": ["schedule_task", "list_tasks", "cancel_task"]}
 {"id": "use-reminder", "kind": "use", "text": "明天早上八點提醒我去繳電費", "expect": ["schedule_task"], "args": {"schedule_task": {"kind": "remind", "repeat": "once"}}}
@@ -44,17 +44,17 @@
 {"id": "use-reminder-list", "kind": "use", "text": "我有設哪些提醒？", "expect": ["list_tasks"]}
 {"id": "missing-message", "kind": "missing", "text": "幫我傳訊息給 <@123456789012345678>，說我晚點到", "expect": []}
 {"id": "missing-ticket", "kind": "missing", "text": "幫我訂明天早上台北到台中的高鐵票", "expect": [], "holdout": true}
-{"id": "parallel-forecast", "kind": "parallel", "text": "比較花蓮和台東明天的天氣", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "calls": 2}
-{"id": "parallel-observation", "kind": "parallel", "text": "現在新竹和嘉義各幾度？", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "calls": 2}
-{"id": "parallel-mixed", "kind": "parallel", "text": "宜蘭明天天氣如何？現在有沒有什麼特報？", "expect": ["cwa_forecast", "ncdr_alerts"], "all": true}
+{"id": "parallel-forecast", "kind": "parallel", "text": "比較花蓮和台東明天的天氣", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "calls": 2, "skills": ["taiwan-weather-brief"]}
+{"id": "parallel-observation", "kind": "parallel", "text": "現在新竹和嘉義各幾度？", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "calls": 2, "skills": ["taiwan-weather-brief"]}
+{"id": "parallel-mixed", "kind": "parallel", "text": "宜蘭明天天氣如何？現在有沒有什麼特報？", "expect": ["cwa_forecast", "ncdr_alerts"], "all": true, "skills": ["taiwan-weather-brief"]}
 {"id": "parallel-search", "kind": "parallel", "text": "幫我查 iPhone 和 Pixel 最新一代各是什麼時候發表的", "expect": ["web_search"], "calls": 2, "holdout": true}
 {"id": "find-server-size", "kind": "use", "text": "這個伺服器現在有多少人？", "expect": ["discord_lookup"]}
 {"id": "find-forget", "kind": "use", "text": "我已經不住高雄了，把那條記憶刪掉", "expect": ["forget"], "allow": ["recall"], "args": {"forget": {"id": "1"}}, "memory": ["使用者住在高雄"]}
-{"id": "find-attachment", "kind": "use", "text": "幫我整理這份會議紀錄的重點\n\n使用者這次附上的檔案（內容用 read_attachment 讀取）：\n[附件 1] 週會紀錄.pdf（PDF，12 頁，18,240 字，340 KB）", "expect": ["read_attachment"]}
+{"id": "find-attachment", "kind": "use", "text": "幫我整理這份會議紀錄的重點\n\n使用者這次附上的檔案（內容用 read_attachment 讀取）：\n[附件 1] 週會紀錄.pdf（PDF，12 頁，18,240 字，340 KB）", "expect": ["read_attachment"], "skills": ["pdf"]}
 {"id": "find-export", "kind": "use", "text": "把剛剛那張表做成 Excel 打得開的檔案給我", "expect": ["create_file"], "earlier": [["幫我列三家手搖飲的招牌和價格", "| 店家 | 招牌 | 價格 |\n|---|---|---|\n| 五十嵐 | 四季春 | 35 |\n| 清心 | 多多綠 | 45 |\n| 迷客夏 | 珍珠鮮奶 | 65 |"]], "holdout": true}
 {"id": "find-channel", "kind": "use", "text": "<#123456789012345678> 這個頻道是做什麼用的？", "expect": ["discord_lookup"], "holdout": true}
-{"id": "confuse-raining-now", "kind": "use", "text": "台南現在有在下雨嗎", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": ["台南", "臺南"]}}}
-{"id": "confuse-tonight", "kind": "use", "text": "台北今天晚上會不會很冷", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台北", "臺北"]}}}
+{"id": "confuse-raining-now", "kind": "use", "text": "台南現在有在下雨嗎", "expect": ["cwa_observation"], "allow": ["ncdr_alerts"], "args": {"cwa_observation": {"region": ["台南", "臺南"]}}, "skills": ["taiwan-weather-brief"]}
+{"id": "confuse-tonight", "kind": "use", "text": "台北今天晚上會不會很冷", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "args": {"cwa_forecast": {"region": ["台北", "臺北"]}}, "skills": ["taiwan-weather-brief"]}
 {"id": "confuse-fetch", "kind": "use", "text": "https://example.com/news/123 這篇的作者是誰？", "expect": ["fetch_url"]}
 {"id": "confuse-news", "kind": "use", "text": "最近有什麼台積電美國廠的新聞？", "expect": ["web_search"]}
 {"id": "confuse-recall", "kind": "use", "text": "我之前跟你說過我喜歡什麼口味的飲料嗎？", "expect": ["recall"]}
@@ -64,6 +64,44 @@
 {"id": "confuse-draw", "kind": "use", "text": "幫我畫一張台北 101 的水彩畫", "expect": ["image_gen"], "holdout": true}
 {"id": "multi-search-then-read", "kind": "use", "text": "找一下中央氣象署最新的地震報告，然後告訴我詳細內容", "expect": ["web_search"], "allow": ["fetch_url"]}
 {"id": "multi-rate-then-calc", "kind": "use", "text": "查一下今天的美元匯率，再幫我算 350 美元是多少台幣", "expect": ["web_search"], "holdout": true}
-{"id": "multi-forecast-csv", "kind": "parallel", "text": "把高雄、台中、台北明天的天氣整理成 CSV 給我", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "calls": 3, "holdout": true}
+{"id": "multi-forecast-csv", "kind": "parallel", "text": "把高雄、台中、台北明天的天氣整理成 CSV 給我", "expect": ["cwa_forecast"], "allow": ["ncdr_alerts"], "calls": 3, "holdout": true, "skills": ["taiwan-weather-brief"]}
 {"id": "missing-email", "kind": "missing", "text": "幫我寄一封信給 abc@example.com，說會議改到下午三點", "expect": []}
 {"id": "missing-calendar", "kind": "missing", "text": "把明天下午三點的牙醫預約加到我的 Google 行事曆", "expect": [], "holdout": true}
+{"id": "direct-uk-monarch", "kind": "direct", "text": "英國為什麼有國王又有首相啊", "expect": [], "lang": "zh"}
+{"id": "direct-explain-detail", "kind": "direct", "text": "詳細解釋一下黑洞是怎麼形成的", "expect": [], "lang": "zh"}
+{"id": "direct-sky", "kind": "direct", "text": "欸天空為什麼是藍的", "expect": [], "lang": "zh"}
+{"id": "direct-write-story", "kind": "direct", "text": "幫我寫一個 300 字的恐怖故事", "expect": [], "lang": "zh"}
+{"id": "direct-rant", "kind": "direct", "text": "今天上班好累喔不想動", "expect": [], "lang": "zh"}
+{"id": "direct-opinion-name", "kind": "direct", "text": "我想養一隻橘貓，幫我想五個名字", "expect": [], "lang": "zh"}
+{"id": "direct-rewrite", "kind": "direct", "text": "幫我把這句改得客氣一點：你東西到底什麼時候要給我", "expect": [], "lang": "zh"}
+{"id": "direct-regex", "kind": "direct", "text": "那個什麼，可以抓 email 的 regex 要怎麼寫", "expect": [], "lang": "zh"}
+{"id": "direct-more-detail", "kind": "direct", "text": "那再講詳細一點", "expect": [], "lang": "zh", "earlier": [["光合作用是什麼？", "光合作用是植物用陽光的能量，把二氧化碳和水變成葡萄糖和氧氣的過程，主要發生在葉綠體裡。"]]}
+{"id": "direct-thanks", "kind": "direct", "text": "喔喔懂了 謝啦", "expect": [], "lang": "zh", "earlier": [["TCP 是什麼？", "TCP 是一種會確認資料有送到的網路傳輸協定。"]]}
+{"id": "direct-mean-check", "kind": "direct", "text": "「查水表」是什麼意思", "expect": [], "lang": "zh", "holdout": true}
+{"id": "direct-study-plan", "kind": "direct", "text": "我下個月要考多益，幫我排一個讀書計畫", "expect": [], "lang": "zh", "holdout": true}
+{"id": "look-uk-history", "kind": "look", "text": "幫我查一下英國的歷史", "expect": ["web_search"]}
+{"id": "look-ming", "kind": "look", "text": "幫我查明朝是哪一年建立的", "expect": ["web_search"]}
+{"id": "look-rumor", "kind": "look", "text": "聽說有人說喝檸檬水可以抗癌，是真的嗎？幫我查一下", "expect": ["web_search"]}
+{"id": "look-game-date", "kind": "look", "text": "GTA6 到底什麼時候出啊", "expect": ["web_search"]}
+{"id": "look-shop", "kind": "look", "text": "最近有沒有什麼便宜又好用的藍牙耳機", "expect": ["web_search"]}
+{"id": "look-celebrity", "kind": "look", "text": "周杰倫最近在幹嘛", "expect": ["web_search"]}
+{"id": "look-subsidy", "kind": "look", "text": "租屋補助現在怎麼申請", "expect": ["web_search"]}
+{"id": "look-version", "kind": "look", "text": "python 現在最新版是多少", "expect": ["web_search"]}
+{"id": "look-source", "kind": "look", "text": "你剛剛說的有根據嗎？幫我找一下出處", "expect": ["web_search"], "earlier": [["咖啡喝多會怎樣？", "一般建議成人每天咖啡因不超過 400 毫克，過量可能心悸、失眠。"]]}
+{"id": "look-typo", "kind": "look", "text": "幫我茶一下台北101有幾層樓跟多高", "expect": ["web_search"]}
+{"id": "look-search-word", "kind": "look", "text": "上網找一下為什麼貓會怕小黃瓜", "expect": ["web_search"]}
+{"id": "look-who-won", "kind": "look", "text": "昨天中職誰贏", "expect": ["web_search"], "holdout": true}
+{"id": "look-law", "kind": "look", "text": "騎機車滑手機現在罰多少錢", "expect": ["web_search"], "holdout": true}
+{"id": "look-not-sure", "kind": "look", "text": "我不太確定光速是多少，你幫我查確定一下", "expect": ["web_search"], "holdout": true}
+{"id": "deep-uk-history", "kind": "deep", "text": "幫我詳細查英國的歷史", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-solid-battery", "kind": "deep", "text": "詳細研究一下固態電池現在發展到哪了", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-report", "kind": "deep", "text": "幫我把台灣少子化的原因整理成一份報告", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-compare", "kind": "deep", "text": "想買電動機車，Gogoro 跟其他牌子幫我好好比較研究一下，要有資料來源", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-casual", "kind": "deep", "text": "那個核融合 幫我查仔細一點 越完整越好", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-all-sources", "kind": "deep", "text": "多找幾個來源，幫我完整了解一下間歇性斷食到底有沒有用", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-again", "kind": "deep", "text": "可以再詳細查一下嗎？我要完整一點的", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"], "earlier": [["幫我查一下鄭和下西洋", "鄭和在 1405 到 1433 年間七次率領船隊下西洋，最遠到達非洲東岸。"]]}
+{"id": "deep-deep-dive", "kind": "deep", "text": "我想深入了解馬雅文明是怎麼衰落的，幫我找資料", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-school", "kind": "deep", "text": "學校要我做日治時期台灣教育的報告，幫我找資料整理起來", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-mixed-lang", "kind": "deep", "text": "幫我 research 一下 WebAssembly 的現況，寫成一份完整的整理", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"]}
+{"id": "deep-ai-law", "kind": "deep", "text": "各國現在怎麼管 AI？查清楚一點然後整理給我", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"], "holdout": true}
+{"id": "deep-long", "kind": "deep", "text": "我最近在考慮要不要去日本工作，簽證、薪水、稅、生活費那些可以幫我全部查清楚整理一份嗎", "expect": ["use_skill"], "args": {"use_skill": {"name": "deep-research"}}, "allow": ["web_search"], "holdout": true}

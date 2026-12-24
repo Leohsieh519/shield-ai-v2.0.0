@@ -12,8 +12,9 @@ PR 或 Issue）。`廠商:模型` 用內建廠商（`providers/vendors.py`）的
 例如 `--models deepseek:deepseek-flash,qwen:qwen3-max`；沒寫廠商的模型用 `--base-url`、`--key-env`
 （預設 DeepSeek，其他相容 OpenAI 格式的供應商也用這兩個指定）。
 
-每題跑 `--repeat` 次（預設 3），**每次都通過**才算通過（pass^k）。題目分五類：
-use 該用、avoid 不該用、ask 該先問（`ask_user`）、missing 需要的工具不在、parallel 多個呼叫。
+每題跑 `--repeat` 次（預設 3），**每次都通過**才算通過（pass^k）。題目分類：
+use 該用、avoid 不該用、ask 該先問（`ask_user`）、missing 需要的工具不在、parallel 多個呼叫；
+direct / look / deep 是「查多深」三級（#597）：直接回答、搜尋、載入 `deep-research`。
 `holdout` 的題目預設不跑：調整說明時不看，最後確認才加 `--holdout`。
 
 `--defer a,b` 把指定的工具當成延遲載入跑（#248）：工具清單和正式環境一樣改成
@@ -23,6 +24,7 @@ use 該用、avoid 不該用、ask 該先問（`ask_user`）、missing 需要的
 
 import argparse
 import asyncio
+import getpass
 import json
 import os
 import sys
@@ -38,6 +40,7 @@ import aiohttp
 from scoring import Call, Sample, grade, parse
 
 from shield_ai.agent.ask_user import ASK_RULES, ask_user_tool
+from shield_ai.agent.delegate import delegate_tool, load_agents
 from shield_ai.agent.loop import UNTRUSTED_NOTICE, today_block
 from shield_ai.agent.planner import Planner
 from shield_ai.agent.tool_search import (
@@ -47,7 +50,9 @@ from shield_ai.agent.tool_search import (
     search,
     tool_search_tool,
 )
+from shield_ai.agent.use_skill import use_skill_tool
 from shield_ai.app.container import SYSTEM_PROMPT
+from shield_ai.app.settings import CONFIG_DIR
 from shield_ai.memory.profile import Profile, profile_block
 from shield_ai.memory.retrieval import context_block
 from shield_ai.memory.store import StoredMemory
@@ -62,9 +67,10 @@ from shield_ai.providers.base import (
 )
 from shield_ai.providers.catalog import default_adapters
 from shield_ai.providers.vendors import VENDORS
+from shield_ai.skills import BUILTIN_DIR, load_skills
 from shield_ai.storage.catalog import ProviderRecord
 from shield_ai.tools.base import ToolContext, ToolResult, ToolSpec
-from shield_ai.tools.registry import ToolDeps, build_tools
+from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
 
 SAMPLES = Path(__file__).with_name("samples.jsonl")
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -83,14 +89,17 @@ def tools() -> list[ToolSpec]:
         cwa_key="x",
         ncdr_proxy_url="x",
     )
-    return [*build_tools(deps), Planner().tool(), ask_user_tool()]
-
-
-TOOLS = tools()
+    built = build_tools(deps)
+    agents = load_agents(CONFIG_DIR / "agents", {t.name for t in built})
+    return [*built, Planner().tool(), ask_user_tool(), delegate_tool(agents, _never)]
 
 
 async def _never(args: Any, ctx: ToolContext) -> ToolResult:
     raise AssertionError("評測不執行工具")
+
+
+TOOLS = tools()
+SKILLS = tuple(load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES))
 
 
 def specs(defer: Collection[str] = ()) -> list[ToolSpec]:
@@ -110,7 +119,7 @@ def schemas(defer: Collection[str] = (), disabled: Collection[str] = ()) -> tupl
     visible = {t.name for t in tools_} - set(disabled)
     later = deferred_of(tools_, visible)
     finder = tool_search_tool(later, _never) if later else None
-    shown = offered(tools_, visible, finder, ())
+    shown = offered(tools_, visible, finder, (), [use_skill_tool(SKILLS, _never)])
     return tuple(
         ToolSchema(t.name, t.prompt, t.args_model.model_json_schema()) for t in shown.values()
     )
@@ -166,8 +175,10 @@ def targets(models: str, base_url: str, key_env: str) -> list[Target]:
 
 
 def api_keys(targets_: Sequence[Target]) -> dict[str, str] | None:
-    """每個金鑰環境變數的第一把金鑰；有缺的就印出來並回傳 None。"""
+    """每個金鑰環境變數的第一把金鑰；沒設定的在終端機裡用隱藏輸入，還是缺就回傳 None。"""
     keys = {t.key_env: os.environ.get(t.key_env, "").split(",")[0].strip() for t in targets_}
+    for env in [env for env, key in keys.items() if not key and sys.stdin.isatty()]:
+        keys[env] = getpass.getpass(f"貼上 {env} 的金鑰（不會顯示），按 Enter：").strip()
     if missing := sorted(env for env, key in keys.items() if not key):
         print(f"請設定 {', '.join(missing)}", file=sys.stderr)
         return None
@@ -238,7 +249,7 @@ async def attempt(
     return Attempt(failure, tuple(calls), seconds, tokens_in, tokens_out)
 
 
-KINDS = ("use", "avoid", "ask", "missing", "parallel")
+KINDS = ("use", "avoid", "ask", "missing", "parallel", "direct", "look", "deep")
 
 
 async def evaluate_model(
@@ -248,10 +259,16 @@ async def evaluate_model(
     gate = asyncio.Semaphore(args.concurrency)
     async with aiohttp.ClientSession() as http:
         chat = provider(http, target, key)
+        done = 0
 
         async def one(sample: Sample) -> Attempt:
+            nonlocal done
             async with gate:
-                return await attempt(chat, target.model, args.effort, sample, args.defer)
+                result = await attempt(chat, target.model, args.effort, sample, args.defer)
+            done += 1
+            if done % 20 == 0:
+                print(f"{target.label}：{done}/{len(samples) * args.repeat}", file=sys.stderr)
+            return result
 
         runs = await asyncio.gather(*(one(s) for s in samples for _ in range(args.repeat)))
     by_sample = [runs[i * args.repeat : (i + 1) * args.repeat] for i in range(len(samples))]
@@ -300,7 +317,7 @@ async def evaluate(args: argparse.Namespace, keys: dict[str, str]) -> int:
     samples = [
         s
         for s in samples
-        if (args.holdout or not s.holdout) and (not args.kind or s.kind == args.kind)
+        if (args.holdout or not s.holdout) and (not args.kind or s.kind in args.kind)
     ]
     rows = [await evaluate_model(args, t, keys[t.key_env], samples) for t in args.targets]
     headers = ["模型", *KINDS, "total", "單次通過", "API 錯誤", "平均秒數"]
@@ -322,7 +339,7 @@ def main() -> int:
     parser.add_argument("--effort", default="high", choices=get_args(Effort))
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--concurrency", type=int, default=4)
-    parser.add_argument("--kind", choices=("use", "avoid", "ask", "missing", "parallel"))
+    parser.add_argument("--kind", nargs="+", choices=KINDS, help="只跑這幾類（空格分隔）")
     parser.add_argument("--holdout", action="store_true", help="也跑保留題")
     parser.add_argument(
         "--defer",

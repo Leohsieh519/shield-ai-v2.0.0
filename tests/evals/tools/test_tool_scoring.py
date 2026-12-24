@@ -5,6 +5,8 @@ from pathlib import Path
 
 from scoring import Call, grade, language, parse
 
+from shield_ai.skills import BUILTIN_DIR
+
 
 def test_no_tool_expected():
     s = parse({"id": "t", "kind": "avoid", "text": "q", "expect": [], "lang": "zh"})
@@ -63,6 +65,32 @@ def test_parallel_counts_and_all():
     assert grade(both, [Call("a", {}), Call("b", {})], "") is None
 
 
+def test_loading_a_matching_skill_counts_as_using_the_tool():
+    """正式環境有 `use_skill`：先載入符合的 Skill 是對的，工具下一步才呼叫（#597）。"""
+    raw = {"id": "t", "kind": "use", "text": "q", "expect": ["cwa_forecast"], "calls": 2}
+    s = parse({**raw, "skills": ["taiwan-weather-brief"]})
+    assert grade(s, [Call("use_skill", {"name": "taiwan-weather-brief"})], "") is None
+    other = [Call("use_skill", {"name": "deep-research"})]
+    assert grade(s, other, "") == "用了不該用的 use_skill"
+    assert grade(parse(raw), other, "") == "用了不該用的 use_skill"
+
+
+def test_deep_research_must_load_the_right_skill():
+    s = parse(
+        {
+            "id": "t",
+            "kind": "deep",
+            "text": "q",
+            "expect": ["use_skill"],
+            "allow": ["web_search"],
+            "args": {"use_skill": {"name": "deep-research"}},
+        }
+    )
+    assert grade(s, [Call("use_skill", {"name": "deep-research"})], "") is None
+    assert grade(s, [Call("use_skill", {"name": "translate"})], "") == "use_skill 的參數不對"
+    assert grade(s, [Call("web_search", {"query": "x"})], "") == "呼叫次數少於 1"
+
+
 def test_language():
     assert language("明天會下雨，記得帶傘") == "zh"
     assert language("It will rain tomorrow.") == "en"
@@ -71,18 +99,22 @@ def test_language():
 
 
 def test_samples_are_valid():
-    """題目檔的每一行都讀得懂，期望的工具名稱都存在，id 不重複。"""
+    """題目檔的每一行都讀得懂，期望的工具與 Skill 名稱都存在，id 不重複。"""
+    from run import KINDS
+
     lines = Path(__file__).with_name("samples.jsonl").read_text("utf-8").splitlines()
     samples = [parse(json.loads(line)) for line in lines if line]
     names = {
         "web_search", "fetch_url", "calculate", "current_time", "create_file", "read_attachment",
         "ncdr_alerts", "cwa_forecast", "cwa_observation", "image_gen", "image_edit",
         "remember", "recall", "forget", "discord_lookup", "schedule_task",
-        "list_tasks", "cancel_task", "plan", "ask_user",
+        "list_tasks", "cancel_task", "plan", "ask_user", "use_skill",
     }  # fmt: skip
+    skills = {path.name for path in BUILTIN_DIR.iterdir() if path.is_dir()}
     assert len({s.id for s in samples}) == len(samples)
     for s in samples:
-        assert s.kind in {"use", "avoid", "ask", "missing", "parallel"}, s.id
+        assert s.kind in KINDS, s.id
+        assert set(s.skills) <= skills, s.id
         assert set(s.expect) <= names, s.id
         assert set(s.disabled) <= names, s.id
         assert set(s.args) <= set(s.expect), s.id
