@@ -28,7 +28,16 @@ from shield_ai.control.access import Decision
 from shield_ai.control.flags import LayeredFlags
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
-from shield_ai.scheduler import REMIND, RENEW_EVERY, RUN, Booking, Rule, TaskManager, zone
+from shield_ai.scheduler import (
+    REMIND,
+    RENEW_EVERY,
+    RUN,
+    WATCH,
+    Booking,
+    Rule,
+    TaskManager,
+    zone,
+)
 from shield_ai.scheduler.manager import BY_USER
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
@@ -281,3 +290,21 @@ async def test_brief_respects_limit_and_switch(world: World) -> None:
     assert len(await world.repo.owned(1)) == 1
     await world.flags.set("user", 1, "proactive", False, actor_id=1, reason=None)
     assert "每日簡報" not in dumped(await world.panel())
+
+
+async def test_watch_shows_its_source_only_in_dm(world: World) -> None:
+    task_id = await world.repo.add(
+        1,
+        WATCH,
+        "有缺額就通知",
+        Rule(every=60).model_dump(mode="json"),
+        "Asia/Taipei",
+        NOW + timedelta(hours=1),
+        NOW,
+        source={"kind": "page", "target": "https://example.com/jobs"},
+        seen="",
+    )
+    shown = dumped(await press(await world.panel(), "pick", str(task_id)))
+    assert "👀" in shown and "每 1 小時檢查一次" in shown and "example.com" in shown
+    hidden = dumped(await press(await world.panel(dm=False), "pick", str(task_id)))
+    assert "example.com" not in hidden and "有缺額" not in hidden

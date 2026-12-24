@@ -516,6 +516,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             directory = Directory()
             scheduled_tasks = ScheduledTaskRepo(sessions)
             booking = Booking(scheduled_tasks, access, incognito, profiles, quota.task_limit)
+            sources = SourceReader(flags)
             # 工具的順序在 `tools.registry.BUILDERS`，新工具接在最後面（05 §7）。
             # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137），registry 統一套用
             tool_deps = ToolDeps(
@@ -531,6 +532,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 lookup=directory.lookup,
                 tasks=scheduled_tasks,
                 booking=booking,
+                read_source=sources.read,
                 images=functools.partial(_images, catalog) if catalog.role("image") else None,
                 exa_key=_secret(settings.exa_api_key),
                 cwa_key=_secret(settings.cwa_api_key),
@@ -547,7 +549,6 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 conversations=memory,
             )
             tools = build_tools(tool_deps)
-            sources = SourceReader(flags)
             sources.tools = {t.name: t for t in tools}
             # 內建 Skill 從檔案載入、啟動時讀一次；宣告的工具對照所有內建工具（#280）
             skills = tuple(load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES))

@@ -77,6 +77,7 @@ def tools() -> list[ToolSpec]:
     deps = ToolDeps(
         **dict.fromkeys(("http", "web", "inputs", "moderator", "incognito", "violations"), X),
         **dict.fromkeys(("memory", "writes", "profiles", "lookup", "tasks", "booking"), X),
+        read_source=X,
         images=lambda: [],
         exa_key="x",
         cwa_key="x",

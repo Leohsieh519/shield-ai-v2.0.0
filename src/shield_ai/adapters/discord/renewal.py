@@ -14,7 +14,7 @@ from discord import ui
 from shield_ai.adapters.discord.ui import ids, theme
 
 RENEW = "renew"
-GONE = "找不到這個排程，可能已經取消了。"
+GONE = "找不到這個任務，可能已經取消了。"
 
 RenewHandler = Callable[[int, int], Awaitable[datetime | None]]
 """`(按的人, 任務編號)` → 新的期限；不是他的或已經刪除時是 None。"""
@@ -26,7 +26,7 @@ def renewal_card(task_id: int, prompt: str, renew_by: datetime) -> ui.LayoutView
     view.add_item(
         ui.Container(
             ui.TextDisplay(
-                f"### 🗓 這個排程還需要嗎？\n{quoted}\n"
+                f"### 🔁 這個任務還需要嗎？\n{quoted}\n"
                 f"{discord.utils.format_dt(renew_by, 'f')} 之前沒有續期就會暫停；"
                 "暫停後按這顆按鈕一樣可以恢復。"
             ),

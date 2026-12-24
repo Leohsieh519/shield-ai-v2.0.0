@@ -1,4 +1,4 @@
-"""`list_tasks`：列出自己的提醒與排程（#586）。共用的規則見 `tasks.py`。"""
+"""`list_tasks`：列出自己的提醒、排程與監看（#586）。共用的規則見 `tasks.py`。"""
 
 from typing import TYPE_CHECKING
 
@@ -12,7 +12,7 @@ from shield_ai.tools.builtin.tasks import GROUP, KEYWORDS, line
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
 
-EMPTY = "使用者目前沒有提醒或排程。"
+EMPTY = "使用者目前沒有提醒、排程或監看。"
 HIDDEN = "這裡不是和 bot 的私訊，所以不列出內容；要看內容請使用者到私訊問。"
 
 
@@ -34,7 +34,7 @@ def make_list_tasks(repo: ScheduledTaskRepo) -> ToolSpec:
         group=GROUP,
         keywords=KEYWORDS,
         loading="deferred",
-        description="List the user's reminders and scheduled tasks with their IDs.",
+        description="List the user's reminders, scheduled tasks and watches with their IDs.",
         when_to_use="the user asks which ones they have, or you need an ID to cancel one.",
         args_model=ListTasksArgs,
         func=list_tasks,
