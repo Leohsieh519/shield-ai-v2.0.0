@@ -18,6 +18,7 @@ from shield_ai.memory.writes import TurnWrites
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.violations import ViolationLog
 from shield_ai.scheduler import Booking
+from shield_ai.scheduler.watch import Read
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.tools.base import ToolSpec
 from shield_ai.tools.builtin import (
@@ -61,6 +62,8 @@ class ToolDeps:
     lookup: Lookup
     tasks: ScheduledTaskRepo
     booking: Booking
+    read_source: Read
+    """讀監看的來源（#586）；用的是這裡建立的唯讀工具，見 `watching.SourceReader`。"""
     images: ImageChain | None = None
     """`image` 角色的模型；沒有設定這個角色時是 None。"""
     exa_key: str | None = None
