@@ -15,6 +15,7 @@ from shield_ai.adapters.discord.features import ApprovalOverrides
 from shield_ai.adapters.discord.help import make_banners
 from shield_ai.adapters.discord.memory import make_panel_opener
 from shield_ai.adapters.discord.model_command import make_model_command, make_model_opener
+from shield_ai.adapters.discord.moderation_alert import ModerationAlerts
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
 from shield_ai.adapters.discord.settings import make_screen, make_settings_opener
 from shield_ai.adapters.discord.skills import make_skills_command
@@ -122,6 +123,33 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         stop_tasks=lambda user_id: tasks.stop_running(user_id),
         reasoning=services.agent.reasoning,
     )
+    home = Home(
+        services.access,
+        services.quota,
+        services.status,
+        services.moderation,
+        services.flags,
+        services.flag_repo,
+        services.quota_repo,
+        quota_defaults(settings),
+        services.fail_open,
+        services.debug_mode,
+        services.billing,
+        services.review_chain,
+        services.violations,
+    )
+    alerts = None
+    if (creator_id := settings.creator_id) is not None:
+
+        async def tell_creator(view: discord.ui.LayoutView) -> discord.Message | None:
+            sent = await notifier.dm(creator_id, view=view)
+            if isinstance(sent, discord.Message):
+                return sent
+            log.warning("審查通知沒有送到創造者", result=str(sent))
+            return None
+
+        alerts = ModerationAlerts(home, creator_id, tell_creator)
+        services.violations.on_pending = alerts.schedule
     handler = make_inbound_handler(
         services.agent,
         services.memory.reset,
@@ -206,21 +234,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         admin=make_admin_command(
             services.catalog,
             services.discover,
-            Home(
-                services.access,
-                services.quota,
-                services.status,
-                services.moderation,
-                services.flags,
-                services.flag_repo,
-                services.quota_repo,
-                quota_defaults(settings),
-                services.fail_open,
-                services.debug_mode,
-                services.billing,
-                services.review_chain,
-                services.violations,
-            ),
+            home,
         ),
         model=make_model_command(services.catalog, services.billing),
         on_incognito=services.incognito.toggle,
@@ -241,6 +255,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         mention_hint=servers.mention_hint,
         on_task=tasks.press,
         on_renew=scheduler.renew,
+        alerts=alerts,
         on_approve=PendingApprovals(
             services.agent,
             services.sessions,

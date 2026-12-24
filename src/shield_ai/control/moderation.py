@@ -149,6 +149,8 @@ class ViolationRecorder:
         self._rules = rules
         self._excerpt_days = excerpt_days
         self._clock = clock
+        self.on_pending: Callable[[], None] | None = None
+        """有新的待審事件時呼叫（通知創造者，#598）；bot 建立後才設定，不能擋住回覆。"""
 
     async def record(self, event: ModerationEvent) -> Penalty | None:
         verdict = event.verdict
@@ -169,6 +171,8 @@ class ViolationRecorder:
                 created_at=now,
             )
         )
+        if verdict.action is Action.BLOCK and self.on_pending is not None:
+            self.on_pending()
         return await self._penalize(event.user_id, event_id, now)
 
     def _digest(self, content: str) -> str:

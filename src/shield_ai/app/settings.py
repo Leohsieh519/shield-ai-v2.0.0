@@ -70,6 +70,8 @@ class Settings(BaseSettings):
     discord_token: SecretStr
     # Developer（02 §1）：逗號分隔的 Discord 使用者 ID；沒填 = Discord App 的擁有者或 Team 成員
     owner_ids: Annotated[list[int], NoDecode] = []
+    # 創造者的 Discord 使用者 ID：有新的待審內容時私訊他（#598）；沒填 = 不通知
+    creator_id: int | None = None
     # 開發時只把指令同步到這個測試伺服器；None = 全域同步
     dev_guild_id: int | None = None
 

@@ -61,6 +61,7 @@ from shield_ai.adapters.discord.billing_admin import (
     when,
 )
 from shield_ai.adapters.discord.campaign_admin import CampaignView
+from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.adapters.discord.features import (
     ADMIN_FEATURES,
     FLAG_FEATURES,
@@ -658,23 +659,26 @@ class ModerationQueue:
         return max(1, -(-self.total // LIST_LIMIT))
 
 
-def _categories(event: QueuedEvent) -> str:
+def categories(event: QueuedEvent) -> str:
     return "、".join(CATEGORY_LABELS.get(c, c) for c in event.categories)
 
 
-def _stamp(event: QueuedEvent) -> str:
+def stamp(event: QueuedEvent) -> str:
     return f"{event.created_at.astimezone(TAIPEI):%Y-%m-%d %H:%M}"
+
+
+def place(event: QueuedEvent) -> str:
+    return f"<#{event.channel_id}>" if event.guild_id is not None else "私訊"
 
 
 def _event_line(event: QueuedEvent) -> str:
     return (
-        f"`#{event.id}` · {_stamp(event)[5:]} · <@{event.user_id}> · "
-        f"{TARGET_LABELS[event.target]} · {_categories(event)}"
+        f"`#{event.id}` · {stamp(event)[5:]} · <@{event.user_id}> · "
+        f"{TARGET_LABELS[event.target]} · {categories(event)}"
     )
 
 
 def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
-    place = f"<#{event.channel_id}>" if event.guild_id is not None else "私訊"
     day, week = queue.strikes
     block = queue.block
     if block is None:
@@ -685,10 +689,10 @@ def _detail_lines(queue: ModerationQueue, event: QueuedEvent) -> list[str]:
         now = f"⏳ 冷卻到 {block.until.astimezone(TAIPEI):%Y-%m-%d %H:%M}"
     lines = [
         f"### #{event.id} 詳情",
-        f"- 使用者：<@{event.user_id}> `{event.user_id}` · 地方：{place}",
-        f"- 時間：{_stamp(event)}（台灣時間）",
+        f"- 使用者：<@{event.user_id}> `{event.user_id}` · 地方：{place(event)}",
+        f"- 時間：{stamp(event)}（台灣時間）",
         f"- 對象：{TARGET_LABELS[event.target]} · 判定：{VERDICT_LABELS[event.verdict]} · "
-        f"分類：{_categories(event)}",
+        f"分類：{categories(event)}",
         f"- 狀態：{STATUS_LABELS[event.status]}",
         f"- 審查模型：`{_clip(event.provider, 40)}`",
         f"- 這個人算次數的違規：24 小時內 {day} 次、7 天內 {week} 次",
@@ -1398,7 +1402,7 @@ class AdminPanel(_StaffOnly, PanelView):
                 placeholder="選一筆查看…",
                 options=[
                     discord.SelectOption(
-                        label=f"#{e.id} · {TARGET_LABELS[e.target]} · {_categories(e)}"[:100],
+                        label=f"#{e.id} · {TARGET_LABELS[e.target]} · {categories(e)}"[:100],
                         value=str(e.id),
                         default=queue.selected is not None and e.id == queue.selected.id,
                     )
@@ -1509,23 +1513,7 @@ class AdminPanel(_StaffOnly, PanelView):
         if event.status != "pending":
             await interaction.response.send_message(ALREADY_HANDLED, ephemeral=True)
             return
-        change = Change(
-            interaction.user.id, "moderation.resolve", f"moderation_event:{event.id}", None
-        )
-        done = await self.home.moderation.resolve(
-            event.id,
-            expected=event.status,
-            status="confirmed",
-            change=change,
-            now=self.home.access.now(),
-        )
-        _audit(
-            interaction,
-            "moderation_resolve",
-            moderation_event=event.id,
-            status="confirmed",
-            done=done,
-        )
+        done = await confirm_event(interaction, self.home, event)
         self.queue = await self.load_queue()
         if done:
             await interaction.response.edit_message(view=self.render())
@@ -1536,24 +1524,7 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _mod_view(self, interaction: discord.Interaction) -> None:
         """👁 顯示原文：按了才解密，和 `moderation.view` 稽核在同一個交易裡；不寫進日誌。"""
-        event = self._selected_event()
-        change = Change(
-            interaction.user.id, "moderation.view", f"moderation_event:{event.id}", None
-        )
-        text = await self.home.moderation.view_excerpt(
-            event.id, change=change, now=self.home.access.now()
-        )
-        if text is None:
-            await interaction.response.send_message(EXCERPT_GONE, ephemeral=True)
-            return
-        _audit(interaction, "moderation_view", moderation_event=event.id)
-        tail = "-# 使用者的內容（不可信），已寫進稽核日誌。"
-        shown = f"### 👁 #{event.id} 原文\n{_verbatim(text)}\n{tail}"
-        await interaction.response.send_message(
-            view=notice(shown),
-            ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        await show_excerpt(interaction, self.home, self._selected_event().id)
 
     async def _refuse(self, event: QueuedEvent) -> str | None:
         """處置的對象限制（伺服器端檢查，按鈕不另外停用）：不能處置 Developer，要先取消指派
@@ -3010,6 +2981,37 @@ async def send_warning(interaction: discord.Interaction, user_id: int) -> bool:
     return True
 
 
+async def show_excerpt(interaction: discord.Interaction, home: Home, event_id: int) -> None:
+    """顯示原文片段，只有按的人看得到；解密和稽核在同一個交易裡。"""
+    change = Change(interaction.user.id, "moderation.view", f"moderation_event:{event_id}", None)
+    text = await home.moderation.view_excerpt(event_id, change=change, now=home.access.now())
+    if text is None:
+        await interaction.response.send_message(EXCERPT_GONE, ephemeral=True)
+        return
+    _audit(interaction, "moderation_view", moderation_event=event_id)
+    tail = "-# 使用者的內容（不可信），已寫進稽核日誌。"
+    shown = f"### 👁 #{event_id} 原文\n{_verbatim(text)}\n{tail}"
+    await interaction.response.send_message(
+        view=notice(shown), ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+    )
+
+
+async def confirm_event(interaction: discord.Interaction, home: Home, event: QueuedEvent) -> bool:
+    """標成確認（算一次違規），和稽核在同一個交易裡；已經被處理時回傳 `False`。"""
+    change = Change(interaction.user.id, "moderation.resolve", f"moderation_event:{event.id}", None)
+    done = await home.moderation.resolve(
+        event.id, expected="pending", status="confirmed", change=change, now=home.access.now()
+    )
+    _audit(
+        interaction,
+        "moderation_resolve",
+        moderation_event=event.id,
+        status="confirmed",
+        done=done,
+    )
+    return done
+
+
 async def clear_event(
     interaction: discord.Interaction, violations: ViolationRecorder, event: QueuedEvent
 ) -> str:
@@ -3039,8 +3041,7 @@ async def clear_event(
 def cleared_text(event: QueuedEvent, cleared: Cleared) -> str:
     """誤判的私訊：附他自己寫的原文，才知道是哪一則（Leo 2026-12-24 決定）。
     被擋的回答與生圖提示詞不附，只附他當時的提問。"""
-    place = f"<#{event.channel_id}>" if event.guild_id is not None else "私訊"
-    lines = [f"✅ 你 {_stamp(event)} 在{place}的內容被誤判擋下，已經更正，不會計入違規。"]
+    lines = [f"✅ 你 {stamp(event)} 在{place(event)}的內容被誤判擋下，已經更正，不會計入違規。"]
     words = own_words(event.target, cleared.excerpt)
     whole = event.target == "input" and words is not None and fully_shown(words)
     if words is not None:
@@ -3067,8 +3068,8 @@ async def _send_dm(interaction: discord.Interaction, user_id: int, view: ui.Layo
     try:
         user = await interaction.client.fetch_user(user_id)
         await user.send(view=view, allowed_mentions=discord.AllowedMentions.none())
-    except discord.HTTPException as exc:
-        log.warning("誤判通知私訊失敗", status=exc.status)
+    except DISCORD_ERRORS as exc:
+        log.warning("誤判通知私訊失敗", status=reason(exc))
         return False
     return True
 
