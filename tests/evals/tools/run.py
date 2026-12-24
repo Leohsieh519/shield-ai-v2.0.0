@@ -78,9 +78,9 @@ X: Any = None
 """工具不會執行，依賴都給 None。"""
 
 
-def tools() -> list[ToolSpec]:
-    """和 `app/container.py` 組出來的相同（全部工具都設定好的情況），再加上 Agent 迴圈的工具。"""
-    deps = ToolDeps(
+def tool_deps() -> ToolDeps:
+    """全部工具都設定好的情況，工具清單才會和正式環境相同。"""
+    return ToolDeps(
         **dict.fromkeys(("http", "web", "inputs", "moderator", "incognito", "violations"), X),
         **dict.fromkeys(("memory", "writes", "profiles", "lookup", "tasks", "booking"), X),
         read_source=X,
@@ -89,7 +89,11 @@ def tools() -> list[ToolSpec]:
         cwa_key="x",
         ncdr_proxy_url="x",
     )
-    built = build_tools(deps)
+
+
+def tools() -> list[ToolSpec]:
+    """和 `app/container.py` 組出來的相同，再加上 Agent 迴圈的工具。"""
+    built = build_tools(tool_deps())
     agents = load_agents(CONFIG_DIR / "agents", {t.name for t in built})
     return [*built, Planner().tool(), ask_user_tool(), delegate_tool(agents, _never)]
 
@@ -174,11 +178,17 @@ def targets(models: str, base_url: str, key_env: str) -> list[Target]:
     return out
 
 
+def secret(env: str) -> str:
+    """環境變數的第一把金鑰；沒設定時在終端機裡用隱藏輸入問，不能問就是空的。"""
+    key = os.environ.get(env, "").split(",")[0].strip()
+    if not key and sys.stdin.isatty():
+        key = getpass.getpass(f"貼上 {env} 的金鑰（不會顯示），按 Enter：").strip()
+    return key
+
+
 def api_keys(targets_: Sequence[Target]) -> dict[str, str] | None:
-    """每個金鑰環境變數的第一把金鑰；沒設定的在終端機裡用隱藏輸入，還是缺就回傳 None。"""
-    keys = {t.key_env: os.environ.get(t.key_env, "").split(",")[0].strip() for t in targets_}
-    for env in [env for env, key in keys.items() if not key and sys.stdin.isatty()]:
-        keys[env] = getpass.getpass(f"貼上 {env} 的金鑰（不會顯示），按 Enter：").strip()
+    """每個金鑰環境變數的第一把金鑰；有缺的就印出來並回傳 None。"""
+    keys = {env: secret(env) for env in dict.fromkeys(t.key_env for t in targets_)}
     if missing := sorted(env for env, key in keys.items() if not key):
         print(f"請設定 {', '.join(missing)}", file=sys.stderr)
         return None

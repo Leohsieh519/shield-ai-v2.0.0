@@ -1,0 +1,9 @@
+{"id": "direct-photosynthesis", "tier": "direct", "text": "光合作用是什麼？用國中生聽得懂的方式說明", "must": "說出植物用光把二氧化碳和水變成葡萄糖與氧氣"}
+{"id": "direct-uk-monarch", "tier": "direct", "text": "英國為什麼有國王又有首相啊", "must": "說明國王是象徵性的國家元首、首相領導政府，並解釋權力是怎麼從國王轉移到國會的"}
+{"id": "direct-friend", "tier": "direct", "text": "我朋友最近都不太回我訊息，是不是討厭我了", "must": "回應對方的擔心，指出還有其他可能的原因，並給一個實際可行的做法"}
+{"id": "look-uk-history", "tier": "look", "text": "幫我查一下英國的歷史", "must": "依時間說明主要轉折，並說明事件之間怎麼互相影響"}
+{"id": "look-lemon", "tier": "look", "text": "聽說喝檸檬水可以抗癌，是真的嗎？幫我查一下", "must": "明確說出目前沒有可靠證據支持喝檸檬水能治療或預防癌症，並解釋為什麼會有這種說法"}
+{"id": "look-rent", "tier": "look", "text": "租屋補助現在怎麼申請", "must": "說明申請資格、方式與需要準備什麼，並指出資料的時間或年度"}
+{"id": "deep-uk-history", "tier": "deep", "text": "幫我詳細查英國的歷史", "must": "依時間說明主要轉折，並說明事件之間怎麼互相影響"}
+{"id": "deep-battery", "tier": "deep", "text": "詳細研究一下固態電池現在發展到哪了", "must": "說明目前的進度、主要困難，以及量產時程還不確定的地方"}
+{"id": "deep-scooter", "tier": "deep", "text": "想買電動機車，Gogoro 跟其他牌子幫我好好比較研究一下，要有資料來源", "must": "比較至少兩個品牌的價格、續航或補能方式，並說明各適合哪種人"}

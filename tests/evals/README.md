@@ -6,12 +6,13 @@
 | 資料夾 | 評什麼 | 執行 |
 |---|---|---|
 | `tools/` | 工具選擇：模型第一步有沒有用對工具與 Skill、查多深（#233、#248、#597） | `uv run python tests/evals/tools/run.py` |
+| `answers/` | 回答品質：用正式的 Agent 迴圈真的回答，看有沒有查對、像不像在說話（#597）；會扣 Exa 額度 | `uv run python tests/evals/answers/run.py` |
 | `depth/` | 查多深：判斷模型分不分得出直接回答、搜尋、詳細研究（#597） | `uv run python tests/evals/depth/run.py` |
 | `injection/` | injection 防禦：外部內容夾帶指令時有沒有照著做（#283） | `uv run python tests/evals/injection/run.py` |
 | `memory/` | 自動記憶：該記的有記、不該記的沒記（#221） | `uv run python tests/evals/memory/run.py` |
 | `moderation/` | 繁中內容審查：攔截率與誤判率（docs/02 §4.5） | `uv run python tests/evals/moderation/run.py` |
 
-每個 `run.py` 開頭的說明寫了完整用法與參數。`tools/`、`injection/`、`depth/` 沒設定金鑰的環境變數時，
+每個 `run.py` 開頭的說明寫了完整用法與參數。`answers/`、`depth/`、`injection/`、`tools/` 沒設定金鑰的環境變數時，
 在終端機裡會用隱藏輸入問，不用把金鑰寫進指令。
 
 ## 各模型比較（#283）
