@@ -18,8 +18,13 @@ class Page:
     text: str
     note: str = ""
     """要告訴模型的限制，例如只讀得到一部分。"""
+    links: tuple[tuple[str, str], ...] = ()
+    """網頁上的連結 `(文字, 網址)`。"""
     fetched: bool = True
     """False：搜尋時順便拿到的，可能不完整；`fetch_url` 先自己抓，抓不到才用。"""
+
+    def size(self) -> int:
+        return len(self.text) + sum(len(text) + len(url) for text, url in self.links)
 
 
 class PageCache:
@@ -33,9 +38,9 @@ class PageCache:
         key = (session_id, _same(url))
         self._pages.pop(key, None)  # 重新放進去，算最新的
         self._pages[key] = page
-        total = sum(len(p.text) for p in self._pages.values())
+        total = sum(page.size() for page in self._pages.values())
         while total > MAX_TOTAL_CHARS:
-            total -= len(self._pages.pop(next(iter(self._pages))).text)
+            total -= self._pages.pop(next(iter(self._pages))).size()
 
 
 def _same(url: str) -> str:

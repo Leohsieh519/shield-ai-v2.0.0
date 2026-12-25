@@ -72,7 +72,9 @@ async def read_part(
 def find_passages(text: str, query: str, limit: int) -> str:
     """回傳最多 `limit` 字；沒有符合的段落時是空字串。大的內容要幾百毫秒以上的 CPU。"""
     passages, outline = _split(text)
-    _score(passages, _patterns(query))
+    found = scores([f"{p.section}\n{p.text}" for p in passages], query)
+    for passage, score in zip(passages, found, strict=True):
+        passage.score = score
     best = max((p.score for p in passages), default=0)
     if not best:
         return ""
@@ -152,15 +154,18 @@ def _patterns(query: str) -> list[re.Pattern[str]]:
     return [re.compile(term) for term in terms]
 
 
-def _score(passages: list[_Passage], patterns: list[re.Pattern[str]]) -> None:
-    texts = [_plain(f"{p.section}\n{p.text}") for p in passages]
-    for pattern in patterns:
+def scores(texts: list[str], query: str) -> list[float]:
+    """每一段和 `query` 有多相關；完全沒有相同的詞是 0。"""
+    texts = [_plain(text) for text in texts]
+    totals = [0.0] * len(texts)
+    for pattern in _patterns(query):
         counts = [len(pattern.findall(text)) for text in texts]
         having = sum(map(bool, counts))
         if having:
             weight = math.log(1 + (len(texts) - having + 0.5) / (having + 0.5))
-            for passage, count in zip(passages, counts, strict=True):
-                passage.score += weight * count / (count + 1)
+            for index, count in enumerate(counts):
+                totals[index] += weight * count / (count + 1)
+    return totals
 
 
 def _plain(text: str) -> str:
