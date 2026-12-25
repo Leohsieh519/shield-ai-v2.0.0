@@ -45,7 +45,7 @@ STATE_STYLES: dict[TaskState, StateStyle] = {
     TaskState.PAUSED: StateStyle("⏸", GRAY, "已暫停"),
     TaskState.DONE: StateStyle("✅", GREEN, "完成"),
     TaskState.FAILED: StateStyle("❌", RED, "失敗"),
-    TaskState.LIMIT_REACHED: StateStyle("⚠️", YELLOW, "已達上限"),
+    TaskState.LIMIT_REACHED: StateStyle("⚠️", YELLOW, "已達步數上限"),
 }
 
 ANSWER_COLOR: int | None = None

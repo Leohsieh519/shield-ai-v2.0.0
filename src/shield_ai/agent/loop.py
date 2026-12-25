@@ -212,6 +212,9 @@ LAST_STEP = Message(
 """附在最後一次請求的尾端；不寫進 `messages`（#581）。"""
 QUEUE_NOTICE_S = 3.0
 """排隊超過幾秒才顯示在卡片上（#617）：很快就輪到的不用讓畫面閃一下。"""
+MAX_STEPS = 24
+"""主 Agent 一個回合最多幾步。詳細研究自己一部分一部分查、寫，最後再檢查，12 步不夠（#617）；
+一般問題做完就停，不會用到這麼多。"""
 LOW_STEPS = 3
 """剩幾步時開始提醒模型收尾（含不能用工具的最後一步）。"""
 FOUND = "以下是這次用工具查到的資料，工具已經用完了，根據它們回答上面的問題。"
@@ -398,7 +401,7 @@ class AgentLoop:
         model_name: str = "",
         tools: Sequence[ToolSpec],
         system_prompt: str,
-        max_steps: int = 12,
+        max_steps: int = MAX_STEPS,
         agents: Sequence[AgentSpec] = (),
         agent_router: Callable[[str], Router] | None = None,
         max_delegates: int = 3,

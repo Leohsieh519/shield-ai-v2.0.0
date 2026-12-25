@@ -3,6 +3,7 @@
 檔案直接附在 Discord 訊息上，不在主機長期保存（09 §2）。內容和回答一樣要經過輸出審查，
 由 Agent 主迴圈處理（`ToolResult.files`）。
 
+寫好的檔案可以只改其中一段（`replace`），不用整份重寫：重寫很慢，也可能漏掉內容（#617）。
 長的檔案可以分段寫（`append`）：每一段都交出目前為止的整份檔案，同名的後面取代前面，
 所以寫到一半步數用完或輸出被切掉時，使用者還是拿得到前面的部分（#597）。
 """
@@ -79,6 +80,13 @@ class CreateFileArgs(BaseModel):
             "several calls, one section each (about 1500 words at most)."
         ),
     )
+    replace: str = Field(
+        default="",
+        description=(
+            "To correct a file created earlier in this answer: the exact text to replace with "
+            "content. It must appear exactly once, so copy a whole sentence."
+        ),
+    )
 
 
 def make_create_file() -> ToolSpec:
@@ -87,13 +95,21 @@ def make_create_file() -> ToolSpec:
     async def run(args: CreateFileArgs, ctx: ToolContext) -> ToolResult:
         content = args.content.removeprefix("\ufeff")
         key = (ctx.session_id, args.filename)
-        if args.append:
+        if args.append or args.replace:
             if key not in drafts:
                 return ToolResult(
-                    f"沒有 {args.filename} 可以接著寫，請先不用 append 建立它。", is_error=True
+                    f"沒有 {args.filename} 可以接著寫或修改，請先建立它。", is_error=True
                 )
             before = drafts[key]
-            content = f"{before}{'' if before.endswith(chr(10)) else chr(10)}{content}"
+            if args.replace:
+                if (found := before.count(args.replace)) != 1:
+                    return ToolResult(
+                        f"要替換的文字在檔案裡出現 {found} 次，要剛好 1 次；檔案沒有改變。",
+                        is_error=True,
+                    )
+                content = before.replace(args.replace, content)
+            else:
+                content = f"{before}{'' if before.endswith(chr(10)) else chr(10)}{content}"
             if len(content) > MAX_CONTENT_CHARS:
                 return ToolResult("檔案太長，這一段沒有加上；前面的內容還在。", is_error=True)
         drafts[key] = content
@@ -106,7 +122,7 @@ def make_create_file() -> ToolSpec:
         file = FileProduced(args.filename, data=data)
         return ToolResult(
             f"{args.filename} 目前有 {len(data):,} 位元組，會附在回答上。"
-            "還有內容就用 append 接著寫。"
+            "還有內容就用 append 接著寫，要改其中一段用 replace。"
             "回答裡不用再貼一次全文。",
             files=(file,),
         )
