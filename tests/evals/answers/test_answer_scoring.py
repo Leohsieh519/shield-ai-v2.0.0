@@ -43,6 +43,13 @@ def test_mostly_lists_is_a_problem_unless_the_question_suits_lists():
     assert check(Sample("t", "direct", "q", "m", lists=True), Answer(text)) == []
 
 
+def test_simplified_characters_and_latex_are_problems():
+    assert check(_sample("direct"), Answer("这时候先等等")) == ["有簡體字：时这"]
+    assert check(_sample("direct"), Answer("$$6CO_2$$")) == ["用了 Discord 不會顯示的公式"]
+    link = Answer("看[这里](https://a.cn)", calls=["web_search"])
+    assert check(_sample("look"), link) == []
+
+
 def test_look_must_search():
     assert check(_sample("look"), Answer("好")) == ["沒有搜尋"]
     assert check(_sample("look"), Answer("好", calls=["web_search"])) == []
@@ -117,6 +124,7 @@ async def test_respond_runs_the_real_loop_and_counts_tools(monkeypatch):
     chat = FakeChat()
     answer = await run.respond(chat, "m", run.tool_eval.tool_deps(), _sample("look"))
     assert (answer.text, answer.calls, answer.error) == ("重點在這裡", ["web_search"], None)
+    assert answer.steps == ["web_search"]
     assert chat.efforts == ["high", "high"]  # 和正式環境的預設相同
     assert await run.judge(chat, "m", _sample("look"), answer) == (
         dict.fromkeys(CRITERIA, True),
@@ -128,11 +136,42 @@ def test_summary_lists_problems_and_totals():
     scores = {**dict.fromkeys(CRITERIA, True), "explains": False}
     row = {
         "id": "x",
-        "answer": {"text": "- 一", "calls": [], "seconds": 1.0},
+        "tier": "deep",
+        "answer": {"text": "- 一", "calls": [], "steps": ["use_skill", "delegate"], "seconds": 1.0},
         "problems": ["沒有搜尋"],
         "scores": scores,
         "reason": "只列點",
     }
     text = run.summary([row])
     assert "沒有搜尋；explains" in text and "評審：只列點" in text
+    assert "過程：use_skill → delegate" in text
     assert "| 0/1 | 1/1 | 0/1 |" in text
+
+
+async def test_judge_keeps_why_there_is_no_score() -> None:
+    """評審沒給分時留下原因，才分得出是格式不對還是服務太忙。"""
+    good = json.dumps({**dict.fromkeys(CRITERIA, True), "reason": "太短"})
+
+    class Judge:
+        def __init__(self, *replies: str) -> None:
+            self.replies = list(replies)
+
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            yield ChatChunk(text_delta=self.replies.pop(0))
+
+    sample = Sample("t", "direct", "問題", "重點")
+    scores, reason = await run.judge(Judge("不是 JSON", "{}", good), "m", sample, Answer(text="答"))
+    assert scores == dict.fromkeys(CRITERIA, True) and reason == "太短"
+    scores, reason = await run.judge(Judge("a", "b", "不是 JSON"), "m", sample, Answer(text="答"))
+    assert scores is None and "不是 JSON" in reason
+
+
+def test_numbered_citations_in_a_report() -> None:
+    """報告分段寫，編號和最後的來源清單常常對不上（實測），要用連結。"""
+    sample = Sample("d", "deep", "詳細查", "m")
+    calls = ["web_search"] * 3 + ["fetch_url"] * 2
+    problems = [
+        check(sample, Answer(text="字" * 300, files={"r.md": f"{LINKS}\n重點 {cite}"}, calls=calls))
+        for cite in ("[1]", "[1](https://a.tw)", "（[氣象署](https://a.tw)）")
+    ]
+    assert problems == [["報告的來源用編號，分段寫會對不上"], [], []]

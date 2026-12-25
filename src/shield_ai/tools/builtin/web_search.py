@@ -112,10 +112,13 @@ def make_web_search(
         name="web_search",
         description="Search the web; returns titles, URLs and snippets.",
         when_to_use=(
-            "news, prices, recent events or facts you are unsure of. Read a result in full with "
-            "fetch_url."
+            "the user asks to look something up or check it, even stable knowledge; news, prices, "
+            "recent events or facts you are unsure of. Read a result in full with fetch_url."
         ),
-        when_not_to_use="stable knowledge. Taiwan weather and warnings: use cwa_* or ncdr_alerts.",
+        when_not_to_use=(
+            "stable knowledge the user did not ask you to look up. Taiwan weather and warnings: "
+            "use cwa_* or ncdr_alerts."
+        ),
         args_model=WebSearchArgs,
         func=run,
         risk=Risk.READ_EXTERNAL,
