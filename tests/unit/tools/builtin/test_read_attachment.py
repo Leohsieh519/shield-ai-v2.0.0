@@ -24,10 +24,10 @@ from shield_ai.storage.moderation import ModerationRepo
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
 from shield_ai.tools.builtin.read_attachment import (
     CSV_PREVIEW_ROWS,
-    PAGE_CHARS,
     ReadAttachmentArgs,
     make_read_attachment,
 )
+from shield_ai.tools.passages import PAGE_CHARS
 
 CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
 
@@ -96,6 +96,20 @@ async def test_reads_in_pages_as_untrusted() -> None:
     assert "乙" * 10 in second.content and "offset=" not in second.content
     beyond = await _read(inputs, id=1, offset=PAGE_CHARS + 10)
     assert beyond.is_error
+
+
+async def test_found_passages_are_moderated() -> None:
+    """`find` 挑出來的段落和照順序讀的一樣要審查，擋下後不再讀這個附件。"""
+    text = "一般內容。\n\n" * 3000 + "柯基犬 壞東西"
+    guard = Guard("壞東西")
+    allowed = await _read(_inputs(InputFile(1, "a.txt", "text", 10, text=text)), Guard(), id=1,
+                          find="柯基犬")  # fmt: skip
+    assert "柯基犬 壞東西" in allowed.content and "只有開頭和相關的段落" in allowed.content
+    inputs = _inputs(InputFile(1, "a.txt", "text", 10, text=text))
+    blocked = await _read(inputs, guard, id=1, find="柯基犬")
+    assert blocked.is_error and "壞東西" not in blocked.content
+    assert "柯基犬 壞東西" in guard.seen[0]
+    assert "已停止讀取" in (await _read(inputs, guard, id=1)).content
 
 
 async def test_missing_and_unreadable() -> None:

@@ -1,0 +1,73 @@
+"""從很長的內容裡挑出和問題有關的段落（#626）。"""
+
+import time
+
+import pytest
+
+from shield_ai.tools.passages import MAX_FIND_CHARS, PAGE_CHARS, find_passages, read_part
+
+FILLER = "今天天氣很好，大家一起出門散步。\n\n" * 200
+ENGLISH = "The weather was fine and people walked in the park.\n\n" * 200
+
+
+@pytest.mark.parametrize(
+    ("filler", "answer", "query"),
+    [
+        (FILLER, "女王養了三十多隻柯基犬。", "女王有幾隻柯基犬？"),
+        (FILLER, "臺北車站在 1989 年改建。", "台北車站 改建"),
+        (ENGLISH, "She married Philip in November 1947.", "When was the marriage?"),
+        (ENGLISH, "Use asyncio.wait_for to stop it.", "wait timeout"),
+        (ENGLISH, "The economy grew quickly.", "economic growth"),
+    ],
+)
+def test_finds_the_passage_far_from_the_start(filler: str, answer: str, query: str) -> None:
+    text = f"# 主題\n\n{filler}## 細節\n\n{answer}\n\n{filler}"
+    found = find_passages(text, query, PAGE_CHARS)
+    assert answer in found and len(found) <= PAGE_CHARS
+    assert found.startswith("〔開頭〕\n# 主題")
+    assert f"  細節：{text.index('## 細節')}" in found  # 章節標題附上位置
+    offset = int(found.split("〔offset=")[1].split("，")[0])
+    assert text[offset:].startswith("## 細節")
+
+
+def test_nothing_matches() -> None:
+    assert find_passages(FILLER, "量子電腦", PAGE_CHARS) == ""
+    assert find_passages(FILLER, "？", PAGE_CHARS) == ""
+
+
+def test_code_comments_are_not_headings() -> None:
+    code = "# 計算總和\ntotal = sum(values)\n\n"
+    found = find_passages(f"## 範例\n\n{code}{FILLER}柯基犬", "柯基犬", PAGE_CHARS)
+    assert "範例：0" in found and "計算總和：" not in found
+
+
+def test_pdf_passages_say_which_page() -> None:
+    pages = "".join(f"〔第 {n} 頁〕\n{FILLER[:3000]}\n" for n in range(1, 6))
+    found = find_passages(f"{pages}〔第 6 頁〕\n違約金是一萬元。\n{FILLER}", "違約金", PAGE_CHARS)
+    assert "，第 6 頁〕\n〔第 6 頁〕\n違約金是一萬元。" in found
+
+
+def test_many_headings_keep_only_the_top_levels() -> None:
+    text = "".join(f"## 第 {n} 章\n\n### 很長的小節標題 {n}\n\n內文\n\n" for n in range(90))
+    found = find_passages(text + FILLER + "柯基犬", "柯基犬", PAGE_CHARS)
+    assert "第 89 章：" in found and "很長的小節標題 89：" not in found
+
+
+async def test_read_part() -> None:
+    text = FILLER * 3 + "女王養了柯基犬。"
+    found, note = await read_part(text, 0, "柯基犬")
+    assert "女王養了柯基犬。" in found and "只有開頭和相關的段落" in note
+    # 找不到時給開頭，讓模型換個說法
+    page, note = await read_part(text, 0, "量子電腦")
+    assert page == text[:PAGE_CHARS] and "找不到相關的段落" in note
+    # 接著讀時照順序，短的內容整份給
+    assert (await read_part(text, 100, "柯基犬"))[0] == text[100 : 100 + PAGE_CHARS]
+    assert await read_part("短的內容", 0, "柯基犬") == ("短的內容", "")
+
+
+def test_hostile_pages_stay_fast() -> None:
+    """每個標題都各自算一段時要一分鐘以上。"""
+    query = "".join(chr(0x4E00 + n) for n in range(MAX_FIND_CHARS))
+    start = time.perf_counter()
+    find_passages("# 標題\n\n" * 500_000, query, PAGE_CHARS)
+    assert time.perf_counter() - start < 20

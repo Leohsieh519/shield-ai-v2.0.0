@@ -14,13 +14,13 @@ from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
 from shield_ai.tools.builtin.fetch_url import (
-    PAGE_CHARS,
     FetchUrlArgs,
     decode_text,
     html_to_text,
     make_fetch_url,
 )
 from shield_ai.tools.pages import MAX_TOTAL_CHARS, Page, PageCache
+from shield_ai.tools.passages import PAGE_CHARS
 
 CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
 PDF = "application/pdf"
@@ -87,7 +87,7 @@ def test_html_to_text() -> None:
     <noscript>請開 JS</noscript><ul><li>甲</li><li>乙 &amp; 丙</li></ul></body></html>"""
     title, text = html_to_text(html)
     assert title == "測試 頁面"
-    assert text == "標題\n\n第一段 有空白\n\n第二段\n換行\n\n甲\n\n乙 & 丙"
+    assert text == "# 標題\n\n第一段 有空白\n\n第二段\n換行\n\n甲\n\n乙 & 丙"
     assert "alert" not in text and "color" not in text and "JS" not in text
 
 
@@ -579,6 +579,19 @@ async def test_text_from_search_is_only_a_fallback(
         assert not result.is_error
         assert "搜尋給的全文" in result.content and "（可能不完整。）" in result.content
     assert hits == 1
+
+
+async def test_find_gives_only_relevant_passages(
+    session: aiohttp.ClientSession, server: Any
+) -> None:
+    filler = "<p>今天天氣很好，大家一起出門散步。</p>" * 1000
+    html = f"<h1>王室</h1>{filler}<h2>寵物</h2><p>女王養了柯基犬。</p>{filler}"
+    base = await server({"/long": _reply(text=html, content_type="text/html")})
+    args = FetchUrlArgs(url=f"{base}/long", find="柯基犬")
+    result = await make_fetch_url(session, PageCache()).func(args, CTX)
+    assert result.content.startswith("<untrusted_content")
+    assert "寵物〕\n## 寵物\n\n女王養了柯基犬。" in result.content
+    assert "（全文共" in result.content and len(result.content) < PAGE_CHARS
 
 
 def test_old_pages_are_dropped_when_the_cache_is_full() -> None:
