@@ -34,7 +34,7 @@
 | | `read_attachment`（讀附件、連結、Google 雲端檔案，可分頁，見 12 文件） | READ_EXTERNAL | P2 |
 | **台灣在地** | `cwa_forecast`、`cwa_observation`、`ncdr_alerts` | READ_EXTERNAL | P2（從 v1 移植；`ncdr_suspensions` 無限期延後，見 03 Phase 2） |
 | **創作** | `image_gen`、`image_edit`（`image` 角色的模型；提示詞先審查，圖片網址直接交給 Discord） | WRITE | P2 |
-| | `create_file`（產出檔案附件：md / csv / py / html…） | WRITE | P2 |
+| | `create_file`（產出檔案附件：md / csv / py / html…；長檔案用 `append` 分段接著寫） | WRITE | P2 |
 | | `chart`（資料 → 圖表 PNG；在 Colab 執行環境中繪製，主機不裝 matplotlib） | WRITE | P4 |
 | **Discord** | `discord_lookup`（用 ID 查使用者 / 伺服器 / 頻道的公開資訊；伺服器與頻道只限目前伺服器裡、提問者看得到的，#215） | READ_EXTERNAL | P2 |
 | | `discord_read_history`（讀目前頻道近期訊息做摘要） | READ_EXTERNAL | P3 |
