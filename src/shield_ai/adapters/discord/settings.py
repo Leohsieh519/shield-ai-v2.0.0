@@ -1,10 +1,10 @@
 """`/設定` 個人化設定面板與「⚙️ 快速設定」（docs/10-memory-personalization.md §3，D21，#135）。
 
 - `/設定`：ephemeral 多頁面板（`ui/panel.py`），變更立即寫進 Profile，下一回合就套用。
-  每一頁都有「🔄 恢復預設」。目前有 👤 基本、💬 回答（含自訂指令）、🤖 模型與助理、🧰 功能、
+  每一頁都有「🔄 恢復預設」。目前有 👤 基本、💬 回答（含自訂提示詞）、🤖 模型與助理、🧰 功能、
   🧠 記憶、🔔 通知、🔒 隱私（匯出 / 刪除我的所有資料，刪除要二次確認）。
   在伺服器裡開的面板，👤 基本、💬 回答可以切到「只套用在這個伺服器」（D21）。
-- 自訂指令會帶進每一回合的 context，存之前先經過內容審查；審查無法使用時不存（fail-closed）。
+- 自訂提示詞會帶進每一回合的 context，存之前先經過內容審查；審查無法使用時不存（fail-closed）。
   擋下與警告和一般輸入一樣寫入審查事件（`target=input`，#138）。
 - `&設定`：前綴指令不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
 - 第一次使用的引導區塊上的「⚙️ 快速設定」：只問稱呼、城市、回答長度三項（10 §3、11 §3.1）。
@@ -45,6 +45,7 @@ from shield_ai.memory.profile import (
     DEFAULT_EFFORT,
     DEFAULT_LANGUAGE,
     DEFAULT_NOTIFY,
+    DEGREES,
     EFFORTS,
     GUILD,
     LANGUAGES,
@@ -56,7 +57,7 @@ from shield_ai.memory.profile import (
     PRIVACY,
     QUIET_HOURS,
     RETENTION_CHOICES,
-    TONES,
+    STYLES,
     Profile,
     ProfileStore,
     keeps_history,
@@ -85,20 +86,21 @@ SettingsOpener = Callable[[discord.Interaction], Awaitable[None]]
 Opener = Callable[[discord.Interaction], Awaitable[None]]
 """從面板開另一個 ephemeral 面板（`/模型`、`/記憶`）。"""
 Screen = Callable[[discord.Interaction, str], Awaitable[str | None]]
-"""自訂指令的內容審查：不能存時回傳原因。"""
+"""自訂提示詞的內容審查：不能存時回傳原因。"""
 
 OPEN_PROMPT = "⚙️ 設定面板只有你看得到，按下面的按鈕開啟。"
 UNSET = "預設"
+DEFAULT = "default"
+"""選單裡「預設」的值：存成沒設定（None）。"""
 BAD_TIMEZONE = "看不懂這個時區，請用像 `Asia/Taipei` 這樣的寫法。"
-SAVED = "✅ 已儲存，下一次回答就會套用。其他設定（語氣、表情符號…）可以用 `/設定` 調整。"
-CUSTOM_BLOCKED = "⚠️ 自訂指令不符合使用規範，沒有儲存。"
-CUSTOM_UNAVAILABLE = "內容審查暫時無法使用，自訂指令沒有儲存，請稍後再試。"
+SAVED = "✅ 已儲存，下一次回答就會套用。其他設定（風格、長度…）可以用 `/設定` 調整。"
+CUSTOM_BLOCKED = "⚠️ 自訂提示詞不符合使用規範，沒有儲存。"
+CUSTOM_UNAVAILABLE = "內容審查暫時無法使用，自訂提示詞沒有儲存，請稍後再試。"
 GUILD_MARK = "（這個伺服器）"
 GUILD_NOTE = (
     "-# 🏠 正在設定只套用在這個伺服器的稱呼與回答風格，沒設定的沿用全部地方；"
     "私訊永遠用全部地方的設定。語言、城市、時區、關於你的事、思考強度一律套用到全部地方。"
 )
-EMOJI = {"on": "可以使用", "off": "不要使用"}
 CITE = {"on": "附上", "off": "不用附"}
 
 
@@ -129,12 +131,18 @@ def _select(
     options: dict[str, str],
     current: str | None,
     save: Callable[[str], Awaitable[None]],
+    hints: dict[str, str] | None = None,
 ) -> ui.ActionRow[Any]:
     select = ui.Select[SettingsPanel](
         placeholder=placeholder,
         custom_id=view.custom_id(action),
         options=[
-            discord.SelectOption(label=label, value=value, default=value == current)
+            discord.SelectOption(
+                label=label,
+                value=value,
+                description=(hints or {}).get(value),
+                default=value == current,
+            )
             for value, label in options.items()
         ],
     )
@@ -201,7 +209,7 @@ def make_screen(moderator: Moderator | None, violations: ViolationLog | None = N
         if moderator is None or not text.strip():
             return None
         try:
-            # 自訂指令存下來之後每回合都會帶入：fail-open 期間也不放行（02 §4.3）
+            # 自訂提示詞存下來之後每回合都會帶入：fail-open 期間也不放行（02 §4.3）
             verdict = await moderator.check(text, allow_fail_open=False)
         except ModerationUnavailable:
             return CUSTOM_UNAVAILABLE
@@ -227,7 +235,7 @@ def make_screen(moderator: Moderator | None, violations: ViolationLog | None = N
     return screen
 
 
-class CustomModal(ui.Modal, title="自訂指令"):
+class CustomModal(ui.Modal, title="自訂提示詞"):
     def __init__(self, view: "SettingsPanel") -> None:
         super().__init__()
         self._view = view
@@ -261,6 +269,37 @@ class CustomModal(ui.Modal, title="自訂指令"):
             return
         await self._view.save(custom_about=about, custom_style=style)
         await interaction.edit_original_response(view=self._view.render())
+
+
+class DegreesModal(ui.Modal, title="調整程度"):
+    """親切度、熱情、標題與清單、表情符號，各選「少、預設、多」（#597）。"""
+
+    def __init__(self, view: "SettingsPanel") -> None:
+        super().__init__()
+        self._view = view
+        self.selects: dict[str, ui.Select[DegreesModal]] = {}
+        for name, degree in DEGREES.items():
+            current = _on_off(getattr(view.profile, name)) or DEFAULT
+            labels = {"off": degree.less_label, DEFAULT: UNSET, "on": "多"}
+            select: ui.Select[DegreesModal] = ui.Select(
+                options=[
+                    discord.SelectOption(label=label, value=value, default=value == current)
+                    for value, label in labels.items()
+                ]
+            )
+            self.selects[name] = select
+            self.add_item(ui.Label(text=degree.label, component=select))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        chosen = {
+            name: {"off": False, "on": True}.get(select.values[0])
+            for name, select in self.selects.items()
+        }
+        # 只存改過的：切到「只套用在這個伺服器」時，沿用全部地方的值不能寫成伺服器的設定
+        changed = {n: v for n, v in chosen.items() if v != getattr(self._view.profile, n)}
+        if changed:
+            await self._view.save(**changed)
+        await interaction.response.edit_message(view=self._view.render())
 
 
 def _basic(view: "SettingsPanel") -> list[ui.Item[Any]]:
@@ -301,35 +340,52 @@ def _effort_line(view: "SettingsPanel") -> list[str]:
     return [f"・思考強度：{label}（最高到「高」）"]
 
 
+def _degrees(view: "SettingsPanel") -> str:
+    """只寫調過的，例如「親切度多、表情符號不用」。"""
+    shown = [
+        f"{d.label}{'多' if value else d.less_label}{view.here(name)}"
+        for name, d in DEGREES.items()
+        if (value := getattr(view.profile, name)) is not None
+    ]
+    return "、".join(shown) or UNSET
+
+
 def _answer(view: "SettingsPanel") -> list[ui.Item[Any]]:
     p = view.profile
+    style = STYLES.get(p.tone or "")
+    custom = "已設定" if p.custom_about or p.custom_style else "還沒設定"
     return [
         ui.TextDisplay(
             "\n".join(
                 [
                     "## 💬 回答",
                     *view.scope_note(),
-                    f"・語氣：{TONES.get(p.tone or '', UNSET)}{view.here('tone')}",
+                    f"・風格：{style.label if style else UNSET}{view.here('tone')}",
+                    f"・程度：{_degrees(view)}",
                     f"・長度：{LENGTHS.get(p.length or '', UNSET)}{view.here('length')}",
-                    f"・表情符號：{_flag(p.emoji, EMOJI)}{view.here('emoji')}",
                     f"・附上來源：{_flag(p.cite_sources, CITE)}{view.here('cite_sources')}",
-                    f"・自訂指令：{'已設定' if p.custom_about or p.custom_style else UNSET}"
-                    f"{view.here('custom_style')}",
                     *_effort_line(view),
                     "-# 對話中臨時要求（例如「這題寫詳細一點」）時，以那次的要求為準。",
                 ]
             )
         ),
-        _select(view, "tone", "語氣", TONES, p.tone, lambda v: view.save(tone=v)),
-        _select(view, "length", "長度", LENGTHS, p.length, lambda v: view.save(length=v)),
+        ui.Section(
+            ui.TextDisplay(
+                f"**✏️ 自訂提示詞**：{custom}{view.here('custom_style')}\n"
+                "-# 用自己的話告訴 AI 你是誰、希望它怎麼回答。"
+            ),
+            accessory=view.modal_button("custom", "編輯", "✏️", CustomModal),
+        ),
         _select(
             view,
-            "emoji",
-            "表情符號",
-            {k: f"表情符號：{v}" for k, v in EMOJI.items()},
-            _on_off(p.emoji),
-            lambda v: view.save(emoji=v == "on"),
+            "tone",
+            "風格",
+            {DEFAULT: "風格：預設", **{k: f"風格：{s.label}" for k, s in STYLES.items()}},
+            p.tone or DEFAULT,
+            lambda v: view.save(tone=None if v == DEFAULT else v),
+            {DEFAULT: "自然、清楚，會說明原因", **{k: s.hint for k, s in STYLES.items()}},
         ),
+        _select(view, "length", "長度", LENGTHS, p.length, lambda v: view.save(length=v)),
         _select(
             view,
             "cite",
@@ -340,7 +396,7 @@ def _answer(view: "SettingsPanel") -> list[ui.Item[Any]]:
         ),
         *_effort(view),
         ui.ActionRow(
-            view.modal_button("custom", "自訂指令", "✏️", CustomModal),
+            view.modal_button("degrees", "調整程度", "🎚️", DegreesModal),
             *view.scope_button(),
             view.reset_button((*ANSWER, "reasoning_effort")),
         ),
@@ -893,7 +949,7 @@ def make_settings_opener(
     stop_tasks: StopTasks | None = None,
     reasoning: Callable[[int], Awaitable[str]] | None = None,
 ) -> SettingsOpener:
-    """`screen` 審查自訂指令；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）；
+    """`screen` 審查自訂提示詞；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）；
     `flags` 是「🧰 功能」頁讀寫的分層旗標；`data` 是「🔒 隱私」頁的匯出 / 刪除，
     `stop_tasks` 在刪除前停止進行中的回答；
     `reasoning` 查使用者目前模型的能力 `reasoning`（思考強度）。"""

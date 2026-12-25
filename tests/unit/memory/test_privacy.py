@@ -72,7 +72,7 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     )
     await ProfileStore(sessions).update(user_id, display_name=f"名字{user_id}")
     async with sessions.begin() as session:
-        session.add(UserGuildProfile(user_id=user_id, guild_id=7, tone="casual", updated_at=NOW))
+        session.add(UserGuildProfile(user_id=user_id, guild_id=7, tone="friendly", updated_at=NOW))
     await SessionRepo(sessions).save(
         f"s{user_id}",
         status=WAITING,
@@ -174,7 +174,7 @@ async def test_export_has_my_data_only(
     [episode] = exported["episodes"]  # 回顧記憶也是我的資料（#281）
     assert episode["title"] == "回顧1" and episode["artifacts_json"] == ["報告1.md"]
     assert exported["settings"]["display_name"] == "名字1"
-    assert exported["server_settings"][0]["tone"] == "casual"
+    assert exported["server_settings"][0]["tone"] == "friendly"
     assert exported["disabled_features"] == ["tools.web_search"]
     assert {m["content"] for m in exported["memories"]} == {"記憶1", "私密1"}
     [conversation] = exported["conversations"]

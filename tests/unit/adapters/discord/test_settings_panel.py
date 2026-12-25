@@ -20,6 +20,7 @@ from shield_ai.adapters.discord.settings import (
     SAVED,
     BasicModal,
     CustomModal,
+    DegreesModal,
     QuickSetupModal,
     SettingsPanel,
     make_open_button,
@@ -109,12 +110,12 @@ async def panel(store: ProfileStore, page: str = "basic", **kwargs: Any) -> Sett
 
 
 async def test_pages_render_within_limits(profile_store: ProfileStore) -> None:
-    await profile_store.update(1, display_name="小明", tone="casual", emoji=False)
+    await profile_store.update(1, display_name="小明", tone="friendly", emoji=False)
     basic = await panel(profile_store)
     assert within_limits(basic) and "小明" in dumped(basic)
     answer = await panel(profile_store, "answer")
     text = dumped(answer)
-    assert within_limits(answer) and "輕鬆" in text and "不要使用" in text
+    assert within_limits(answer) and "風格：友善" in text and "表情符號不用" in text
 
 
 async def test_all_pages_render_within_limits(profile_store: ProfileStore) -> None:
@@ -137,8 +138,36 @@ async def test_select_saves_immediately(profile_store: ProfileStore) -> None:
     await item(view, "answer.tone").callback(FakeInteraction(values=["rude"]))
     assert (await profile_store.get(1)).tone is None
 
-    await item(view, "answer.emoji").callback(FakeInteraction(values=["off"]))
-    assert (await profile_store.get(1)).emoji is False
+    # 選「預設」存成沒設定
+    await item(view, "answer.tone").callback(FakeInteraction(values=["cynical"]))
+    assert (await profile_store.get(1)).tone == "cynical"
+    await item(view, "answer.tone").callback(FakeInteraction(values=["default"]))
+    assert (await profile_store.get(1)).tone is None
+
+
+def choose(modal: DegreesModal, **values: str) -> None:
+    for name, select in modal.selects.items():
+        current = next(o.value for o in select.options if o.default)
+        select._values = [values.get(name, current)]
+
+
+async def test_degrees_modal_saves_only_what_changed(profile_store: ProfileStore) -> None:
+    """#597：切到只套用在這個伺服器時，沿用全部地方的程度不能寫成伺服器的設定。"""
+    await profile_store.update(1, emoji=False)
+    view = await panel(profile_store, "answer", place=(10, None))
+    view.guild_scope = True
+    await view.reload()
+    interaction = FakeInteraction()
+    await item(view, "answer.degrees").callback(interaction)
+    [modal] = interaction.response.modals
+    assert isinstance(modal, DegreesModal)
+    choose(modal, warmth="on", formatting="off")
+    submitted = FakeInteraction()
+    await modal.on_submit(submitted)  # type: ignore[arg-type]
+    assert await profile_store.overrides(1, 10) == {"warmth": True, "formatting": False}
+    assert await profile_store.get(1) == Profile(emoji=False)
+    text = dumped(submitted.response.edited[0])
+    assert "親切度多（這個伺服器）、標題與清單少（這個伺服器）、表情符號不用" in text
 
 
 async def test_default_language_is_stored_as_unset(profile_store: ProfileStore) -> None:
@@ -150,7 +179,7 @@ async def test_default_language_is_stored_as_unset(profile_store: ProfileStore) 
 
 
 async def test_reset_clears_only_current_page(profile_store: ProfileStore) -> None:
-    await profile_store.update(1, display_name="小明", tone="casual")
+    await profile_store.update(1, display_name="小明", tone="friendly")
     view = await panel(profile_store, "answer")
     await item(view, "answer.reset").callback(FakeInteraction())
     assert await profile_store.get(1) == Profile(display_name="小明")
@@ -545,18 +574,18 @@ async def test_no_scope_switch_in_dms(profile_store: ProfileStore) -> None:
 
 async def test_guild_scope_writes_overrides(profile_store: ProfileStore) -> None:
     """D21：切到這個伺服器後，風格欄位寫進伺服器設定，其他照樣寫全域。"""
-    await profile_store.update(1, tone="casual")
+    await profile_store.update(1, tone="friendly")
     view = await panel(profile_store, "answer", place=(10, 5))
     await item(view, "answer.scope").callback(FakeInteraction())
     assert "正在設定只套用在這個伺服器" in dumped(view)
     await item(view, "answer.tone").callback(FakeInteraction(values=["professional"]))
-    assert (await profile_store.get(1)).tone == "casual"
+    assert (await profile_store.get(1)).tone == "friendly"
     assert (await profile_store.get(1, 10)).tone == "professional"
     assert "專業（這個伺服器）" in dumped(view)
     # 恢復預設只清掉這個伺服器的設定
     await item(view, "answer.reset").callback(FakeInteraction())
     assert await profile_store.overrides(1, 10) == {}
-    assert (await profile_store.get(1)).tone == "casual"
+    assert (await profile_store.get(1)).tone == "friendly"
 
 
 async def test_guild_scope_keeps_global_only_fields_global(profile_store: ProfileStore) -> None:
