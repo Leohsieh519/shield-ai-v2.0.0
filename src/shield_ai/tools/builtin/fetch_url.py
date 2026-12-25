@@ -43,7 +43,8 @@ MAX_LINKS = 1000
 """一頁最多記幾個連結。"""
 MAX_LINK_TEXT = 100
 INDEX_LINK_SHARE = 0.45
-"""連結的文字佔正文這個比例以上，是首頁、列表這類網頁，提示可以列出連結。"""
+"""連結的文字佔正文這個比例以上，多半是首頁、列表，提示可以列出連結。
+短的新聞下面接很長的「延伸閱讀」時也會超過，所以提示不能說它不是文章。"""
 
 _TEXT_TYPES = {"application/json", "application/xml", "application/xhtml+xml"}
 _TEXT_SUFFIXES = ("+xml", "+json")
@@ -111,6 +112,8 @@ class HtmlPage(NamedTuple):
     """`(文字, 網址)`，正文裡的排在選單前面。"""
     link_chars: int
     """正文裡有多少字是連結。"""
+    link_lines: frozenset[str]
+    """整行都是連結的那幾行：延伸閱讀、熱門文章、選單。"""
 
 
 class _Kind(IntEnum):
@@ -188,6 +191,7 @@ class _TextExtractor(HTMLParser):
         self._targets = LinkTargets()
         self._links: list[tuple[_Kind, str, str]] = []
         """`(在哪一種區塊, 文字, 網址)`。"""
+        self.link_lines: set[str] = set()
         self.parts: list[str] = []
         self._kinds = bytearray()
         """`parts` 每一段的 `_Kind`。"""
@@ -304,7 +308,7 @@ class _TextExtractor(HTMLParser):
 
     def _break(self, tag: str) -> None:
         if self._link is not None:
-            self._link_text.append(" ")  # 標題和摘要各自一段
+            self._link_text.append(_CELL_BREAK)  # 標題和摘要各自一段
         in_cell = any(table.row for table in self._tables)
         self._emit(_CELL_BREAK if tag in _CELL_BREAK_TAGS and in_cell and not self._pre else "\n")
 
@@ -365,9 +369,13 @@ class _TextExtractor(HTMLParser):
     def _end_link(self) -> None:
         """看不出目的地的連結（「這裡」）和檔案，在文字後面補上網址；其他的只留文字。"""
         link, self._link = self._link, None
-        text, self._link_text = "".join(self._link_text), []
+        lines = [" ".join(s.split()) for s in "".join(self._link_text).split(_CELL_BREAK)]
+        self._link_text = []
+        text = " ".join(filter(None, lines))
         if link:
-            self._links.append((self._kind, " ".join(text.split()), link))
+            self._links.append((self._kind, text, link))
+            if len(self.link_lines) < MAX_LINKS:
+                self.link_lines.update(line for line in lines if len(line) <= MAX_LINK_TEXT)
             if suffix := self._targets.suffix(text, link):
                 self._emit(suffix)
 
@@ -536,7 +544,8 @@ def html_to_text(html: str, url: str = "") -> HtmlPage:
     lines = (" ".join(line.split()) for line in main.splitlines())
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     title = " ".join(parser.title.split())
-    return HtmlPage(title, text.replace(_KEEP_SPACE, " "), links, link_chars)
+    linked = frozenset(parser.link_lines)
+    return HtmlPage(title, text.replace(_KEEP_SPACE, " "), links, link_chars, linked)
 
 
 def decode_text(body: bytes) -> str:
@@ -586,13 +595,15 @@ async def _load(session: aiohttp.ClientSession, url: str) -> Page | str:
 
     content_type = result.content_type
     if content_type in ("text/html", "application/xhtml+xml"):
-        title, text, links, link_chars = await asyncio.to_thread(read_page, result.body, result.url)
+        title, text, links, link_chars, link_lines = await asyncio.to_thread(
+            read_page, result.body, result.url
+        )
         note = ""
         if len(text) < THIN_TEXT_CHARS:
             note = "頁面文字很少，可能是靠 JavaScript 顯示內容的網頁，fetch_url 讀不到完整內容。"
         elif link_chars > len(text) * INDEX_LINK_SHARE:
-            note = "這一頁大多是連結；要打開裡面的文章，用 links=true 列出網址。"
-        return Page(result.url, f"# {title}\n\n{text}" if title else text, note, links)
+            note = "這一頁有很多連結；上面沒有要的內容時，用 links=true 列出網址再打開。"
+        return Page(result.url, f"# {title}\n\n{text}" if title else text, note, links, link_lines)
     if _is_text(content_type):
         return Page(result.url, decode_text(result.body))
     if content_type.startswith(("image/", "audio/", "video/")):
@@ -659,7 +670,7 @@ async def _fetch_url(
         return ToolResult.untrusted(
             _list_links(known.links, args.find), source=known.url, sources=(known.url,)
         )
-    page, note = await read_part(known.text, args.offset, args.find)
+    page, note = await read_part(known.text, args.offset, args.find, links=known.link_lines)
     if args.offset and not page:
         return _error(f"offset 超過全文長度（共 {len(known.text)} 字）。")
     notes = [known.note] if known.note else []

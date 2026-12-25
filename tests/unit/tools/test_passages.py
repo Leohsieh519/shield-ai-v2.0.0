@@ -62,6 +62,20 @@ def test_brief_skips_what_comes_before_the_article() -> None:
     assert "柯基犬三天後找到了。" in found and "柯基犬專區" not in found
 
 
+def test_related_links_do_not_replace_the_article() -> None:
+    """新聞底下的「延伸閱讀」標題裡關鍵字很多，會擠掉正文（#626）。"""
+    related = [f"柯基犬走失第 {n} 年，柯基犬飼主還在找走失的柯基犬" for n in range(8)]
+    lists = "#柯基犬#走失\n\n" + "\n\n2026-01-02\n\n".join(related) + "\n\n"
+    text = f"{FILLER * 2}## 經過\n\n柯基犬昨天跑出門。\n\n{FILLER * 2}## 其他\n\n{lists}{FILLER}"
+    assert "柯基犬走失第" in find_passages(text, "柯基犬 走失", 1200, brief=True)
+    found = find_passages(text, "柯基犬 走失", 1200, brief=True, links=set(related))
+    assert "柯基犬昨天跑出門。" in found and "柯基犬走失第" not in found
+    # 整頁都是連結的首頁照樣找得到
+    index = "".join(f"第 {n} 則新聞的標題在這裡\n\n" for n in range(300)) + "柯基犬走失三年\n"
+    lines = set(index.splitlines())
+    assert "柯基犬走失三年" in find_passages(index, "柯基犬", 1200, brief=True, links=lines)
+
+
 async def test_read_part() -> None:
     text = FILLER * 3 + "女王養了柯基犬。"
     found, note = await read_part(text, 0, "柯基犬")
@@ -79,4 +93,5 @@ def test_hostile_pages_stay_fast() -> None:
     query = "".join(chr(0x4E00 + n) for n in range(MAX_FIND_CHARS))
     start = time.perf_counter()
     find_passages("# 標題\n\n" * 500_000, query, PAGE_CHARS)
+    find_passages(f"{query[:9]}\n" * 200_000, query, PAGE_CHARS, links={query[:9]})
     assert time.perf_counter() - start < 20

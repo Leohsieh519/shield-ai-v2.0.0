@@ -10,6 +10,7 @@
 import asyncio
 import math
 import re
+from collections.abc import Set
 from dataclasses import dataclass
 
 PAGE_CHARS = 8000
@@ -31,6 +32,9 @@ MAX_LEAD_AT = 1500
 MAX_TITLE_CHARS = 80
 MIN_SCORE_SHARE = 0.25
 """分數不到最高分的這個比例就不給。"""
+LINKED_WEIGHT = 0.2
+"""一段過半是連結（延伸閱讀、熱門文章）時分數剩幾成：標題裡關鍵字很多，會擠掉正文。
+不歸零，首頁這類整頁都是連結的才找得到。"""
 
 _HEADING = re.compile(r"(#{1,6}) (.+)")
 _PAGE_MARK = re.compile(r"〔[^〕]+〕")
@@ -38,6 +42,8 @@ _PAGE_MARK = re.compile(r"〔[^〕]+〕")
 _SENTENCE_END = re.compile(r"(?<=[。！？])|(?<=[.!?] )")
 _CJK = "\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
 _WORD = re.compile(rf"[{_CJK}]+|[^\W_{_CJK}]+")
+_LIST_MARK = re.compile(r"^(?:#{1,6} |- |\d+[.、]? )")
+_TAGS = re.compile(r"(?:#[^\s#]+ ?)+")
 _START = r"(?<![^\W_])"
 """前面不是字母或數字；`wait_for` 的底線算分隔。"""
 _QUESTION_WORDS = re.compile(
@@ -58,12 +64,13 @@ class _Passage:
 
 
 async def read_part(
-    text: str, offset: int, find: str = "", size: int = PAGE_CHARS
+    text: str, offset: int, find: str = "", size: int = PAGE_CHARS, links: Set[str] = frozenset()
 ) -> tuple[str, str]:
-    """回傳 `(內容, 要告訴模型的說明)`；`find` 只在內容超過一段、從頭讀的時候有用。"""
+    """回傳 `(內容, 要告訴模型的說明)`；`find` 只在內容超過一段、從頭讀的時候有用。
+    `links` 是網頁上整行都是連結的那幾行。"""
     missing = ""
     if find and not offset and len(text) > PAGE_CHARS:
-        if found := await asyncio.to_thread(find_passages, text, find, PAGE_CHARS):
+        if found := await asyncio.to_thread(find_passages, text, find, PAGE_CHARS, links=links):
             note = f"全文共 {len(text)} 字，這裡只有開頭和相關的段落；要接著讀就用上面的 offset"
             return found, note
         missing = "找不到相關的段落，先給開頭；可以換成內容裡會用的說法再找。"
@@ -75,12 +82,15 @@ async def read_part(
     return page, missing + note
 
 
-def find_passages(text: str, query: str, limit: int, *, brief: bool = False) -> str:
+def find_passages(
+    text: str, query: str, limit: int, *, brief: bool = False, links: Set[str] = frozenset()
+) -> str:
     """回傳最多 `limit` 字；沒有符合的段落時是空字串。大的內容要幾百毫秒以上的 CPU。"""
     passages, headings = _split(text, BRIEF_PASSAGE_CHARS if brief else PASSAGE_CHARS)
     found = scores([f"{p.section}\n{p.text}" for p in passages], query)
     for passage, score in zip(passages, found, strict=True):
-        passage.score = score
+        linked = score > 0 and _link_share(passage.text, links) > 0.5
+        passage.score = score * LINKED_WEIGHT if linked else score
     best = max((p.score for p in passages), default=0)
     if not best:
         return ""
@@ -105,6 +115,17 @@ def find_passages(text: str, query: str, limit: int, *, brief: bool = False) -> 
         if passage.start > opening[-1].start:
             chosen[passage.start] = block
     return "\n\n".join([*shown, *(chosen[start] for start in sorted(chosen))])
+
+
+def _link_share(text: str, links: Set[str]) -> float:
+    """整行都是連結的佔幾成的字，`#標籤#標籤` 也算；日期、編號這些沒有字的行不算。"""
+    linked = total = 0
+    for line in text.splitlines():
+        line = _LIST_MARK.sub("", line.strip())
+        if _WORD.search(line) and not line[0].isdigit():
+            total += len(line)
+            linked += len(line) if line in links or _TAGS.fullmatch(line) else 0
+    return linked / total if total else 0.0
 
 
 def _lead(passages: list[_Passage], headings: list[tuple[int, int, str]]) -> _Passage:

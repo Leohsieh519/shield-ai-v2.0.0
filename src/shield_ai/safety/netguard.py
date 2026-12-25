@@ -33,6 +33,9 @@ USER_AGENT = (
 )
 """表明自己是誰、怎麼聯絡。沒有附上聯絡方式時，維基百科一律回 403（#623）。"""
 
+ACCEPT_LANGUAGE = "zh-TW,zh;q=0.9,en;q=0.8"
+"""有多種語言的網站給繁體中文；沒有這個標頭時，有些網站直接回 403（#626）。"""
+
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
@@ -102,7 +105,7 @@ def create_session() -> aiohttp.ClientSession:
     return aiohttp.ClientSession(
         connector=connector,
         cookie_jar=aiohttp.DummyCookieJar(),
-        headers={"User-Agent": USER_AGENT},
+        headers={"User-Agent": USER_AGENT, "Accept-Language": ACCEPT_LANGUAGE},
     )
 
 
