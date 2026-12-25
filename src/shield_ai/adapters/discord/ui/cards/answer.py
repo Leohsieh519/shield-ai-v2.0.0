@@ -16,6 +16,7 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.adapters.discord.ui.cards.approval import render_approval
 from shield_ai.adapters.discord.ui.cards.question import render_questions
+from shield_ai.adapters.discord.ui.cards.queue import Queueing, switch_items
 from shield_ai.adapters.discord.ui.cards.task_controls import paused_controls, running_controls
 from shield_ai.adapters.discord.ui.cards.welcome import render_welcome
 from shield_ai.agent.events import ApprovalRequested, FileProduced, PlanItem, QuestionAsked
@@ -83,6 +84,8 @@ class AnswerState:
     """「💬 接著問」的 `custom_id`；有值時，完成的卡片顯示這顆按鈕（11 §2.2）。"""
     asking: Asking | None = None
     approving: Approving | None = None
+    queue: Queueing | None = None
+    """正在排隊、可以改用別家的模型（#617）；輪到就清掉。"""
     answered: str | None = None
     """回答完提問後的一行紀錄，例如「✔ 期間：今年」。"""
     new_conversation: bool = False
@@ -287,6 +290,8 @@ def render_answer(
         footer = _footer(state) if ended else ""
         if footer:
             items.append(ui.TextDisplay(footer))
+        if streaming and state.queue is not None:
+            items.extend(switch_items(state.queue))
         if state.paused and state.task_id is not None:
             items.append(paused_controls(state.task_id))
         elif streaming and state.plan and state.task_id is not None and state.stop_id:
@@ -331,12 +336,6 @@ def render_answer(
     if state.sources and not within_limits(view):  # 答案很長、放不下時不列來源
         return render_answer(replace(state, sources=()), part, first=first, last=last)
     return view
-
-
-def queue_status(position: int) -> str:
-    """排隊中的狀態行（#617）。"""
-    ahead = f"前面還有 {position - 1} 個" if position > 1 else "下一個就是你"
-    return f"⏳ 排隊中，{ahead}"
 
 
 def tool_status(name: str) -> str:

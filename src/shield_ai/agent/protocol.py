@@ -54,6 +54,13 @@ class Agent(Protocol):
         """
         ...
 
+    async def switch_model(self, session_id: str, key: str) -> bool:
+        """排隊中的回合改用 `Queued.options` 裡的模型，只換這一次（#617）。
+
+        已經輪到、不在排隊，或不是剛才提供的選項時回傳 False。只有提問者能換，由 UI 層檢查。
+        """
+        ...
+
     async def cancel(self, session_id: str) -> None:
         """取消執行中、等待回答、等待核准或暫停的 Session。"""
         ...

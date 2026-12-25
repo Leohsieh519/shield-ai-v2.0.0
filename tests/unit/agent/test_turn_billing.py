@@ -1,6 +1,8 @@
 """正式計費套用到回合：等級限制、扣點、點數不夠時降級（05 §4、P3-7 PR B、#318）。"""
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -9,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.agent import loop as loop_module
 from shield_ai.agent.billing import (
     CHEAPEST,
     HAS_CARDS,
@@ -21,7 +24,7 @@ from shield_ai.agent.billing import (
     TurnBilling,
 )
 from shield_ai.agent.delegate import AgentSpec
-from shield_ai.agent.events import AgentEvent, TurnCompleted, TurnFailed
+from shield_ai.agent.events import AgentEvent, ModelOption, Queued, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.turn import Turn, dump, load
@@ -36,6 +39,7 @@ from shield_ai.providers.base import (
     ToolCallDelta,
     Usage,
 )
+from shield_ai.providers.keypool import KeyPool, PooledProvider
 from shield_ai.providers.router import Choice, Router
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.campaigns import CampaignInfo, CampaignRepo
@@ -512,3 +516,150 @@ async def test_parallel_children_do_not_overspend(db_sessions: Sessions, billing
     await ask(paid_agent(db_sessions, billing, script, ran, child=Child()))
     assert ran == ["web_search"] and await used(db_sessions) == 30
     assert all("結論" in r for r in script.results())
+
+
+# ── 排隊時換成別家的模型（#617）──
+
+
+class Line:
+    """先排隊幾次才回答；`sent` 是真的送出的次數。"""
+
+    def __init__(self, *places: int) -> None:
+        self.places, self.sent = places, 0
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        for place in self.places:
+            yield ChatChunk(queued=place)
+        self.sent += 1
+        yield ChatChunk(text_delta="排到了", usage=Usage(10, 5), finish_reason="stop")
+
+
+def vendor(c: Choice, name: str, *, busy: bool = False) -> Choice:
+    return replace(c, name=f"{name}/{c.name}", vendor=name, busy=lambda: busy)
+
+
+@pytest.fixture
+def at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loop_module, "QUEUE_NOTICE_S", 0)
+
+
+async def play(loop: AgentLoop, pick: str | None, *, at: int = 2) -> list[AgentEvent]:
+    """排到第 `at` 位時改用 `pick`。"""
+    events = []
+    async for e in loop.run_turn(INBOUND, session_id="s"):
+        events.append(e)
+        if pick is not None and isinstance(e, Queued) and e.position == at:
+            assert await loop.switch_model("s", pick)
+    return events
+
+
+@pytest.mark.usefixtures("at_once")
+async def test_offers_only_models_that_can_answer_now(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    line, fast = Line(2, 0), Fake()
+    current = vendor(choice("nova", line, 1), "aither")
+    every = [
+        current,
+        vendor(choice("titan", Fake(), 1), "aither"),  # 同一家一樣要排
+        vendor(choice("flash", fast, 2), "deepseek"),
+        vendor(choice("full", fast, 1), "nim", busy=True),
+        vendor(choice("big", fast, 1, "plus"), "openai"),  # 等級不夠
+        vendor(choice("huge", fast, 9), "xai"),  # 點數不夠
+    ]
+    events = await play(agent(db_sessions, billing, [current], every), None)
+    assert events[0] == Queued(
+        2,
+        "不想等的話，可以換一家的模型回答這一次。點數照新的模型扣一次（原本 1 點）。",
+        (ModelOption("flash", "deepseek/flash", "這次扣 2 點"),),
+    )
+    assert line.sent == 1 and await points(db_sessions) == [10]
+
+
+@pytest.mark.usefixtures("at_once")
+@pytest.mark.parametrize(("multiplier", "charged"), [(2, 20), (0.5, 5), (0, 0)])
+async def test_switching_charges_the_new_model_once(
+    db_sessions: Sessions, billing: Billing, multiplier: float, charged: int
+) -> None:
+    line, other = Line(2, 1, 0), Fake()
+    current = vendor(choice("nova", line, 1), "aither")
+    picked = vendor(choice("flash", other, multiplier), "deepseek")
+    events = await play(agent(db_sessions, billing, [current], [current, picked]), "flash")
+    done = events[-1]
+    assert isinstance(done, TurnCompleted)
+    # 選單消失、照新的模型回答，也不算改用備援；原本的請求沒有送出去
+    assert events[1] == Queued(0) and done.text == "好"
+    assert (done.model, done.fallback_from) == ("deepseek/flash", None)
+    assert line.sent == 0 and await points(db_sessions) == [charged]
+
+
+@pytest.mark.usefixtures("at_once")
+async def test_switching_is_free_during_trial(db_sessions: Sessions, billing: Billing) -> None:
+    await billing.switch(BillingMode.TRIAL, actor_id=1, reason=None)
+    current = vendor(choice("nova", Line(2, 0), 1), "aither")
+    picked = vendor(choice("flash", Fake(), 5), "deepseek")
+    events = await play(agent(db_sessions, billing, [current], [current, picked]), "flash")
+    queued = events[0]
+    assert isinstance(queued, Queued) and "現在是試用期，不用點數" in queued.note
+    assert queued.options == (ModelOption("flash", "deepseek/flash", "不用點數"),)
+    assert await points(db_sessions) == [None]
+
+
+@pytest.mark.usefixtures("at_once")
+async def test_unlimited_tier_is_told_so(db_sessions: Sessions, billing: Billing) -> None:
+    await billing.save_tier(TierInfo("free", "免費", 0, 0, True), actor_id=1)
+    current = vendor(choice("nova", Line(2, 0), 1), "aither")
+    picked = vendor(choice("flash", Fake(), 5), "deepseek")
+    events = await play(agent(db_sessions, billing, [current], [current, picked]), None)
+    queued = events[0]
+    assert isinstance(queued, Queued) and "你的等級不限點數" in queued.note
+    assert queued.options[0].detail == "不限點數"
+
+
+@pytest.mark.usefixtures("at_once")
+async def test_cannot_switch_to_a_model_not_offered_or_too_late(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    current = vendor(choice("nova", Line(2, 0), 1), "aither")
+    big = vendor(choice("big", Fake(), 1, "plus"), "openai")
+    flash = vendor(choice("flash", Fake(), 1), "deepseek")
+    loop = agent(db_sessions, billing, [current], [current, big, flash])
+    async for e in loop.run_turn(INBOUND, session_id="s"):
+        if isinstance(e, Queued) and e.position:
+            assert not await loop.switch_model("s", "big")
+            assert not await loop.switch_model("other", "flash")
+        else:  # 輪到了：選單清掉，不能再換
+            assert not await loop.switch_model("s", "flash")
+    assert not await loop.switch_model("s", "flash")
+
+
+@pytest.mark.usefixtures("at_once")
+async def test_no_switch_after_the_answer_was_charged(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    """第二步才排隊：已經扣過點，只顯示排隊，不能換。"""
+    current = vendor(choice("nova", Line(2, 0), 1), "aither")
+    flash = vendor(choice("flash", Fake(), 1), "deepseek")
+    billed = TurnBilling(billing, lambda: [current, flash])
+    loop = agent(db_sessions, billing, [current], [current, flash])
+    charge = await billed.start(INBOUND, [current])
+    assert isinstance(charge, Charge)
+    turn = Turn(INBOUND, [], None, step=1, charge=charge)
+    assert await loop._queued(turn, "s", 2, current) == Queued(2)
+
+
+def test_switched_model_survives_a_pause() -> None:
+    turn = load(dump(Turn(INBOUND, [], None, model="7")))
+    assert turn is not None and turn.model == "7"
+
+
+@pytest.mark.usefixtures("at_once")
+async def test_switching_leaves_the_real_queue(db_sessions: Sessions, billing: Billing) -> None:
+    pool = KeyPool(["k"], parallel=1)
+    nova = replace(choice("nova", PooledProvider(pool, lambda key: Fake())), vendor="aither")
+    flash = vendor(choice("flash", Fake(), 1), "deepseek")
+    async with pool.slot("k"):
+        events = await play(agent(db_sessions, billing, [nova], [nova, flash]), "flash", at=1)
+        assert isinstance(events[-1], TurnCompleted) and events[-1].model == "deepseek/flash"
+        await asyncio.sleep(0.01)
+        assert len(pool._lines["k"]) == 1  # 只剩測試自己佔的

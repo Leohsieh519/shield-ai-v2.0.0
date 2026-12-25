@@ -12,12 +12,17 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ui import ids, theme
+from shield_ai.adapters.discord.ui.cards.queue import SWITCH
 
 STOP = "stop"
 
 StopHandler = Callable[[str], Awaitable[bool]]
 """`session_id` → 停止這次回答；回答已經結束（或 bot 重啟過）時回傳 False。"""
 
+SwitchHandler = Callable[[str, str], Awaitable[bool]]
+"""`(session_id, 模型)` → 排隊中的回答改用這個模型；已經輪到時回傳 False（#617）。"""
+
+SWITCH_TOO_LATE = "已經輪到這個回答了，這次不能換模型。"
 STOP_FINISHED = "這個回答已經結束了。"
 
 
@@ -67,3 +72,42 @@ def make_stop_button(stop: StopHandler) -> type[ui.DynamicItem[ui.Button[Any]]]:
             await interaction.response.defer()
 
     return StopButton
+
+
+_SWITCH_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(SWITCH))
+
+
+def make_switch_select(switch: SwitchHandler) -> type[ui.DynamicItem[ui.Select[Any]]]:
+    """排隊中「換一家的模型」選單的 handler（呼叫 `Agent.switch_model`）。"""
+
+    class SwitchSelect(ui.DynamicItem[ui.Select[Any]], template=_SWITCH_TEMPLATE):
+        def __init__(self, custom_id: str) -> None:
+            super().__init__(ui.Select(custom_id=custom_id))
+            parsed = ids.decode(custom_id)
+            assert parsed is not None
+            self.parsed = parsed
+
+        @classmethod
+        async def from_custom_id(
+            cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+        ) -> "SwitchSelect":
+            return cls(match.string)
+
+        async def callback(self, interaction: discord.Interaction) -> None:
+            if self.parsed.expired:
+                await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
+                return
+            owner_id = int(self.parsed.param)
+            if interaction.user.id != owner_id:
+                text = f"只有提問的 <@{owner_id}> 可以換模型。"
+                await interaction.response.send_message(text, ephemeral=True)
+                return
+            data: Any = interaction.data or {}
+            picked = str(next(iter(data.get("values", [])), ""))
+            if not await switch(self.parsed.session_id, picked):
+                await interaction.response.send_message(SWITCH_TOO_LATE, ephemeral=True)
+                return
+            # 卡片會自己更新，這裡只要確認收到
+            await interaction.response.defer()
+
+    return SwitchSelect

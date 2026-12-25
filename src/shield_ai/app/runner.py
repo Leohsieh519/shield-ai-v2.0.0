@@ -222,6 +222,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         on_inbound=handler,
         on_new_chat=services.memory.reset,
         on_stop=running.stop,
+        on_switch=services.agent.switch_model,
         on_ask=PendingQuestions(
             services.agent,
             services.sessions,

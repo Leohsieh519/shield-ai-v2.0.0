@@ -26,6 +26,10 @@ NO_POINTS_FOR_TOOL = (
     "剩下的點數不夠使用這個工具，這次沒有執行。不要再呼叫它，"
     "用已經有的資料完成回答，並告訴使用者點數不夠。"
 )
+SWITCH = "不想等的話，可以換一家的模型回答這一次。"
+SWITCH_TRIAL = f"{SWITCH}現在是試用期，不用點數。"
+SWITCH_UNLIMITED = f"{SWITCH}你的等級不限點數。"
+SWITCH_PAID = f"{SWITCH}點數照新的模型扣一次（原本 {{:g}} 點）。"
 RECOVERS = "，{}（台灣時間）重新計算"
 HAS_CARDS = "。你有 {} 張重置卡，可以在 `/模型` 使用"
 
@@ -51,6 +55,17 @@ class Charge:
         """這次要扣的點數。改用倍率比較低的備援時扣備援的，不會扣得比原本的選擇多。"""
         points, self.points = min(self.points, points_for(used.multiplier, self.discount)), 0
         return points
+
+
+@dataclass(frozen=True, slots=True)
+class Offer:
+    """排隊時可以改用的模型（#617）。"""
+
+    choice: Choice
+    points: int
+    """改用之後這個回合扣的點數（單位 0.1 點）。"""
+    detail: str
+    allowance: Allowance | None
 
 
 def _recovers(allowance: Allowance, points: int) -> str:
@@ -102,6 +117,41 @@ class TurnBilling:
             await self._billing.use(user.id, allowance)
         charge.points = points
         return charge
+
+    async def offers(
+        self, charge: Charge | None, inbound: InboundMessage, current: Choice
+    ) -> tuple[str, list[Offer]]:
+        """`current` 在排隊：現在有空位、等級與點數也允許的別家模型，和點數的說明（#617）。"""
+        others = [c for c in self._every() if c.vendor != current.vendor and not c.busy()]
+        if charge is None:
+            return SWITCH_TRIAL, [Offer(c, 0, "不用點數", None) for c in others]
+        user = inbound.user
+        allowance = await self._billing.allowance(
+            user.id, inbound.scope.guild_id, user.role_ids, claim=False
+        )
+        if allowance is None:  # 回合開始後才切回試用期：照原本的規則跑完，不換
+            return "", []
+        found = []
+        for c in others:
+            points = points_for(c.multiplier, charge.discount)
+            if (c.min_tier is None or c.min_tier in charge.tiers) and allowance.affords(points):
+                detail = "不限點數" if allowance.left is None else f"這次扣 {points / 10:g} 點"
+                found.append(Offer(c, points, detail, allowance))
+        if allowance.left is None:
+            return SWITCH_UNLIMITED, found
+        return SWITCH_PAID.format(charge.points / 10), found
+
+    async def switch(self, charge: Charge | None, user_id: int, offer: Offer) -> None:
+        """改用 `offer`：還沒扣的點數換成新模型的，不會扣兩次。"""
+        if charge is None:
+            return
+        if offer.points and offer.allowance is not None:
+            await self._billing.use(user_id, offer.allowance)
+        charge.points, charge.downgrade = offer.points, None
+
+    def find(self, key: str) -> Choice | None:
+        """現在還能用的模型；回合進行中被停用時是 None。"""
+        return next((c for c in self._every() if c.key == key), None)
 
     async def tool_costs(
         self, charge: Charge, inbound: InboundMessage, prices: Sequence[float]
