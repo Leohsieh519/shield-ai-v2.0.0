@@ -1,5 +1,7 @@
 """一個供應商的多把金鑰：輪流使用，每分鐘限速、429 冷卻、401 停用（05 §2、#65、#116）。
 
+有同時上限的供應商，所有請求先在這裡排隊（`slot`，#617）。
+
 金鑰從 `key_ref` 指向的環境變數讀（逗號分隔多把），不進 DB。日誌只記末四碼。
 401 時私訊 Developer 是 P2（#65 決定 4），P1 先記 error 日誌。
 """
@@ -8,8 +10,9 @@ import asyncio
 import os
 import re
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 
 import structlog
 
@@ -48,7 +51,8 @@ REVIEW_COOLDOWN_S = 2.0
 """審查碰到 429 後等幾秒再試一次（`KeyPool.for_review`，#575）。"""
 
 MAX_WAIT_S = 15.0
-"""一次請求最多等多久（滿額或限流）；再久就當成沒有金鑰，讓 Router 換備援（#116、#581）。"""
+"""一次請求最多等多久（滿額，或第一次失敗之後）；再久就當成沒有金鑰，讓 Router 換備援
+（#116、#581）。不含 `slot` 的排隊。"""
 
 
 def last4(key: str) -> str:
@@ -63,6 +67,7 @@ class KeyPool:
         *,
         name: str = "",
         rpm: int | None = None,
+        parallel: int | None = None,
         cooldown_s: float = COOLDOWN_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -70,6 +75,11 @@ class KeyPool:
         self._name = name
         self._rpm = rpm
         """每把金鑰每分鐘的請求上限；None 是不限（#116）。"""
+        self._parallel = parallel
+        """每把金鑰同時請求的上限；None 是不限（#617）。"""
+        self._slots: dict[str, asyncio.Semaphore] = {}
+        self._load: Counter[str] = Counter()
+        """每把金鑰進行中加上排隊中的請求數。"""
         self._cooldown_s = cooldown_s
         self._clock = clock
         self._next = 0
@@ -87,28 +97,57 @@ class KeyPool:
         name: str = "",
         extra: Sequence[str] = (),
         rpm: int | None = None,
+        parallel: int | None = None,
     ) -> "KeyPool":
         """環境變數裡逗號分隔的金鑰，再接上 `extra`（`/admin` 貼上的，#104）。"""
         raw = environ.get(key_ref, "") if key_ref else ""
         keys = [*(k.strip() for k in raw.split(",") if k.strip()), *extra]
-        return cls(keys, name=name, rpm=rpm)
+        return cls(keys, name=name, rpm=rpm, parallel=parallel)
 
     def for_review(self) -> "KeyPool":
         """審查用的同一組金鑰：冷卻分開算，429 只等 `REVIEW_COOLDOWN_S` 秒（#575）。
 
         審查全部失敗時 bot 會拒絕回答，不能因為聊天碰到 429 就跟著停。
-        每分鐘的用量與 401 停用是金鑰本身的狀態，照樣共用。
+        每分鐘的用量、401 停用與同時請求的名額是金鑰本身的狀態，照樣共用。
         """
         pool = KeyPool(
             self._keys,
             name=self._name,
             rpm=self._rpm,
+            parallel=self._parallel,
             cooldown_s=self._cooldown_s,
             clock=self._clock,
         )
         pool._sent, pool._disabled = self._sent, self._disabled
         pool._limited_s = REVIEW_COOLDOWN_S
+        pool.keep_queues(self)
         return pool
+
+    def keep_queues(self, other: "KeyPool") -> None:
+        """和 `other` 共用排隊：審查和聊天算在一起；換金鑰時，還沒結束的請求也照樣算。"""
+        self._slots, self._load = other._slots, other._load
+
+    @asynccontextmanager
+    async def slot(self, key: str) -> AsyncIterator[None]:
+        """佔這把金鑰的一個名額，滿了就排隊（先到先做，#617）。
+
+        從送出請求到收完回應都要佔著；佔著時不能再等另一個名額，否則會互相卡住。
+        """
+        if self._parallel is None:
+            yield
+            return
+        slots = self._slots.setdefault(key, asyncio.Semaphore(self._parallel))
+        queued = slots.locked()
+        start = self._clock()
+        self._load[key] += 1
+        try:
+            async with slots:
+                if queued:
+                    waited = round(self._clock() - start, 1)
+                    log.info("provider_queued", provider=self._name, waited_s=waited)
+                yield
+        finally:
+            self._load[key] -= 1
 
     def __repr__(self) -> str:
         # 不印出金鑰
@@ -135,19 +174,21 @@ class KeyPool:
     def acquire(self) -> str | None:
         """輪到的下一把可用金鑰；全部冷卻中、已停用或這一分鐘滿額時是 None。"""
         now = self._clock()
-        count = len(self._keys)
-        for i in range(count):
-            key = self._keys[(self._next + i) % count]
-            if key in self._disabled or self._cooling_until.get(key, 0.0) > now:
-                continue
-            if self._rpm is not None:
-                sent = self._recent(key, now)
-                if len(sent) >= self._rpm:
-                    continue
-                sent.append(now)
-            self._next = (self._next + i + 1) % count
-            return key
-        return None
+        ready = [
+            key
+            for key in (*self._keys[self._next :], *self._keys[: self._next])
+            if key not in self._disabled
+            and self._cooling_until.get(key, 0.0) <= now
+            and (self._rpm is None or len(self._recent(key, now)) < self._rpm)
+        ]
+        if not ready:
+            return None
+        # 選排隊最短的；一樣長時照順序輪流（沒有同時上限的供應商永遠一樣長）
+        key = min(ready, key=lambda k: self._load[k])
+        if self._rpm is not None:
+            self._recent(key, now).append(now)
+        self._next = (self._keys.index(key) + 1) % len(self._keys)
+        return key
 
     def wait_s(self) -> float | None:
         """`acquire` 拿不到時，最快幾秒後有金鑰的名額空出來。
@@ -189,12 +230,19 @@ class KeyPool:
     async def keys(
         self, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     ) -> AsyncIterator[str]:
-        """一次請求依序要試的金鑰；超過 `MAX_WAIT_S` 秒就不再試，不會一直重試。"""
-        deadline = self._clock() + MAX_WAIT_S
-        while (left := deadline - self._clock()) >= 0:
+        """一次請求依序要試的金鑰；第一次失敗後超過 `MAX_WAIT_S` 秒就不再試，不會一直重試。
+
+        從第一次失敗開始算：排隊的時間、供應商自己等十幾秒才拒絕的時間都不能算進去（#617）。
+        """
+        deadline: float | None = None
+        left = MAX_WAIT_S
+        while left >= 0:
             if (key := await self.take(sleep=sleep, max_wait_s=left)) is None:
                 return
             yield key
+            if deadline is None:
+                deadline = self._clock() + MAX_WAIT_S
+            left = deadline - self._clock()
 
     def report(self, key: str, status: int | None) -> None:
         """請求失敗時回報：429、402 冷卻、401 停用，其他狀態不影響這把金鑰。"""
@@ -239,9 +287,10 @@ class PooledProvider:
                 self._by_key[key] = self._make(key)
             started = False
             try:
-                async for chunk in self._by_key[key].stream(request):
-                    started = True
-                    yield chunk
+                async with self._pool.slot(key):
+                    async for chunk in self._by_key[key].stream(request):
+                        started = True
+                        yield chunk
                 return
             except ProviderError as exc:
                 if exc.status not in KEY_STATUSES:
@@ -272,7 +321,8 @@ class PooledImageProvider:
     async def generate(self, prompt: str, *, image: str | None = None) -> str:
         async for key in self._pool.keys(sleep=self._sleep):
             try:
-                return await self._make(key).generate(prompt, image=image)
+                async with self._pool.slot(key):
+                    return await self._make(key).generate(prompt, image=image)
             except ProviderError as exc:
                 if exc.status not in KEY_STATUSES:
                     raise

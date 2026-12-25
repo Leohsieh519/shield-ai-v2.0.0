@@ -42,6 +42,12 @@ def _key_rpm(provider_name: str) -> int | None:
     return vendor.key_rpm if vendor is not None else None
 
 
+def _key_parallel(provider_name: str) -> int | None:
+    """內建廠商每把金鑰同時請求的上限；自訂供應商不限（#617）。"""
+    vendor = next((v for v in VENDORS if v.name == provider_name), None)
+    return vendor.key_parallel if vendor is not None else None
+
+
 def _max_output(provider_name: str) -> int | None:
     """內建廠商每次請求要的輸出上限；自訂供應商不送（#581）。"""
     vendor = next((v for v in VENDORS if v.name == provider_name), None)
@@ -151,7 +157,10 @@ class Catalog:
                     name=p.name,
                     extra=self._stored(p),
                     rpm=_key_rpm(p.name),
+                    parallel=_key_parallel(p.name),
                 )
+                if (before := self._pools.get(p.id)) is not None:
+                    pools[p.id].keep_queues(before)
                 review_pools[p.id] = pools[p.id].for_review()
             if not pools[p.id]:
                 log.warning("供應商沒有金鑰", provider=p.name, env=p.key_ref)

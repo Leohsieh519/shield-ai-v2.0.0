@@ -19,6 +19,7 @@ import asyncio
 import base64
 import json
 from abc import ABC, abstractmethod
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any, Protocol
 
 import aiohttp
@@ -52,6 +53,10 @@ class KeySource(Protocol):
         """請求失敗的狀態碼：429 讓這把金鑰冷卻、401 停用。"""
         ...
 
+    def slot(self, key: str) -> AbstractAsyncContextManager[None]:
+        """佔這把金鑰同時請求的名額，滿了就排隊（和聊天共用，#617）。"""
+        ...
+
 
 class _FixedKey:
     """只有一把金鑰、不限速（評測腳本與測試用）。"""
@@ -64,6 +69,9 @@ class _FixedKey:
 
     def report(self, key: str, status: int | None) -> None:
         pass
+
+    def slot(self, key: str) -> AbstractAsyncContextManager[None]:
+        return nullcontext()
 
 
 # 依 NemoGuard / Nemotron Safety Guard 的分類名稱（小寫）對應到統一分類表
@@ -189,7 +197,9 @@ class ChatCompletionsGuard(ABC):
         status: int | None = None
         while (api_key := await self._keys.take()) is not None and api_key not in tried:
             try:
-                return await self._send(body, api_key)
+                # 排隊不算進 `_send` 的逾時：聊天忙的時候，審查不能因此變成無法使用（#617）
+                async with self._keys.slot(api_key):
+                    return await self._send(body, api_key)
             except _KeyRejected as exc:
                 status = exc.status
             if status == 429 and api_key not in limited:

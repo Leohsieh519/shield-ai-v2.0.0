@@ -155,7 +155,7 @@ async def evaluate(args: argparse.Namespace, target: Any, key: str) -> int:
         gate = asyncio.Semaphore(args.concurrency)
 
         async def one(sample: Any) -> Judged:
-            async with gate:
+            async with gate, tool_eval.slot(target, key):
                 return await judge(http, target, key, sample)
 
         rows = [first, *await asyncio.gather(*(one(s) for s in samples[1:]))]

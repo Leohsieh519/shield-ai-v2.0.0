@@ -1,5 +1,7 @@
 """評測送給模型的東西要和正式環境逐字相同，結果才有參考價值（#248）。不打真實 API。"""
 
+import asyncio
+import functools
 import importlib.util
 import sys
 from collections.abc import AsyncIterator
@@ -141,6 +143,29 @@ async def test_busy_provider_is_retried_but_not_after_output(monkeypatch):
     for broken in (Busy(9), Busy(1, late=True)):
         with pytest.raises(ProviderError):
             _ = [c async for c in run.Patient(broken).stream(request)]
+
+
+async def test_evals_queue_like_the_bot(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 受測模型和評審用同一家時也算在一起，不會超過供應商的上限（#617）
+    monkeypatch.setattr(run, "_QUEUES", {})
+    writer, critic = run.targets("aither:aither-nova,aither:aither-titan", "", "")
+    now = peak = 0
+
+    class Slow:
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            nonlocal now, peak
+            now += 1
+            peak = max(peak, now)
+            await asyncio.sleep(0.005)
+            now -= 1
+            yield ChatChunk(text_delta="好")
+
+    async def ask(target: Any) -> None:
+        chat = run.Patient(Slow(), functools.partial(run.slot, target, "k"))
+        assert [c async for c in chat.stream(ChatRequest(model="m", messages=()))]
+
+    await asyncio.gather(*(ask(t) for t in (writer, critic) for _ in range(5)))
+    assert peak == 3
 
 
 def test_comparison_table_is_markdown():
