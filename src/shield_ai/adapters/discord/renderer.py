@@ -65,8 +65,13 @@ FINAL_RETRY_S = (1.0, 3.0, 5.0)
 class MessageSink(Protocol):
     """`files` 是要上傳的附件。空的時候不能動到訊息上已有的附件（不要傳 `attachments=[]`）。"""
 
-    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> Any:
-        """送出新訊息，回傳之後編輯用的 handle（例如 `discord.Message`）。"""
+    async def send(
+        self, view: ui.LayoutView, *, files: Sequence[discord.File] = (), after: Any = None
+    ) -> Any:
+        """送出新訊息，回傳之後編輯用的 handle（例如 `discord.Message`）。
+
+        `after` 是長答案的上一則，能回覆它的地方就回覆（#608）。
+        """
         ...
 
     async def edit(
@@ -238,7 +243,8 @@ class AnswerRenderer:
             # 檔案元件只在回答完成時出現一次（最後一次更新），上傳也只發生在那一次
             files = self._uploads() if last else []
             if i >= len(self._handles):
-                self._handles.append(await self.sink.send(view, files=files))
+                above = self._handles[-1] if self._handles else None
+                self._handles.append(await self.sink.send(view, files=files, after=above))
                 self._shown.append(shown)
             elif shown != self._shown[i]:
                 await self.sink.edit(self._handles[i], view, files=files)
