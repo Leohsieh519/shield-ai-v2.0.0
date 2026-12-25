@@ -204,7 +204,7 @@ class KeyPool:
         ]
         if not ready:
             return None
-        # 選排隊最短的；一樣長時照順序輪流（沒有同時上限的供應商永遠一樣長）
+        # 選請求最少的；一樣多時照順序輪流
         key = min(ready, key=lambda k: len(self._lines[k]))
         if self._rpm is not None:
             self._recent(key, now).append(now)
