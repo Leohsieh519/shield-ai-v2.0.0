@@ -16,6 +16,7 @@ from shield_ai.safety import netguard
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED
 from shield_ai.tools.base import ToolContext
 from shield_ai.tools.builtin import fetch_url
+from shield_ai.tools.pages import PageCache
 
 PAGES = {
     "/news": ("text/html", "<title>新聞</title><script>x()</script><p>內文</p>".encode()),
@@ -162,6 +163,6 @@ async def test_large_pages_do_not_block_the_event_loop(
     ctx = ToolContext(
         session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2)
     )
-    await fetch_url.make_fetch_url(session).func(args, ctx)
+    await fetch_url.make_fetch_url(session, PageCache()).func(args, ctx)
     assert len(threads) == 2
     assert threading.main_thread() not in threads

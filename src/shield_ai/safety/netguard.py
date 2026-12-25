@@ -22,9 +22,16 @@ import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from yarl import URL
 
+from shield_ai import __version__
+
 MAX_BYTES = 2 * 1024 * 1024
 TIMEOUT_S = 15.0
 MAX_REDIRECTS = 5
+USER_AGENT = (
+    f"ShieldAI/{__version__} (bot; https://github.com/Leohsieh519/shield-ai-v2.0.0) "
+    f"aiohttp/{aiohttp.__version__}"
+)
+"""表明自己是誰、怎麼聯絡。沒有附上聯絡方式時，維基百科一律回 403（#623）。"""
 
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
@@ -92,7 +99,11 @@ def create_session() -> aiohttp.ClientSession:
     Cookie 會被帶到其他人的請求（隱私外洩、session fixation）。
     """
     connector = aiohttp.TCPConnector(resolver=_GuardedResolver())
-    return aiohttp.ClientSession(connector=connector, cookie_jar=aiohttp.DummyCookieJar())
+    return aiohttp.ClientSession(
+        connector=connector,
+        cookie_jar=aiohttp.DummyCookieJar(),
+        headers={"User-Agent": USER_AGENT},
+    )
 
 
 async def _check_resolved(url: URL) -> None:

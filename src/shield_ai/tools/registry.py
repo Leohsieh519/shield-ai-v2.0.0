@@ -5,7 +5,7 @@
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import aiohttp
 
@@ -41,6 +41,7 @@ from shield_ai.tools.builtin import (
 from shield_ai.tools.builtin.discord_lookup import Lookup
 from shield_ai.tools.builtin.image import ImageChain
 from shield_ai.tools.builtin.memory import watch_external
+from shield_ai.tools.pages import PageCache
 from shield_ai.tools.taiwan import cwa_forecast, cwa_observation, ncdr_alerts
 
 
@@ -71,6 +72,8 @@ class ToolDeps:
     ncdr_proxy_url: str | None = None
     episodes: EpisodeStore | None = None
     """回顧記憶（#281）；None 時 `recall` 只查事實記憶。"""
+    pages: PageCache = field(default_factory=PageCache)
+    """`web_search` 和 `fetch_url` 共用的網頁全文（#623）。"""
 
 
 Builder = Callable[[ToolDeps], ToolSpec | None]

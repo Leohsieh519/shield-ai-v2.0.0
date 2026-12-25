@@ -442,7 +442,7 @@ Agent 輸出 ─▶ [模型審查] ─▶ Discord
 
 ### 6.4 執行環境隔離
 
-- `fetch_url` 經 `netguard`：只允許 http/https、解析 DNS 後擋私有 / 保留 IP、限制重導次數、回應大小上限 2 MB、逾時 15 秒。
+- `fetch_url` 經 `netguard`：只允許 http/https、解析 DNS 後擋私有 / 保留 IP、限制重導次數、回應大小上限 8 MB（和附件相同，#623）、逾時 15 秒。
 - 附件下載上限（預設 8 MB，圖片 5 MB，見 09 文件 §3.3），超過直接拒絕。
 - `calculate` 改用 AST 白名單運算器（禁止 `**` 超大指數），不使用 `eval`。
 - `code_exec`（Phase 4）在 **InstaBox VM 中每次新建的 exec 容器**裡執行：無網路、不掛載任何資料目錄、限 CPU / 記憶體 / 時間；只有 `code_exec` 使用名單中的人能用（F12）。bot 主機（512 MB）上**絕不執行**使用者程式碼。詳見 [`09-deployment.md`](09-deployment.md) §5.2。

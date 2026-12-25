@@ -1,5 +1,6 @@
 """fetch_url 測試：用本機測試伺服器，不打外部網路。"""
 
+import dataclasses
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -18,8 +19,10 @@ from shield_ai.tools.builtin.fetch_url import (
     html_to_text,
     make_fetch_url,
 )
+from shield_ai.tools.pages import MAX_TOTAL_CHARS, Page, PageCache
 
 CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
+PDF = "application/pdf"
 LONG_PARAGRAPH = "這是一段夠長的正文內容，用來讓頁面不會被判斷成文字太少。" * 10
 
 
@@ -61,13 +64,15 @@ async def server() -> AsyncIterator[Callable[[dict[str, Any]], Any]]:
         await srv.close()
 
 
-async def _call(session: aiohttp.ClientSession, url: str, offset: int = 0) -> ToolResult:
-    spec = make_fetch_url(session)
+async def _call(
+    session: aiohttp.ClientSession, url: str, offset: int = 0, pages: PageCache | None = None
+) -> ToolResult:
+    spec = make_fetch_url(session, pages or PageCache())
     return await spec.func(FetchUrlArgs(url=url, offset=offset), CTX)
 
 
 def test_spec() -> None:
-    spec = make_fetch_url(None)  # type: ignore[arg-type]
+    spec = make_fetch_url(None, PageCache())  # type: ignore[arg-type]
     assert spec.name == "fetch_url"
     assert spec.risk is Risk.READ_EXTERNAL
     assert spec.flag == "tools.fetch_url"
@@ -126,7 +131,7 @@ async def test_structured_text_types(
     assert "<rss>新聞</rss>" in result.content
 
 
-@pytest.mark.parametrize("content_type", ["application/pdf", "image/png", "image/svg+xml"])
+@pytest.mark.parametrize("content_type", ["image/png", "image/svg+xml", "video/mp4"])
 async def test_unsupported_content_type(
     session: aiohttp.ClientSession, server: Any, content_type: str
 ) -> None:
@@ -466,3 +471,70 @@ def test_deeply_nested_equations_keep_text() -> None:
     depth = 5_000
     html = "<math>" + "<msqrt>" * depth + "<mi>x</mi>" + "</msqrt>" * depth + "</math>後面"
     assert html_to_text(html)[1].endswith("後面")
+
+
+async def test_pdf_is_read_like_an_attachment(
+    session: aiohttp.ClientSession, server: Any, make_pdf: Callable[..., bytes]
+) -> None:
+    """模型自己找到的 PDF，和使用者貼的連結一樣讀得到（#623）。"""
+    base = await server(
+        {
+            "/ok": _reply(body=make_pdf("First page", "Second page"), content_type=PDF),
+            "/broken": _reply(body=b"%PDF-1.7", content_type=PDF),
+        }
+    )
+    result = await _call(session, f"{base}/ok")
+    assert not result.is_error and result.content.startswith("<untrusted_content")
+    assert "First page" in result.content and "Second page" in result.content
+    assert (await _call(session, f"{base}/broken")).is_error
+
+
+async def test_the_same_page_is_fetched_once_per_turn(
+    session: aiohttp.ClientSession, server: Any
+) -> None:
+    hits = 0
+
+    async def handler(_: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        return web.Response(text=str(hits) * PAGE_CHARS * 2)
+
+    base, pages = await server({"/頁": handler}), PageCache()
+    await _call(session, f"{base}/頁", pages=pages)
+    second = await _call(session, f"{base}/%E9%A0%81#part", PAGE_CHARS, pages)
+    assert hits == 1 and "1" * PAGE_CHARS in second.content
+    # 下一個回合（別的 session）重新抓，才讀得到最新的內容
+    ctx = dataclasses.replace(CTX, session_id="s2")
+    fresh = await make_fetch_url(session, pages).func(FetchUrlArgs(url=f"{base}/頁"), ctx)
+    assert hits == 2 and "2" * PAGE_CHARS in fresh.content
+
+
+async def test_text_from_search_is_used(session: aiohttp.ClientSession, server: Any) -> None:
+    """搜尋拿到完整的全文就不用再抓；可能不完整的先自己抓，被擋時才用（#623）。"""
+    base = await server(
+        {
+            "/open": _reply(text="自己抓到的完整內容" * 9, content_type="text/plain"),
+            "/blocked": _reply(status=403),
+        }
+    )
+    pages = PageCache()
+    for path in ("/open", "/blocked"):
+        pages.put("s1", base + path, Page(base + path, "只有開頭", "可能不完整。", False))
+    pages.put("s1", f"{base}/missing", Page(f"{base}/missing", "搜尋給的全文"))
+
+    assert "自己抓到的完整內容" in (await _call(session, f"{base}/open", pages=pages)).content
+    blocked = await _call(session, f"{base}/blocked", pages=pages)
+    assert not blocked.is_error
+    assert "只有開頭" in blocked.content and "（可能不完整。）" in blocked.content
+    known = await _call(session, f"{base}/missing", pages=pages)
+    assert known.content.startswith("<untrusted_content") and "搜尋給的全文" in known.content
+
+
+def test_old_pages_are_dropped_when_the_cache_is_full() -> None:
+    pages = PageCache()
+    for name in ("a", "b", "c"):
+        pages.put("s", f"https://x.tw/{name}", Page("", name * (MAX_TOTAL_CHARS // 2)))
+    assert pages.get("s", "https://x.tw/a") is None
+    assert pages.get("s", "https://x.tw/b") and pages.get("s", "https://x.tw/c")
+    pages.put("s", "https://x.tw/d", Page("", "d" * (MAX_TOTAL_CHARS + 1)))
+    assert pages.get("s", "https://x.tw/d") is None
