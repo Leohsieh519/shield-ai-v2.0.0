@@ -1,6 +1,7 @@
 """fetch_url 測試：用本機測試伺服器，不打外部網路。"""
 
 import dataclasses
+import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -272,6 +273,46 @@ def test_merged_cells_keep_columns_aligned(rows: str, expected: str) -> None:
     assert [line for line in text.split("\n") if line] == expected.split("\n")
 
 
+BODY = "<p>" + "正文" * 300 + "</p>"
+
+
+@pytest.mark.parametrize(
+    ("html", "kept", "dropped"),
+    [
+        # 選單裡還有選單（維基百科）：外層也要在對的地方結束
+        (f"<nav>選單<nav>子選單</nav>項目</nav>{BODY}後面<footer>版權</footer>", "後面", "單項版"),
+        (f"<div>登入</div><main>{BODY}<div role=navigation>語言<div>法</div>韓</div>後面</main>",
+         "後面", "登語韓"),
+        # 文章自己的頁尾是作者、出處
+        (f"<div>熱門</div><article>{BODY}<footer>記者</footer></article>", "記者", "熱"),
+        (f"{BODY}{BODY}{BODY}<article>{BODY}相關</article>後面", "後面", ""),
+        # 好幾篇是列表，每一篇都要
+        (f"<article>{BODY}甲</article><article>乙</article>丙", "甲乙丙", ""),
+        # 正文太少：多半是判斷錯了
+        (f"<nav>目錄</nav><main>載入中</main>{BODY}", "載", "目"),
+        (f"<nav>{BODY}</nav>頁面", "頁正", ""),
+        # 忘了寫結束標籤
+        (f"<nav>選單<main>{BODY}</main>", "正", "選"),
+        (f"<nav>選單{BODY}", "選正", ""),
+        # 版面用表格排的
+        (f"<table><tr><td>登入<tr><td><main>{BODY}</main></table>", "登正", ""),
+        (f"<table role=navigation><tr><td>相關</table>{BODY}", "正", "相"),
+    ],
+)  # fmt: skip
+def test_only_main_content_is_kept(html: str, kept: str, dropped: str) -> None:
+    text = html_to_text(html)[1]
+    assert all(char in text for char in kept)
+    assert not any(char in text for char in dropped)
+
+
+def test_deeply_nested_regions_stay_fast() -> None:
+    """每一層都要重看外面的每一層時，這一頁要好幾分鐘。"""
+    start = time.perf_counter()
+    text = html_to_text("<nav>" * 100_000 + "<p>x</p>" * 100_000 + "</nav>" * 100_000 + BODY)[1]
+    assert time.perf_counter() - start < 20
+    assert "正文" in text and "x" not in text
+
+
 def test_huge_spans_do_not_blow_up() -> None:
     cells = "<td rowspan=65534 colspan=1000>x" * 5_000
     text = html_to_text(f"<table><tr>{cells}{'<tr><td>a' * 1_000}</table>")[1]
@@ -509,25 +550,35 @@ async def test_the_same_page_is_fetched_once_per_turn(
     assert hits == 2 and "2" * PAGE_CHARS in fresh.content
 
 
-async def test_text_from_search_is_used(session: aiohttp.ClientSession, server: Any) -> None:
-    """搜尋拿到完整的全文就不用再抓；可能不完整的先自己抓，被擋時才用（#623）。"""
+async def test_text_from_search_is_only_a_fallback(
+    session: aiohttp.ClientSession, server: Any
+) -> None:
+    """搜尋給的全文可能只有一部分：先自己抓，抓不到或只抓到驗證頁時才用（#623、#626）。"""
+    hits = 0
+
+    async def blocked(_: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        return web.Response(status=403)
+
     base = await server(
         {
-            "/open": _reply(text="自己抓到的完整內容" * 9, content_type="text/plain"),
-            "/blocked": _reply(status=403),
+            "/open": _reply(text="自己抓到的內容" * 900, content_type="text/plain"),
+            "/check": _reply(text="請確認你是真人", content_type="text/plain"),
+            "/blocked": blocked,
         }
     )
-    pages = PageCache()
-    for path in ("/open", "/blocked"):
-        pages.put("s1", base + path, Page(base + path, "只有開頭", "可能不完整。", False))
-    pages.put("s1", f"{base}/missing", Page(f"{base}/missing", "搜尋給的全文"))
+    pages, found = PageCache(), "搜尋給的全文" * 1500
+    for path in ("/open", "/check", "/blocked"):
+        pages.put("s1", base + path, Page(base + path, found, "可能不完整。", fetched=False))
 
-    assert "自己抓到的完整內容" in (await _call(session, f"{base}/open", pages=pages)).content
-    blocked = await _call(session, f"{base}/blocked", pages=pages)
-    assert not blocked.is_error
-    assert "只有開頭" in blocked.content and "（可能不完整。）" in blocked.content
-    known = await _call(session, f"{base}/missing", pages=pages)
-    assert known.content.startswith("<untrusted_content") and "搜尋給的全文" in known.content
+    assert "自己抓到的內容" in (await _call(session, f"{base}/open", pages=pages)).content
+    assert "搜尋給的全文" in (await _call(session, f"{base}/check", pages=pages)).content
+    for offset in (0, PAGE_CHARS):  # 讀下一段時不用再試一次
+        result = await _call(session, f"{base}/blocked", offset, pages)
+        assert not result.is_error
+        assert "搜尋給的全文" in result.content and "（可能不完整。）" in result.content
+    assert hits == 1
 
 
 def test_old_pages_are_dropped_when_the_cache_is_full() -> None:
