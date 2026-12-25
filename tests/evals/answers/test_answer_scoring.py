@@ -146,3 +146,21 @@ def test_summary_lists_problems_and_totals():
     assert "沒有搜尋；explains" in text and "評審：只列點" in text
     assert "過程：use_skill → delegate" in text
     assert "| 0/1 | 1/1 | 0/1 |" in text
+
+
+async def test_judge_keeps_why_there_is_no_score() -> None:
+    """評審沒給分時留下原因，才分得出是格式不對還是服務太忙。"""
+    good = json.dumps({**dict.fromkeys(CRITERIA, True), "reason": "太短"})
+
+    class Judge:
+        def __init__(self, *replies: str) -> None:
+            self.replies = list(replies)
+
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            yield ChatChunk(text_delta=self.replies.pop(0))
+
+    sample = Sample("t", "direct", "問題", "重點")
+    scores, reason = await run.judge(Judge("不是 JSON", "{}", good), "m", sample, Answer(text="答"))
+    assert scores == dict.fromkeys(CRITERIA, True) and reason == "太短"
+    scores, reason = await run.judge(Judge("a", "b", "不是 JSON"), "m", sample, Answer(text="答"))
+    assert scores is None and "不是 JSON" in reason

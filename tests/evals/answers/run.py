@@ -135,7 +135,7 @@ async def respond(chat: ChatProvider, model: str, deps: ToolDeps, sample: Sample
         match event:
             case TurnCompleted():
                 answer.text = event.text
-            case ToolCallFinished(name=name, ok=ok, error=error):
+            case ToolCallFinished(name=name, ok=ok, error=error) if "›" not in name:
                 answer.steps.append(name if ok else f"{name}（失敗：{error}）")
             case TurnFailed():
                 answer.error = f"回答失敗：{event.message}"
@@ -149,19 +149,22 @@ async def respond(chat: ChatProvider, model: str, deps: ToolDeps, sample: Sample
 
 async def judge(
     chat: ChatProvider, model: str, sample: Sample, answer: Answer
-) -> tuple[dict[str, bool], str] | None:
-    """評審的結果；格式不對時再問一次，還是不對就是 None。"""
+) -> tuple[dict[str, bool] | None, str]:
+    """評審的（各項結果, 缺點）；問三次都沒有合格的結果就是 (None, 最後一次的原因)。"""
     messages = (Message("system", JUDGE_SYSTEM), Message("user", judge_prompt(sample, answer)))
-    for _ in range(2):
+    failed = ""
+    for _ in range(3):
         reply = ""
         try:
             async for chunk in chat.stream(ChatRequest(model=model, messages=messages)):
                 reply += chunk.text_delta or ""
-        except ProviderError:
+        except ProviderError as exc:
+            failed = str(exc)
             continue
         if (found := verdict(reply)) is not None:
             return found
-    return None
+        failed = f"格式不對：{reply[:200]!r}"
+    return None, failed
 
 
 def markdown(rows: Sequence[dict[str, Any]]) -> str:
@@ -195,11 +198,10 @@ async def evaluate(args: argparse.Namespace, targets: Sequence[Any], keys: dict[
         async def one(sample: Sample) -> dict[str, Any]:
             async with gate:
                 answer = await respond(chat, writer.model, deps, sample)
-                found = None
+                scores, reason = None, ""
                 if answer.text:
-                    found = await judge(critic, judge_target.model, sample, answer)
+                    scores, reason = await judge(critic, judge_target.model, sample, answer)
             print(f"完成 {sample.id}（{answer.seconds:.0f} 秒）", file=sys.stderr)
-            scores, reason = found or (None, "")
             return {
                 **asdict(sample),
                 "answer": asdict(answer),
