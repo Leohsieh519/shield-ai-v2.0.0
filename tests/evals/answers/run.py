@@ -3,7 +3,8 @@
 和 `tools/` 不同，這裡工具會執行：真的搜尋（Exa，扣額度）、讀網頁、派子 Agent、產生檔案。
 沒有接 Discord、資料庫、審查與記憶；天氣、記憶這類工具仍在清單上，但呼叫會失敗。
 
-- 程式檢查：該查的有沒有查、不該查的有沒有查、詳細研究有沒有附上有來源的 Markdown 檔。
+- 程式檢查：該查的有沒有查、讀了幾頁幾個網站、不該查的有沒有查、詳細研究有沒有附上有來源的
+  Markdown 檔。
 - 評審模型（`--judge`，用和回答不同的模型）：`answer_scoring.CRITERIA` 逐項判斷。
 
 每題的完整回答存在 `data/evals/`（不進版控）：`.md` 給人看，`.json` 給之後的版本比較用。
@@ -11,6 +12,7 @@
 用法（沒設定環境變數時會用隱藏輸入問金鑰）：
     uv run python tests/evals/answers/run.py
     uv run python tests/evals/answers/run.py --tier direct --model deepseek:deepseek-flash
+    uv run python tests/evals/answers/run.py --only look-links look-long-page
 """
 
 import argparse
@@ -64,6 +66,7 @@ from shield_ai.providers.base import (
 from shield_ai.providers.router import Choice, Router
 from shield_ai.safety import netguard
 from shield_ai.tools.base import ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.builtin.web_search import PARTIAL, UNOPENED
 from shield_ai.tools.registry import ToolDeps, build_tools
 
 SAMPLES = Path(__file__).with_name("samples.jsonl")
@@ -93,13 +96,17 @@ class NoSessions:
     async def delete_running(self, session_id: str) -> None: ...
 
 
-def counted(tool: ToolSpec, calls: list[str]) -> ToolSpec:
-    """執行成功就記下名稱；子 Agent 用的也會記到（同一份 `ToolSpec`）。"""
+def counted(tool: ToolSpec, answer: Answer) -> ToolSpec:
+    """執行成功就記下名稱與讀到的網頁；子 Agent 用的也會記到（同一份 `ToolSpec`）。"""
 
     async def run(args: Any, ctx: ToolContext) -> ToolResult:
         result = await tool.func(args, ctx)
         if not result.is_error:
-            calls.append(tool.name)
+            answer.calls.append(tool.name)
+            answer.pages.extend(u for u in result.sources if u not in answer.pages)
+            if tool.name == "web_search":
+                answer.unopened += result.content.count(UNOPENED)
+                answer.partial += result.content.count(PARTIAL)
         return result
 
     return replace(tool, func=run)
@@ -121,7 +128,7 @@ async def respond(chat: ChatProvider, model: str, deps: ToolDeps, sample: Sample
     built = build_tools(deps)
     loop = AgentLoop(
         router(chat, model),
-        tools=[counted(t, answer.calls) for t in built],
+        tools=[counted(t, answer) for t in built],
         agents=list(load_agents(CONFIG_DIR / "agents", {t.name for t in built}).values()),
         agent_router=lambda role: router(chat, model),
         system_prompt=SYSTEM_PROMPT,
@@ -188,6 +195,7 @@ def save(result: dict[str, Any]) -> Path:
 async def evaluate(args: argparse.Namespace, targets: Sequence[Any], keys: dict[str, str]) -> int:
     samples = [Sample(**json.loads(x)) for x in SAMPLES.read_text("utf-8").splitlines() if x]
     samples = [s for s in samples if not args.tier or s.tier in args.tier]
+    samples = [s for s in samples if not args.only or s.id in args.only]
     gate = asyncio.Semaphore(args.concurrency)
     writer, judge_target = targets
     async with aiohttp.ClientSession() as http, netguard.create_session() as web:
@@ -204,7 +212,7 @@ async def evaluate(args: argparse.Namespace, targets: Sequence[Any], keys: dict[
             print(f"完成 {sample.id}（{answer.seconds:.0f} 秒）", file=sys.stderr)
             return {
                 **asdict(sample),
-                "answer": asdict(answer),
+                "answer": {**asdict(answer), "sites": sorted(answer.sites)},
                 "problems": check(sample, answer),
                 "scores": scores,
                 "reason": reason,
@@ -225,7 +233,9 @@ def summary(rows: Sequence[dict[str, Any]]) -> str:
         missed = [k for k, ok in (scores or {}).items() if not ok]
         notes = [*row["problems"], *(["評審沒有給分"] if scores is None else missed)]
         used = (
-            f"搜尋 {answer['calls'].count('web_search')}、讀 {answer['calls'].count('fetch_url')}"
+            f"搜尋 {answer['calls'].count('web_search')}、讀 {len(answer['pages'])} 頁／"
+            f"{len(answer['sites'])} 站（打不開 {answer['unopened']}、"
+            f"用搜尋服務的內文 {answer['partial']}）"
         )
         share = f"清單 {list_share(answer['text']):.0%}"
         lines.append(
@@ -248,6 +258,7 @@ def main() -> int:
     parser.add_argument("--judge", default="aither:aither-titan", help="評審模型，`廠商:模型`")
     parser.add_argument("--concurrency", type=int, default=2)
     parser.add_argument("--tier", nargs="+", choices=TIERS, help="只跑這幾級（空格分隔）")
+    parser.add_argument("--only", nargs="+", metavar="ID", help="只跑這幾題（空格分隔）")
     args = parser.parse_args()
     # Agent 迴圈每一步都會印日誌；評測只看警告
     structlog.configure(wrapper_class=structlog.make_filtering_bound_logger(logging.WARNING))

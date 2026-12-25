@@ -8,6 +8,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 TIERS = ("direct", "look", "deep")
 CRITERIA: Mapping[str, str] = {
@@ -31,11 +32,13 @@ JUDGE_SYSTEM = (
     + "\n".join(f"- {k}：{v}" for k, v in CRITERIA.items())
 )
 MIN_SEARCHES = 3
-MIN_READS = 2
+MIN_PAGES: Mapping[str, int] = {"look": 2, "deep": 8}
+MIN_SITES = 2
 MIN_LINKS = 3
 MIN_CHAT_CHARS = 200
 MAX_LIST_SHARE = 0.5
-"""詳細研究：至少搜尋幾次、讀幾個網頁、報告裡幾個不同的網址、聊天室的重點至少幾個字。
+"""`MIN_PAGES`、`MIN_SITES`：各級至少讀到幾頁；有搜尋時至少來自幾個網站（#626）。
+詳細研究另外看：至少搜尋幾次、報告裡幾個不同的網址、聊天室的重點至少幾個字。
 `MAX_LIST_SHARE`：標題、清單、表格最多佔幾成的行數（`lists` 的題目除外）。"""
 SIMPLIFIED = frozenset("这们说时对为发过还进让认问题关车门难终样")
 """臺灣不會用的簡體字；只挑常見、日文也不用的。"""
@@ -55,6 +58,8 @@ class Sample:
     """這題的回答一定要做到的事，給評審模型看。"""
     lists: bool = False
     """步驟、比較這類本來就適合列點的題目，不檢查清單的比例。"""
+    pages: int | None = None
+    """至少讀到幾頁；None 用 `MIN_PAGES`。只看使用者給的一頁就夠的題目填 1。"""
 
 
 @dataclass(slots=True)
@@ -63,17 +68,27 @@ class Answer:
     files: dict[str, str] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
     """執行成功的工具，包含子 Agent 用的。"""
+    pages: list[str] = field(default_factory=list)
+    """讀到的網址（不重複），包含搜尋時程式自己打開的。"""
+    unopened: int = 0
+    """搜尋時打不開的網頁。"""
+    partial: int = 0
+    """搜尋時打不開、改用搜尋服務內文的網頁；換成不附內文的來源後會變成打不開。"""
     steps: list[str] = field(default_factory=list)
     """主要的 Agent 依序用的工具（不含子 Agent 裡面的），失敗的後面加原因；找問題用。"""
     error: str | None = None
     seconds: float = 0.0
+
+    @property
+    def sites(self) -> set[str]:
+        return {(urlsplit(url).hostname or "").removeprefix("www.") for url in self.pages}
 
 
 def check(sample: Sample, answer: Answer) -> list[str]:
     """程式查得出來的問題；空的代表都沒問題。"""
     if answer.error:
         return [answer.error]
-    searches, reads = answer.calls.count("web_search"), answer.calls.count("fetch_url")
+    searches = answer.calls.count("web_search")
     out = []
     if not sample.lists and list_share(answer.text) > MAX_LIST_SHARE:
         out.append("大多是標題和清單")
@@ -83,13 +98,16 @@ def check(sample: Sample, answer: Answer) -> list[str]:
     if _LATEX.search(answer.text):
         out.append("用了 Discord 不會顯示的公式")
     if sample.tier == "direct":
-        return [*out, "不用查卻去查了"] if searches + reads else out
+        return [*out, "不用查卻去查了"] if searches or answer.pages else out
+    pages = MIN_PAGES[sample.tier] if sample.pages is None else sample.pages
+    if len(answer.pages) < pages:
+        out.append(f"只讀到 {len(answer.pages)} 頁")
+    if searches and len(answer.sites) < MIN_SITES:
+        out.append(f"只看了 {len(answer.sites)} 個網站")
     if sample.tier == "look":
-        return out if searches else [*out, "沒有搜尋"]
+        return out
     if searches < MIN_SEARCHES:
         out.append(f"只搜尋 {searches} 次")
-    if reads < MIN_READS:
-        out.append(f"只讀 {reads} 個網頁")
     reports = [content for name, content in answer.files.items() if name.endswith(".md")]
     if not reports:
         out.append("沒有附 Markdown 檔")
