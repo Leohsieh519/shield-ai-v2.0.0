@@ -37,6 +37,7 @@ from shield_ai.agent.loop import (
     CREATOR,
     CUT_OFF,
     GO_ON,
+    KEEP_GOING,
     LAST_STEP,
     MAX_INPUT_CHARS,
     NEXT_STEP,
@@ -1578,6 +1579,25 @@ async def test_tool_files_become_events() -> None:
     assert isinstance(events[-1], TurnCompleted)
     # 模型只看到工具回傳的文字，看不到檔案內容
     assert tool_messages(provider.requests[1]) == {"c1": "已產生"}
+
+
+async def test_blank_after_a_file_goes_on_with_tools() -> None:
+    """報告寫到一半模型回空白時，以前會當成做完，只留下半份報告、沒有回答（#617）。"""
+    make = calls(("c", "make", {"value": "x"}))
+    provider = FakeProvider(make, text(""), make, text(""), text("重點"))
+    events = await run(provider, [file_tool(FileProduced("a.md", data=b"# hi"))])
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == "重點"
+    asked = [r for r in provider.requests if r.messages[-1] == KEEP_GOING]
+    assert asked == [provider.requests[2], provider.requests[4]]  # 每次回空白都再請一次
+    assert all(r.tools and r.tool_choice == "auto" for r in asked)
+
+
+async def test_blank_after_a_file_still_delivers_the_file() -> None:
+    make = calls(("c", "make", {"value": "x"}))
+    provider = FakeProvider(make, text(""), text(""), text(""))
+    events = await run(provider, [file_tool(FileProduced("a.md", data=b"# hi"))])
+    assert len(provider.requests) == 4 and not provider.requests[-1].tools
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == ""
 
 
 async def test_tool_files_are_moderated() -> None:

@@ -224,6 +224,12 @@ CUT_OFF = Message(
     "要附的檔案控制在 2500 字以內，只留最重要的內容。",
 )
 """輸出被切掉、什麼都沒收到時，附在下一次請求的尾端（#581）。"""
+KEEP_GOING = Message(
+    "system",
+    "你剛才沒有寫任何文字，也沒有使用工具，但使用者還沒有看到回答。"
+    "還有沒做完的部分就繼續用工具做；都做完了就直接寫出給使用者的回答。",
+)
+"""已經有檔案、卻回空白時附在下一次請求的尾端：報告可能只寫到一半（#617）。"""
 GO_ON = Message(
     "user",
     "上面的回答太長，寫到一半被切掉了。從斷掉的地方直接接著寫完，不要重複前面寫過的，也不要說明。",
@@ -804,6 +810,7 @@ class AgentLoop:
         used: Choice | None = None
         retried = False  # 模型回空白時，不給工具再問一次（#581）
         cut = -1  # 哪一步的輸出被切掉、已經請模型寫短一點；一個回合只給一次機會
+        idle = -1  # 哪一步已經有檔案卻回空白、請模型繼續過；同一步只請一次
         resumed = False  # 回答寫到一半被切掉，已經請模型接著寫；一個回合一次
         joining = False  # 這次的文字要直接接在上一次後面
         begun = time.monotonic()
@@ -824,7 +831,8 @@ class AgentLoop:
                 closing = LAST_STEP
             elif 0 < step >= self._max_steps - LOW_STEPS:
                 closing = _steps_left(self._max_steps - step)
-            tail = [m for m in (recitation, closing, CUT_OFF if cut == step else None) if m]
+            nudge = CUT_OFF if cut == step else KEEP_GOING if idle == step else None
+            tail = [m for m in (recitation, closing, nudge) if m]
             choices = await self._choices(turn)
             tools = offered(
                 self._tools.values(),
@@ -946,7 +954,7 @@ class AgentLoop:
                 resumed = joining = True
                 log.info("answer_cut_off", step=step, model=used.model_id if used else None)
                 continue
-            if not calls and not turn.files and not answer.strip():
+            if not calls and not answer.strip():
                 log.warning(
                     "blank_answer",
                     step=step,
@@ -960,11 +968,15 @@ class AgentLoop:
                     # 寫檔案寫到一半被切掉時，有些供應商會把整個工具呼叫丟掉；留著工具讓它寫短一點
                     cut = step
                     continue
-                if retried:
+                if turn.files and not last and idle != step:
+                    idle = step
+                    continue
+                if not retried:
+                    retried = True
+                    continue
+                if not turn.files:
                     yield TurnFailed(NO_ANSWER, retryable=True)
                     return
-                retried = True
-                continue
             messages.append(
                 Message(
                     "assistant",
