@@ -2363,6 +2363,24 @@ async def test_delegate_concludes_on_last_step() -> None:
     assert "結論" in tool_messages(parent.requests[1])["0"]
 
 
+async def test_delegate_concludes_before_the_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """以前時限一到，查到的資料整份丟掉，主要的回答只好從頭再查（#581）。"""
+    monkeypatch.setattr("shield_ai.agent.loop.WRAP_UP_S", -1.0)  # 第一步之後就算超過
+    child = FakeProvider(calls(("a", "search", {"value": "1"})), text("結論"))
+    parent = FakeProvider(calls(delegation()), text("完成"))
+    await run(
+        parent,
+        [make_tool("search")],
+        agents=[RESEARCHER],
+        agent_router=lambda role: Router.fixed(child, role, role),
+    )
+    # 三步裡的第二步就收尾；主要的回答不受影響
+    assert [r.tool_choice for r in child.requests] == ["auto", "none"]
+    assert child.requests[-1].messages[-1] == LAST_STEP
+    assert "結論" in tool_messages(parent.requests[1])["0"]
+    assert [r.tool_choice for r in parent.requests] == ["auto", "auto"]
+
+
 async def test_cancel_delegates() -> None:
     started = asyncio.Event()
     stopped = asyncio.Event()

@@ -51,7 +51,7 @@ from shield_ai.agent.ask_user import (
 )
 from shield_ai.agent.billing import NO_POINTS_FOR_TOOL, Charge, TurnBilling
 from shield_ai.agent.compaction import compact, needs_compaction
-from shield_ai.agent.delegate import DELEGATE, AgentSpec, DelegateArgs, delegate_tool
+from shield_ai.agent.delegate import DELEGATE, WRAP_UP_S, AgentSpec, DelegateArgs, delegate_tool
 from shield_ai.agent.events import (
     AgentEvent,
     ApprovalRequested,
@@ -272,8 +272,8 @@ def _merge(calls: dict[int, _PartialCall], delta: ToolCallDelta) -> None:
 def _steps_left(left: int) -> Message:
     return Message(
         "system",
-        f"還剩 {left} 步，最後一步不能使用工具。只補查真的還缺的資料，夠了就直接寫出回答；"
-        "需要附檔案時，現在就建立。",
+        f"還剩 {left} 步，最後一步不能使用工具。不要再查新的資料，用手上的資料收尾："
+        "要附檔案就現在建立或接著寫完，不用附檔案就直接寫出回答。",
     )
 
 
@@ -743,11 +743,14 @@ class AgentLoop:
         cut = -1  # 哪一步的輸出被切掉、已經請模型寫短一點；一個回合只給一次機會
         resumed = False  # 回答寫到一半被切掉，已經請模型接著寫；一個回合一次
         joining = False  # 這次的文字要直接接在上一次後面
+        begun = time.monotonic()
         while (step := turn.step) < self._max_steps:
             if session_id in self._cancelled:
                 yield TurnFailed("已停止")
                 return
-            last = retried or step == self._max_steps - 1
+            # 子 Agent 到了時限會整份丟掉，所以快到時先用查到的資料寫結論（#581）
+            late = parent is not None and step > 0 and time.monotonic() - begun > WRAP_UP_S
+            last = retried or late or step == self._max_steps - 1
             if last and step > 0 and not retried:
                 # 前面每一步都在用工具，步數用完：這一步強制直接回答（#259 決定維持自動總結）
                 yield StateChanged("limit")

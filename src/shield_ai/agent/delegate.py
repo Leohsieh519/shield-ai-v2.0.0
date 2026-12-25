@@ -11,6 +11,10 @@ from shield_ai.tools.base import Risk, ToolFunc, ToolSpec
 
 log = structlog.get_logger(__name__)
 DELEGATE = "delegate"
+TIMEOUT_S = 300.0
+"""一次委派的時限；到了就整份失敗。查得仔細比快重要（#597）。"""
+WRAP_UP_S = 180.0
+"""子 Agent 做到這麼久就不再用工具，用查到的資料寫結論；要比時限早，才來得及寫完（#581）。"""
 
 
 class AgentSpec(BaseModel):
@@ -57,5 +61,5 @@ def delegate_tool(agents: Mapping[str, AgentSpec], run: ToolFunc) -> ToolSpec:
         risk=Risk.NONE,
         flag="tools.delegate",
         parallel_safe=True,
-        timeout_s=120,
+        timeout_s=TIMEOUT_S,
     )
