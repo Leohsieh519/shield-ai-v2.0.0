@@ -14,6 +14,8 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT, within_limits
 from shield_ai.adapters.discord.ui.cards.answer import (
     MAX_PLAN_ITEMS,
+    MAX_SOURCE_URL,
+    MAX_SOURCES,
     AnswerState,
     _footer,
     render_answer,
@@ -311,3 +313,37 @@ def test_footer_shows_thinking_effort() -> None:
 def test_footer_shows_billing_notice() -> None:
     text = _footer(AnswerState(text="好", done=True, model="M", notice="🪙 點數不夠\n🎉 試用中"))
     assert text == "-# M\n-# 🪙 點數不夠\n-# 🎉 試用中"
+
+
+def test_sources_list_each_site_once_above_footer() -> None:
+    """#597：同一個網站只列一次；括號不會讓連結提早結束；格式錯誤的網址略過。"""
+    urls = (
+        "https://www.bbc.com/a_(b)?q=1%20",
+        "https://bbc.com/c",
+        "http://[壞掉",
+        "https://long.tw/" + "x" * MAX_SOURCE_URL,
+    )
+    state = AnswerState(text="好", done=True, model="M", sources=urls)
+    texts = [c["content"] for c in _components(state, "好")[0]["components"] if "content" in c]
+    assert texts == [
+        "好",
+        "-# 🔗 來源：[bbc.com](https://www.bbc.com/a_%28b%29?q=1%20)・long.tw",
+        "-# M",
+    ]
+
+
+def test_many_sources_are_capped() -> None:
+    urls = tuple(f"https://s{i}.tw/" for i in range(MAX_SOURCES + 3))
+    dumped = str(_components(AnswerState(text="好", done=True, sources=urls), "好"))
+    assert "s4.tw" in dumped and "s5.tw" not in dumped and "等 8 頁" in dumped
+
+
+def test_sources_are_dropped_when_the_card_is_full() -> None:
+    urls = tuple(f"https://s{i}.tw/{'x' * 150}" for i in range(MAX_SOURCES))
+    state = AnswerState(text="字", done=True, model="M", sources=urls)
+    full = render_answer(state, "字" * CHUNK_LIMIT)
+    assert within_limits(full) and "來源" not in str(full.to_components())
+    assert "來源" in str(render_answer(state, "字").to_components())
+    # 還沒完成、不是最後一則時不列
+    assert "來源" not in str(_components(AnswerState(text="字", sources=urls), "字"))
+    assert "來源" not in str(_components(state, "字", last=False))

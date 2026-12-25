@@ -6,12 +6,14 @@
 每一段各自呼叫一次 `render_answer`，只有最後一段帶狀態行 / 頁尾。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from urllib.parse import quote, urlsplit
 
 import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ui import theme
+from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.adapters.discord.ui.cards.approval import render_approval
 from shield_ai.adapters.discord.ui.cards.question import render_questions
 from shield_ai.adapters.discord.ui.cards.task_controls import paused_controls, running_controls
@@ -30,6 +32,11 @@ ANSWER_TEXT_ID = 100
 
 比一則訊息的元件上限（40）大，不會和 Discord 自動編的 id 重複。
 """
+
+MAX_SOURCES = 5
+"""來源最多列幾個網站，其餘只寫網頁數。"""
+MAX_SOURCE_URL = 200
+"""網址太長時只寫網站名稱、不附連結：卡片總共只有 4000 字。"""
 
 _PLAN_ICONS = {"done": "✅", "in_progress": "⏳", "pending": "⬜"}
 MAX_ACTIVITY = 3
@@ -82,6 +89,8 @@ class AnswerState:
     """這次回答開始了新的對話；頁尾加上「🆕 新對話」（11 §2.1）。"""
     notice: str | None = None
     """計費說明與活動公告（`TurnCompleted.notice`，每行自己帶圖示），頁尾每行各一列（#318）。"""
+    sources: tuple[str, ...] = ()
+    """這回合讀過的網址；完成的卡片在頁尾上面列出網站（#597）。"""
     incognito: bool = False
     """提問者開著無痕模式；頁尾加上「🕶 無痕模式」（11 §3.9）。"""
     files: tuple[FileProduced, ...] = ()
@@ -142,6 +151,29 @@ def _file_items(files: tuple[FileProduced, ...]) -> list[ui.Item[ui.LayoutView]]
         items.append(ui.MediaGallery(*images))
     items.extend(ui.File(f"attachment://{f.name}") for f in files if f.data is not None)
     return items
+
+
+def _sources(urls: tuple[str, ...]) -> str:
+    """每個網站列一次，連到第一個讀過的網頁。
+
+    只顯示網站名稱：網頁標題是外部內容，沒有經過輸出審查。
+    """
+    sites: dict[str, str] = {}
+    for url in urls:
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:  # 搜尋結果裡格式錯誤的網址
+            continue
+        if host:
+            # 括號、空白與角括號會讓 markdown 連結提早結束
+            sites.setdefault(host.removeprefix("www."), quote(url, safe=":/?#@!$&*+,;=%~'"))
+    links = [
+        f"[{host}]({url})" if len(url) <= MAX_SOURCE_URL else host for host, url in sites.items()
+    ]
+    if not links:
+        return ""
+    more = f" 等 {len(urls)} 頁" if len(links) > MAX_SOURCES else ""
+    return f"-# 🔗 來源：{'・'.join(links[:MAX_SOURCES])}{more}"
 
 
 def _footer(state: AnswerState) -> str:
@@ -250,6 +282,8 @@ def render_answer(
             items.append(
                 _memory_note("我記住了", state.learned, theme.FORGET_LABEL, state.forget_id)
             )
+        if state.done and (sources := _sources(state.sources)):
+            items.append(ui.TextDisplay(sources))
         footer = _footer(state) if ended else ""
         if footer:
             items.append(ui.TextDisplay(footer))
@@ -294,6 +328,8 @@ def render_answer(
         )
     if last and state.approving is not None:
         view.add_item(render_approval(state.approving.event, state.approving.session_id))
+    if state.sources and not within_limits(view):  # 答案很長、放不下時不列來源
+        return render_answer(replace(state, sources=()), part, first=first, last=last)
     return view
 
 
