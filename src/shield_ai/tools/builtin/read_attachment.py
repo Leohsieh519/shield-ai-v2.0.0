@@ -26,12 +26,11 @@ from shield_ai.safety.moderation.violations import (
     report,
 )
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
+from shield_ai.tools.passages import MAX_FIND_CHARS, PAGE_CHARS, read_part
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
 
-PAGE_CHARS = 8000
-"""每次回傳的字數。"""
 CSV_PREVIEW_ROWS = 20
 """CSV 第一次讀先給欄位名稱與前 20 列（12 §2.2）。"""
 
@@ -47,6 +46,14 @@ class ReadAttachmentArgs(BaseModel):
         default=None,
         ge=1,
         description="PDF page, PowerPoint slide or Excel sheet to start from (ignores offset)",
+    )
+    find: str = Field(
+        default="",
+        max_length=MAX_FIND_CHARS,
+        description=(
+            "What to look for in a long file: key words in its language, with synonyms. "
+            "Gives the opening, section titles and matching passages; leave out offset and page"
+        ),
     )
 
 
@@ -79,12 +86,13 @@ async def _read(
         if args.page > len(file.pages):
             return _error(f"附件 {args.id} 只讀得到 {len(file.pages)} 頁。")
         offset = file.pages[args.page - 1]
-    preview = offset == 0 and file.media_type == CSV
+    find = args.find if args.page is None else ""
+    preview = offset == 0 and file.media_type == CSV and not find
+    size = PAGE_CHARS
     if preview:
         rows = file.text.splitlines(keepends=True)[: CSV_PREVIEW_ROWS + 1]
-        page = "".join(rows)[:PAGE_CHARS]
-    else:
-        page = file.text[offset : offset + PAGE_CHARS]
+        size = min(size, sum(map(len, rows)))
+    page, note = await read_part(file.text, offset, find, size)
     if offset and not page:
         return _error(f"offset 超過全文長度（共 {len(file.text)} 字）。")
     if moderator is not None:
@@ -116,11 +124,8 @@ async def _read(
     notes = [file.note] if file.note else []
     if preview:
         notes.append(f"這是欄位名稱與前 {CSV_PREVIEW_ROWS} 列")
-    end = offset + len(page)
-    if end < len(file.text):
-        notes.append(
-            f"全文共 {len(file.text)} 字，這裡是第 {offset}–{end} 字；用 offset={end} 讀下一段"
-        )
+    if note:
+        notes.append(note)
     if notes:
         page += "\n\n" + "\n".join(f"（{note}。）" for note in notes)
     return ToolResult.untrusted(page, source=f"附件 {args.id}：{file.name}")
@@ -145,8 +150,9 @@ def make_read_attachment(
         ),
         when_to_use=(
             "the answer needs its content. Long content comes in parts; the result gives the next "
-            "offset. PDF pages start with 〔第 N 頁〕, slides with 〔投影片 N〕, sheets with "
-            "〔工作表 N：name〕; use page to jump. Read only what you need."
+            "offset, or use find to get only the relevant passages. PDF pages start with "
+            "〔第 N 頁〕, slides with 〔投影片 N〕, sheets with 〔工作表 N：name〕; "
+            "use page to jump. Read only what you need."
         ),
         examples=(ToolExample("「[附件 1] 第 3 頁在講什麼」", {"id": 1, "page": 3}),),
         args_model=ReadAttachmentArgs,

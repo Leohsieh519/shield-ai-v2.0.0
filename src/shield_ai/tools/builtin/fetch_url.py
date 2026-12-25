@@ -4,8 +4,8 @@
 - HTML 用標準函式庫 `html.parser` 串流轉文字，不建 DOM、不新增相依（主機磁碟很小，09 §2）。
 - 網頁只留正文：不讀選單，有 `<main>` 時只讀它；判斷不出正文時給整頁（#626）。
 - PDF、Office 檔案和使用者附上的檔案用同一套讀法。
-- 只回傳一段文字，後面的內容用 `offset` 讀。同一回合裡讀過的放在 `PageCache`，不用重抓；
-  網站擋掉自動讀取時，用搜尋順便拿到的全文（#623）。
+- 只回傳一段文字，後面的內容用 `offset` 讀，或用 `find` 挑出有關的段落（#626）。
+- 同一回合裡讀過的放在 `PageCache`，不用重抓；網站擋掉自動讀取時，用搜尋順便拿到的全文（#623）。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
@@ -27,12 +27,11 @@ from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.builtin.mathml import MathReader
 from shield_ai.tools.pages import Page, PageCache
+from shield_ai.tools.passages import MAX_FIND_CHARS, read_part
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
 
-PAGE_CHARS = 8000
-"""每次回傳的字數。"""
 THIN_TEXT_CHARS = 200
 """HTML 轉出來的文字少於這個字數時，提示可能是 JavaScript 渲染的頁面。"""
 
@@ -48,6 +47,7 @@ _BLOCK_TAGS = {
     "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "legend", "li", "main",
     "nav", "ol", "option", "p", "pre", "section", "summary", "table", "tr", "ul",
 }  # fmt: skip
+_HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _CHROME_ROLES = {"contentinfo", "navigation", "search"}
 MAX_REGION_DEPTH = 50
 """選單、正文這些區塊最多記幾層；惡意網頁疊很多層時不能拖慢 bot。"""
@@ -79,6 +79,14 @@ class FetchUrlArgs(BaseModel):
         default=0,
         ge=0,
         description="Character offset to start from; use the value the previous result gives",
+    )
+    find: str = Field(
+        default="",
+        max_length=MAX_FIND_CHARS,
+        description=(
+            "What to look for on a long page: key words in the page's language, with synonyms. "
+            "Gives the opening, section titles and matching passages"
+        ),
     )
 
 
@@ -392,6 +400,8 @@ class _TextExtractor(HTMLParser):
                 self._lists.append(_number(attrs, "start", 1) if numbered else None)
             elif tag == "li":
                 self._start_item(attrs)
+            elif tag in _HEADINGS and not any(table.row for table in self._tables):
+                self._marker += "#" * int(tag[1]) + " "  # 和 Word 的標題一樣用 Markdown
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "math" or tag in _BLOCK_TAGS:
@@ -423,7 +433,7 @@ class _TextExtractor(HTMLParser):
                 self._pre = max(0, self._pre - 1)
             elif tag in ("ol", "ul") and self._lists:
                 self._lists.pop()
-            elif tag == "li":
+            elif tag == "li" or tag in _HEADINGS:
                 self._marker = ""
             self._break(tag)
             self._leave(tag)
@@ -560,16 +570,12 @@ async def _fetch_url(
         known = replace(known, fetched=True)  # 讀下一段時不用再試一次
         pages.put(ctx.session_id, args.url, known)
 
-    text = known.text
-    page = text[args.offset : args.offset + PAGE_CHARS]
-    end = args.offset + len(page)
+    page, note = await read_part(known.text, args.offset, args.find)
+    if args.offset and not page:
+        return _error(f"offset 超過全文長度（共 {len(known.text)} 字）。")
     notes = [known.note] if known.note else []
-    if end < len(text):
-        notes.append(
-            f"全文共 {len(text)} 字，這裡是第 {args.offset}–{end} 字；用 offset={end} 讀下一段。"
-        )
-    elif args.offset and not page:
-        return _error(f"offset 超過全文長度（共 {len(text)} 字）。")
+    if note:
+        notes.append(f"{note}。")
     if notes:
         page += "\n\n" + "\n".join(f"（{note}）" for note in notes)
     return ToolResult.untrusted(page, source=known.url, sources=(known.url,))
@@ -585,7 +591,7 @@ def make_fetch_url(session: aiohttp.ClientSession, pages: PageCache) -> ToolSpec
         name="fetch_url",
         description=(
             "Read the page or PDF at a URL. Long pages come in parts; "
-            "the result gives the next offset."
+            "the result gives the next offset, or use find to get only what you need."
         ),
         when_to_use="the user gives a URL, or a search result needs reading in full.",
         when_not_to_use="there is no URL yet: web_search first.",
