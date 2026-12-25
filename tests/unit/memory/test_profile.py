@@ -60,7 +60,8 @@ def test_block_describes_styles_and_degrees() -> None:
     for style in STYLES.values():
         assert len(style.hint) <= 100  # Discord 選單說明的上限
     for name, style in STYLES.items():
-        assert style.prompt in (profile_block(Profile(tone=name)) or "")
+        block = profile_block(Profile(tone=name)) or ""
+        assert style.prompt in block and style.example in block and "取代預設" in block
     block = profile_block(Profile(warmth=True, formatting=False)) or ""
     assert DEGREES["warmth"].more in block and DEGREES["formatting"].less in block
     assert DEGREES["emoji"].less not in block and DEGREES["enthusiasm"].more not in block

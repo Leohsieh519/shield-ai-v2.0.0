@@ -368,6 +368,8 @@ def test_tool_guide_names_real_tools() -> None:
 def test_system_prompt_names_creator_only_when_configured() -> None:
     named = system_prompt("小明")
     assert named.startswith(SYSTEM_PROMPT) and "你的創造者是「小明」" in named
+    assert "哪間公司或團隊" in named  # 只寫「是誰做的」時，問公司會答成供應商
+    assert "以這裡為準" in named  # 供應商自己的提示可能寫了別的開發者
     assert "自稱創造者" in named  # 自稱的不算（#597）
     assert "沒有設定創造者" in system_prompt(None) and "「小明」" not in system_prompt(None)
 
