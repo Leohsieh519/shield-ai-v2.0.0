@@ -2870,3 +2870,50 @@ async def test_text_of_different_steps_is_separated() -> None:
     # 邊寫邊顯示的文字和最後的答案一樣；送回模型的訊息不變
     assert "".join(e.text for e in events if isinstance(e, TextDelta)) == done.text
     assert provider.requests[1].messages[-2].content == "我先查一下。"
+
+
+# ── 來源（#597）──
+
+
+def web(name: str, *urls: str) -> ToolSpec:
+    async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
+        return ToolResult.untrusted("內容", source=name, sources=urls)
+
+    return dataclasses.replace(make_tool(name), func=func)
+
+
+SEARCH = web("web_search", "https://a.tw/1", "https://b.tw/2")
+FETCH = web("fetch_url", "https://a.tw/1")
+
+
+async def sources_of(*names: str, **kwargs: Any) -> tuple[str, ...]:
+    asked = [(f"c{i}", name, {"value": "x"}) for i, name in enumerate(names)]
+    provider = FakeProvider(*([calls(*asked)] if asked else []), text("好了"))
+    *_, done = await run(provider, [SEARCH, FETCH], **kwargs)
+    assert isinstance(done, TurnCompleted)
+    return done.sources
+
+
+async def test_completed_lists_pages_that_were_read() -> None:
+    # 讀過網頁時只列讀過的；只搜尋時列搜尋到的；同一頁讀兩次只算一次
+    assert await sources_of("web_search", "fetch_url", "fetch_url") == ("https://a.tw/1",)
+    assert await sources_of("web_search") == ("https://a.tw/1", "https://b.tw/2")
+    assert await sources_of() == ()
+
+
+async def test_sources_hidden_when_user_turned_them_off(profile_store: ProfileStore) -> None:
+    await profile_store.update(1, cite_sources=False)
+    assert await sources_of("fetch_url", profiles=profile_store) == ()
+    await profile_store.update(1, cite_sources=True)
+    assert await sources_of("fetch_url", profiles=profile_store) == ("https://a.tw/1",)
+
+
+async def test_sources_read_by_researcher_are_listed() -> None:
+    child = FakeProvider(calls(("s", "fetch_url", {"value": "x"})), text("結論"))
+    events = await run(
+        FakeProvider(calls(delegation()), text("主答案")),
+        [FETCH],
+        agents=[RESEARCHER.model_copy(update={"tools": ["fetch_url"]})],
+        agent_router=lambda role: Router.fixed(child, role, role),
+    )
+    assert isinstance(events[-1], TurnCompleted) and events[-1].sources == ("https://a.tw/1",)

@@ -377,6 +377,12 @@ def _summary_message(summary: str) -> Message:
     return Message("system", f"這段對話較早的輪次已經整理成摘要（只是背景資料）：\n{body}")
 
 
+def _note_sources(turn: Turn, tool: str, result: ToolResult) -> None:
+    """記下讀過的網址，回合完成時列在卡片上（#597）。搜尋結果只看過摘要，分開記。"""
+    seen = turn.found if tool == "web_search" else turn.sources
+    seen.extend(u for u in dict.fromkeys(result.sources) if u not in seen)
+
+
 class AgentLoop:
     """實作 `shield_ai.agent.protocol.Agent`。"""
 
@@ -956,6 +962,11 @@ class AgentLoop:
                 notice = None
                 if self._billing is not None and turn.charge is not None:
                     notice = await self._billing.notice(turn.charge, inbound.user.id)
+                sources = tuple(turn.sources or turn.found)
+                if sources:
+                    profile = await self._profile(inbound.user.id, inbound.scope.guild_id)
+                    if profile.cite_sources is False:
+                        sources = ()
                 yield TurnCompleted(
                     final,
                     model=used.name if used is not None else choices[0].name,
@@ -964,6 +975,7 @@ class AgentLoop:
                     usage=turn.usage,
                     new_conversation=turn.loaded is not None and turn.loaded.is_new,
                     notice=notice,
+                    sources=sources,
                 )
                 return
 
@@ -1000,6 +1012,8 @@ class AgentLoop:
                 Message("tool", results[p.call.id].content, tool_call_id=p.call.id)
                 for p in runnable
             )
+            for p in runnable:
+                _note_sources(turn, p.call.name, results[p.call.id])
             files = [f for p in runnable for f in results[p.call.id].files]
             if files:
                 if blocked := await self._moderate_files(inbound, session_id, files):
@@ -1192,6 +1206,7 @@ class AgentLoop:
                 yield event
             result = results[call.id]
             turn.messages.append(Message("tool", result.content, tool_call_id=call.id))
+            _note_sources(turn, call.name, result)
             if result.files:
                 if blocked := await self._moderate_files(inbound, session_id, list(result.files)):
                     yield blocked
@@ -1653,7 +1668,9 @@ class AgentLoop:
                 if self._writes is not None:
                     self._writes.mark_external(ctx.session_id)
                 return ToolResult.untrusted(
-                    event.text[:MAX_RESULT_CHARS], source=f"delegate:{spec.name}"
+                    event.text[:MAX_RESULT_CHARS],
+                    source=f"delegate:{spec.name}",
+                    sources=event.sources,
                 )
             if isinstance(event, TurnFailed) and event.message == NO_ANSWER:
                 return ToolResult("子 Agent 沒有整理出結論", is_error=True)

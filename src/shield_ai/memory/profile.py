@@ -148,8 +148,8 @@ def profile_block(profile: Profile) -> str | None:
         lines.append(f"- 回答長度：{LENGTHS[profile.length]}")
     if profile.emoji is not None:
         lines.append("- 可以適度使用表情符號" if profile.emoji else "- 不要使用表情符號")
-    if profile.cite_sources is not None:
-        lines.append("- 用到查詢結果時附上來源" if profile.cite_sources else "- 不用附上來源")
+    if profile.cite_sources is False:  # 要附的時候由程式列在卡片上（#597）
+        lines.append("- 不用附上來源")
     if profile.custom_about:
         lines.append("- 使用者希望你知道的關於他的事：\n" + _custom(profile.custom_about))
     if profile.custom_style:

@@ -51,6 +51,10 @@ class Turn:
     """使用者選了「本任務都允許」的工具名稱（#269）：這個 Session 之後不再問。"""
     files: list[str] = field(default_factory=list)
     """這個任務產出的檔名，依產出的順序；任務完成時寫進回顧記憶（#281）。"""
+    sources: list[str] = field(default_factory=list)
+    """讀過的網址，依讀到的順序（`ToolResult.sources`，#597）；回合完成時列在卡片上。"""
+    found: list[str] = field(default_factory=list)
+    """只在搜尋結果看過摘要的網址；沒有讀過任何一頁時才列出。"""
     charge: Charge | None = None
     """正式計費的決定；None 是試用期（#318）。"""
     # 以下只在等待回答時有值
@@ -96,6 +100,8 @@ def dump(turn: Turn) -> str:
         "approval_call_id": turn.approval_call_id,
         "approval_personal": turn.approval_personal,
         "files": turn.files,
+        "sources": turn.sources,
+        "found": turn.found,
         "charge": None if turn.charge is None else _dump_charge(turn.charge),
     }
     return json.dumps(data, ensure_ascii=False)
@@ -206,5 +212,8 @@ def load(raw: str) -> Turn | None:
         approval_personal=data.get("approval_personal", False),
         # `.get`：#281 之前存的狀態沒有這一項
         files=list(data.get("files", [])),
+        # `.get`：#597 之前存的狀態沒有這兩項
+        sources=list(data.get("sources", [])),
+        found=list(data.get("found", [])),
         charge=None if charge is None else _charge(charge),
     )

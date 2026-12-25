@@ -184,6 +184,7 @@ class AnswerRenderer:
                 s.text = text or s.text
                 s.done, s.status, s.model, s.fallback_from = True, None, model, fallback
                 s.new_conversation, s.notice = new, event.notice
+                s.sources = event.sources
                 s.thinking = thinking(event)
             case TurnFailed(message=message):
                 s.error, s.status = message, None
