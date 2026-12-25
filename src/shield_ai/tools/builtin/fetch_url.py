@@ -3,6 +3,7 @@
 - 一律經過 netguard（擋內網、8 MB、15 秒）。
 - HTML 用標準函式庫 `html.parser` 串流轉文字，不建 DOM、不新增相依（主機磁碟很小，09 §2）。
 - 網頁只留正文：不讀選單，有 `<main>` 時只讀它；判斷不出正文時給整頁（#626）。
+- `links=true` 列出網頁上的連結，模型自己決定要點進哪幾個；不自動抓整個網站（#626）。
 - PDF、Office 檔案和使用者附上的檔案用同一套讀法。
 - 只回傳一段文字，後面的內容用 `offset` 讀，或用 `find` 挑出有關的段落（#626）。
 - 同一回合裡讀過的放在 `PageCache`，不用重抓；網站擋掉自動讀取時，用搜尋順便拿到的全文（#623）。
@@ -14,20 +15,20 @@ import re
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from html.parser import HTMLParser
-from typing import TYPE_CHECKING
-from urllib.parse import urljoin
+from typing import TYPE_CHECKING, NamedTuple
+from urllib.parse import urldefrag, urljoin
 
 import aiohttp
 from pydantic import BaseModel, Field
 
 from shield_ai.inputs.files import MAX_BYTES, decode_legacy, to_input_file
-from shield_ai.inputs.hyperlinks import LinkTargets
+from shield_ai.inputs.hyperlinks import MAX_URL_CHARS, LinkTargets
 from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.builtin.mathml import MathReader
 from shield_ai.tools.pages import Page, PageCache
-from shield_ai.tools.passages import MAX_FIND_CHARS, read_part
+from shield_ai.tools.passages import MAX_FIND_CHARS, PAGE_CHARS, read_part, scores
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -37,6 +38,12 @@ THIN_TEXT_CHARS = 200
 
 MIN_MAIN_CHARS = 500
 """正文少於這個字數、又不到原本的一半時，多半是判斷錯了，改給範圍大一點的內容。"""
+
+MAX_LINKS = 1000
+"""一頁最多記幾個連結。"""
+MAX_LINK_TEXT = 100
+INDEX_LINK_SHARE = 0.45
+"""連結的文字佔正文這個比例以上，是首頁、列表這類網頁，提示可以列出連結。"""
 
 _TEXT_TYPES = {"application/json", "application/xml", "application/xhtml+xml"}
 _TEXT_SUFFIXES = ("+xml", "+json")
@@ -88,6 +95,22 @@ class FetchUrlArgs(BaseModel):
             "Gives the opening, section titles and matching passages"
         ),
     )
+    links: bool = Field(
+        default=False,
+        description=(
+            "List the links on the page instead of its text, to open articles from a homepage or "
+            "an index; with find, only links whose title matches"
+        ),
+    )
+
+
+class HtmlPage(NamedTuple):
+    title: str
+    text: str
+    links: tuple[tuple[str, str], ...]
+    """`(文字, 網址)`，正文裡的排在選單前面。"""
+    link_chars: int
+    """正文裡有多少字是連結。"""
 
 
 class _Kind(IntEnum):
@@ -163,6 +186,8 @@ class _TextExtractor(HTMLParser):
         """目前這個 `<a>` 的網址。"""
         self._link_text: list[str] = []
         self._targets = LinkTargets()
+        self._links: list[tuple[_Kind, str, str]] = []
+        """`(在哪一種區塊, 文字, 網址)`。"""
         self.parts: list[str] = []
         self._kinds = bytearray()
         """`parts` 每一段的 `_Kind`。"""
@@ -245,8 +270,8 @@ class _TextExtractor(HTMLParser):
         else:  # 選單忘了寫結束標籤時，裡面的 `<main>` 照樣算正文
             self._kind = _Kind.MAIN if _Kind.MAIN in kinds else _Kind.ARTICLE
 
-    def main_text(self) -> str:
-        """只留正文；判斷不出來時依序放寬成去掉選單的內容、整頁。"""
+    def main(self) -> tuple[str, tuple[tuple[str, str], ...], int]:
+        """只留正文；判斷不出來時依序放寬成去掉選單的內容、整頁。連結全部都要，正文的在前面。"""
         sizes = dict.fromkeys(_Kind, 0)
         for part, kind in zip(self.parts, self._kinds, strict=True):
             sizes[_Kind(kind)] += len(part.strip())
@@ -261,9 +286,25 @@ class _TextExtractor(HTMLParser):
             if size * 2 < total and (size < MIN_MAIN_CHARS or wanted == {_Kind.ARTICLE}):
                 break
             kept, total = set(wanted), size
-        return "".join(p for p, k in zip(self.parts, self._kinds, strict=True) if k in kept)
+        text = "".join(p for p, k in zip(self.parts, self._kinds, strict=True) if k in kept)
+        links = self._unique(sorted(self._links, key=lambda link: link[0] not in kept))
+        return text, links, sum(len(label) for kind, label, _ in self._links if kind in kept)
+
+    def _unique(self, links: list[tuple[_Kind, str, str]]) -> tuple[tuple[str, str], ...]:
+        """同一個網址只留文字最長的：標題、縮圖、「繼續閱讀」常連到同一篇。"""
+        here, texts = urldefrag(self._url)[0], dict[str, str]()
+        for _, text, link in links:
+            target = urldefrag(link)[0]
+            web = target.startswith(("http://", "https://")) and len(target) <= MAX_URL_CHARS
+            if not text or not web or target == here:
+                continue
+            if target in texts or len(texts) < MAX_LINKS:
+                texts[target] = max(texts.get(target, ""), text[:MAX_LINK_TEXT], key=len)
+        return tuple((text, target) for target, text in texts.items())
 
     def _break(self, tag: str) -> None:
+        if self._link is not None:
+            self._link_text.append(" ")  # 標題和摘要各自一段
         in_cell = any(table.row for table in self._tables)
         self._emit(_CELL_BREAK if tag in _CELL_BREAK_TAGS and in_cell and not self._pre else "\n")
 
@@ -325,8 +366,10 @@ class _TextExtractor(HTMLParser):
         """看不出目的地的連結（「這裡」）和檔案，在文字後面補上網址；其他的只留文字。"""
         link, self._link = self._link, None
         text, self._link_text = "".join(self._link_text), []
-        if link and (suffix := self._targets.suffix(text, link)):
-            self._emit(suffix)
+        if link:
+            self._links.append((self._kind, " ".join(text.split()), link))
+            if suffix := self._targets.suffix(text, link):
+                self._emit(suffix)
 
     def _end_math(self) -> None:
         if self._math is not None:
@@ -479,17 +522,19 @@ class _TextExtractor(HTMLParser):
             self._tables.pop()
 
 
-def html_to_text(html: str, url: str = "") -> tuple[str, str]:
-    """回傳 `(標題, 正文)`。連續空白收成一個（`<pre>` 除外），最多保留一個空行。
+def html_to_text(html: str, url: str = "") -> HtmlPage:
+    """連續空白收成一個（`<pre>` 除外），最多保留一個空行。
 
     `url` 是網頁的網址，用來補完相對連結。
     """
     parser = _TextExtractor(url)
     parser.feed(html)
     parser.close()
-    lines = (" ".join(line.split()) for line in parser.main_text().splitlines())
+    main, links, link_chars = parser.main()
+    lines = (" ".join(line.split()) for line in main.splitlines())
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
-    return " ".join(parser.title.split()), text.replace(_KEEP_SPACE, " ")
+    title = " ".join(parser.title.split())
+    return HtmlPage(title, text.replace(_KEEP_SPACE, " "), links, link_chars)
 
 
 def decode_text(body: bytes) -> str:
@@ -509,8 +554,8 @@ def decode_text(body: bytes) -> str:
     return body.decode("utf-8", errors="replace") if text is None else text
 
 
-def read_page(body: bytes, url: str) -> tuple[str, str]:
-    """網頁 → `(標題, 正文)`。大網頁要花幾秒 CPU，呼叫端要用 `asyncio.to_thread` 執行。"""
+def read_page(body: bytes, url: str) -> HtmlPage:
+    """大網頁要花幾秒 CPU，呼叫端要用 `asyncio.to_thread` 執行。"""
     return html_to_text(decode_text(body), url)
 
 
@@ -539,11 +584,13 @@ async def _load(session: aiohttp.ClientSession, url: str) -> Page | str:
 
     content_type = result.content_type
     if content_type in ("text/html", "application/xhtml+xml"):
-        title, text = await asyncio.to_thread(read_page, result.body, result.url)
+        title, text, links, link_chars = await asyncio.to_thread(read_page, result.body, result.url)
         note = ""
         if len(text) < THIN_TEXT_CHARS:
             note = "頁面文字很少，可能是靠 JavaScript 顯示內容的網頁，fetch_url 讀不到完整內容。"
-        return Page(result.url, f"# {title}\n\n{text}" if title else text, note)
+        elif link_chars > len(text) * INDEX_LINK_SHARE:
+            note = "這一頁大多是連結；要打開裡面的文章，用 links=true 列出網址。"
+        return Page(result.url, f"# {title}\n\n{text}" if title else text, note, links)
     if _is_text(content_type):
         return Page(result.url, decode_text(result.body))
     if content_type.startswith(("image/", "audio/", "video/")):
@@ -553,6 +600,28 @@ async def _load(session: aiohttp.ClientSession, url: str) -> Page | str:
     if file.kind not in ("text", "pdf"):
         return f"不支援讀取這種內容（{content_type}）：{file.note}。"
     return Page(result.url, file.text, f"{file.note}。" if file.note else "")
+
+
+def _list_links(links: tuple[tuple[str, str], ...], find: str) -> str:
+    chosen, missing = links, ""
+    if find:
+        found = zip(scores([text for text, _ in links], find), links, strict=True)
+        related = [(score, link) for score, link in found if score]
+        chosen = tuple(link for _, link in sorted(related, key=lambda item: -item[0]))
+        if not chosen:
+            chosen, missing = links, "沒有標題相關的連結，照順序列出；"
+    lines: list[str] = []
+    left = PAGE_CHARS
+    for text, url in chosen:
+        line = f"- {text}：{url}"
+        left -= len(line) + 1
+        if left < 0:
+            break
+        lines.append(line)
+    note = f"（{missing}這一頁共 {len(links)} 個連結，這裡列出 {len(lines)} 個。"
+    if len(lines) < len(chosen):
+        note += "要找其他的，用 find 說明要找什麼。"
+    return "\n".join(lines) + f"\n\n{note}）"
 
 
 async def _fetch_url(
@@ -567,9 +636,17 @@ async def _fetch_url(
         # 比搜尋給的少很多時，多半是驗證頁或靠 JavaScript 顯示的網頁
         elif known is None or len(loaded.text) * 2 >= len(known.text):
             known = loaded
+        else:
+            known = replace(known, links=loaded.links)
         known = replace(known, fetched=True)  # 讀下一段時不用再試一次
         pages.put(ctx.session_id, args.url, known)
 
+    if args.links:
+        if not known.links:
+            return _error("這一頁沒有讀得到的連結。")
+        return ToolResult.untrusted(
+            _list_links(known.links, args.find), source=known.url, sources=(known.url,)
+        )
     page, note = await read_part(known.text, args.offset, args.find)
     if args.offset and not page:
         return _error(f"offset 超過全文長度（共 {len(known.text)} 字）。")
@@ -591,7 +668,8 @@ def make_fetch_url(session: aiohttp.ClientSession, pages: PageCache) -> ToolSpec
         name="fetch_url",
         description=(
             "Read the page or PDF at a URL. Long pages come in parts; "
-            "the result gives the next offset, or use find to get only what you need."
+            "the result gives the next offset, or use find to get only what you need. "
+            "links=true lists the links on the page."
         ),
         when_to_use="the user gives a URL, or a search result needs reading in full.",
         when_not_to_use="there is no URL yet: web_search first.",

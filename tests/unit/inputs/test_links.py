@@ -153,7 +153,7 @@ async def test_large_pages_do_not_block_the_event_loop(
     threads: list[threading.Thread] = []
     original = fetch_url.html_to_text
 
-    def record(html: str, url: str) -> tuple[str, str]:
+    def record(html: str, url: str) -> fetch_url.HtmlPage:
         threads.append(threading.current_thread())
         return original(html, url)
 

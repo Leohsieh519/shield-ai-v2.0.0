@@ -55,7 +55,7 @@ def find_links(text: str) -> list[str]:
 
 
 def _page(index: int, url: str, page: netguard.FetchResult) -> InputFile:
-    title, text = read_page(page.body, page.url)
+    title, text, *_ = read_page(page.body, page.url)
     if title:
         text = f"# {title}\n\n{text}"
     note = ""

@@ -85,7 +85,7 @@ def test_html_to_text() -> None:
     <style>body{color:red}</style><script>alert('x')</script></head>
     <body><h1>標題</h1><p>第一段   有空白</p><p>第二段<br>換行</p>
     <noscript>請開 JS</noscript><ul><li>甲</li><li>乙 &amp; 丙</li></ul></body></html>"""
-    title, text = html_to_text(html)
+    title, text, *_ = html_to_text(html)
     assert title == "測試 頁面"
     assert text == "# 標題\n\n第一段 有空白\n\n第二段\n換行\n\n甲\n\n乙 & 丙"
     assert "alert" not in text and "color" not in text and "JS" not in text
@@ -226,7 +226,7 @@ def test_svg_titles_are_not_the_page_title() -> None:
         "<title>公告</title><svg><title>搜尋圖示</title><path/></svg>"
         "<svg><title>選單</title></svg><p>內文</p>"
     )
-    assert html_to_text(html) == ("公告", "內文")
+    assert html_to_text(html)[:2] == ("公告", "內文")
 
 
 def test_pre_keeps_indentation() -> None:
@@ -592,6 +592,64 @@ async def test_find_gives_only_relevant_passages(
     assert result.content.startswith("<untrusted_content")
     assert "寵物〕\n## 寵物\n\n女王養了柯基犬。" in result.content
     assert "（全文共" in result.content and len(result.content) < PAGE_CHARS
+
+
+INDEX = """<title>新聞網</title><nav><a href="/about">關於我們</a></nav>
+<main><a href="/news/1"><img src="a.png"></a>
+<a href="/news/1"><h3>柯基犬走失</h3><p>三天後找到</p></a>
+<a href="/news/1#comments">留言</a><a href="https://other.example/2">颱風接近臺灣</a>
+<a href="#top">回到最上面</a><a href="mailto:a@example.com">寫信</a>
+<a href="javascript:x()">分享</a>
+</main>"""
+
+
+async def test_lists_links_to_open_next(session: aiohttp.ClientSession, server: Any) -> None:
+    hits: list[str] = []
+
+    async def index(request: web.Request) -> web.Response:
+        hits.append(request.path)
+        return web.Response(text=INDEX + "<p>說明</p>" * 100, content_type="text/html")
+
+    base = await server({"/": index})
+    fetch = make_fetch_url(session, PageCache())
+    listed = await fetch.func(FetchUrlArgs(url=f"{base}/", links=True), CTX)
+    assert listed.content.startswith("<untrusted_content")
+    lines = [line for line in listed.content.splitlines() if line.startswith("- ")]
+    assert lines == [  # 正文的在前面；同一篇只列一次；頁內、寄信、程式的連結不列
+        f"- 柯基犬走失 三天後找到：{base}/news/1",
+        "- 颱風接近臺灣：https://other.example/2",
+        f"- 關於我們：{base}/about",
+    ]
+    related = await fetch.func(FetchUrlArgs(url=f"{base}/", links=True, find="台灣颱風"), CTX)
+    assert "other.example" in related.content and "/news/1" not in related.content
+    unrelated = await fetch.func(FetchUrlArgs(url=f"{base}/", links=True, find="量子"), CTX)
+    assert "沒有標題相關的連結" in unrelated.content and "/news/1" in unrelated.content
+    assert hits == ["/"]  # 同一頁只抓一次
+
+
+async def test_index_pages_suggest_listing_links(
+    session: aiohttp.ClientSession, server: Any
+) -> None:
+    titles = "".join(f'<p><a href="/{n}">第 {n} 則新聞的標題</a></p>' for n in range(300))
+    prose = "<p>這是一篇很長的文章。</p>" * 100
+    base = await server(
+        {
+            "/index": _reply(text=titles, content_type="text/html"),
+            # 選單很長的文章不算
+            "/post": _reply(
+                text=f"<nav>{titles}</nav><main>{prose}</main>", content_type="text/html"
+            ),
+            "/none": _reply(text=prose, content_type="text/html"),
+        }
+    )
+    fetch = make_fetch_url(session, PageCache())
+    assert "links=true" in (await fetch.func(FetchUrlArgs(url=f"{base}/index"), CTX)).content
+    assert "links=true" not in (await fetch.func(FetchUrlArgs(url=f"{base}/post"), CTX)).content
+    listed = (await fetch.func(FetchUrlArgs(url=f"{base}/index", links=True), CTX)).content
+    assert "共 300 個連結" in listed and "用 find 說明" in listed
+    assert len(listed) < PAGE_CHARS + 300
+    none = await fetch.func(FetchUrlArgs(url=f"{base}/none", links=True), CTX)
+    assert none.is_error and "沒有讀得到的連結" in none.content
 
 
 def test_old_pages_are_dropped_when_the_cache_is_full() -> None:
