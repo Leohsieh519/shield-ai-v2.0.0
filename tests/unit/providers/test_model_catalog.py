@@ -1,5 +1,6 @@
 import os
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -344,3 +345,24 @@ async def test_key_changes_audit_only_whether_keys_are_set(
     ]
     # 金鑰的值（和密文）不能進稽核
     assert "sk-secret" not in repr(rows)
+
+
+async def test_changing_keys_keeps_the_queue(catalog_repo: CatalogRepo) -> None:
+    # 換金鑰時，舊的請求還沒結束：留著的金鑰照樣算在它的名額裡（#617）
+    aither = replace(CHAT, name="aither", key_ref="AITHER")
+    await catalog_repo.seed_if_empty([aither], {"default": [("aither", "flash")]})
+    catalog = Catalog(
+        catalog_repo,
+        {"openai_chat": EchoProvider},
+        environ={"AITHER": "sk-1"},
+        master_key=os.urandom(32),
+    )
+    await catalog.reload()
+    provider = catalog.providers()[0].id
+    old = catalog.key_pool(provider)
+    async with old.slot("sk-1"):
+        await catalog.set_keys(provider, ["sk-2"], actor_id=1)
+        new = catalog.key_pool(provider)
+        assert new is not old and len(new) == 2
+        assert [new.acquire() for _ in range(2)] == ["sk-2"] * 2  # sk-1 還在忙
+        assert catalog.review_pool(provider).acquire() == "sk-2"

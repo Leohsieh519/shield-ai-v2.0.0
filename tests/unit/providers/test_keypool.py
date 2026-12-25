@@ -1,4 +1,6 @@
 import asyncio
+import gc
+from collections import Counter
 from collections.abc import AsyncIterator
 
 import pytest
@@ -10,6 +12,7 @@ from shield_ai.providers.keypool import (
     MAX_WAIT_S,
     REVIEW_COOLDOWN_S,
     KeyPool,
+    PooledImageProvider,
     PooledProvider,
 )
 
@@ -166,7 +169,7 @@ async def test_slow_limited_keys_do_not_retry_forever() -> None:
 
     with pytest.raises(ProviderError):
         await texts(PooledProvider(KeyPool(KEYS, clock=clock), Slow))
-    assert len(tried) == 4
+    assert len(tried) == 5
 
 
 async def test_single_limited_key_waits_and_retries() -> None:
@@ -184,6 +187,28 @@ async def test_single_limited_key_waits_and_retries() -> None:
     provider = PooledProvider(pool, lambda key: KeyedProvider(key, errors), sleep=sleep)
     assert await texts(provider) == [KEYS[0], KEYS[0]]
     assert waits == [LIMITED_S]
+
+
+async def test_retries_when_the_provider_takes_long_to_refuse() -> None:
+    # Aither 會先等約 15 秒才拒絕：這段時間不能算進重試的上限（#617）
+    clock = Clock()
+    calls = 0
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    class SlowRefusal:
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                clock.now += 15.5
+                raise ProviderError("x", status=429, retryable=True)
+            yield ChatChunk(text_delta="好")
+
+    pool = KeyPool(KEYS[:1], clock=clock)
+    provider = PooledProvider(pool, lambda key: SlowRefusal(), sleep=sleep)
+    assert await texts(provider) == ["好"]
 
 
 async def test_does_not_wait_when_out_of_balance() -> None:
@@ -311,3 +336,107 @@ async def test_review_does_not_wait_when_out_of_balance() -> None:
     review = KeyPool(KEYS[:1], clock=Clock()).for_review()
     review.report(KEYS[0], 402)
     assert await review.take() is None
+
+
+# ── 同時請求的上限（#617）──
+
+
+class Gauge:
+    """記錄每把金鑰同時進行幾個請求。"""
+
+    def __init__(self) -> None:
+        self.now: Counter[str] = Counter()
+        self.peak: Counter[str] = Counter()
+        self.done = 0
+
+    async def work(self, key: str) -> None:
+        self.now[key] += 1
+        self.peak[key] = max(self.peak[key], self.now[key])
+        await asyncio.sleep(0.005)
+        self.now[key] -= 1
+        self.done += 1
+
+    def chat(self, key: str) -> "GaugedChat":
+        return GaugedChat(self, key)
+
+
+class GaugedChat:
+    def __init__(self, gauge: Gauge, key: str) -> None:
+        self.gauge, self.key = gauge, key
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        await self.gauge.work(self.key)
+        yield ChatChunk(text_delta=self.key)
+
+    async def generate(self, prompt: str, *, image: str | None = None) -> str:
+        await self.gauge.work(self.key)
+        return self.key
+
+
+@pytest.mark.parametrize("keys", [1, 2])
+async def test_every_kind_of_request_shares_the_limit(keys: int) -> None:
+    # 聊天、生圖、審查全部同時送：每把金鑰都不超過 3 個，也全部做得完；多一把金鑰就多 3 個
+    gauge = Gauge()
+    pool = KeyPool(KEYS[:keys], parallel=3)
+    review = pool.for_review()
+    images = PooledImageProvider(pool, gauge.chat)
+
+    async def moderate() -> None:
+        key = await review.take()
+        assert key is not None
+        async with review.slot(key):
+            await gauge.work(key)
+
+    await asyncio.gather(
+        *(texts(PooledProvider(pool, gauge.chat)) for _ in range(10)),
+        *(images.generate("貓") for _ in range(10)),
+        *(moderate() for _ in range(10)),
+    )
+    assert gauge.peak == dict.fromkeys(KEYS[:keys], 3) and gauge.done == 30
+
+
+async def test_queue_is_first_come_first_served() -> None:
+    pool = KeyPool(KEYS[:1], parallel=1)
+    order: list[int] = []
+
+    async def ask(n: int) -> None:
+        async with pool.slot(KEYS[0]):
+            order.append(n)
+            await asyncio.sleep(0)
+
+    await asyncio.gather(*(ask(n) for n in range(5)))
+    assert order == [0, 1, 2, 3, 4]
+
+
+async def test_picks_the_least_busy_key() -> None:
+    pool = KeyPool(KEYS[:2], parallel=3)
+    async with pool.slot(KEYS[0]):
+        assert [pool.acquire() for _ in range(3)] == [KEYS[1]] * 3
+    assert {pool.acquire(), pool.acquire()} == set(KEYS[:2])  # 一樣空時輪流
+
+
+async def test_slot_is_released_after_failure_stop_or_cancel() -> None:
+    pool = KeyPool(KEYS[:1], parallel=1)
+    broken = PooledProvider(pool, lambda key: KeyedProvider(key, {key: 500}))
+    with pytest.raises(ProviderError):
+        await texts(broken)
+
+    fine = PooledProvider(pool, lambda key: KeyedProvider(key, {}))
+    async for _ in fine.stream(REQUEST):  # 使用者按了停止：讀到一半就不讀了
+        break
+    gc.collect()
+
+    async with pool.slot(KEYS[0]):
+        waiting = asyncio.create_task(texts(fine))
+        await asyncio.sleep(0)
+        waiting.cancel()  # 排隊中被取消
+        await asyncio.gather(waiting, return_exceptions=True)
+    assert await asyncio.wait_for(texts(fine), 1) == [KEYS[0], KEYS[0]]
+    assert pool._load[KEYS[0]] == 0
+
+
+def test_aither_vendor_is_limited_to_three_at_once() -> None:
+    from shield_ai.providers.catalog import _key_parallel
+
+    assert _key_parallel("aither") == 3
+    assert _key_parallel("deepseek") is None and _key_parallel("my-own") is None

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any
 
 import aiohttp
@@ -14,6 +15,7 @@ from structlog.testing import capture_logs
 
 from shield_ai.providers import keypool
 from shield_ai.providers.keypool import KeyPool
+from shield_ai.safety.moderation import chat_guard
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.chat_guard import (
@@ -240,6 +242,9 @@ class Keys:
 
     def report(self, key: str, status: int | None) -> None:
         self.reports.append((key, status))
+
+    def slot(self, key: str) -> AbstractAsyncContextManager[None]:
+        return nullcontext()
 
 
 async def test_each_chunk_takes_its_own_key(nim: Any) -> None:
@@ -499,6 +504,22 @@ async def test_review_survives_a_rate_limit(nim: Any, monkeypatch: pytest.Monkey
         guard = LlmGuard(http, api_key=chat.for_review(), model="m", base_url=url)
         assert await guard.classify("原文") == ()
     assert len(app[SEEN]) == 2
+
+
+async def test_queueing_does_not_count_as_a_timeout(
+    nim: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """聊天佔滿名額時審查排隊等，不能因為等太久就說審查無法使用（#617）。"""
+    monkeypatch.setattr(chat_guard, "TIMEOUT_S", 0.2)
+    url, app = await nim(scripted(completion(SAFE)))
+    chat = KeyPool([KEY], parallel=1)
+    async with aiohttp.ClientSession() as http:
+        guard = LlmGuard(http, api_key=chat.for_review(), model="m", base_url=url)
+        async with chat.slot(KEY):
+            check = asyncio.create_task(guard.classify("原文"))
+            await asyncio.sleep(0.4)
+            assert not check.done() and app[SEEN] == []
+        assert await check == ()
 
 
 async def test_llm_allows_room_for_reasoning_tokens(nim: Any) -> None:

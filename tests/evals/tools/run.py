@@ -24,13 +24,15 @@ direct / look / deep 是「查多深」三級（#597）：直接回答、搜尋�
 
 import argparse
 import asyncio
+import functools
 import getpass
 import json
 import os
 import sys
 import time
 from collections import defaultdict
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -68,6 +70,7 @@ from shield_ai.providers.base import (
     ToolSchema,
 )
 from shield_ai.providers.catalog import default_adapters
+from shield_ai.providers.keypool import KeyPool
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.skills import BUILTIN_DIR, load_skills
 from shield_ai.storage.catalog import ProviderRecord
@@ -202,19 +205,37 @@ RETRY_WAITS = (5, 15, 30, 60)
 """供應商太忙時依序等幾秒再試；評測量的是模型的選擇，不是當時忙不忙。"""
 
 
+_QUEUES: dict[str, KeyPool] = {}
+
+
+def slot(target: Target, key: str) -> AbstractAsyncContextManager[None]:
+    """和正式環境一樣的同時上限；同一個廠商的受測模型和評審算在一起（#617）。"""
+    name = target.label.partition(":")[0]
+    if name not in _QUEUES:
+        limit = next((v.key_parallel for v in VENDORS if v.name == name), None)
+        _QUEUES[name] = KeyPool([key], name=name, parallel=limit)
+    return _QUEUES[name].slot(key)
+
+
 class Patient:
     """還沒收到任何內容就失敗、而且可以重試（429、5xx、斷線）時，等一下再試。"""
 
-    def __init__(self, inner: ChatProvider) -> None:
+    def __init__(
+        self,
+        inner: ChatProvider,
+        slot: Callable[[], AbstractAsyncContextManager[None]] = nullcontext,
+    ) -> None:
         self._inner = inner
+        self._slot = slot
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
         for wait in (*RETRY_WAITS, None):
             started = False
             try:
-                async for chunk in self._inner.stream(request):
-                    started = True
-                    yield chunk
+                async with self._slot():
+                    async for chunk in self._inner.stream(request):
+                        started = True
+                        yield chunk
                 return
             except ProviderError as exc:
                 if started or not exc.retryable or wait is None:
@@ -226,7 +247,9 @@ def provider(http: aiohttp.ClientSession, target: Target, key: str) -> ChatProvi
     """和正式環境一樣用 `default_adapters` 建立（同一套適配器），太忙時會重試。"""
     name = target.label.partition(":")[0]  # 廠商名稱：輸出上限等設定照廠商
     record = ProviderRecord(0, name, target.adapter, target.base_url, None, True, {})
-    return Patient(default_adapters(http)[target.adapter](record, key))
+    return Patient(
+        default_adapters(http)[target.adapter](record, key), functools.partial(slot, target, key)
+    )
 
 
 def table(headers: Sequence[str], rows: Sequence[Sequence[object]]) -> str:
