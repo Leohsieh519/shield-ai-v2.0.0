@@ -25,6 +25,8 @@ class Vendor:
     """只有 DeepSeek 官方端點有離峰價（05 §7）。"""
     key_rpm: int | None = None
     """每把金鑰每分鐘的請求上限；None 是不限（#116）。"""
+    max_output: int | None = None
+    """每次請求要的輸出上限；None 是不送，用供應商的預設（#581）。"""
     lookup: balance.Lookup | None = None
     """Developer 手動查額度的端點與解析器（#303）。"""
 
@@ -67,6 +69,7 @@ VENDORS: tuple[Vendor, ...] = (
         "Aither",
         "https://api.aither.kairolab.lol/v1",
         "AITHER_API_KEYS",
+        max_output=32_768,  # 官網寫的最大值；不送時只有 8192，整份報告會寫到一半被切掉
         lookup=balance.Lookup("/usage", balance.aither),
     ),
     Vendor(
