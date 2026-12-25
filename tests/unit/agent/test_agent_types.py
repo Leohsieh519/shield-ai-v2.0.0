@@ -9,6 +9,7 @@ from shield_ai.agent.events import (
     PlanUpdated,
     Question,
     QuestionAsked,
+    Queued,
     StateChanged,
     TextDelta,
     ToolCallFinished,
@@ -34,6 +35,7 @@ def test_every_event_can_be_created() -> None:
         ),
         ApprovalRequested("c2", "code_exec", '{"code": "1+1"}', Risk.DANGEROUS, "要算一下"),
         StateChanged("paused"),
+        Queued(2),
         TurnCompleted("答案", model="DeepSeek", fallback_from="Claude", usage=Usage(10, 5)),
         TurnFailed("審查暫時無法使用", retryable=True),
     ]

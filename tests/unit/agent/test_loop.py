@@ -4,7 +4,7 @@ import asyncio
 import dataclasses
 import json
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
+from shield_ai.agent import loop as loop_module
 from shield_ai.agent.delegate import AgentSpec, load_agents
 from shield_ai.agent.events import (
     AgentEvent,
@@ -23,6 +24,7 @@ from shield_ai.agent.events import (
     PlanItem,
     PlanUpdated,
     QuestionAsked,
+    Queued,
     StateChanged,
     TextDelta,
     ToolCallFinished,
@@ -2917,3 +2919,46 @@ async def test_sources_read_by_researcher_are_listed() -> None:
         agent_router=lambda role: Router.fixed(child, role, role),
     )
     assert isinstance(events[-1], TurnCompleted) and events[-1].sources == ("https://a.tw/1",)
+
+
+# ── 排隊（#617）──
+
+
+class Queueing:
+    """照順序回報排隊的位置，最後才回答。"""
+
+    def __init__(self, *places: int, before: Callable[[], Awaitable[None]] | None = None) -> None:
+        self.places, self.before = places, before
+        self.sent = 0
+
+    async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+        for place in self.places:
+            yield ChatChunk(queued=place)
+            if self.before is not None:
+                await self.before()
+        self.sent += 1
+        yield ChatChunk(text_delta="好", finish_reason="stop")
+
+
+async def test_queue_position_is_shown_until_its_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(loop_module, "QUEUE_NOTICE_S", 0)
+    loop = AgentLoop(
+        Router.fixed(Queueing(3, 3, 1, 0), "m", "m"), tools=[], system_prompt="你是輝盾"
+    )
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s")]
+    # 位置沒變就不重複送
+    assert events[:4] == [Queued(3), Queued(1), Queued(0), TextDelta("好")]
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == "好"
+
+
+async def test_short_queue_is_not_shown() -> None:
+    loop = AgentLoop(Router.fixed(Queueing(1, 0), "m", "m"), tools=[], system_prompt="你是輝盾")
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s")]
+    assert not [e for e in events if isinstance(e, Queued)]
+
+
+async def test_stop_while_queued_never_sends_the_request() -> None:
+    provider = Queueing(2, 2, 1, 0, before=lambda: loop.cancel("s"))
+    loop = AgentLoop(Router.fixed(provider, "m", "m"), tools=[], system_prompt="你是輝盾")
+    events = [e async for e in loop.run_turn(INBOUND, session_id="s")]
+    assert events == [TurnFailed("已停止")] and provider.sent == 0

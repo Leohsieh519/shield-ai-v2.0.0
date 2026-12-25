@@ -153,6 +153,14 @@ class StateChanged:
 
 
 @dataclass(frozen=True, slots=True)
+class Queued:
+    """供應商同時請求的名額滿了，正在排隊（#617）；等超過幾秒才會送。"""
+
+    position: int
+    """排第幾位；0 是輪到了，不用再顯示。"""
+
+
+@dataclass(frozen=True, slots=True)
 class TurnCompleted:
     text: str
     """完整的最終回答（已通過輸出審查）。"""
@@ -187,6 +195,7 @@ AgentEvent = (
     | QuestionAsked
     | ApprovalRequested
     | StateChanged
+    | Queued
     | TurnCompleted
     | TurnFailed
 )

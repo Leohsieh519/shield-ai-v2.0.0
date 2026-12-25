@@ -314,3 +314,17 @@ async def test_reasoning_comes_from_capabilities(catalog_repo: CatalogRepo) -> N
         ("deepseek/Flash", "toggle"),
         ("other/O1", "none"),
     ]
+
+
+async def test_queueing_is_not_the_start_of_an_answer() -> None:
+    """排隊之後才失敗，照樣可以換備援（#617）。"""
+
+    class QueuedThenDown:
+        async def stream(self, request: ChatRequest) -> AsyncIterator[ChatChunk]:
+            yield ChatChunk(queued=1)
+            yield ChatChunk(queued=0)
+            raise ProviderError("x", status=503, retryable=True)
+
+    r = router(Choice("1", "p", "主要", QueuedThenDown()), Choice("2", "b", "備援", Scripted("好")))
+    got = [(c.name, x.queued, x.text_delta) async for c, x in r.stream(await r.choices(1), REQUEST)]
+    assert got == [("主要", 1, None), ("主要", 0, None), ("備援", None, "好")]
