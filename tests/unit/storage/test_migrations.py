@@ -67,6 +67,31 @@ def test_models_match_migrations(tmp_path: Path) -> None:
     assert diff == []
 
 
+def test_answer_styles_replace_old_tones(tmp_path: Path) -> None:
+    """0026（#597）：原本的語氣對應到新的風格，降級時對應回去，舊版沒有的回到預設。"""
+    db_path = tmp_path / "m.db"
+    config = _config(db_path)
+    command.upgrade(config, "0025")
+    old = ["casual", "professional", "concise", None]
+
+    def tones() -> list[str | None]:
+        with sqlite3.connect(db_path) as conn:
+            rows = conn.execute("SELECT tone FROM user_profiles ORDER BY user_id").fetchall()
+        return [row[0] for row in rows]
+
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany(
+            "INSERT INTO user_profiles (user_id, tone, updated_at) VALUES (?, ?, '2026-12-25')",
+            list(enumerate(old)),
+        )
+    command.upgrade(config, "0026")
+    assert tones() == ["friendly", "professional", "efficient", None]
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE user_profiles SET tone = 'cynical' WHERE user_id = 1")
+    command.downgrade(config, "0025")
+    assert tones() == ["casual", None, "concise", None]
+
+
 def test_memories_fts_trigram_finds_chinese(tmp_path: Path) -> None:
     """主機的 SQLite 要支援 FTS5 trigram；中文三個字以上的查詢查得到，且跟著 memories 同步。"""
     db_path = tmp_path / "m.db"

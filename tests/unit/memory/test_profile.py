@@ -4,6 +4,8 @@ import pytest
 
 from shield_ai.memory.profile import (
     ANSWER,
+    DEGREES,
+    STYLES,
     Profile,
     ProfileStore,
     allows_quote,
@@ -24,13 +26,13 @@ async def test_unset_profile_uses_defaults(profile_store: ProfileStore) -> None:
 
 async def test_update_keeps_other_fields(profile_store: ProfileStore) -> None:
     await profile_store.update(1, display_name="小明", city="台中")
-    profile = await profile_store.update(1, tone="casual")
-    assert (profile.display_name, profile.city, profile.tone) == ("小明", "台中", "casual")
+    profile = await profile_store.update(1, tone="friendly")
+    assert (profile.display_name, profile.city, profile.tone) == ("小明", "台中", "friendly")
     assert await profile_store.get(2) == Profile()  # 別人的不受影響
 
 
 async def test_reset_only_clears_that_page(profile_store: ProfileStore) -> None:
-    await profile_store.update(1, display_name="小明", tone="casual", emoji=False)
+    await profile_store.update(1, display_name="小明", tone="friendly", emoji=False)
     profile = await profile_store.reset(1, ANSWER)
     assert profile == Profile(display_name="小明")
 
@@ -51,6 +53,19 @@ def test_block_lists_only_set_values() -> None:
     assert "長度" not in block and "來源" not in block
     # 預設語言不用特別寫
     assert profile_block(Profile(language="zh-TW")) is None
+
+
+def test_block_describes_styles_and_degrees() -> None:
+    """#597：風格寫成具體的做法；程度只寫調過的，沒調的不提。"""
+    for style in STYLES.values():
+        assert len(style.hint) <= 100  # Discord 選單說明的上限
+    for name, style in STYLES.items():
+        assert style.prompt in (profile_block(Profile(tone=name)) or "")
+    block = profile_block(Profile(warmth=True, formatting=False)) or ""
+    assert DEGREES["warmth"].more in block and DEGREES["formatting"].less in block
+    assert DEGREES["emoji"].less not in block and DEGREES["enthusiasm"].more not in block
+    assert "事實" in block  # 只改說話方式
+    assert profile_block(Profile(tone="已經沒有的風格")) is None
 
 
 def test_user_text_cannot_close_the_block() -> None:
@@ -96,7 +111,7 @@ async def test_retention_and_incognito_lists(profile_store: ProfileStore) -> Non
 
 async def test_guild_overrides_only_apply_in_that_guild(profile_store: ProfileStore) -> None:
     """D21：伺服器裡有設定的欄位蓋過全域；別的伺服器與私訊用全域設定。"""
-    await profile_store.update(1, display_name="小明", tone="casual", city="台中")
+    await profile_store.update(1, display_name="小明", tone="friendly", city="台中")
     merged = await profile_store.update_guild(1, 10, display_name="王經理", tone="professional")
     assert (merged.display_name, merged.tone, merged.city) == ("王經理", "professional", "台中")
     assert (await profile_store.get(1)).display_name == "小明"

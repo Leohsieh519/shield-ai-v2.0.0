@@ -22,22 +22,78 @@ from shield_ai.storage.models import UserGuildProfile, UserProfile
 MAX_TEXT = 32
 """稱呼、城市、時區的字數上限。"""
 MAX_CUSTOM = 1500
-"""自訂指令每一欄的字數上限（10 §3）。"""
+"""自訂提示詞每一欄的字數上限（10 §3）。"""
 
-TONES = {"casual": "輕鬆", "professional": "專業", "concise": "簡潔"}
+
+@dataclass(frozen=True, slots=True)
+class Style:
+    label: str
+    hint: str
+    """選單上給使用者看的說明。"""
+    prompt: str
+    """給模型的說明：寫成具體的做法，同樣的形容詞每個模型理解不同（#597）。"""
+
+
+STYLES = {
+    "professional": Style(
+        "專業", "精確、正式", "用詞精確、語氣正式，先講結論和依據；不用口語，也不開玩笑"
+    ),
+    "friendly": Style(
+        "友善", "溫暖、好聊", "像熟識的朋友一樣溫暖、好聊，用日常的說法，適時關心對方"
+    ),
+    "candid": Style(
+        "坦率",
+        "直接、會說缺點",
+        "直接說出你的判斷，包括對方可能不想聽的缺點和風險，不拐彎抹角；但不貶低人，也要給可行的做法",
+    ),
+    "quirky": Style(
+        "怪趣", "俏皮、有想像力", "活潑有想像力，適時加上俏皮的比喻或小玩笑，但重點要講清楚"
+    ),
+    "efficient": Style(
+        "有效率", "簡短、只講重點", "只講重點，句子短，不寒暄、不鋪陳；必要的條件和警告不能省"
+    ),
+    "cynical": Style(
+        "厭世",
+        "冷淡、愛吐槽",
+        "帶點冷淡的吐槽和自嘲，像什麼都看過的人；只吐槽事情，不挖苦使用者，問題還是要好好回答。"
+        "對方難過或求助時不要這樣說話",
+    ),
+}
+"""回答的風格（`tone` 欄位，#597）；沒設定時是系統提示裡的預設說話方式。"""
+
+
+@dataclass(frozen=True, slots=True)
+class Degree:
+    label: str
+    less: str
+    more: str
+    less_label: str = "少"
+
+
+DEGREES = {
+    "warmth": Degree("親切度", "語氣中性，不用特別表達關心", "多表達關心和體諒"),
+    "enthusiasm": Degree("熱情", "語氣平穩，少用驚嘆號", "語氣更有活力、更熱情"),
+    "formatting": Degree(
+        "標題與清單",
+        "盡量用一般段落，少用標題、粗體和列點",
+        "多用標題和列點整理，方便快速看重點",
+    ),
+    "emoji": Degree("表情符號", "不要使用表情符號", "多用表情符號", "不用"),
+}
+"""各自可以調「少、預設、多」的程度（#597）：欄位存 False、NULL、True。"""
 LENGTHS = {"short": "精簡", "medium": "適中", "long": "詳細"}
 LANGUAGES = {"zh-TW": "繁體中文", "zh-CN": "简体中文", "en": "English", "ja": "日本語"}
 DEFAULT_LANGUAGE = "zh-TW"
 
 BASIC = ("display_name", "language", "timezone", "city")
 """👤 基本分頁的欄位（↺ 恢復預設的範圍）。"""
-ANSWER = ("tone", "length", "emoji", "cite_sources", "custom_about", "custom_style")
+ANSWER = ("tone", "length", *DEGREES, "cite_sources", "custom_about", "custom_style")
 """💬 回答分頁的欄位。"""
 MEMORY = ("memory_enabled", "auto_learn", "use_in_public")
 """🧠 記憶分頁的欄位。"""
 PRIVACY = ("retention_days", "incognito_default", "allow_quote")
 """🔒 隱私分頁的開關。"""
-GUILD = ("display_name", "tone", "length", "emoji", "cite_sources", "custom_style")
+GUILD = ("display_name", "tone", "length", *DEGREES, "cite_sources", "custom_style")
 """可以「只套用在這個伺服器」的欄位（10 §3 套用範圍）。"""
 NOTIFY = ("notify_mode", "allow_dm", "quiet_hours")
 """🔔 通知分頁的欄位。"""
@@ -55,7 +111,10 @@ RETENTION_CHOICES = {"7": "7 天", "30": "30 天", "0": "不保存（等於永�
 
 _TAG_RE = re.compile(r"<(\s*/?\s*user_settings)", re.IGNORECASE)
 
-NOTICE = "以下是使用者在 /設定 選的偏好，照著做；使用者在對話中另外要求時，以那次的要求為準。"
+NOTICE = (
+    "以下是使用者在 /設定 選的偏好，照著做；使用者在對話中另外要求時，以那次的要求為準。"
+    "風格與程度只改變說話方式：事實、數字、政治中立與安全規則都不變。"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +125,9 @@ class Profile:
     city: str | None = None
     tone: str | None = None
     length: str | None = None
+    warmth: bool | None = None
+    enthusiasm: bool | None = None
+    formatting: bool | None = None
     emoji: bool | None = None
     cite_sources: bool | None = None
     custom_about: str | None = None
@@ -91,7 +153,7 @@ def _text(value: str) -> str:
 
 
 def _custom(value: str) -> str:
-    # 自訂指令可以多行；只跳脫假標記
+    # 自訂提示詞可以多行；只跳脫假標記
     return _TAG_RE.sub(r"&lt;\1", value.strip())
 
 
@@ -142,12 +204,14 @@ def profile_block(profile: Profile) -> str | None:
         lines.append(f"- 所在城市：{_text(profile.city)}（查天氣等需要地點、沒有指定時的預設值）")
     if profile.timezone:
         lines.append(f"- 時區：{_text(profile.timezone)}")
-    if profile.tone in TONES:
-        lines.append(f"- 語氣：{TONES[profile.tone]}")
+    if profile.tone in STYLES:
+        style = STYLES[profile.tone]
+        lines.append(f"- 風格：{style.label}。{style.prompt}")
     if profile.length in LENGTHS:
         lines.append(f"- 回答長度：{LENGTHS[profile.length]}")
-    if profile.emoji is not None:
-        lines.append("- 可以適度使用表情符號" if profile.emoji else "- 不要使用表情符號")
+    for name, degree in DEGREES.items():
+        if (value := getattr(profile, name)) is not None:
+            lines.append(f"- {degree.more if value else degree.less}")
     if profile.cite_sources is False:  # 要附的時候由程式列在卡片上（#597）
         lines.append("- 不用附上來源")
     if profile.custom_about:

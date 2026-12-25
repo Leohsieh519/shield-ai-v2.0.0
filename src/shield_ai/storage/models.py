@@ -495,6 +495,10 @@ class UserProfile(Base):
     city: Mapped[str | None] = mapped_column(Text)
     tone: Mapped[str | None] = mapped_column(Text)
     length: Mapped[str | None] = mapped_column(Text)
+    warmth: Mapped[bool | None] = mapped_column(Boolean)
+    """親切度等程度：False = 少、NULL = 預設、True = 多（`memory.profile.DEGREES`，#597）。"""
+    enthusiasm: Mapped[bool | None] = mapped_column(Boolean)
+    formatting: Mapped[bool | None] = mapped_column(Boolean)
     emoji: Mapped[bool | None] = mapped_column(Boolean)
     cite_sources: Mapped[bool | None] = mapped_column(Boolean)
     custom_about: Mapped[str | None] = mapped_column(Text)
@@ -529,6 +533,10 @@ class UserGuildProfile(Base):
     display_name: Mapped[str | None] = mapped_column(Text)
     tone: Mapped[str | None] = mapped_column(Text)
     length: Mapped[str | None] = mapped_column(Text)
+    warmth: Mapped[bool | None] = mapped_column(Boolean)
+    """親切度等程度：False = 少、NULL = 預設、True = 多（`memory.profile.DEGREES`，#597）。"""
+    enthusiasm: Mapped[bool | None] = mapped_column(Boolean)
+    formatting: Mapped[bool | None] = mapped_column(Boolean)
     emoji: Mapped[bool | None] = mapped_column(Boolean)
     cite_sources: Mapped[bool | None] = mapped_column(Boolean)
     custom_style: Mapped[str | None] = mapped_column(Text)
