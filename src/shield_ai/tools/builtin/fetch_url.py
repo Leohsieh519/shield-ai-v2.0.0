@@ -2,15 +2,17 @@
 
 - 一律經過 netguard（擋內網、8 MB、15 秒）。
 - HTML 用標準函式庫 `html.parser` 串流轉文字，不建 DOM、不新增相依（主機磁碟很小，09 §2）。
+- 網頁只留正文：不讀選單，有 `<main>` 時只讀它；判斷不出正文時給整頁（#626）。
 - PDF、Office 檔案和使用者附上的檔案用同一套讀法。
-- 只回傳一段文字，後面的內容用 `offset` 讀。同一回合裡讀過的、搜尋時順便拿到全文的網頁
-  放在 `PageCache`，不用重抓（#623）。
+- 只回傳一段文字，後面的內容用 `offset` 讀。同一回合裡讀過的放在 `PageCache`，不用重抓；
+  網站擋掉自動讀取時，用搜尋順便拿到的全文（#623）。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
 import asyncio
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from enum import IntEnum
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
@@ -34,6 +36,9 @@ PAGE_CHARS = 8000
 THIN_TEXT_CHARS = 200
 """HTML 轉出來的文字少於這個字數時，提示可能是 JavaScript 渲染的頁面。"""
 
+MIN_MAIN_CHARS = 500
+"""正文少於這個字數、又不到原本的一半時，多半是判斷錯了，改給範圍大一點的內容。"""
+
 _TEXT_TYPES = {"application/json", "application/xml", "application/xhtml+xml"}
 _TEXT_SUFFIXES = ("+xml", "+json")
 """結構化後綴（RFC 6839）：RSS `application/rss+xml`、JSON-LD `application/ld+json` 等。"""
@@ -43,6 +48,9 @@ _BLOCK_TAGS = {
     "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "legend", "li", "main",
     "nav", "ol", "option", "p", "pre", "section", "summary", "table", "tr", "ul",
 }  # fmt: skip
+_CHROME_ROLES = {"contentinfo", "navigation", "search"}
+MAX_REGION_DEPTH = 50
+"""選單、正文這些區塊最多記幾層；惡意網頁疊很多層時不能拖慢 bot。"""
 _STRUCK_TAGS = {"del", "s", "strike"}
 _RUBY_TAGS = {"rt", "rp"}
 """注音、振假名與它的括號：和 Word 一樣不讀，不然會和本文黏在一起。"""
@@ -72,6 +80,24 @@ class FetchUrlArgs(BaseModel):
         ge=0,
         description="Character offset to start from; use the value the previous result gives",
     )
+
+
+class _Kind(IntEnum):
+    """一段文字在網頁的哪一種區塊裡。"""
+
+    OTHER = 0
+    CHROME = 1
+    """選單、頁尾。"""
+    ARTICLE = 2
+    MAIN = 3
+
+
+@dataclass(slots=True)
+class _Region:
+    tag: str
+    kind: _Kind
+    depth: int = 1
+    """還有幾個相同的標籤沒有結束。"""
 
 
 @dataclass(slots=True)
@@ -130,6 +156,13 @@ class _TextExtractor(HTMLParser):
         self._link_text: list[str] = []
         self._targets = LinkTargets()
         self.parts: list[str] = []
+        self._kinds = bytearray()
+        """`parts` 每一段的 `_Kind`。"""
+        self._regions: list[_Region] = []
+        """外層到內層還沒結束的區塊。"""
+        self._kind = _Kind.OTHER
+        self._articles = 0
+        """最外層的 `<article>` 有幾個。"""
         self.title = ""
         self._skip = 0
         self._in_title = False
@@ -156,7 +189,71 @@ class _TextExtractor(HTMLParser):
 
     def _emit(self, text: str) -> None:
         row = next((table.row for table in reversed(self._tables) if table.row), None)
-        (self.parts if row is None else row[-1].parts).append(text)
+        if row is not None:
+            row[-1].parts.append(text)
+        else:
+            self.parts.append(text)
+            self._kinds.append(self._kind)
+
+    def _region_kind(self, tag: str, attrs: list[tuple[str, str | None]]) -> _Kind:
+        role = (dict(attrs).get("role") or "").strip().lower()
+        if tag == "main" or role == "main":
+            return _Kind.MAIN
+        if tag == "article":
+            return _Kind.ARTICLE
+        # 正文裡的 `<footer>` 是文章自己的（作者、出處），要讀
+        page_footer = tag == "footer" and self._kind == _Kind.OTHER
+        chrome = tag == "nav" or page_footer or role in _CHROME_ROLES
+        return _Kind.CHROME if chrome else _Kind.OTHER
+
+    def _enter(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        kind = self._region_kind(tag, attrs)
+        if kind == _Kind.OTHER or len(self._regions) >= MAX_REGION_DEPTH:
+            same = next((r for r in reversed(self._regions) if r.tag == tag), None)
+            if same is not None:
+                same.depth += 1
+            return
+        if kind == _Kind.ARTICLE and self._kind != _Kind.ARTICLE:
+            self._articles += 1
+        self._regions.append(_Region(tag, kind))
+        self._set_kind()
+
+    def _leave(self, tag: str) -> None:
+        for at in range(len(self._regions) - 1, -1, -1):
+            region = self._regions[at]
+            if region.tag == tag:
+                region.depth -= 1
+                if not region.depth:
+                    del self._regions[at:]  # 裡面忘了寫結束標籤的一起結束
+                    self._set_kind()
+                return
+
+    def _set_kind(self) -> None:
+        kinds = [region.kind for region in self._regions]
+        if not kinds:
+            self._kind = _Kind.OTHER
+        elif kinds[-1] == _Kind.CHROME:
+            self._kind = _Kind.CHROME
+        else:  # 選單忘了寫結束標籤時，裡面的 `<main>` 照樣算正文
+            self._kind = _Kind.MAIN if _Kind.MAIN in kinds else _Kind.ARTICLE
+
+    def main_text(self) -> str:
+        """只留正文；判斷不出來時依序放寬成去掉選單的內容、整頁。"""
+        sizes = dict.fromkeys(_Kind, 0)
+        for part, kind in zip(self.parts, self._kinds, strict=True):
+            sizes[_Kind(kind)] += len(part.strip())
+        main = _Kind.MAIN
+        if not sizes[main] and self._articles == 1:  # 好幾篇時是列表，整頁都要
+            main = _Kind.ARTICLE
+        kept: set[int] = set(_Kind)
+        total = sum(sizes.values())
+        for wanted in ({_Kind.OTHER, _Kind.ARTICLE, _Kind.MAIN}, {main}):
+            size = sum(sizes[kind] for kind in wanted)
+            # 只有一篇 `<article>` 時它可能只是相關文章，要佔一半以上才算
+            if size * 2 < total and (size < MIN_MAIN_CHARS or wanted == {_Kind.ARTICLE}):
+                break
+            kept, total = set(wanted), size
+        return "".join(p for p, k in zip(self.parts, self._kinds, strict=True) if k in kept)
 
     def _break(self, tag: str) -> None:
         in_cell = any(table.row for table in self._tables)
@@ -278,6 +375,7 @@ class _TextExtractor(HTMLParser):
                 self._filled += colspan - 1
                 self._tables[-1].row.append(_Cell(colspan, rowspan))
         elif tag in _BLOCK_TAGS:
+            self._enter(tag, attrs)
             self._ruby = False  # 沒有寫 `</ruby>` 時，後面的段落照樣要讀
             if tag == "tr":
                 self._end_row()  # `</tr>` 可以省略
@@ -328,6 +426,7 @@ class _TextExtractor(HTMLParser):
             elif tag == "li":
                 self._marker = ""
             self._break(tag)
+            self._leave(tag)
 
     def handle_data(self, data: str) -> None:
         if self._math is not None:
@@ -378,7 +477,7 @@ def html_to_text(html: str, url: str = "") -> tuple[str, str]:
     parser = _TextExtractor(url)
     parser.feed(html)
     parser.close()
-    lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
+    lines = (" ".join(line.split()) for line in parser.main_text().splitlines())
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     return " ".join(parser.title.split()), text.replace(_KEEP_SPACE, " ")
 
@@ -450,14 +549,16 @@ async def _fetch_url(
     session: aiohttp.ClientSession, pages: PageCache, args: FetchUrlArgs, ctx: ToolContext
 ) -> ToolResult:
     known = pages.get(ctx.session_id, args.url)
-    if known is None or not known.complete:
+    if known is None or not known.fetched:
         loaded = await _load(session, args.url)
         if isinstance(loaded, str):
             if known is None:
                 return _error(loaded)
-        elif known is None or len(loaded.text) >= len(known.text):
+        # 比搜尋給的少很多時，多半是驗證頁或靠 JavaScript 顯示的網頁
+        elif known is None or len(loaded.text) * 2 >= len(known.text):
             known = loaded
-            pages.put(ctx.session_id, args.url, loaded)
+        known = replace(known, fetched=True)  # 讀下一段時不用再試一次
+        pages.put(ctx.session_id, args.url, known)
 
     text = known.text
     page = text[args.offset : args.offset + PAGE_CHARS]

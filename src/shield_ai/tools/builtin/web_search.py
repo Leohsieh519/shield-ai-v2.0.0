@@ -1,8 +1,8 @@
 """`web_search`：用 Exa 搜尋網路（docs/06-skills-extensions-tools.md §2.1、§2.3）。
 
 - 只回傳標題、網址、日期、摘錄；需要全文時模型再用 `fetch_url`。
-- 全文一起拿（Exa 不另外收費）放進 `PageCache`：`fetch_url` 讀同一頁時不用重抓，
-  也不怕網站擋掉自動讀取（#623）。
+- 全文一起拿（Exa 不另外收費）放進 `PageCache`：網站擋掉自動讀取時 `fetch_url` 才用（#623）。
+  15 萬字的網頁實測只給 1.8 萬字，不能當成完整的（#626）。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 - Exa 是固定的 API 網址，不是使用者給的網址，所以不經過 netguard。
 - 金鑰只放在 header，不寫進日誌或錯誤訊息。
@@ -27,8 +27,6 @@ HIGHLIGHT_CHARS = 600
 """每筆結果的摘錄字數上限。"""
 PAGE_TEXT_CHARS = 50_000
 """每一頁最多拿幾個字的全文。"""
-SHORT_PAGE_CHARS = 2000
-"""全文比這個短時可能只有開頭（實測大英百科只拿得到 1000 字），`fetch_url` 會先自己抓。"""
 PARTIAL = "這是搜尋服務存的內容，可能不完整。"
 TIMEOUT_S = 15
 
@@ -67,8 +65,7 @@ def _keep(pages: PageCache, session_id: str, results: list[dict[str, Any]]) -> N
     for result in results:
         url, text = result.get("url"), result.get("text")
         if isinstance(url, str) and isinstance(text, str) and text:
-            complete = SHORT_PAGE_CHARS <= len(text) < PAGE_TEXT_CHARS
-            pages.put(session_id, url, Page(url, text, "" if complete else PARTIAL, complete))
+            pages.put(session_id, url, Page(url, text, PARTIAL, fetched=False))
 
 
 def _error(message: str) -> ToolResult:

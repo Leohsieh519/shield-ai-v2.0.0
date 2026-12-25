@@ -18,8 +18,8 @@ class Page:
     text: str
     note: str = ""
     """要告訴模型的限制，例如只讀得到一部分。"""
-    complete: bool = True
-    """False：可能不完整，`fetch_url` 先自己抓，抓不到才用。"""
+    fetched: bool = True
+    """False：搜尋時順便拿到的，可能不完整；`fetch_url` 先自己抓，抓不到才用。"""
 
 
 class PageCache:

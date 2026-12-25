@@ -14,12 +14,11 @@ from shield_ai.tools.builtin.web_search import (
     HIGHLIGHT_CHARS,
     PAGE_TEXT_CHARS,
     PARTIAL,
-    SHORT_PAGE_CHARS,
     WebSearchArgs,
     format_results,
     make_web_search,
 )
-from shield_ai.tools.pages import PageCache
+from shield_ai.tools.pages import Page, PageCache
 
 KEY = "fake-exa-key"  # 測試用的假金鑰；gitleaks:allow
 CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
@@ -149,17 +148,12 @@ def test_spec_metadata() -> None:
 
 
 async def test_full_text_is_kept_for_fetch_url(exa: Any) -> None:
-    """全文不放進搜尋結果（太花 token），留給 `fetch_url` 用；太短或被截斷的標成不完整（#623）。"""
-    lengths = {"short": SHORT_PAGE_CHARS - 1, "full": SHORT_PAGE_CHARS, "cut": PAGE_TEXT_CHARS}
-    results = [{"url": f"https://x.tw/{k}", "text": "文" * n} for k, n in lengths.items()]
-    base_url, _ = await exa(reply(body={"results": [*results, {"url": "https://x.tw/none"}]}))
+    """全文不放進搜尋結果（太花 token），留給 `fetch_url` 抓不到時用（#623、#626）。"""
+    results = [{"url": "https://x.tw/page", "text": "文" * 18_000}, {"url": "https://x.tw/none"}]
+    base_url, _ = await exa(reply(body={"results": results}))
     pages = PageCache()
     result = await run(base_url, pages, query="q")
     assert "文文" not in result.content
-    kept = {k: pages.get("s1", f"https://x.tw/{k}") for k in (*lengths, "none")}
-    assert kept["none"] is None
-    assert {k: (len(p.text), p.complete, p.note) for k, p in kept.items() if p} == {
-        "short": (SHORT_PAGE_CHARS - 1, False, PARTIAL),
-        "full": (SHORT_PAGE_CHARS, True, ""),
-        "cut": (PAGE_TEXT_CHARS, False, PARTIAL),
-    }
+    assert pages.get("s1", "https://x.tw/none") is None
+    url = "https://x.tw/page"
+    assert pages.get("s1", url) == Page(url, "文" * 18_000, PARTIAL, fetched=False)
