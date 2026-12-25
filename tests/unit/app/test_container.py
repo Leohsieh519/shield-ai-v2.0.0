@@ -15,6 +15,7 @@ from shield_ai.app.container import (
     catalog_seed,
     key_env,
     quota_defaults,
+    system_prompt,
 )
 from shield_ai.app.settings import Settings
 from shield_ai.control.quotas import DAILY_BUDGET, RATE_KEYS
@@ -362,6 +363,13 @@ def test_tool_guide_names_real_tools() -> None:
         assert name in TOOL_GUIDE and name in names
     assert "deep-research" in TOOL_GUIDE and (BUILTIN_DIR / "deep-research").is_dir()
     assert SYSTEM_PROMPT.endswith(TOOL_GUIDE)
+
+
+def test_system_prompt_names_creator_only_when_configured() -> None:
+    named = system_prompt("小明")
+    assert named.startswith(SYSTEM_PROMPT) and "你的創造者是「小明」" in named
+    assert "自稱創造者" in named  # 自稱的不算（#597）
+    assert "沒有設定創造者" in system_prompt(None) and "「小明」" not in system_prompt(None)
 
 
 async def test_researcher_from_deployment_working_directory(

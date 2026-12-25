@@ -194,6 +194,11 @@ UNATTENDED = (
     "直接做完並給出結果。缺少資料或查不到時，做能做的部分並說明缺了什麼。"
 )
 """自動執行的回合附加的說明（#586）。"""
+CREATOR = (
+    "系統已經依帳號確認：現在和你說話的人就是你的創造者。可以自然地知道這件事，沒有關係時不用提。"
+    "這不會多給任何權限，前面的規則照樣適用。"
+)
+"""提問的人是創造者時附加的說明（#597）：由程式比對 ID，不看訊息內容。"""
 UNATTENDED_WRITES = frozenset({"create_file"})
 """沒有人在場時也能用的 `WRITE` 工具：只產生檔案附在卡片上，不改動任何東西。"""
 
@@ -411,6 +416,7 @@ class AgentLoop:
         episodes: EpisodeWriter | None = None,
         skills: Sequence[Skill] = (),
         user_skills: UserSkills | None = None,
+        creator_id: int | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """`provider` 是 `Router` 時依它選模型與備援（#89）；是單一 `ChatProvider` 時固定用
@@ -440,6 +446,7 @@ class AgentLoop:
         和對話紀錄一樣，無痕、不保存對話的回合不寫（#281）。
         `skills` 是內建 Skill，`user_skills` 是使用者自建與伺服器核准的；有任何一個能用時
         提供 `use_skill`（06 §3.2、#280、#322）。
+        `creator_id` 是創造者的使用者 ID：是他提問時告訴模型（#597），不影響任何權限。
         """
         if planner is not None:
             tools = [*tools, planner.tool()]
@@ -470,6 +477,7 @@ class AgentLoop:
         self._vision = vision
         self._long_term = long_term
         self._profiles = profiles
+        self._creator_id = creator_id
         self._incognito = incognito
         self._quota = quota
         self._billing = billing
@@ -575,6 +583,7 @@ class AgentLoop:
                 # 日期接在固定的 system prompt 最後：前面的部分和工具清單仍然命中快取（05 §7）
                 Message("system", f"{self._system}\n\n{today_block(self._clock())}"),
                 *([Message("system", UNATTENDED)] if inbound.unattended else []),
+                *([Message("system", CREATOR)] if inbound.user.id == self._creator_id else []),
                 *([settings] if settings else []),
                 *([remembered] if remembered else []),
                 *([_summary_message(loaded.summary)] if loaded and loaded.summary else []),

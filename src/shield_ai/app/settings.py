@@ -72,6 +72,8 @@ class Settings(BaseSettings):
     owner_ids: Annotated[list[int], NoDecode] = []
     # 創造者的 Discord 使用者 ID：有新的待審內容時私訊他（#598）；沒填 = 不通知
     creator_id: int | None = None
+    # 創造者的名稱：被問到是誰做的時回答（#597）；沒填 = 不提創造者
+    creator_name: str | None = None
     # 開發時只把指令同步到這個測試伺服器；None = 全域同步
     dev_guild_id: int | None = None
 

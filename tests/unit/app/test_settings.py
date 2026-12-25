@@ -24,6 +24,8 @@ ENV_NAMES = [
     "CWA_API_KEY",
     "GOOGLE_API_KEY",
     "OWNER_IDS",
+    "CREATOR_ID",
+    "CREATOR_NAME",
 ]
 
 
