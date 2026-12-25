@@ -108,17 +108,27 @@ async def test_registered_with_english_names_and_zh_tw() -> None:
         assert p["contexts"] == [0, 1, 2]
 
 
-async def test_summarize_is_private_and_quotes_the_message() -> None:
+async def test_summarize_posts_public_card_and_quotes_the_message() -> None:
     handle = Handle()
     interaction = FakeInteraction()
     summarize = menus(handle)[0]
     await summarize.callback(interaction, message())
-    assert interaction.response.deferred == {"thinking": True, "ephemeral": True}
+    assert interaction.response.sent == [(ASK_CONFIRMATION, False)]  # 和 `/問` 一樣公開（#610）
     (call,) = handle.calls
     assert call["inbound"].text == SUMMARIZE
     assert call["inbound"].scope == Scope(channel_id=10, guild_id=1)
-    assert isinstance(call["sink"], InteractionSink) and call["sink"]._ephemeral
+    assert call["anchor"] == 555
     assert call["quote"].text == "他說的話" and call["quote"].author_id == 42
+
+
+async def test_public_where_the_bot_cannot_post() -> None:
+    """bot 不能自己發訊息的地方：卡片寫在 interaction 的回覆上，也是公開的。"""
+    handle = Handle()
+    interaction = FakeInteraction()
+    interaction.app_permissions = discord.Permissions.none()
+    await menus(handle)[1].callback(interaction, message())
+    assert interaction.response.deferred == {"thinking": True}
+    assert isinstance(handle.calls[0]["sink"], InteractionSink)
 
 
 async def test_translate_uses_users_language() -> None:
