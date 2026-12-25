@@ -56,12 +56,13 @@
 |---|---|---|
 | 載入執行期模組 + 建立 bot（不連線），CI（Linux x86_64） | **87.7 MB** | CI 的記憶體門檻檢查量的就是這個 |
 | 同上，Phase 1 接上 Agent 後（#55），CI（Linux x86_64） | **100.6 MB** | 多了 Alembic（啟動時 migration）~4.5 MB、主迴圈與工具參數驗證 ~4 MB、`fetch_url` + netguard ~6 MB、回答卡 handler ~2 MB（macOS 量測的增量） |
+| 同上，Phase 3 功能大致完成後（#630），CI（Linux x86_64） | **107.3 MB** | 改成只量正式套件、先編譯好；同一台機器照舊的量法是 114.5 MB |
 | 同上，macOS（Apple Silicon） | 98–101 MB | 開發機參考值；macOS 的數字比 Linux 高，所以門檻檢查只在 CI（Linux）跑 |
 | 測試主機：啟動後 / 連上 Discord 後 / 閒置 10 分鐘後 | （待量測） | 從 Pterodactyl 面板讀取；Phase 0 完成標準是閒置 < 150 MB |
 
 載入時各相依的增量（macOS 量測，看的是比例）：discord.py + aiohttp ~45 MB、SQLAlchemy ~30 MB、pydantic-settings ~10 MB、Alembic ~6 MB、cryptography ~3 MB、structlog ~2 MB。
 
-**CI 記憶體門檻：115 MB**（`scripts/check_memory.py`）。Phase 0 是 100 MB（Linux 實測 87.7 MB 再留約 14%）；Phase 1 接上 Agent 後實測 100.6 MB，同樣留約 14% 調成 115 MB（#55）。新增相依讓它超過門檻時，先確認是否必要、能否延遲載入（§3.2）；確定要加，再在同一個 PR 調高門檻並更新這張表。
+**CI 記憶體門檻：115 MB**（`scripts/check_memory.py`）。Phase 0 是 100 MB（Linux 實測 87.7 MB 再留約 14%）；Phase 1 接上 Agent 後實測 100.6 MB，同樣留約 14% 調成 115 MB（#55）。量的時候和主機一樣只裝正式套件、先編譯好（`uv run --isolated --no-dev --compile-bytecode`，#630）：開發工具帶進來的 `rich`、`pygments` 會多約 7 MB，第一次執行要編譯會多約 11 MB。新增相依讓它超過門檻時，先確認是否必要、能否延遲載入（§3.2）；確定要加，再在同一個 PR 調高門檻並更新這張表。
 
 ## 3. bot 主機的硬性規則
 
