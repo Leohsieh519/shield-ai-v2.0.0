@@ -43,9 +43,14 @@ class FakeSink:
         self.edits = 0
         self.uploads: dict[int, list[str]] = {}
         """每則訊息上傳過的附件檔名。"""
+        self.after: list[int | None] = []
+        """每則訊息接在哪一則後面。"""
 
-    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> int:
+    async def send(
+        self, view: ui.LayoutView, *, files: Sequence[discord.File] = (), after: int | None = None
+    ) -> int:
         self.sends += 1
+        self.after.append(after)
         self.messages.append(_dump(view))
         self._upload(len(self.messages) - 1, files)
         return len(self.messages) - 1
@@ -478,8 +483,14 @@ async def test_finishing_while_a_part_is_being_sent_does_not_send_it_twice() -> 
             super().__init__()
             self.sending = asyncio.Event()
 
-        async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> int:
-            handle = await super().send(view, files=files)
+        async def send(
+            self,
+            view: ui.LayoutView,
+            *,
+            files: Sequence[discord.File] = (),
+            after: int | None = None,
+        ) -> int:
+            handle = await super().send(view, files=files, after=after)
             if handle == 1:
                 self.sending.set()
                 await asyncio.sleep(0.02)  # 訊息已經建立，回應還沒回來
@@ -496,4 +507,5 @@ async def test_finishing_while_a_part_is_being_sent_does_not_send_it_twice() -> 
     state = await AnswerRenderer(sink, interval_s=0.001).run(events())
     assert state.done
     assert sink.sends == len(sink.messages) == 2
+    assert sink.after == [None, 0]  # 第二則接在第一則後面（#608）
     assert "deepseek-chat" in sink.messages[-1]

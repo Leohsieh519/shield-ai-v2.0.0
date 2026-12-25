@@ -9,6 +9,7 @@ import pytest
 from discord.components import _component_factory
 
 from shield_ai.adapters.discord.branch import (
+    MAX_PARTS,
     UNKNOWN_QUESTION,
     CardBranch,
     follow_custom_id,
@@ -109,6 +110,45 @@ async def test_not_an_answer_card() -> None:
     assert await read_card(failed, BOT) is None  # type: ignore[arg-type]
     user_message = FakeMessage(OWNER, content="&問 你好")
     assert await read_card(user_message, BOT) is None  # type: ignore[arg-type]
+
+
+def part(text: str, reply_to: int) -> FakeMessage:
+    """長答案前面的幾則：有答案，沒有按鈕。"""
+    state = AnswerState(text=text, status=None, done=True)
+    payload = render_answer(state, text, last=False).to_components()  # type: ignore[no-untyped-call]
+    components = [_component_factory(d) for d in payload]
+    return FakeMessage(BOT, components=components, bot=True, reply_to=reply_to)
+
+
+async def test_long_answer_is_read_back_from_all_its_messages() -> None:
+    """長答案的按鈕在最後一則：以前只讀得到結尾，也看不到問題（#608）。"""
+    channel = FakeChannel({5: FakeMessage(OWNER, content="&問 推薦咖啡廳")})
+    channel.messages |= {6: part("第一段", 5), 7: part("第二段", 6)}
+    for message in channel.messages.values():
+        message.channel = channel
+    last = card(DONE, reply_to=7, channel=channel)
+    branch = await read_card(last, BOT)  # type: ignore[arg-type]
+    assert branch is not None and branch.question == "推薦咖啡廳"
+    assert branch.answer == "第一段\n\n第二段\n\n1. 星巴克\n2. 路易莎"
+
+    del channel.messages[6]  # 中間有一則被刪掉：用讀得到的部分
+    branch = await read_card(last, BOT)  # type: ignore[arg-type]
+    assert branch is not None and branch.question == UNKNOWN_QUESTION
+    assert branch.answer == "第二段\n\n1. 星巴克\n2. 路易莎"
+
+
+async def test_long_answer_reading_stops() -> None:
+    """太長時只讀最後幾則；上面是另一張回答卡時不接在一起。"""
+    channel = FakeChannel({i: part(f"第{i}段", i - 1) for i in range(1, 21)})
+    for message in channel.messages.values():
+        message.channel = channel
+    branch = await read_card(card(DONE, reply_to=20, channel=channel), BOT)  # type: ignore[arg-type]
+    assert branch is not None and branch.answer.startswith("第14段")
+    assert branch.answer.count("段") == MAX_PARTS - 1
+
+    other = FakeChannel({3: card(DONE)})
+    branch = await read_card(card(DONE, reply_to=3, channel=other), BOT)  # type: ignore[arg-type]
+    assert branch is not None and branch.answer == DONE.text
 
 
 async def test_replied_card_fetches_the_card() -> None:

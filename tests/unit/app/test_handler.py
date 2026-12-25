@@ -56,6 +56,12 @@ from shield_ai.storage.sessions import WAITING, SessionRepo
 class FakeMessage:
     def __init__(self, channel: "FakeChannel") -> None:
         self.channel = channel
+        self.id = 1000 + channel.sent
+
+    def to_reference(self, *, fail_if_not_exists: bool) -> discord.MessageReference:
+        return discord.MessageReference(
+            message_id=self.id, channel_id=30, fail_if_not_exists=fail_if_not_exists
+        )
 
     async def edit(self, *, view: Any) -> None:
         if self.channel.deleted:
@@ -135,17 +141,20 @@ async def test_sends_card_to_thread_or_channel() -> None:
     assert agent.cancelled == []
 
 
-async def test_slash_card_replies_to_confirmation_only_first_part() -> None:
+async def test_long_answer_parts_reply_to_the_previous_one() -> None:
     channel = FakeChannel()
-    long_answer = "字" * 5000  # 超過一則訊息，拆成兩則
+    long_answer = "字" * 9000  # 超過一則訊息，拆成三則
     agent = FakeAgent([TurnCompleted(text=long_answer, model="m")])
     handle = make_inbound_handler(agent, no_reset, {30: channel}.__getitem__, RunningAnswers(agent))  # type: ignore[arg-type]
     await handle(inbound(Scope(channel_id=10, thread_id=30)), anchor=555)
-    assert channel.sent == 2
-    first, second = channel.references
+    assert channel.sent == 3
+    first, *rest = channel.references
     assert first is not None and (first.message_id, first.channel_id) == (555, 30)
     assert first.fail_if_not_exists is False
-    assert second is None
+    # 之後每一則回覆上一則，不再通知；上一則被刪掉時照樣發（#608）
+    assert [r.message_id for r in rest if r] == [1001, 1002]
+    assert all(r is not None and r.fail_if_not_exists is False for r in rest)
+    assert all(m is not None and not m.replied_user for m in channel.mentions[1:])
 
 
 async def test_prefix_card_replies_and_mentions_the_asker() -> None:
