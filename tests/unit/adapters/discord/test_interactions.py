@@ -7,11 +7,14 @@ import pytest
 
 from shield_ai.adapters.discord.interactions import (
     STOP_FINISHED,
+    SWITCH_TOO_LATE,
     make_stop_button,
+    make_switch_select,
     stop_custom_id,
     stop_not_owner,
 )
 from shield_ai.adapters.discord.ui import theme
+from shield_ai.adapters.discord.ui.cards.queue import switch_custom_id
 
 
 class FakeResponse:
@@ -82,3 +85,31 @@ def test_template_only_matches_stop_action() -> None:
     template: Any = make_stop_button(FakeRunning(set()).stop).__discord_ui_compiled_template__  # type: ignore[attr-defined]
     assert re.fullmatch(template, stop_custom_id("abc", 7))
     assert not re.fullmatch(template, "sa:1:ask:abc:q1=opt2")
+
+
+@pytest.mark.parametrize(
+    ("session", "user_id", "accepted", "reply"),
+    [
+        ("abc", 7, True, None),
+        ("abc", 8, True, "只有提問的 <@7> 可以換模型。"),
+        ("abc", 7, False, SWITCH_TOO_LATE),
+    ],
+)
+async def test_only_the_asker_can_switch_models_in_time(
+    session: str, user_id: int, accepted: bool, reply: str | None
+) -> None:
+    asked: list[tuple[str, str]] = []
+
+    async def switch(session_id: str, key: str) -> bool:
+        asked.append((session_id, key))
+        return accepted
+
+    cls: Any = make_switch_select(switch)
+    match = re.fullmatch(cls.__discord_ui_compiled_template__, switch_custom_id(session, 7))
+    select = await cls.from_custom_id(None, None, match)
+    interaction: Any = FakeInteraction(user_id)
+    interaction.data = {"values": ["3"]}
+    await select.callback(interaction)
+    assert asked == ([("abc", "3")] if user_id == 7 else [])
+    assert interaction.response.sent == ([] if reply is None else [(reply, True)])
+    assert interaction.response.deferred == (reply is None)

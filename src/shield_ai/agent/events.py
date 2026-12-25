@@ -153,11 +153,23 @@ class StateChanged:
 
 
 @dataclass(frozen=True, slots=True)
+class ModelOption:
+    key: str
+    name: str
+    detail: str
+    """這次扣幾點。"""
+
+
+@dataclass(frozen=True, slots=True)
 class Queued:
     """供應商同時請求的名額滿了，正在排隊（#617）；等超過幾秒才會送。"""
 
     position: int
     """排第幾位；0 是輪到了，不用再顯示。"""
+    note: str = ""
+    """換模型要扣多少點數的說明；沒有可以換的模型時是空的。"""
+    options: tuple[ModelOption, ...] = ()
+    """不想等時可以改用的別家模型（`Agent.switch_model`）；已經開始回答的回合不能換。"""
 
 
 @dataclass(frozen=True, slots=True)

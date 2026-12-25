@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.providers.base import ChatChunk, ChatRequest, Message
 from shield_ai.providers.catalog import Catalog, UnknownAdapter
+from shield_ai.providers.router import chat_choices
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 
@@ -35,6 +36,9 @@ IMAGES = NewProvider(
     key_ref="AGNES_KEYS",
     models=(NewModel("agnes-image", "Agnes Image", "image"),),
 )
+
+
+REQUEST = ChatRequest(model="", messages=(Message("user", "hi"),))
 
 
 class EchoProvider:
@@ -366,3 +370,25 @@ async def test_changing_keys_keeps_the_queue(catalog_repo: CatalogRepo) -> None:
         assert new is not old and len(new) == 2
         assert [new.acquire() for _ in range(2)] == ["sk-2"] * 2  # sk-1 還在忙
         assert catalog.review_pool(provider).acquire() == "sk-2"
+
+
+async def test_choices_know_when_their_vendor_is_full(catalog_repo: CatalogRepo) -> None:
+    """排隊時只建議換有空位的別家模型（#617）。"""
+    aither = replace(CHAT, name="aither", key_ref="AITHER")
+    await catalog_repo.seed_if_empty([aither, CHAT], {"default": [("aither", "flash")]})
+    environ = {"AITHER": "sk-1", "DEEPSEEK_KEYS": "sk-ds"}
+    catalog = Catalog(catalog_repo, {"openai_chat": EchoProvider}, environ=environ)
+    await catalog.reload()
+    choices = chat_choices(catalog)
+    assert {c.vendor for c in choices} == {"aither", "deepseek"}
+    pool = catalog.key_pool(next(p.id for p in catalog.providers() if p.name == "aither"))
+    async with pool.slot("sk-1"), pool.slot("sk-1"):
+        assert not any(c.busy() for c in choices)
+        async with pool.slot("sk-1"):
+            assert {c.vendor for c in choices if c.busy()} == {"aither"}
+            # 換走時（不再讀這個串流）馬上讓出位置，後面的人往前
+            stream = choices[0].provider.stream(REQUEST)
+            assert (await anext(stream)).queued == 1
+            await stream.aclose()  # type: ignore[attr-defined]
+            assert len(pool._lines["sk-1"]) == 3
+    assert not any(c.busy() for c in choices)

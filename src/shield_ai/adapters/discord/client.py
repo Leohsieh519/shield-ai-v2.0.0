@@ -39,7 +39,12 @@ from shield_ai.adapters.discord.help import (
     make_help_opener,
 )
 from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes, to_inbound
-from shield_ai.adapters.discord.interactions import StopHandler, make_stop_button
+from shield_ai.adapters.discord.interactions import (
+    StopHandler,
+    SwitchHandler,
+    make_stop_button,
+    make_switch_select,
+)
 from shield_ai.adapters.discord.memory import (
     PanelOpener,
     UndoHandler,
@@ -114,6 +119,7 @@ class ShieldBot(commands.Bot):
         on_inbound: InboundHandler | None = None,
         on_new_chat: NewChatHandler | None = None,
         on_stop: StopHandler | None = None,
+        on_switch: SwitchHandler | None = None,
         on_ask: AskHandler | None = None,
         admin: app_commands.Command[Any, ..., None] | None = None,
         model: app_commands.Command[Any, ..., None] | None = None,
@@ -177,6 +183,7 @@ class ShieldBot(commands.Bot):
         self._on_inbound = on_inbound
         self._on_new_chat = on_new_chat
         self._on_stop = on_stop
+        self._on_switch = on_switch
         self._on_ask = on_ask
         self._admin = admin
         self._model = model
@@ -222,6 +229,8 @@ class ShieldBot(commands.Bot):
             self.tree.add_command(make_incognito_command(self._on_incognito))
         if self._on_stop is not None:
             self.add_dynamic_items(make_stop_button(self._on_stop))
+        if self._on_switch is not None:
+            self.add_dynamic_items(make_switch_select(self._on_switch))
         if self._on_task is not None:
             self.add_dynamic_items(make_task_button(self._on_task))
         if self._on_approve is not None:

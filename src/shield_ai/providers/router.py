@@ -61,6 +61,10 @@ class Choice:
     """正式計費的點數倍率（05 §4）。"""
     min_tier: str | None = None
     """正式計費時可以使用的最低等級；None 是不限。"""
+    vendor: str = ""
+    """供應商名稱；排隊時只建議換別家的模型（#617）。"""
+    busy: Callable[[], bool] = lambda: False
+    """現在送請求要不要排隊。"""
 
 
 def effort_for(choice: Choice, requested: Effort | None) -> Effort | None:
@@ -211,6 +215,8 @@ def _choice(catalog: Catalog, model_id: int) -> Choice | None:
         reasoning=str(model.capabilities.get("reasoning", "none")),
         multiplier=model.multiplier,
         min_tier=model.min_tier,
+        vendor=provider.name,
+        busy=catalog.key_pool(provider.id).busy,
     )
 
 

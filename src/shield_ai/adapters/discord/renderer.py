@@ -26,10 +26,10 @@ from shield_ai.adapters.discord.ui.cards.answer import (
     Approving,
     Asking,
     attached,
-    queue_status,
     render_answer,
     tool_status,
 )
+from shield_ai.adapters.discord.ui.cards.queue import Queueing, queue_status
 from shield_ai.adapters.discord.ui.cards.task_controls import USER_PAUSED
 from shield_ai.adapters.discord.ui.theme import THINKING
 from shield_ai.agent.events import (
@@ -181,6 +181,7 @@ class AnswerRenderer:
                 s.paused, s.status = True, USER_PAUSED
             case Queued(position=position):
                 s.status = queue_status(position) if position else None if s.text else THINKING
+                s.queue = Queueing(event, *self._asker) if event.options and self._asker else None
             case StateChanged(state="limit"):
                 s.limit = True
             case TurnCompleted(

@@ -192,17 +192,27 @@ class KeyPool:
             sent.popleft()
         return sent
 
-    def acquire(self) -> str | None:
-        """輪到的下一把可用金鑰；全部冷卻中、已停用或這一分鐘滿額時是 None。"""
-        now = self._clock()
-        ready = [
+    def _ready(self, now: float) -> list[str]:
+        """現在可以用的金鑰，從輪到的那一把開始排。"""
+        return [
             key
             for key in (*self._keys[self._next :], *self._keys[: self._next])
             if key not in self._disabled
             and self._cooling_until.get(key, 0.0) <= now
             and (self._rpm is None or len(self._recent(key, now)) < self._rpm)
         ]
-        if not ready:
+
+    def busy(self) -> bool:
+        """現在送請求的話要等（或沒有金鑰能用）；排隊時挑別家模型用（#617）。"""
+        ready = self._ready(self._clock())
+        return not any(
+            self._parallel is None or len(self._lines[key]) < self._parallel for key in ready
+        )
+
+    def acquire(self) -> str | None:
+        """輪到的下一把可用金鑰；全部冷卻中、已停用或這一分鐘滿額時是 None。"""
+        now = self._clock()
+        if not (ready := self._ready(now)):
             return None
         # 選請求最少的；一樣多時照順序輪流
         key = min(ready, key=lambda k: len(self._lines[k]))
