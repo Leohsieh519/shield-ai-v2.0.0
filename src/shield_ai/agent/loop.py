@@ -51,7 +51,14 @@ from shield_ai.agent.ask_user import (
 )
 from shield_ai.agent.billing import NO_POINTS_FOR_TOOL, Charge, TurnBilling
 from shield_ai.agent.compaction import compact, needs_compaction
-from shield_ai.agent.delegate import DELEGATE, WRAP_UP_S, AgentSpec, DelegateArgs, delegate_tool
+from shield_ai.agent.delegate import (
+    DELEGATE,
+    MAX_RESULT_CHARS,
+    WRAP_UP_S,
+    AgentSpec,
+    DelegateArgs,
+    delegate_tool,
+)
 from shield_ai.agent.events import (
     AgentEvent,
     ApprovalRequested,
@@ -1636,7 +1643,9 @@ class AgentLoop:
             if isinstance(event, TurnCompleted) and event.text.strip():
                 if self._writes is not None:
                     self._writes.mark_external(ctx.session_id)
-                return ToolResult.untrusted(event.text[:4000], source=f"delegate:{spec.name}")
+                return ToolResult.untrusted(
+                    event.text[:MAX_RESULT_CHARS], source=f"delegate:{spec.name}"
+                )
             if isinstance(event, TurnFailed) and event.message == NO_ANSWER:
                 return ToolResult("子 Agent 沒有整理出結論", is_error=True)
         return ToolResult("子 Agent 執行失敗", is_error=True)
