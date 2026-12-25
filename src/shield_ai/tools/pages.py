@@ -22,11 +22,14 @@ class Page:
     """要告訴模型的限制，例如只讀得到一部分。"""
     links: tuple[tuple[str, str], ...] = ()
     """網頁上的連結 `(文字, 網址)`。"""
+    link_lines: frozenset[str] = frozenset()
+    """整行都是連結的那幾行；挑段落時分數比較低。"""
     fetched: bool = True
     """False：搜尋時順便拿到的，可能不完整；`fetch_url` 先自己抓，抓不到才用。"""
 
     def size(self) -> int:
-        return len(self.text) + sum(len(text) + len(url) for text, url in self.links)
+        links = sum(len(text) + len(url) for text, url in self.links)
+        return len(self.text) + links + sum(map(len, self.link_lines))
 
 
 class PageCache:

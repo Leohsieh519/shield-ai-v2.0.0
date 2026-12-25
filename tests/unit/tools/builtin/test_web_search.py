@@ -38,6 +38,8 @@ class Site:
         kind = request.match_info["kind"]
         if kind == "blocked":
             return web.Response(status=403)
+        if kind == "moved":
+            raise web.HTTPFound(self.url("ok/0"))
         if kind == "slow":
             await asyncio.sleep(5)
         if kind == "short":
@@ -133,6 +135,16 @@ async def test_replaces_pages_that_cannot_be_read(
     assert all(f"- （打不開）{hit.title}" in others for hit in bad)
 
 
+async def test_same_article_counts_once(session: aiohttp.ClientSession, site: Site) -> None:
+    """短網址和正式網址都在結果裡時會重導到同一頁，要換下一個網站（#626）。"""
+    hits = [site.hit("ok/0"), site.hit("moved/0"), *(site.hit(f"ok/{n}") for n in range(1, 6))]
+    result = await run(session, *hits)
+    assert len(result.sources) == 5 and len(set(result.sources) & {h.url for h in hits[:2]}) == 1
+    assert result.content.count("柯基犬/ok/0") == 1
+    shown = [hit.url for hit in hits[:2] if hit.url in result.content]
+    assert len(shown) == 1  # 另一個網址不用再列出來
+
+
 async def test_at_most_two_pages_per_site(session: aiohttp.ClientSession, site: Site) -> None:
     same = [site.hit(f"ok/{n}", host) for n, host in enumerate(("news", "www.news", "news"))]
     result = await run(session, *same, site.hit("ok/9"))
@@ -144,10 +156,10 @@ async def test_uses_text_from_the_source_when_a_page_is_blocked(
 ) -> None:
     pages = PageCache()
     unread = site.hit("ok/7", text="沒打開的全文" * 100)
-    stored = [site.hit(f"blocked/{n}", text="搜尋服務給的全文。" * 100) for n in range(5)]
+    stored = [site.hit(f"blocked/{n}", text=f"搜尋服務給的全文 {n}。" * 100) for n in range(5)]
     result = await run(session, *stored, unread, pages=pages)
     assert result.sources == tuple(hit.url for hit in stored)
-    assert "搜尋服務給的全文。" in result.content and f"（{PARTIAL}）" in result.content
+    assert "搜尋服務給的全文 4。" in result.content and f"（{PARTIAL}）" in result.content
     # 沒打開的只留著，`fetch_url` 抓不到時用（#623）
     assert "沒打開的全文" not in result.content
     assert pages.get("s1", unread.url) == Page(unread.url, unread.text, PARTIAL, fetched=False)

@@ -1,7 +1,8 @@
 """`web_search`：搜尋網路，並直接讀前幾個網頁（docs/06-skills-extensions-tools.md §2.1、§2.3）。
 
 - 搜尋來源（`tools/search.py`）只負責給網址，網頁由程式自己打開（#626）：
-  前面的結果同時開，打不開的換下一個，直到讀到 `READ_PAGES` 頁；同一個網站最多讀 `MAX_PER_SITE` 頁。
+  前面的結果同時開，打不開、和讀過的是同一篇時換下一個，直到讀到 `READ_PAGES` 頁；
+  同一個網站最多讀 `MAX_PER_SITE` 頁。
 - 每一頁只給和關鍵字有關的段落，合計約 `RESULT_CHARS` 字；其他結果只列標題、網址與摘要，
   需要時模型再用 `fetch_url` 打開。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
@@ -87,19 +88,35 @@ class _Reader:
         self._opening = opening
 
     async def read(self, hits: list[Hit]) -> dict[str, Page | None]:
-        """試過的網址 → 內容；打不開的是 None。"""
+        """試過的網址 → 內容；打不開的是 None。和別的結果是同一篇的從 `hits` 拿掉。"""
         tried: dict[str, Page | None] = {}
         waiting = iter(_candidates(hits))
         deadline = asyncio.get_running_loop().time() + READ_TIMEOUT_S
-        await asyncio.gather(*(self._one(waiting, tried, deadline) for _ in range(READ_PAGES)))
+        copies: set[str] = set()
+        await asyncio.gather(
+            *(self._one(waiting, tried, copies, deadline) for _ in range(READ_PAGES))
+        )
+        hits[:] = [hit for hit in hits if hit.url not in copies]
         return tried
 
     async def _one(
-        self, waiting: Iterator[Hit], tried: dict[str, Page | None], deadline: float
+        self,
+        waiting: Iterator[Hit],
+        tried: dict[str, Page | None],
+        copies: set[str],
+        deadline: float,
     ) -> None:
-        """讀到一頁為止，打不開的換下一個。"""
+        """讀到一頁為止，打不開或同一篇的換下一個。"""
         for hit in waiting:
-            tried[hit.url] = page = await self._open(hit)
+            page = await self._open(hit)
+            # 短網址和正式網址都出現在結果裡時，會重導到同一頁
+            if page is not None and any(
+                other is not None and (other.url == page.url or other.text == page.text)
+                for other in tried.values()
+            ):
+                copies.add(hit.url)
+                continue
+            tried[hit.url] = page
             if page is not None:
                 return
             if asyncio.get_running_loop().time() > deadline:
@@ -122,7 +139,7 @@ def _shown(hit: Hit, page: Page, query: str, limit: int) -> str:
     """一頁裡和關鍵字有關的內容。"""
     if len(page.text) <= limit:
         return page.text
-    found = find_passages(page.text, query, limit, brief=True)
+    found = find_passages(page.text, query, limit, brief=True, links=page.link_lines)
     if not found:
         snippet = f"〔摘要〕\n{_clip(hit.snippet, limit // 2)}\n\n" if hit.snippet else ""
         found = f"{snippet}〔開頭〕\n{page.text[: limit - len(snippet)]}"

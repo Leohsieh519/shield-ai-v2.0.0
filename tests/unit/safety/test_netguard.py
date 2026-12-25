@@ -284,7 +284,9 @@ async def test_requests_say_who_they_are(
     """沒有名稱與聯絡方式時，維基百科一律回 403（#623）。"""
 
     async def echo(request: web.Request) -> web.Response:
-        return web.Response(text=request.headers["User-Agent"])
+        return web.Response(
+            text=f"{request.headers['User-Agent']}\n{request.headers['Accept-Language']}"
+        )
 
     server = await _serve({"/": echo})
     try:
@@ -292,3 +294,4 @@ async def test_requests_say_who_they_are(
     finally:
         await server.close()
     assert agent.startswith("ShieldAI/") and "https://github.com/" in agent
+    assert agent.endswith("\nzh-TW,zh;q=0.9,en;q=0.8")  # 沒有時有些網站也回 403（#626）
