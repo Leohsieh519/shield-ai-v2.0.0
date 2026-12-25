@@ -212,6 +212,13 @@ LAST_STEP = Message(
 """附在最後一次請求的尾端；不寫進 `messages`（#581）。"""
 QUEUE_NOTICE_S = 3.0
 """排隊超過幾秒才顯示在卡片上（#617）：很快就輪到的不用讓畫面閃一下。"""
+SEARCH_TOOL = "web_search"
+RESEARCH_SKILL = "deep-research"
+"""載入這個 Skill 的回合可以搜尋比較多次。"""
+NO_MORE_SEARCHES = (
+    "這次回答最多搜尋 {} 次，已經用完，這次沒有執行。不要再呼叫 web_search："
+    "用 fetch_url 打開還沒讀的結果或網頁上的連結，再用手上的資料完成回答；查不到的直接說明。"
+)
 MAX_STEPS = 24
 """主 Agent 一個回合最多幾步。詳細研究自己一部分一部分查、寫，最後再檢查，12 步不夠（#617）；
 一般問題做完就停，不會用到這麼多。"""
@@ -390,10 +397,18 @@ def _summary_message(summary: str) -> Message:
     return Message("system", f"這段對話較早的輪次已經整理成摘要（只是背景資料）：\n{body}")
 
 
-def _note_sources(turn: Turn, tool: str, result: ToolResult) -> None:
-    """記下讀過的網址，回合完成時列在卡片上（#597）。搜尋結果只看過摘要，分開記。"""
-    seen = turn.found if tool == "web_search" else turn.sources
-    seen.extend(u for u in dict.fromkeys(result.sources) if u not in seen)
+def _tool_message(p: _Prepared, result: ToolResult, searches_left: int) -> Message:
+    """工具結果；執行過的搜尋後面告訴模型還剩幾次（#626）。"""
+    content = result.content
+    if p.call.name == SEARCH_TOOL and p.error is None:
+        content += f"\n\n（這次回答還能搜尋 {searches_left} 次）"
+    return Message("tool", content, tool_call_id=p.call.id)
+
+
+def _note_sources(turn: Turn, result: ToolResult) -> None:
+    """記下讀過的網址，回合完成時列在卡片上（#597）。只看過摘要的分開記。"""
+    for known, urls in ((turn.sources, result.sources), (turn.found, result.seen)):
+        known.extend(u for u in dict.fromkeys(urls) if u not in known)
 
 
 class AgentLoop:
@@ -411,6 +426,8 @@ class AgentLoop:
         agents: Sequence[AgentSpec] = (),
         agent_router: Callable[[str], Router] | None = None,
         max_delegates: int = 3,
+        max_searches: int = 3,
+        max_searches_research: int = 8,
         writes: TurnWrites | None = None,
         max_input_chars: int = MAX_INPUT_CHARS,
         params: GenParams | None = None,
@@ -465,6 +482,8 @@ class AgentLoop:
         和對話紀錄一樣，無痕、不保存對話的回合不寫（#281）。
         `skills` 是內建 Skill，`user_skills` 是使用者自建與伺服器核准的；有任何一個能用時
         提供 `use_skill`（06 §3.2、#280、#322）。
+        `max_searches` 是一個回合最多搜尋幾次（含子 Agent），載入 deep-research 時用
+        `max_searches_research`（#626）。
         `creator_id` 是創造者的使用者 ID：是他提問時告訴模型（#597），不影響任何權限。
         """
         if planner is not None:
@@ -478,6 +497,8 @@ class AgentLoop:
         self._agents = {a.name: a for a in agents}
         self._agent_router = agent_router
         self._max_delegates = max_delegates
+        self._max_searches = max_searches
+        self._max_searches_research = max_searches_research
         self._writes = writes
         self._tool_lock = asyncio.Lock()
         self._children: dict[str, set[asyncio.Task[ToolResult]]] = {}
@@ -1068,10 +1089,11 @@ class AgentLoop:
                 return
             results: dict[str, ToolResult] = {}
             runnable = [p for p in prepared if p is not ask and p is not approval]
+            searches_left = (parent or self)._limit_searches(turn, runnable)
             await (parent or self)._charge_tools(runnable, turn.charge, ctx, inbound)
             plan_before = self._planner.get(session_id) if self._planner is not None else ()
             durations: dict[str, float] = {}
-            async for event in self._execute(runnable, ctx, results, durations, tools, turn.charge):
+            async for event in self._execute(runnable, ctx, results, durations, tools, turn):
                 yield event
             # 一步一行：哪裡慢（第一個字、整步、各工具）直接看主控台就知道（提案第 7 節）
             log.info(
@@ -1083,12 +1105,9 @@ class AgentLoop:
                     for p in runnable
                 ],
             )
-            messages.extend(
-                Message("tool", results[p.call.id].content, tool_call_id=p.call.id)
-                for p in runnable
-            )
+            messages.extend(_tool_message(p, results[p.call.id], searches_left) for p in runnable)
             for p in runnable:
-                _note_sources(turn, p.call.name, results[p.call.id])
+                _note_sources(turn, results[p.call.id])
             files = [f for p in runnable for f in results[p.call.id].files]
             if files:
                 if blocked := await self._moderate_files(inbound, session_id, files):
@@ -1275,13 +1294,14 @@ class AgentLoop:
                 self._planner.restore(session_id, turn.plan)
             self._running.add(session_id)
             ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
+            searches_left = self._limit_searches(turn, [p])
             await self._charge_tools([p], turn.charge, ctx, inbound)
             results: dict[str, ToolResult] = {}
-            async for event in self._execute([p], ctx, results, {}, tools, turn.charge):
+            async for event in self._execute([p], ctx, results, {}, tools, turn):
                 yield event
             result = results[call.id]
-            turn.messages.append(Message("tool", result.content, tool_call_id=call.id))
-            _note_sources(turn, call.name, result)
+            turn.messages.append(_tool_message(p, result, searches_left))
+            _note_sources(turn, result)
             if result.files:
                 if blocked := await self._moderate_files(inbound, session_id, list(result.files)):
                     yield blocked
@@ -1658,7 +1678,7 @@ class AgentLoop:
         allowed: frozenset[str] = frozenset(),
         call_id: str = "",
         activity: asyncio.Queue[_Activity | None] | None = None,
-        charge: Charge | None = None,
+        turn: Turn | None = None,
     ) -> ToolResult:
         spec = self._agents.get(args.agent)
         if spec is None or self._agent_router is None:
@@ -1681,7 +1701,7 @@ class AgentLoop:
                 active.pop(key, None)
                 activity.put_nowait(ToolCallFinished(key, name, ok=event.ok))
 
-        task = asyncio.create_task(self._subtask(spec, args.task, ctx, allowed, report, charge))
+        task = asyncio.create_task(self._subtask(spec, args.task, ctx, allowed, report, turn))
         running = self._children.setdefault(ctx.session_id, set())
         running.add(task)
         try:
@@ -1706,7 +1726,7 @@ class AgentLoop:
         ctx: ToolContext,
         allowed: frozenset[str],
         report: Callable[[_Activity], None],
-        charge: Charge | None,
+        main: Turn | None,
     ) -> ToolResult:
         # 不複製主回合的訊息、附件、模型偏好、核准紀錄或 session 存檔。
         if len(task) > self._max_input_chars:
@@ -1733,9 +1753,10 @@ class AgentLoop:
             violations=self._violations,
         )
         # 共用同一個回合，不能再扣一次每分鐘請求數。提問的點數主任務已經扣了，`charge` 只用來
-        # 扣搜尋與生圖（#584）。
+        # 扣搜尋與生圖（#584）；搜尋次數和主任務一起算（#626）。
         messages = [Message("system", child._system), Message("user", task)]
-        turn = Turn(inbound, messages, None, charge=charge)
+        charge = main.charge if main is not None else None
+        turn = Turn(inbound, messages, None, charge=charge, main=main)
         async for event in child._steps(turn, ctx.session_id, parent=self):
             if isinstance(event, ToolCallStarted | ToolCallFinished) and event.name in child._tools:
                 report(event)
@@ -1844,6 +1865,22 @@ class AgentLoop:
             return _Prepared(call, spec, None, raw, _validation_message(exc))
         return _Prepared(call, spec, args, raw, None)
 
+    def _limit_searches(self, turn: Turn, prepared: list[_Prepared]) -> int:
+        """一個回合最多搜尋幾次（#626）；到上限的不執行、不扣點，還能開網頁把回答寫完。
+        回傳還剩幾次。
+        """
+        turn = turn.main or turn
+        research = RESEARCH_SKILL in turn.skills_loaded
+        limit = self._max_searches_research if research else self._max_searches
+        for p in prepared:
+            if p.call.name != SEARCH_TOOL or p.error is not None:
+                continue
+            if turn.searches >= limit:
+                p.error = NO_MORE_SEARCHES.format(limit)
+            else:
+                turn.searches += 1
+        return limit - turn.searches
+
     async def _charge_tools(
         self,
         prepared: list[_Prepared],
@@ -1893,7 +1930,7 @@ class AgentLoop:
         results: dict[str, ToolResult],
         durations: dict[str, float],
         tools: dict[str, ToolSpec],
-        charge: Charge | None,
+        turn: Turn,
     ) -> AsyncIterator[AgentEvent]:
         """`parallel_safe` 的工具一起並行，其餘依序執行。
 
@@ -1911,7 +1948,7 @@ class AgentLoop:
                     allowed=frozenset(tools),
                     call_id=p.call.id,
                     activity=activity,
-                    charge=charge,
+                    turn=turn,
                 )
                 p.spec = replace(p.spec, func=run)
             yield ToolCallStarted(p.call.id, p.call.name, p.shown_args)

@@ -12,6 +12,9 @@ database_url: sqlite+aiosqlite:///data/shield.db
 agent_max_input_chars: 50000
 # 同一步可同時派出的子 Agent 上限（正整數）；停用請關閉 tools.delegate
 max_delegates: 3
+# 一次回答最多搜尋幾次（正整數，含子 Agent）；載入 deep-research 時用第二個。到上限還能開網頁
+max_searches: 3
+max_searches_research: 8
 # 對話記憶：送進模型的歷史最多幾輪、總字數上限（含思考內容）、閒置多久算結束
 memory_max_turns: 10
 memory_max_chars: 30000

@@ -145,6 +145,7 @@ def test_repo_default_yaml_is_valid() -> None:
     data = yaml.safe_load(repo_yaml.read_text(encoding="utf-8"))
     assert set(data) <= set(Settings.model_fields)
     assert data["max_delegates"] == 3
+    assert (data["max_searches"], data["max_searches_research"]) == (3, 8)
     Settings(_env_file=None, discord_token="t", master_key=KEY, **data)
 
 

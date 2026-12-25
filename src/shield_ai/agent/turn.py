@@ -55,6 +55,8 @@ class Turn:
     """讀過的網址，依讀到的順序（`ToolResult.sources`，#597）；回合完成時列在卡片上。"""
     found: list[str] = field(default_factory=list)
     """只在搜尋結果看過摘要的網址；沒有讀過任何一頁時才列出。"""
+    searches: int = 0
+    """這個回合搜尋了幾次，包含子 Agent 的（#626）。"""
     charge: Charge | None = None
     """正式計費的決定；None 是試用期（#318）。"""
     model: str | None = None
@@ -67,6 +69,8 @@ class Turn:
     approval_personal: bool = False
     """只有提問者本人能決定（`ToolSpec.confirm`），不看伺服器的核准者設定（#586）。"""
     # 以下只在記憶體（不存進 DB，#127）
+    main: "Turn | None" = None
+    """子 Agent 的回合才有：派它出去的主回合，搜尋次數算在那裡。"""
     skills: Mapping[str, Skill] | None = None
     """這位使用者能用的 Skill（內建＋自己的）；恢復的回合是 None，開始跑時重新讀（#322）。"""
     images: tuple[tuple[int, ImagePart], ...] = ()
@@ -104,6 +108,7 @@ def dump(turn: Turn) -> str:
         "files": turn.files,
         "sources": turn.sources,
         "found": turn.found,
+        "searches": turn.searches,
         "model": turn.model,
         "charge": None if turn.charge is None else _dump_charge(turn.charge),
     }
@@ -215,9 +220,10 @@ def load(raw: str) -> Turn | None:
         approval_personal=data.get("approval_personal", False),
         # `.get`：#281 之前存的狀態沒有這一項
         files=list(data.get("files", [])),
-        # `.get`：#597 之前存的狀態沒有這兩項
+        # `.get`：#597 之前存的狀態沒有這兩項，#626 之前的沒有 `searches`
         sources=list(data.get("sources", [])),
         found=list(data.get("found", [])),
+        searches=data.get("searches", 0),
         charge=None if charge is None else _charge(charge),
         # `.get`：#617 之前存的狀態沒有這一項
         model=data.get("model"),

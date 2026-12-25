@@ -114,6 +114,7 @@ async def test_reads_the_first_pages_and_gives_relevant_passages(
         assert f"[{index}] {hit.title}\n{hit.url}\n日期：2026-12-06\n〔開頭〕" in result.content
         assert f"柯基犬/ok/{index - 1}" in result.content  # 答案在 6000 字以後
     assert result.sources == tuple(hit.url for hit in hits[:5])
+    assert result.seen == tuple(hit.url for hit in hits[5:])
     assert sorted(site.hits) == [f"/ok/{n}" for n in range(5)]  # 夠了就不多開
     others = result.content.split("其他結果")[1]
     assert f"- 標題 ok/5：{hits[5].url}\n  摘要 ok/5" in others and "打不開" not in others
@@ -176,7 +177,7 @@ async def test_all_pages_unreadable_still_lists_results(
     hit = site.hit("blocked/1")
     result = await run(session, hit)
     assert not result.is_error and "摘要 blocked/1" in result.content
-    assert result.sources == (hit.url,)
+    assert (result.sources, result.seen) == ((), (hit.url,))
 
 
 async def test_no_results_and_errors(session: aiohttp.ClientSession) -> None:

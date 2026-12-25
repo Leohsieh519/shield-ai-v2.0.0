@@ -48,18 +48,28 @@ class ToolResult:
     content: str
     """交給模型的文字。"""
     sources: tuple[str, ...] = ()
+    """讀過的網址；回合完成時列在卡片上。"""
+    seen: tuple[str, ...] = ()
+    """只看過標題與摘要的網址；沒有讀過任何一頁時才列出。"""
     is_error: bool = False
     files: tuple[FileProduced, ...] = ()
     """要附在回答上的檔案或圖片；Agent 主迴圈審查後轉成 `FileProduced` 事件。"""
 
     @classmethod
-    def untrusted(cls, content: str, *, source: str, sources: tuple[str, ...] = ()) -> "ToolResult":
+    def untrusted(
+        cls,
+        content: str,
+        *,
+        source: str,
+        sources: tuple[str, ...] = (),
+        seen: tuple[str, ...] = (),
+    ) -> "ToolResult":
         """外部內容（網頁、搜尋結果、MCP、使用者檔案）一律用這個包起來（§6.3）。
 
         內容裡的 `<untrusted_content` / `</untrusted_content` 會被跳脫，
         假的結束標記無法提早結束區塊。
         """
-        return cls(wrap_untrusted(content, source=source), sources=sources)
+        return cls(wrap_untrusted(content, source=source), sources=sources, seen=seen)
 
 
 ToolFunc = Callable[[Any, ToolContext], Awaitable[ToolResult]]
