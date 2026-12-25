@@ -276,3 +276,19 @@ async def test_proxy_skips_proxy_check_but_checks_target() -> None:
     finally:
         await proxy.close()
     assert seen == ["http://8.8.8.8/x"]
+
+
+async def test_requests_say_who_they_are(
+    session: aiohttp.ClientSession, trust_loopback: None
+) -> None:
+    """沒有名稱與聯絡方式時，維基百科一律回 403（#623）。"""
+
+    async def echo(request: web.Request) -> web.Response:
+        return web.Response(text=request.headers["User-Agent"])
+
+    server = await _serve({"/": echo})
+    try:
+        agent = (await fetch(session, str(server.make_url("/")))).body.decode()
+    finally:
+        await server.close()
+    assert agent.startswith("ShieldAI/") and "https://github.com/" in agent

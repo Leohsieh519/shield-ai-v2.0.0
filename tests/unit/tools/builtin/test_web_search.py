@@ -12,10 +12,14 @@ from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
 from shield_ai.tools.builtin.web_search import (
     HIGHLIGHT_CHARS,
+    PAGE_TEXT_CHARS,
+    PARTIAL,
+    SHORT_PAGE_CHARS,
     WebSearchArgs,
     format_results,
     make_web_search,
 )
+from shield_ai.tools.pages import PageCache
 
 KEY = "fake-exa-key"  # 測試用的假金鑰；gitleaks:allow
 CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
@@ -62,9 +66,9 @@ async def exa() -> AsyncIterator[Callable[[Handler], Awaitable[tuple[str, web.Ap
         await server.close()
 
 
-async def run(base_url: str, **args: Any) -> ToolResult:
+async def run(base_url: str, pages: PageCache | None = None, **args: Any) -> ToolResult:
     async with aiohttp.ClientSession() as http:
-        spec = make_web_search(http, KEY, base_url=base_url)
+        spec = make_web_search(http, KEY, pages or PageCache(), base_url=base_url)
         result: ToolResult = await spec.func(WebSearchArgs(**args), CTX)
         return result
 
@@ -80,7 +84,7 @@ async def test_sends_exa_request_and_wraps_results_as_untrusted(exa: Any) -> Non
         "query": "台中明天天氣",
         "numResults": 3,
         "type": "auto",
-        "contents": {"highlights": True},
+        "contents": {"highlights": True, "text": {"maxCharacters": PAGE_TEXT_CHARS}},
     }
     assert not result.is_error
     assert result.content.startswith('<untrusted_content source="web_search">')
@@ -133,7 +137,7 @@ async def test_connection_failure_and_bad_json(exa: Any) -> None:
 
 
 def test_spec_metadata() -> None:
-    spec = make_web_search(None, KEY)  # type: ignore[arg-type]
+    spec = make_web_search(None, KEY, PageCache())  # type: ignore[arg-type]
     assert (spec.name, spec.risk, spec.flag, spec.parallel_safe) == (
         "web_search",
         Risk.READ_EXTERNAL,
@@ -142,3 +146,20 @@ def test_spec_metadata() -> None:
     )
     with pytest.raises(ValueError):
         WebSearchArgs(query="q", max_results=11)
+
+
+async def test_full_text_is_kept_for_fetch_url(exa: Any) -> None:
+    """全文不放進搜尋結果（太花 token），留給 `fetch_url` 用；太短或被截斷的標成不完整（#623）。"""
+    lengths = {"short": SHORT_PAGE_CHARS - 1, "full": SHORT_PAGE_CHARS, "cut": PAGE_TEXT_CHARS}
+    results = [{"url": f"https://x.tw/{k}", "text": "文" * n} for k, n in lengths.items()]
+    base_url, _ = await exa(reply(body={"results": [*results, {"url": "https://x.tw/none"}]}))
+    pages = PageCache()
+    result = await run(base_url, pages, query="q")
+    assert "文文" not in result.content
+    kept = {k: pages.get("s1", f"https://x.tw/{k}") for k in (*lengths, "none")}
+    assert kept["none"] is None
+    assert {k: (len(p.text), p.complete, p.note) for k, p in kept.items() if p} == {
+        "short": (SHORT_PAGE_CHARS - 1, False, PARTIAL),
+        "full": (SHORT_PAGE_CHARS, True, ""),
+        "cut": (PAGE_TEXT_CHARS, False, PARTIAL),
+    }

@@ -1,8 +1,10 @@
 """`fetch_url`：抓一個已知網址的內容，轉成文字（docs/06-skills-extensions-tools.md §2.3）。
 
-- 一律經過 netguard（擋內網、2 MB、15 秒）。
+- 一律經過 netguard（擋內網、8 MB、15 秒）。
 - HTML 用標準函式庫 `html.parser` 串流轉文字，不建 DOM、不新增相依（主機磁碟很小，09 §2）。
-- 只回傳一段文字；後面的內容用 `offset` 再抓一次讀取。
+- PDF、Office 檔案和使用者附上的檔案用同一套讀法。
+- 只回傳一段文字，後面的內容用 `offset` 讀。同一回合裡讀過的、搜尋時順便拿到全文的網頁
+  放在 `PageCache`，不用重抓（#623）。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
@@ -16,12 +18,13 @@ from urllib.parse import urljoin
 import aiohttp
 from pydantic import BaseModel, Field
 
-from shield_ai.inputs.files import decode_legacy
+from shield_ai.inputs.files import MAX_BYTES, decode_legacy, to_input_file
 from shield_ai.inputs.hyperlinks import LinkTargets
 from shield_ai.inputs.superscript import superscript
 from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.builtin.mathml import MathReader
+from shield_ai.tools.pages import Page, PageCache
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -412,37 +415,54 @@ def _error(message: str) -> ToolResult:
     return ToolResult(message, is_error=True)
 
 
-async def _fetch_url(
-    session: aiohttp.ClientSession, args: FetchUrlArgs, ctx: ToolContext
-) -> ToolResult:
+async def _load(session: aiohttp.ClientSession, url: str) -> Page | str:
+    """抓一個網址；讀不到時回傳原因。"""
     try:
-        result = await netguard.fetch(session, args.url)
+        result = await netguard.fetch(session, url, max_bytes=MAX_BYTES)
     except netguard.NetguardError as exc:
-        return _error(f"無法讀取這個網址：{exc}")
+        return f"無法讀取這個網址：{exc}"
     except (aiohttp.ClientError, ValueError):
-        return _error("無法連線到這個網址，請確認網址是否正確。")
+        return "無法連線到這個網址，請確認網址是否正確。"
 
     if result.status >= 400:
         hint = "，網站可能擋掉了自動讀取" if result.status in _BLOCKED_STATUS else ""
-        return _error(f"網站回應 HTTP {result.status}{hint}。")
+        return f"網站回應 HTTP {result.status}{hint}。"
 
     content_type = result.content_type
-    notes: list[str] = []
     if content_type in ("text/html", "application/xhtml+xml"):
         title, text = await asyncio.to_thread(read_page, result.body, result.url)
+        note = ""
         if len(text) < THIN_TEXT_CHARS:
-            notes.append(
-                "頁面文字很少，可能是靠 JavaScript 顯示內容的網頁，fetch_url 讀不到完整內容。"
-            )
-        if title:
-            text = f"# {title}\n\n{text}"
-    elif _is_text(content_type):
-        text = decode_text(result.body)
-    else:
-        return _error(f"不支援讀取這種內容（{content_type}）。")
+            note = "頁面文字很少，可能是靠 JavaScript 顯示內容的網頁，fetch_url 讀不到完整內容。"
+        return Page(result.url, f"# {title}\n\n{text}" if title else text, note)
+    if _is_text(content_type):
+        return Page(result.url, decode_text(result.body))
+    if content_type.startswith(("image/", "audio/", "video/")):
+        return f"不支援讀取這種內容（{content_type}）。"
+    # PDF、Office 檔案：和使用者附上的檔案同一套讀法（#623）
+    file = await asyncio.to_thread(to_input_file, 0, url, result.body)
+    if file.kind not in ("text", "pdf"):
+        return f"不支援讀取這種內容（{content_type}）：{file.note}。"
+    return Page(result.url, file.text, f"{file.note}。" if file.note else "")
 
+
+async def _fetch_url(
+    session: aiohttp.ClientSession, pages: PageCache, args: FetchUrlArgs, ctx: ToolContext
+) -> ToolResult:
+    known = pages.get(ctx.session_id, args.url)
+    if known is None or not known.complete:
+        loaded = await _load(session, args.url)
+        if isinstance(loaded, str):
+            if known is None:
+                return _error(loaded)
+        elif known is None or len(loaded.text) >= len(known.text):
+            known = loaded
+            pages.put(ctx.session_id, args.url, loaded)
+
+    text = known.text
     page = text[args.offset : args.offset + PAGE_CHARS]
     end = args.offset + len(page)
+    notes = [known.note] if known.note else []
     if end < len(text):
         notes.append(
             f"全文共 {len(text)} 字，這裡是第 {args.offset}–{end} 字；用 offset={end} 讀下一段。"
@@ -451,19 +471,20 @@ async def _fetch_url(
         return _error(f"offset 超過全文長度（共 {len(text)} 字）。")
     if notes:
         page += "\n\n" + "\n".join(f"（{note}）" for note in notes)
-    return ToolResult.untrusted(page, source=result.url, sources=(result.url,))
+    return ToolResult.untrusted(page, source=known.url, sources=(known.url,))
 
 
-def make_fetch_url(session: aiohttp.ClientSession) -> ToolSpec:
+def make_fetch_url(session: aiohttp.ClientSession, pages: PageCache) -> ToolSpec:
     """`session` 必須來自 `netguard.create_session()`，由呼叫端建立並負責關閉。"""
 
     async def run(args: FetchUrlArgs, ctx: ToolContext) -> ToolResult:
-        return await _fetch_url(session, args, ctx)
+        return await _fetch_url(session, pages, args, ctx)
 
     return ToolSpec(
         name="fetch_url",
         description=(
-            "Read the page at a URL. Long pages come in parts; the result gives the next offset."
+            "Read the page or PDF at a URL. Long pages come in parts; "
+            "the result gives the next offset."
         ),
         when_to_use="the user gives a URL, or a search result needs reading in full.",
         when_not_to_use="there is no URL yet: web_search first.",
@@ -477,10 +498,10 @@ def make_fetch_url(session: aiohttp.ClientSession) -> ToolSpec:
         func=run,
         risk=Risk.READ_EXTERNAL,
         flag="tools.fetch_url",
-        timeout_s=20,
+        timeout_s=60,  # 大的 PDF 抽字要一些時間，和 read_attachment 相同
         parallel_safe=True,
     )
 
 
 def build(deps: "ToolDeps") -> ToolSpec:
-    return make_fetch_url(deps.web)
+    return make_fetch_url(deps.web, deps.pages)
