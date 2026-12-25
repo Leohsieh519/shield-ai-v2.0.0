@@ -25,6 +25,19 @@ jobs:
       - name: Install
         run: uv sync --locked
 
+      - name: 暫時：比較記憶體量法
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          run = lambda *c, **k: subprocess.run(c, capture_output=True, text=True, **k)
+          def measure(label, python):
+              out = [float(re.search(r"RSS：([0-9.]+)", run(python, "scripts/check_memory.py", "--max-mb", "999").stdout)[1]) for _ in range(6)]
+              print(f"量測 {label}：第一次 {out[0]}，之後 {sorted(out[1:])}", flush=True)
+          run("uv", "sync", "--locked", "--no-dev", env={**os.environ, "UV_PROJECT_ENVIRONMENT": "/tmp/prod"})
+          measure("開發環境", ".venv/bin/python")
+          measure("正式環境", "/tmp/prod/bin/python")
+          PY
+
       - name: requirements.txt 與 uv.lock 一致
         # 主機的 pip 只讀 requirements.txt（docs/09-deployment.md §6）
         run: |
