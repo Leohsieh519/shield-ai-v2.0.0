@@ -10,9 +10,9 @@ import asyncio
 import os
 import re
 import time
-from collections import Counter, deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections import defaultdict, deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager, suppress
 
 import structlog
 
@@ -50,6 +50,9 @@ WINDOW_S = 60.0
 REVIEW_COOLDOWN_S = 2.0
 """審查碰到 429 後等幾秒再試一次（`KeyPool.for_review`，#575）。"""
 
+QUEUE_TICK_S = 1.0
+"""排隊時隔幾秒回報一次排第幾位（#617）；輪到時馬上繼續，不用等。"""
+
 MAX_WAIT_S = 15.0
 """一次請求最多等多久（滿額，或第一次失敗之後）；再久就當成沒有金鑰，讓 Router 換備援
 （#116、#581）。不含 `slot` 的排隊。"""
@@ -77,9 +80,8 @@ class KeyPool:
         """每把金鑰每分鐘的請求上限；None 是不限（#116）。"""
         self._parallel = parallel
         """每把金鑰同時請求的上限；None 是不限（#617）。"""
-        self._slots: dict[str, asyncio.Semaphore] = {}
-        self._load: Counter[str] = Counter()
-        """每把金鑰進行中加上排隊中的請求數。"""
+        self._lines: defaultdict[str, list[asyncio.Event]] = defaultdict(list)
+        """每把金鑰的隊伍：最前面 `parallel` 個正在進行，後面的在排隊。"""
         self._cooldown_s = cooldown_s
         self._clock = clock
         self._next = 0
@@ -125,29 +127,48 @@ class KeyPool:
 
     def keep_queues(self, other: "KeyPool") -> None:
         """和 `other` 共用排隊：審查和聊天算在一起；換金鑰時，還沒結束的請求也照樣算。"""
-        self._slots, self._load = other._slots, other._load
+        self._lines = other._lines
+
+    @contextmanager
+    def ticket(self, key: str) -> Iterator[AsyncIterator[int]]:
+        """排進這把金鑰的隊伍，離開時讓出位置（先到先做，#617）。
+
+        先讀完給的 iterator 才輪到：排隊時每 `QUEUE_TICK_S` 秒回報排第幾位，不用排就是空的。
+        從送出請求到收完回應都要排著；排著時不能再等另一個名額，否則會互相卡住。
+        """
+        line = self._lines[key]
+        ready = asyncio.Event()
+        line.append(ready)
+        self._admit(line)
+        try:
+            yield self._places(line, ready)
+        finally:
+            line.remove(ready)
+            self._admit(line)
+
+    def _admit(self, line: list[asyncio.Event]) -> None:
+        for ready in line[: self._parallel]:
+            ready.set()
+
+    async def _places(self, line: list[asyncio.Event], ready: asyncio.Event) -> AsyncIterator[int]:
+        if ready.is_set():
+            return
+        assert self._parallel is not None
+        start = self._clock()
+        while not ready.is_set():
+            yield line.index(ready) - self._parallel + 1
+            with suppress(TimeoutError):
+                await asyncio.wait_for(ready.wait(), QUEUE_TICK_S)
+        waited = round(self._clock() - start, 1)
+        log.info("provider_queued", provider=self._name, waited_s=waited)
 
     @asynccontextmanager
     async def slot(self, key: str) -> AsyncIterator[None]:
-        """佔這把金鑰的一個名額，滿了就排隊（先到先做，#617）。
-
-        從送出請求到收完回應都要佔著；佔著時不能再等另一個名額，否則會互相卡住。
-        """
-        if self._parallel is None:
+        """等到輪到了才進去；不需要知道排第幾位時用。"""
+        with self.ticket(key) as places:
+            async for _ in places:
+                pass
             yield
-            return
-        slots = self._slots.setdefault(key, asyncio.Semaphore(self._parallel))
-        queued = slots.locked()
-        start = self._clock()
-        self._load[key] += 1
-        try:
-            async with slots:
-                if queued:
-                    waited = round(self._clock() - start, 1)
-                    log.info("provider_queued", provider=self._name, waited_s=waited)
-                yield
-        finally:
-            self._load[key] -= 1
 
     def __repr__(self) -> str:
         # 不印出金鑰
@@ -184,7 +205,7 @@ class KeyPool:
         if not ready:
             return None
         # 選排隊最短的；一樣長時照順序輪流（沒有同時上限的供應商永遠一樣長）
-        key = min(ready, key=lambda k: self._load[k])
+        key = min(ready, key=lambda k: len(self._lines[k]))
         if self._rpm is not None:
             self._recent(key, now).append(now)
         self._next = (self._keys.index(key) + 1) % len(self._keys)
@@ -287,7 +308,13 @@ class PooledProvider:
                 self._by_key[key] = self._make(key)
             started = False
             try:
-                async with self._pool.slot(key):
+                with self._pool.ticket(key) as places:
+                    queued = False
+                    async for place in places:
+                        queued = True
+                        yield ChatChunk(queued=place)
+                    if queued:
+                        yield ChatChunk(queued=0)
                     async for chunk in self._by_key[key].stream(request):
                         started = True
                         yield chunk

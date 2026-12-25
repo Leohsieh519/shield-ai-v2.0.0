@@ -134,6 +134,8 @@ class ChatChunk:
     finish_reason: FinishReason | None = None
     provider_meta: ProviderMeta | None = None
     """這則 assistant 訊息的 `Message.provider_meta`；有多個時以最後一個為準。"""
+    queued: int | None = None
+    """還沒送出、正在排隊：排第幾位，0 是輪到了（#617）。這種 chunk 沒有其他內容，不算開始回答。"""
 
 
 class ProviderError(Exception):

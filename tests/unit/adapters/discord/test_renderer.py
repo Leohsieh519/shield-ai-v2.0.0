@@ -24,6 +24,7 @@ from shield_ai.agent.events import (
     PlanUpdated,
     Question,
     QuestionAsked,
+    Queued,
     StateChanged,
     TextDelta,
     ToolCallFinished,
@@ -509,3 +510,15 @@ async def test_finishing_while_a_part_is_being_sent_does_not_send_it_twice() -> 
     assert sink.sends == len(sink.messages) == 2
     assert sink.after == [None, 0]  # 第二則接在第一則後面（#608）
     assert "deepseek-chat" in sink.messages[-1]
+
+
+async def test_queue_line_shows_place_and_disappears() -> None:
+    renderer = AnswerRenderer(FakeSink())
+    shown = []
+    for event in (Queued(3), Queued(1), Queued(0)):
+        renderer._apply(event)
+        shown.append(renderer.state.status)
+    assert shown == ["⏳ 排隊中，前面還有 2 個", "⏳ 排隊中，下一個就是你", "💭 思考中…"]
+    renderer._apply(TextDelta("先查一下"))
+    renderer._apply(Queued(0))  # 已經有文字時不再顯示「思考中」
+    assert renderer.state.status is None

@@ -50,6 +50,7 @@ class ChatChunk:                     # 串流單位，沒有的欄位是 None
     usage: Usage | None              # input / output / cached / reasoning tokens
     finish_reason: Literal["stop", "length", "tool_calls", "content_filter"] | None
     provider_meta: ProviderMeta | None      # 這則 assistant 訊息要原樣送回的資料（見下方）
+    queued: int | None               # 還沒送出、排第幾位，0 是輪到了；不算開始回答（#617）
 
 @dataclass(frozen=True, slots=True)
 class ProviderMeta:                  # Message、ToolCall 也有 provider_meta 欄位（預設 None）

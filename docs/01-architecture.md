@@ -192,7 +192,7 @@ class InboundMessage:            # agent/inbound.py
 AgentEvent = (TextDelta | ToolCallStarted | ToolCallFinished | PlanUpdated
               | QuestionAsked | TurnCompleted | TurnFailed         # Phase 1
               | FileProduced)                                      # P2（#125）
-#            + ApprovalRequested（P3）| StateChanged（之後）
+#            + ApprovalRequested（P3）| StateChanged（之後）| Queued（#617：排第幾位，0 是輪到了）
 
 class Agent(Protocol):           # agent/protocol.py
     def run_turn(self, inbound, *, session_id) -> AsyncIterator[AgentEvent]: ...

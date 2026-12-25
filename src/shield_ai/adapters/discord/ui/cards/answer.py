@@ -333,6 +333,12 @@ def render_answer(
     return view
 
 
+def queue_status(position: int) -> str:
+    """排隊中的狀態行（#617）。"""
+    ahead = f"前面還有 {position - 1} 個" if position > 1 else "下一個就是你"
+    return f"⏳ 排隊中，{ahead}"
+
+
 def tool_status(name: str) -> str:
     """工具執行中的狀態行。只放工具名稱：參數可能含不可信內容（#30）。"""
     if name == "delegate":

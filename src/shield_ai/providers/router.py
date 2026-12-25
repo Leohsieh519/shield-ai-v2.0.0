@@ -163,6 +163,10 @@ class Router:
                 async for chunk in choice.provider.stream(
                     replace(sent, model=choice.model_id, params=params)
                 ):
+                    if chunk.queued is not None:
+                        begin = self._clock()  # 排隊不算模型的延遲，之後失敗也還能換備援
+                        yield choice, chunk
+                        continue
                     if latency is None:
                         latency = self._clock() - begin
                     started = True

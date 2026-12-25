@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 import pytest
 from structlog.testing import capture_logs
 
+from shield_ai.providers import keypool
 from shield_ai.providers.base import ChatChunk, ChatRequest, Message, ProviderError
 from shield_ai.providers.keypool import (
     LIMITED_S,
@@ -432,7 +433,7 @@ async def test_slot_is_released_after_failure_stop_or_cancel() -> None:
         waiting.cancel()  # 排隊中被取消
         await asyncio.gather(waiting, return_exceptions=True)
     assert await asyncio.wait_for(texts(fine), 1) == [KEYS[0], KEYS[0]]
-    assert pool._load[KEYS[0]] == 0
+    assert pool._lines[KEYS[0]] == []
 
 
 def test_aither_vendor_is_limited_to_three_at_once() -> None:
@@ -440,3 +441,19 @@ def test_aither_vendor_is_limited_to_three_at_once() -> None:
 
     assert _key_parallel("aither") == 3
     assert _key_parallel("deepseek") is None and _key_parallel("my-own") is None
+
+
+async def test_waiting_request_reports_its_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(keypool, "QUEUE_TICK_S", 0.01)
+    pool = KeyPool(KEYS[:1], parallel=1)
+    provider = PooledProvider(pool, lambda key: KeyedProvider(key, {}))
+    with pool.ticket(KEYS[0]):
+        ahead = pool.ticket(KEYS[0])
+        with ahead:
+            stream = provider.stream(REQUEST)
+            assert [(await anext(stream)).queued for _ in range(2)] == [2, 2]
+        assert (await anext(stream)).queued == 1  # 前面的人不等了
+    rest = [c async for c in stream]
+    assert rest[0].queued == 0 and [c.text_delta for c in rest[1:]] == [KEYS[0], KEYS[0]]
+    # 不用排隊時不多送任何東西
+    assert all([c.queued is None async for c in provider.stream(REQUEST)])

@@ -65,6 +65,7 @@ from shield_ai.agent.events import (
     FileProduced,
     PlanUpdated,
     QuestionAsked,
+    Queued,
     StateChanged,
     TextDelta,
     ToolCallFinished,
@@ -208,6 +209,8 @@ LAST_STEP = Message(
     "不完整的地方說明還缺什麼，不要再說接下來要做什麼。",
 )
 """附在最後一次請求的尾端；不寫進 `messages`（#581）。"""
+QUEUE_NOTICE_S = 3.0
+"""排隊超過幾秒才顯示在卡片上（#617）：很快就輪到的不用讓畫面閃一下。"""
 LOW_STEPS = 3
 """剩幾步時開始提醒模型收尾（含不能用工具的最後一步）。"""
 FOUND = "以下是這次用工具查到的資料，工具已經用完了，根據它們回答上面的問題。"
@@ -814,6 +817,8 @@ class AgentLoop:
             finish: FinishReason | None = None
             started = time.monotonic()
             first: float | None = None
+            queued_at: float | None = None
+            position = 0  # 卡片上顯示的排隊位置
             # `used` 在迴圈之後才用（記錄用量、footer）
             async for used, chunk in self._router.stream(  # noqa: B007
                 choices, request, blind=lambda r: self._blind(turn, session_id, r)
@@ -821,6 +826,14 @@ class AgentLoop:
                 if session_id in self._cancelled:
                     yield TurnFailed("已停止")
                     return
+                if chunk.queued is not None:
+                    started = time.monotonic()  # 排隊不算模型的時間
+                    queued_at = queued_at or started
+                    waited = started - queued_at >= QUEUE_NOTICE_S or position
+                    if parent is None and waited and chunk.queued != position:
+                        position = chunk.queued
+                        yield Queued(position)
+                    continue
                 if first is None and (
                     chunk.text_delta or chunk.reasoning_delta or chunk.tool_call_delta
                 ):
