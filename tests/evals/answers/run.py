@@ -43,7 +43,13 @@ from answer_scoring import (
 )
 
 from shield_ai.agent.delegate import load_agents
-from shield_ai.agent.events import FileProduced, QuestionAsked, TurnCompleted, TurnFailed
+from shield_ai.agent.events import (
+    FileProduced,
+    QuestionAsked,
+    ToolCallFinished,
+    TurnCompleted,
+    TurnFailed,
+)
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
@@ -129,6 +135,8 @@ async def respond(chat: ChatProvider, model: str, deps: ToolDeps, sample: Sample
         match event:
             case TurnCompleted():
                 answer.text = event.text
+            case ToolCallFinished(name=name, ok=ok, error=error):
+                answer.steps.append(name if ok else f"{name}（失敗：{error}）")
             case TurnFailed():
                 answer.error = f"回答失敗：{event.message}"
             case QuestionAsked():
@@ -222,6 +230,8 @@ def summary(rows: Sequence[dict[str, Any]]) -> str:
             f"{'✗' if notes else ' '} {row['id']:22} {answer['seconds']:4.0f} 秒　{used}　{share}　"
             + "；".join(notes)
         )
+        if row["tier"] == "deep":
+            lines.append(f"      過程：{' → '.join(answer['steps'])}")
         if row["reason"]:
             lines.append(f"      評審：{row['reason']}")
     judged = [r["scores"] for r in rows if r["scores"] is not None]
