@@ -27,6 +27,7 @@ class World:
         self.flags = FakeFlags()
         self.result = ToolResult("")
         self.args: list[Any] = []
+        self.sessions: list[str] = []
         self.reader = SourceReader(self.flags)  # type: ignore[arg-type]
         self.reader.tools = {
             name: ToolSpec(name, "", model, self.run, Risk.READ_EXTERNAL, flag=f"tools.{name}")
@@ -35,6 +36,7 @@ class World:
 
     async def run(self, args: Any, ctx: ToolContext) -> ToolResult:
         self.args.append(args)
+        self.sessions.append(ctx.session_id)
         return self.result
 
 
@@ -57,6 +59,14 @@ async def test_page_uses_the_url(world: World) -> None:
     world.result = ToolResult.untrusted("內容", source=PAGE.target)
     assert await world.reader.read(1, PAGE) == "內容"
     assert world.args[0].url == PAGE.target
+
+
+async def test_every_read_is_fresh(world: World) -> None:
+    """同一個編號會讀到上一次暫存的網頁，永遠看不出內容有變（#623）。"""
+    world.result = ToolResult.untrusted("內容", source=PAGE.target)
+    await world.reader.read(1, PAGE)
+    await world.reader.read(1, PAGE)
+    assert len(set(world.sessions)) == 2
 
 
 async def test_unreadable_sources(world: World) -> None:

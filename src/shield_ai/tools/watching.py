@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import uuid
 from collections.abc import Mapping
 
 from shield_ai.agent.inbound import Scope, UserRef
@@ -38,7 +39,8 @@ class SourceReader:
             raise SourceError(UNAVAILABLE)
         field = "url" if source.kind == PAGE else "region"
         args = spec.args_model.model_validate({field: source.target or None})
-        context = ToolContext("watch", UserRef(user_id, ""), Scope(0, bot_dm=True))
+        # 每次都是新的編號，才不會讀到 `PageCache` 裡上一次的內容（#623）
+        context = ToolContext(uuid.uuid4().hex, UserRef(user_id, ""), Scope(0, bot_dm=True))
         try:
             async with asyncio.timeout(spec.timeout_s):
                 result = await spec.func(args, context)
