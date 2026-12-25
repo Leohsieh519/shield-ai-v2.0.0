@@ -1,6 +1,7 @@
 """create_file 測試：檔名、內容上限、產生的附件。"""
 
 import re
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -8,9 +9,10 @@ from pydantic import ValidationError
 from shield_ai.agent.events import FileProduced
 from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.skills import BUILTIN_DIR, load_skills
-from shield_ai.tools.base import Risk, ToolContext
+from shield_ai.tools.base import Risk, ToolContext, ToolSpec
 from shield_ai.tools.builtin.create_file import (
     MAX_CONTENT_CHARS,
+    MAX_DRAFTS,
     CreateFileArgs,
     make_create_file,
 )
@@ -79,3 +81,45 @@ def test_builtin_skill_examples_are_accepted() -> None:
     assert names
     for name in names:
         CreateFileArgs(filename=name, content="x")
+
+
+async def _append(spec: ToolSpec, content: str, *, first: bool = False, session: str = "s") -> Any:
+    args = CreateFileArgs(filename="report.md", content=content, append=not first)
+    return await spec.func(args, ToolContext(session, UserRef(1, "u"), Scope(channel_id=1)))
+
+
+async def test_append_returns_the_whole_file_so_far() -> None:
+    """分段寫長報告：每一段都交出目前為止的整份，寫到一半停掉也有檔案（#597）。"""
+    spec = make_create_file()
+    first = await _append(spec, "# 摘要", first=True)
+    second = await _append(spec, "## 第一節\n")
+    third = await _append(spec, "## 第二節")
+    assert [r.files[0].data.decode() for r in (first, second, third)] == [
+        "# 摘要",
+        "# 摘要\n## 第一節\n",
+        "# 摘要\n## 第一節\n## 第二節",
+    ]
+    assert {r.files[0].name for r in (first, second, third)} == {"report.md"}
+
+
+async def test_append_needs_a_file_from_the_same_session() -> None:
+    spec = make_create_file()
+    await _append(spec, "別人的內容", first=True, session="other")
+    result = await _append(spec, "接著寫")
+    assert result.is_error and not result.files and "別人的內容" not in result.content
+
+
+async def test_append_over_the_limit_keeps_the_file() -> None:
+    spec = make_create_file()
+    await _append(spec, "a" * MAX_CONTENT_CHARS, first=True)
+    assert (await _append(spec, "b")).is_error
+    await _append(spec, "短的", first=True)  # 重新建立會取代整份
+    assert (await _append(spec, "接著")).files[0].data.decode() == "短的\n接著"
+
+
+async def test_only_recent_files_are_kept_in_memory() -> None:
+    spec = make_create_file()
+    for i in range(MAX_DRAFTS + 1):
+        await _append(spec, "x", first=True, session=str(i))
+    assert (await _append(spec, "y", session="0")).is_error
+    assert not (await _append(spec, "y", session="1")).is_error
