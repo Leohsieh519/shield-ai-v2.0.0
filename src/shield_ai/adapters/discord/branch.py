@@ -1,6 +1,7 @@
 """從回答卡接續（分支）：回覆卡片（不用前綴，#304），或按卡片上的「💬 接著問」（11 §2.2）。
 
 只從卡片讀**公開顯示的**問答：答案是卡片上的本文，問題是卡片回覆的那則使用者訊息。
+長答案拆成多則時，每一則都回覆上一則，沿著往上讀回整份（#608）。
 原擁有者的記憶、設定、工具輸出都不碰（10 §6.1）。
 """
 
@@ -52,8 +53,10 @@ class CardBranch:
     answer: str = ""
 
 
+MAX_PARTS = 8
+"""接續長答案時最多讀幾則（一則最多 3,500 字）：避免超過輸入上限，也少打幾次 API。"""
 LATEST_KEY_CHARS = 200
-"""比對卡片是不是最後一則回答時看的字數：長答案拆成多則時，卡片只有其中一段。"""
+"""比對卡片是不是最後一則回答時看的字數：長答案拆成多則時，可能只讀得到其中一段。"""
 
 
 def is_latest(branch: CardBranch, last_answer: str | None) -> bool:
@@ -89,18 +92,52 @@ def walk(components: Sequence[discord.Component]) -> Iterator[discord.Component]
         yield from walk(children)
 
 
-async def _question(card: discord.Message, prefixes: Sequence[str]) -> str:
-    ref = card.reference
+def _answer_text(card: discord.Message) -> str:
+    return next(
+        (
+            component.content
+            for component in walk(card.components)
+            if isinstance(component, discord.TextDisplay) and component.id == ANSWER_TEXT_ID
+        ),
+        "",
+    )
+
+
+async def _replied(message: discord.Message) -> discord.Message | None:
+    """`message` 回覆的那則訊息；沒有回覆、已被刪除或讀不到時回傳 `None`。"""
+    ref = message.reference
     if ref is None or ref.message_id is None:
-        return UNKNOWN_QUESTION
-    asked = ref.resolved
-    if not isinstance(asked, discord.Message):
-        try:
-            asked = await card.channel.fetch_message(ref.message_id)
-        except DISCORD_ERRORS:
-            return UNKNOWN_QUESTION
+        return None
+    if isinstance(ref.resolved, discord.Message):
+        return ref.resolved
+    try:
+        return await message.channel.fetch_message(ref.message_id)
+    except DISCORD_ERRORS:
+        return None
+
+
+async def _question_and_answer(
+    card: discord.Message, bot_id: int, prefixes: Sequence[str]
+) -> tuple[str, str]:
+    """長答案拆成多則時，每一則都回覆上一則：沿著往上把整份回答和問題讀回來（#608）。"""
+    parts = [_answer_text(card)]
+    above = await _replied(card)
+    # 前面幾則有答案、沒有按鈕；有按鈕的是另一張回答卡
+    while (
+        len(parts) < MAX_PARTS
+        and above is not None
+        and above.author.id == bot_id
+        and not _is_answer_card(above)
+        and (text := _answer_text(above))
+    ):
+        parts.insert(0, text)
+        above = await _replied(above)
+    return _question(above, prefixes), "\n\n".join(parts)
+
+
+def _question(asked: discord.Message | None, prefixes: Sequence[str]) -> str:
     # `/問` 的卡片回覆的是 bot 自己的確認訊息，上面沒有問題（#111）
-    if asked.author.bot:
+    if asked is None or asked.author.bot:
         return UNKNOWN_QUESTION
     parsed = parse(asked.content, prefixes, is_dm=asked.guild is None)
     return parsed.content if parsed is not None else asked.content
@@ -114,10 +151,7 @@ async def read_card(
         return None
     owner_id: int | None = None
     has_buttons = False
-    answer = ""
     for component in walk(card.components):
-        if isinstance(component, discord.TextDisplay) and component.id == ANSWER_TEXT_ID:
-            answer = component.content
         if isinstance(component, discord.Button) and component.custom_id:
             parsed = ids.decode(component.custom_id)
             if parsed is None:
@@ -128,25 +162,16 @@ async def read_card(
     if owner_id is None:
         # 有停止鈕或提問鈕：還在進行中；什麼按鈕都沒有：失敗的卡片或不是回答卡
         return CardBranch(0, running=True) if has_buttons else None
-    return CardBranch(
-        owner_id, running=False, question=await _question(card, prefixes), answer=answer
-    )
+    question, answer = await _question_and_answer(card, bot_id, prefixes)
+    return CardBranch(owner_id, running=False, question=question, answer=answer)
 
 
 async def replied_card(
     message: discord.Message, bot_id: int, prefixes: Sequence[str] = DEFAULT_PREFIXES
 ) -> CardBranch | None:
     """`message` 回覆的是 bot 的回答卡時，讀出那張卡片。"""
-    ref = message.reference
-    if ref is None or ref.message_id is None:
-        return None
-    card = ref.resolved
-    if not isinstance(card, discord.Message):
-        try:
-            card = await message.channel.fetch_message(ref.message_id)
-        except DISCORD_ERRORS:
-            return None
-    return await read_card(card, bot_id, prefixes)
+    card = await _replied(message)
+    return None if card is None else await read_card(card, bot_id, prefixes)
 
 
 def card_reply_text(content: str, bot_id: int) -> str | None:

@@ -106,7 +106,10 @@ class InteractionSink:
     def deadline(self) -> datetime:
         return self._interaction.created_at + HANDOFF_AFTER
 
-    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> Any:
+    async def send(
+        self, view: ui.LayoutView, *, files: Sequence[discord.File] = (), after: Any = None
+    ) -> Any:
+        # interaction 的回覆不能指定要回覆哪一則，`after` 用不到（#608）
         if self.stopped:
             return None
         # 再送 followup 會被 Discord 拒絕，答案停在一半：提前轉私訊

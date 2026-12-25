@@ -117,9 +117,18 @@ class ChannelSink:
         self._channel = channel
         self._reply_to = reply_to
 
-    async def send(self, view: ui.LayoutView, *, files: Sequence[discord.File] = ()) -> Any:
-        # 長答案拆成多則時，只有第一則回覆確認訊息
+    async def send(
+        self, view: ui.LayoutView, *, files: Sequence[discord.File] = (), after: Any = None
+    ) -> Any:
+        # 長答案拆成多則時，只有第一則回覆使用者（會通知）；之後每一則回覆上一則，不再通知（#608）
         reply_to, self._reply_to = self._reply_to, None
+        if after is not None:
+            return await self._channel.send(
+                view=view,
+                reference=after.to_reference(fail_if_not_exists=False),
+                allowed_mentions=discord.AllowedMentions.none(),
+                **with_files(files),
+            )
         if reply_to is None:
             return await self._channel.send(view=view, **with_files(files))
         return await self._channel.send(
