@@ -498,6 +498,8 @@ class _TextExtractor(HTMLParser):
         if self._marker and data.strip():
             self._emit(self._marker)
             self._marker = ""
+            if not self._pre:
+                data = data.lstrip()  # 原始碼在文字前面換行時，`#` 不能自己一行
         if self._struck and not self._pre and data.strip():
             # 原價、作廢的內容：和 Word 一樣標示出來（#503），前後的空白留在外面
             text = " ".join(data.split())
@@ -624,23 +626,33 @@ def _list_links(links: tuple[tuple[str, str], ...], find: str) -> str:
     return "\n".join(lines) + f"\n\n{note}）"
 
 
+async def open_page(
+    session: aiohttp.ClientSession, pages: PageCache, session_id: str, url: str
+) -> Page | str:
+    """這一回合讀過的直接給，沒讀過的才抓；讀不到時回傳原因。`web_search` 也用。"""
+    async with pages.lock(session_id, url):
+        known = pages.get(session_id, url)
+        if known is None or not known.fetched:
+            loaded = await _load(session, url)
+            if isinstance(loaded, str):
+                if known is None:
+                    return loaded
+            # 比搜尋給的少很多時，多半是驗證頁或靠 JavaScript 顯示的網頁
+            elif known is None or len(loaded.text) * 2 >= len(known.text):
+                known = loaded
+            else:
+                known = replace(known, links=loaded.links)
+            known = replace(known, fetched=True)  # 讀下一段時不用再試一次
+            pages.put(session_id, url, known)
+        return known
+
+
 async def _fetch_url(
     session: aiohttp.ClientSession, pages: PageCache, args: FetchUrlArgs, ctx: ToolContext
 ) -> ToolResult:
-    known = pages.get(ctx.session_id, args.url)
-    if known is None or not known.fetched:
-        loaded = await _load(session, args.url)
-        if isinstance(loaded, str):
-            if known is None:
-                return _error(loaded)
-        # 比搜尋給的少很多時，多半是驗證頁或靠 JavaScript 顯示的網頁
-        elif known is None or len(loaded.text) * 2 >= len(known.text):
-            known = loaded
-        else:
-            known = replace(known, links=loaded.links)
-        known = replace(known, fetched=True)  # 讀下一段時不用再試一次
-        pages.put(ctx.session_id, args.url, known)
-
+    known = await open_page(session, pages, ctx.session_id, args.url)
+    if isinstance(known, str):
+        return _error(known)
     if args.links:
         if not known.links:
             return _error("這一頁沒有讀得到的連結。")

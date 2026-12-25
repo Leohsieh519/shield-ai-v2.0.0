@@ -10,8 +10,8 @@ from types import ModuleType
 from answer_scoring import CRITERIA, TIERS, Answer, Sample, check, judge_prompt, list_share, verdict
 
 from shield_ai.providers.base import ChatChunk, ChatRequest, ToolCallDelta
-from shield_ai.tools.base import ToolResult
 from shield_ai.tools.builtin import web_search
+from shield_ai.tools.search import Hit
 
 
 def _load_run() -> ModuleType:
@@ -116,11 +116,11 @@ class FakeChat:
 
 
 async def test_respond_runs_the_real_loop_and_counts_tools(monkeypatch):
-    async def fake_search(*args: object) -> ToolResult:
-        return ToolResult.untrusted("找到了", source="web_search")
+    async def fake_search(query: str, count: int) -> list[Hit]:
+        return []
 
     # 只換掉打 Exa 的那一段；工具外層（標記讀過外部內容）要照正式的跑
-    monkeypatch.setattr(web_search, "_search", fake_search)
+    monkeypatch.setattr(web_search, "exa_source", lambda *args: fake_search)
     chat = FakeChat()
     answer = await run.respond(chat, "m", run.tool_eval.tool_deps(), _sample("look"))
     assert (answer.text, answer.calls, answer.error) == ("重點在這裡", ["web_search"], None)

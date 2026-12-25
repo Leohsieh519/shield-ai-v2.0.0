@@ -1,39 +1,57 @@
-"""`web_search`：用 Exa 搜尋網路（docs/06-skills-extensions-tools.md §2.1、§2.3）。
+"""`web_search`：搜尋網路，並直接讀前幾個網頁（docs/06-skills-extensions-tools.md §2.1、§2.3）。
 
-- 只回傳標題、網址、日期、摘錄；需要全文時模型再用 `fetch_url`。
-- 全文一起拿（Exa 不另外收費）放進 `PageCache`：網站擋掉自動讀取時 `fetch_url` 才用（#623）。
-  15 萬字的網頁實測只給 1.8 萬字，不能當成完整的（#626）。
+- 搜尋來源（`tools/search.py`）只負責給網址，網頁由程式自己打開（#626）：
+  前面的結果同時開，打不開的換下一個，直到讀到 `READ_PAGES` 頁；同一個網站最多讀 `MAX_PER_SITE` 頁。
+- 每一頁只給和關鍵字有關的段落，合計約 `RESULT_CHARS` 字；其他結果只列標題、網址與摘要，
+  需要時模型再用 `fetch_url` 打開。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
-- Exa 是固定的 API 網址，不是使用者給的網址，所以不經過 netguard。
-- 金鑰只放在 header，不寫進日誌或錯誤訊息。
 """
 
-from typing import TYPE_CHECKING, Any
+import asyncio
+from collections import Counter
+from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import aiohttp
 import structlog
 from pydantic import BaseModel, Field
+from yarl import URL
 
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.builtin.fetch_url import THIN_TEXT_CHARS, open_page
 from shield_ai.tools.pages import Page, PageCache
+from shield_ai.tools.passages import find_passages
+from shield_ai.tools.search import Hit, SearchError, SearchSource, exa_source
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
 
 log = structlog.get_logger(__name__)
 
-EXA_BASE_URL = "https://api.exa.ai"
-HIGHLIGHT_CHARS = 600
-"""每筆結果的摘錄字數上限。"""
-PAGE_TEXT_CHARS = 50_000
-"""每一頁最多拿幾個字的全文。"""
+RESULTS = 10
+"""每次搜尋拿幾筆（Exa 10 筆以內同價）。"""
+READ_PAGES = 5
+MAX_PER_SITE = 2
+RESULT_CHARS = 8000
+"""一次搜尋讀到的內容合計大約幾個字。"""
+SNIPPET_CHARS = 200
 PARTIAL = "這是搜尋服務存的內容，可能不完整。"
-TIMEOUT_S = 15
+PAGE_TIMEOUT_S = 8
+READ_TIMEOUT_S = 20
+"""過了這麼久就不再換下一個網頁。"""
+MAX_OPENING = 6
+"""所有搜尋加起來同時開幾個網頁（主機只有 512 MB 記憶體）。"""
 
 
 class WebSearchArgs(BaseModel):
-    query: str = Field(min_length=1, max_length=500, description="Search keywords or question")
-    max_results: int = Field(default=5, ge=1, le=10, description="Maximum number of results")
+    query: str = Field(
+        min_length=1,
+        max_length=500,
+        description=(
+            "Search keywords or question, in the language of the pages you want; "
+            "also used to pick the relevant passages"
+        ),
+    )
 
 
 def _clip(text: str, limit: int) -> str:
@@ -41,99 +59,132 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def format_results(results: list[dict[str, Any]]) -> tuple[str, tuple[str, ...]]:
-    """Exa 的 `results` → `(給模型讀的文字, 來源網址)`。"""
+def _candidates(hits: list[Hit]) -> list[Hit]:
+    sites: Counter[str] = Counter()
+    chosen: list[Hit] = []
+    for hit in hits:
+        site = (URL(hit.url).host or "").removeprefix("www.")
+        sites[site] += 1
+        if sites[site] <= MAX_PER_SITE:
+            chosen.append(hit)
+    return chosen
+
+
+class _Reader:
+    """打開一次搜尋的前幾個網頁。"""
+
+    def __init__(
+        self,
+        web: aiohttp.ClientSession,
+        pages: PageCache,
+        session_id: str,
+        opening: asyncio.Semaphore,
+    ) -> None:
+        self._web = web
+        self._pages = pages
+        self._session_id = session_id
+        self._opening = opening
+
+    async def read(self, hits: list[Hit]) -> dict[str, Page | None]:
+        """試過的網址 → 內容；打不開的是 None。"""
+        tried: dict[str, Page | None] = {}
+        waiting = iter(_candidates(hits))
+        deadline = asyncio.get_running_loop().time() + READ_TIMEOUT_S
+        await asyncio.gather(*(self._one(waiting, tried, deadline) for _ in range(READ_PAGES)))
+        return tried
+
+    async def _one(
+        self, waiting: Iterator[Hit], tried: dict[str, Page | None], deadline: float
+    ) -> None:
+        """讀到一頁為止，打不開的換下一個。"""
+        for hit in waiting:
+            tried[hit.url] = page = await self._open(hit)
+            if page is not None:
+                return
+            if asyncio.get_running_loop().time() > deadline:
+                return
+
+    async def _open(self, hit: Hit) -> Page | None:
+        page: Page | str | None
+        async with self._opening:
+            try:
+                async with asyncio.timeout(PAGE_TIMEOUT_S):
+                    page = await open_page(self._web, self._pages, self._session_id, hit.url)
+            except TimeoutError:
+                page = self._pages.get(self._session_id, hit.url)
+        if not isinstance(page, Page) or len(page.text) < THIN_TEXT_CHARS:
+            return None
+        return page
+
+
+def _shown(hit: Hit, page: Page, query: str, limit: int) -> str:
+    """一頁裡和關鍵字有關的內容。"""
+    if len(page.text) <= limit:
+        return page.text
+    found = find_passages(page.text, query, limit, brief=True)
+    if not found:
+        snippet = f"〔摘要〕\n{_clip(hit.snippet, limit // 2)}\n\n" if hit.snippet else ""
+        found = f"{snippet}〔開頭〕\n{page.text[: limit - len(snippet)]}"
+    return f"{found}\n（全文共 {len(page.text)} 字）"
+
+
+def format_results(hits: list[Hit], tried: dict[str, Page | None], query: str) -> str:
+    """給模型讀的文字；讀過的在前面，照搜尋的順序編號。大的網頁要一些 CPU。"""
     blocks: list[str] = []
-    urls: list[str] = []
-    for result in results:
-        url = result.get("url")
-        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-            continue
-        urls.append(url)
-        lines = [f"[{len(urls)}] {_clip(str(result.get('title') or url), 200)}", url]
-        date = result.get("publishedDate")
-        if isinstance(date, str) and date:
-            lines.append(f"日期：{date[:10]}")
-        highlights = [h for h in result.get("highlights") or [] if isinstance(h, str)]
-        if highlights:
-            lines.append(_clip(" … ".join(highlights), HIGHLIGHT_CHARS))
-        blocks.append("\n".join(lines))
-    return "\n\n".join(blocks), tuple(urls)
+    left = RESULT_CHARS
+    opened = [(hit, page) for hit in hits if (page := tried.get(hit.url)) is not None]
+    for index, (hit, page) in enumerate(opened, start=1):
+        # 前面的網頁很短時，剩下的篇幅分給後面的
+        shown = _shown(hit, page, query, left // (len(opened) - index + 1))
+        left -= len(shown)
+        note = f"\n（{page.note}）" if page.note else ""
+        date = f"\n日期：{hit.date}" if hit.date else ""
+        blocks.append(f"[{index}] {_clip(hit.title, 200)}\n{hit.url}{date}\n{shown}{note}")
+    if opened:
+        blocks.append("（要看某一頁的其他部分，用 fetch_url 的 find 或 offset。）")
+    lines = [
+        f"- {'（打不開）' if hit.url in tried else ''}{_clip(hit.title, 100)}：{hit.url}"
+        f"\n  {_clip(hit.snippet, SNIPPET_CHARS)}".rstrip()
+        for hit in hits
+        if tried.get(hit.url) is None
+    ]
+    if lines:
+        blocks.append("其他結果（還沒讀，需要時用 fetch_url 打開）：\n" + "\n".join(lines))
+    return "\n\n".join(blocks)
 
 
-def _keep(pages: PageCache, session_id: str, results: list[dict[str, Any]]) -> None:
-    for result in results:
-        url, text = result.get("url"), result.get("text")
-        if isinstance(url, str) and isinstance(text, str) and text:
-            pages.put(session_id, url, Page(url, text, PARTIAL, fetched=False))
-
-
-def _error(message: str) -> ToolResult:
-    return ToolResult(message, is_error=True)
-
-
-def _status_error(status: int) -> ToolResult:
-    if status in (401, 403):
-        # 金鑰設定錯誤：模型重試也沒用
-        log.error("web_search_auth_failed", status=status)
-        return _error("搜尋服務目前無法使用（設定錯誤），請不要再呼叫 web_search。")
-    if status == 429:
-        return _error("搜尋次數暫時超過上限，請稍後再試，或直接用已知的資訊回答。")
-    log.warning("web_search_failed", status=status)
-    return _error(f"搜尋服務暫時無法使用（HTTP {status}），請稍後再試。")
-
-
-async def _search(
-    http: aiohttp.ClientSession,
-    pages: PageCache,
-    base_url: str,
-    api_key: str,
-    args: WebSearchArgs,
-    ctx: ToolContext,
-) -> ToolResult:
-    body = {
-        "query": args.query,
-        "numResults": args.max_results,
-        "type": "auto",
-        "contents": {"highlights": True, "text": {"maxCharacters": PAGE_TEXT_CHARS}},
-    }
-    try:
-        async with http.post(
-            f"{base_url}/search",
-            json=body,
-            headers={"x-api-key": api_key},
-            timeout=aiohttp.ClientTimeout(total=TIMEOUT_S),
-        ) as resp:
-            if resp.status >= 400:
-                return _status_error(resp.status)
-            data = await resp.json(content_type=None)
-    except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
-        log.warning("web_search_failed", error=type(exc).__name__)
-        return _error("搜尋服務連線失敗，請稍後再試。")
-
-    results = data.get("results") if isinstance(data, dict) else None
-    results = results if isinstance(results, list) else []
-    _keep(pages, ctx.session_id, results)
-    text, urls = format_results(results)
-    if not urls:
-        return ToolResult(f"沒有找到「{args.query}」的相關結果，可以換個關鍵字再試。")
-    return ToolResult.untrusted(text, source="web_search", sources=urls)
-
-
-def make_web_search(
-    http: aiohttp.ClientSession, api_key: str, pages: PageCache, *, base_url: str = EXA_BASE_URL
-) -> ToolSpec:
-    """`http` 由呼叫端建立並負責關閉。"""
+def make_web_search(source: SearchSource, web: aiohttp.ClientSession, pages: PageCache) -> ToolSpec:
+    """`web` 必須來自 `netguard.create_session()`：網頁的網址是搜尋結果給的。"""
+    opening = asyncio.Semaphore(MAX_OPENING)
 
     async def run(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
-        return await _search(http, pages, base_url, api_key, args, ctx)
+        try:
+            hits = await source(args.query, RESULTS)
+        except SearchError as exc:
+            return ToolResult(str(exc), is_error=True)
+        if not hits:
+            return ToolResult(f"沒有找到「{args.query}」的相關結果，可以換個關鍵字再試。")
+        for hit in hits:
+            known = pages.get(ctx.session_id, hit.url)
+            if hit.text and (known is None or not known.fetched):
+                page = Page(hit.url, hit.text, PARTIAL, fetched=False)
+                pages.put(ctx.session_id, hit.url, page)
+        tried = await _Reader(web, pages, ctx.session_id, opening).read(hits)
+        read = tuple(hit.url for hit in hits if tried.get(hit.url) is not None)
+        log.info("web_search_read", results=len(hits), tried=len(tried), pages=len(read))
+        text = await asyncio.to_thread(format_results, hits, tried, args.query)
+        sources = read or tuple(hit.url for hit in hits)
+        return ToolResult.untrusted(text, source="web_search", sources=sources)
 
     return ToolSpec(
         name="web_search",
-        description="Search the web; returns titles, URLs and snippets.",
+        description=(
+            "Search the web and read the top pages; returns the relevant passages of about five "
+            "pages from different sites, and lists the other results."
+        ),
         when_to_use=(
             "the user asks to look something up or check it, even stable knowledge; news, prices, "
-            "recent events or facts you are unsure of. Read a result in full with fetch_url."
+            "recent events or facts you are unsure of. Read more of a page with fetch_url."
         ),
         when_not_to_use=(
             "stable knowledge the user did not ask you to look up. Taiwan weather and warnings: "
@@ -143,7 +194,7 @@ def make_web_search(
         func=run,
         risk=Risk.READ_EXTERNAL,
         flag="tools.web_search",
-        timeout_s=20,
+        timeout_s=60,
         parallel_safe=True,
     )
 
@@ -153,4 +204,4 @@ def build(deps: "ToolDeps") -> ToolSpec | None:
         log.warning("未設定 EXA_API_KEY，不提供 web_search")
         return None
     # Exa 是固定的 API 網址，用一般 session；web 是給任意網址用的 netguard session
-    return make_web_search(deps.http, deps.exa_key, deps.pages)
+    return make_web_search(exa_source(deps.http, deps.exa_key), deps.web, deps.pages)

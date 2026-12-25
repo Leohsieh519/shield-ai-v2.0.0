@@ -581,6 +581,12 @@ async def test_text_from_search_is_only_a_fallback(
     assert hits == 1
 
 
+def test_heading_text_on_its_own_line() -> None:
+    """原始碼在標題文字前面換行時，`#` 也要和標題在同一行，才認得出是章節。"""
+    html = "<h3><a href='/a'>\n\n  Laura Mackenzie\n </a></h3><p>內文</p>"
+    assert html_to_text(html).text == "### Laura Mackenzie\n\n內文"
+
+
 async def test_find_gives_only_relevant_passages(
     session: aiohttp.ClientSession, server: Any
 ) -> None:
