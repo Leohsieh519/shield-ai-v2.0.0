@@ -36,6 +36,7 @@ RESULT_CHARS = 8000
 """一次搜尋讀到的內容合計大約幾個字。"""
 SNIPPET_CHARS = 200
 PARTIAL = "這是搜尋服務存的內容，可能不完整。"
+UNOPENED = "（打不開）"
 PAGE_TIMEOUT_S = 8
 READ_TIMEOUT_S = 20
 """過了這麼久就不再換下一個網頁。"""
@@ -143,7 +144,7 @@ def format_results(hits: list[Hit], tried: dict[str, Page | None], query: str) -
     if opened:
         blocks.append("（要看某一頁的其他部分，用 fetch_url 的 find 或 offset。）")
     lines = [
-        f"- {'（打不開）' if hit.url in tried else ''}{_clip(hit.title, 100)}：{hit.url}"
+        f"- {UNOPENED if hit.url in tried else ''}{_clip(hit.title, 100)}：{hit.url}"
         f"\n  {_clip(hit.snippet, SNIPPET_CHARS)}".rstrip()
         for hit in hits
         if tried.get(hit.url) is None

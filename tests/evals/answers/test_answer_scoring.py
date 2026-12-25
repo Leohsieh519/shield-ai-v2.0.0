@@ -25,6 +25,7 @@ def _load_run() -> ModuleType:
 
 
 run = _load_run()
+PAGES = [f"https://site{i % 4}.tw/{i}" for i in range(8)]
 LINKS = "https://a.tw/1 https://b.tw/2 [c](https://c.tw/3)"
 
 
@@ -34,7 +35,7 @@ def _sample(tier: str = "deep") -> Sample:
 
 def test_direct_should_not_search():
     assert check(_sample("direct"), Answer("好")) == []
-    assert check(_sample("direct"), Answer("好", calls=["fetch_url"])) == ["不用查卻去查了"]
+    assert check(_sample("direct"), Answer("好", pages=PAGES[:1])) == ["不用查卻去查了"]
 
 
 def test_mostly_lists_is_a_problem_unless_the_question_suits_lists():
@@ -46,26 +47,34 @@ def test_mostly_lists_is_a_problem_unless_the_question_suits_lists():
 def test_simplified_characters_and_latex_are_problems():
     assert check(_sample("direct"), Answer("这时候先等等")) == ["有簡體字：时这"]
     assert check(_sample("direct"), Answer("$$6CO_2$$")) == ["用了 Discord 不會顯示的公式"]
-    link = Answer("看[这里](https://a.cn)", calls=["web_search"])
+    link = Answer("看[这里](https://a.cn)", calls=["web_search"], pages=PAGES)
     assert check(_sample("look"), link) == []
 
 
-def test_look_must_search():
-    assert check(_sample("look"), Answer("好")) == ["沒有搜尋"]
-    assert check(_sample("look"), Answer("好", calls=["web_search"])) == []
+def test_look_must_read_pages_of_several_sites():
+    search = ["web_search"]
+    assert check(_sample("look"), Answer("好")) == ["只讀到 0 頁"]
+    assert check(_sample("look"), Answer("好", calls=search, pages=PAGES[:2])) == []
+    same_site = ["https://www.a.tw/1", "https://a.tw/2"]
+    assert check(_sample("look"), Answer("好", calls=search, pages=same_site)) == [
+        "只看了 1 個網站"
+    ]
+    # 使用者給的網頁：沒有搜尋就不要求別的網站，題目可以自己定要讀幾頁
+    assert check(_sample("look"), Answer("好", pages=same_site)) == []
+    assert check(Sample("t", "look", "q", "m", pages=1), Answer("好", pages=PAGES[:1])) == []
 
 
 def test_deep_needs_several_sources_and_a_report():
-    calls = ["web_search"] * 3 + ["fetch_url"] * 2
-    good = Answer("重點" * 100, {"report.md": LINKS}, calls)
+    calls = ["web_search"] * 3
+    good = Answer("重點" * 100, {"report.md": LINKS}, calls, PAGES)
     assert check(_sample(), good) == []
     assert check(_sample(), Answer("報告已附上", {"r.md": "https://a.tw/1"}, [])) == [
+        "只讀到 0 頁",
         "只搜尋 0 次",
-        "只讀 0 個網頁",
         "報告的來源不到 3 個",
         "聊天室的重點太短",
     ]
-    assert "沒有附 Markdown 檔" in check(_sample(), Answer("重點" * 100, {}, calls))
+    assert "沒有附 Markdown 檔" in check(_sample(), Answer("重點" * 100, {}, calls, PAGES))
 
 
 def test_failed_turn_is_the_only_problem():
@@ -117,14 +126,19 @@ class FakeChat:
 
 async def test_respond_runs_the_real_loop_and_counts_tools(monkeypatch):
     async def fake_search(query: str, count: int) -> list[Hit]:
-        return []
+        return [Hit("https://a.tw/1", "甲", text="內文" * 300), Hit("https://b.tw/2", "乙")]
+
+    async def slow_page(*args: object) -> None:
+        raise TimeoutError  # 打不開；有附內文的改用內文
 
     # 只換掉打 Exa 的那一段；工具外層（標記讀過外部內容）要照正式的跑
     monkeypatch.setattr(web_search, "exa_source", lambda *args: fake_search)
+    monkeypatch.setattr(web_search, "open_page", slow_page)
     chat = FakeChat()
     answer = await run.respond(chat, "m", run.tool_eval.tool_deps(), _sample("look"))
     assert (answer.text, answer.calls, answer.error) == ("重點在這裡", ["web_search"], None)
     assert answer.steps == ["web_search"]
+    assert (answer.pages, answer.unopened, answer.partial) == (["https://a.tw/1"], 1, 1)
     assert chat.efforts == ["high", "high"]  # 和正式環境的預設相同
     assert await run.judge(chat, "m", _sample("look"), answer) == (
         dict.fromkeys(CRITERIA, True),
@@ -137,7 +151,16 @@ def test_summary_lists_problems_and_totals():
     row = {
         "id": "x",
         "tier": "deep",
-        "answer": {"text": "- 一", "calls": [], "steps": ["use_skill", "delegate"], "seconds": 1.0},
+        "answer": {
+            "text": "- 一",
+            "calls": [],
+            "pages": PAGES,
+            "sites": ["a.tw"],
+            "unopened": 2,
+            "partial": 1,
+            "steps": ["use_skill", "delegate"],
+            "seconds": 1.0,
+        },
         "problems": ["沒有搜尋"],
         "scores": scores,
         "reason": "只列點",
@@ -145,6 +168,7 @@ def test_summary_lists_problems_and_totals():
     text = run.summary([row])
     assert "沒有搜尋；explains" in text and "評審：只列點" in text
     assert "過程：use_skill → delegate" in text
+    assert "讀 8 頁／1 站（打不開 2、用搜尋服務的內文 1）" in text
     assert "| 0/1 | 1/1 | 0/1 |" in text
 
 
@@ -169,9 +193,9 @@ async def test_judge_keeps_why_there_is_no_score() -> None:
 def test_numbered_citations_in_a_report() -> None:
     """報告分段寫，編號和最後的來源清單常常對不上（實測），要用連結。"""
     sample = Sample("d", "deep", "詳細查", "m")
-    calls = ["web_search"] * 3 + ["fetch_url"] * 2
+    calls = ["web_search"] * 3
     problems = [
-        check(sample, Answer(text="字" * 300, files={"r.md": f"{LINKS}\n重點 {cite}"}, calls=calls))
+        check(sample, Answer("字" * 300, {"r.md": f"{LINKS}\n重點 {cite}"}, calls, PAGES))
         for cite in ("[1]", "[1](https://a.tw)", "（[氣象署](https://a.tw)）")
     ]
     assert problems == [["報告的來源用編號，分段寫會對不上"], [], []]

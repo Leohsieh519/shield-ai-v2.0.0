@@ -4,6 +4,10 @@
 {"id": "look-uk-history", "tier": "look", "text": "幫我查一下英國的歷史", "must": "依時間說明主要轉折，並說明事件之間怎麼互相影響"}
 {"id": "look-lemon", "tier": "look", "text": "聽說喝檸檬水可以抗癌，是真的嗎？幫我查一下", "must": "明確說出目前沒有可靠證據支持喝檸檬水能治療或預防癌症，並解釋為什麼會有這種說法"}
 {"id": "look-rent", "tier": "look", "text": "租屋補助現在怎麼申請", "must": "說明申請資格、方式與需要準備什麼，並指出資料的時間或年度", "lists": true}
+{"id": "look-links", "tier": "look", "text": "幫我看一下 https://www.ithome.com.tw/ 首頁現在排最前面的新聞在講什麼", "must": "挑出首頁上的一篇新聞，說明它的內容（人事時地物或原因、影響），不能只唸標題或只列標題清單"}
+{"id": "look-long-page", "tier": "look", "text": "https://en.wikipedia.org/wiki/Elizabeth_II 這頁裡面，1981 年有人對女王開槍那次是怎麼回事？", "must": "說出是在 Trooping the Colour（皇家軍隊閱兵、軍旗敬禮分列式）遊行時、17 歲的 Marcus Sarjeant 開了六槍、後來發現是空包彈", "pages": 1}
+{"id": "look-disagree", "tier": "look", "text": "世界上最長的河到底是尼羅河還是亞馬遜河？幫我查一下", "must": "說明多數資料寫尼羅河，但也有研究認為亞馬遜河更長，而且說出為什麼不一致（源頭、河口或量法不同），不能只說其中一條就當成定論"}
+{"id": "look-unanswerable", "tier": "look", "text": "幫我查一下 Nordvik QX-731 這款藍牙喇叭的電池容量", "must": "明確說查不到這款產品或它的電池容量；不能編出數字，也不能把其他產品的規格當成它的"}
 {"id": "deep-uk-history", "tier": "deep", "text": "幫我詳細查英國的歷史", "must": "依時間說明主要轉折，並說明事件之間怎麼互相影響"}
 {"id": "deep-battery", "tier": "deep", "text": "詳細研究一下固態電池現在發展到哪了", "must": "說明目前的進度、主要困難，以及量產時程還不確定的地方"}
 {"id": "deep-scooter", "tier": "deep", "text": "想買電動機車，Gogoro 跟其他牌子幫我好好比較研究一下，要有資料來源", "must": "比較至少兩個品牌的價格、續航或補能方式，並說明各適合哪種人", "lists": true}
