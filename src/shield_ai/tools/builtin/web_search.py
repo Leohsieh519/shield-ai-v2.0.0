@@ -173,8 +173,8 @@ def make_web_search(source: SearchSource, web: aiohttp.ClientSession, pages: Pag
         read = tuple(hit.url for hit in hits if tried.get(hit.url) is not None)
         log.info("web_search_read", results=len(hits), tried=len(tried), pages=len(read))
         text = await asyncio.to_thread(format_results, hits, tried, args.query)
-        sources = read or tuple(hit.url for hit in hits)
-        return ToolResult.untrusted(text, source="web_search", sources=sources)
+        seen = tuple(hit.url for hit in hits if hit.url not in read)
+        return ToolResult.untrusted(text, source="web_search", sources=read, seen=seen)
 
     return ToolSpec(
         name="web_search",

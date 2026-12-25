@@ -85,6 +85,9 @@ class Settings(BaseSettings):
     # （providers/vendors.py，#104）
     agent_max_input_chars: int = 50_000
     max_delegates: PositiveInt = 3
+    # 一次回答最多搜尋幾次；深入研究（deep-research）另外算（#626）
+    max_searches: PositiveInt = 3
+    max_searches_research: PositiveInt = 8
     memory_max_turns: int = 10
     memory_max_chars: int = 30_000
     memory_idle_hours: float = 12

@@ -463,6 +463,14 @@ async def test_search_and_images_cost_points(db_sessions: Sessions, billing: Bil
     assert await used(db_sessions) == 12
 
 
+async def test_searches_over_the_limit_cost_nothing(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    ran: list[str] = []
+    await ask(paid_agent(db_sessions, billing, Script(tool_calls(*["web_search"] * 5)), ran))
+    assert len(ran) == 3 and await used(db_sessions) == 3
+
+
 async def test_tools_are_free_during_trial(db_sessions: Sessions, billing: Billing) -> None:
     await billing.switch(BillingMode.TRIAL, actor_id=1, reason=None)
     ran: list[str] = []

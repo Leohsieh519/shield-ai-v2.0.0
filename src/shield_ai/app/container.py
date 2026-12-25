@@ -117,8 +117,12 @@ TOOL_GUIDE = (
     "tasks. A request to explain in more detail is still answered directly.\n"
     "  2. The user asks to look something up, check whether it is true or find a source (幫我查, "
     "上網找, 是真的嗎, 有根據嗎), even for stable knowledge such as history: call web_search "
-    "before answering. Try two or three different queries (Chinese and English when useful), "
-    "read a page with fetch_url when the snippets are not enough, then answer in the chat. "
+    "before answering. One search already reads about five pages and gives the relevant passages; "
+    "searches per answer are limited, so use one or two good queries (Chinese and English when "
+    "useful) instead of rewording the same one. When the passages are not enough, open the other "
+    "results, follow links or look further into a page with fetch_url. Do not rely on one page: "
+    "check important claims against at least two sites, and say so when sources disagree. "
+    "Then answer in the chat. "
     "The card lists the pages you read under your answer, so do not end with a list of "
     "sources. A broad topic is no reason to ask back: search, then "
     "answer with the main points.\n"
@@ -631,6 +635,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 tools=tools,
                 agents=list(agents.values()),
                 max_delegates=settings.max_delegates,
+                max_searches=settings.max_searches,
+                max_searches_research=settings.max_searches_research,
                 agent_router=lambda role: Router(catalog_source(catalog, role=role), stats=stats),
                 writes=writes,
                 system_prompt=system_prompt(settings.creator_name),

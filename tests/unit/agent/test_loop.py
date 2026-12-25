@@ -72,6 +72,7 @@ from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailabl
 from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Moderator, Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
+from shield_ai.skills import Skill
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
 from shield_ai.storage.models import UsageEvent
 from shield_ai.storage.quotas import QuotaRepo
@@ -2495,8 +2496,6 @@ async def test_delegate_fallback_and_last_step() -> None:
 
 
 def make_skill(tmp_path: Any, tools: tuple[str, ...] = ("air",)) -> Any:
-    from shield_ai.skills import Skill
-
     folder = tmp_path / "weather"
     folder.mkdir()
     (folder / "template.md").write_text("# 範本", encoding="utf-8")
@@ -2640,8 +2639,6 @@ class FakeUserSkills:
         self.broken = broken
 
     async def available(self, user_id: int, guild_id: int | None) -> list[Any]:
-        from shield_ai.skills import Skill
-
         if self.broken:
             raise OSError("database is locked")
         mine = [Skill(n, "我的說明", f"{n} 的步驟") for n in self.names if user_id == self.owner]
@@ -2897,30 +2894,82 @@ async def test_text_of_different_steps_is_separated() -> None:
 # ── 來源（#597）──
 
 
-def web(name: str, *urls: str) -> ToolSpec:
+def web(name: str, *urls: str, seen: tuple[str, ...] = ()) -> ToolSpec:
     async def func(args: EchoArgs, ctx: ToolContext) -> ToolResult:
-        return ToolResult.untrusted("內容", source=name, sources=urls)
+        return ToolResult.untrusted("內容", source=name, sources=urls, seen=seen)
 
     return dataclasses.replace(make_tool(name), func=func)
 
 
-SEARCH = web("web_search", "https://a.tw/1", "https://b.tw/2")
+SEARCH = web("web_search", "https://a.tw/1", "https://b.tw/2", seen=("https://c.tw/3",))
 FETCH = web("fetch_url", "https://a.tw/1")
 
 
-async def sources_of(*names: str, **kwargs: Any) -> tuple[str, ...]:
+async def sources_of(*names: str, search: ToolSpec = SEARCH, **kwargs: Any) -> tuple[str, ...]:
     asked = [(f"c{i}", name, {"value": "x"}) for i, name in enumerate(names)]
     provider = FakeProvider(*([calls(*asked)] if asked else []), text("好了"))
-    *_, done = await run(provider, [SEARCH, FETCH], **kwargs)
+    *_, done = await run(provider, [search, FETCH], **kwargs)
     assert isinstance(done, TurnCompleted)
     return done.sources
 
 
 async def test_completed_lists_pages_that_were_read() -> None:
-    # 讀過網頁時只列讀過的；只搜尋時列搜尋到的；同一頁讀兩次只算一次
-    assert await sources_of("web_search", "fetch_url", "fetch_url") == ("https://a.tw/1",)
-    assert await sources_of("web_search") == ("https://a.tw/1", "https://b.tw/2")
+    # 搜尋時讀過的也算（#626）；同一頁讀兩次只算一次；一頁都沒讀到時才列看過摘要的
+    read = ("https://a.tw/1", "https://b.tw/2")
+    assert await sources_of("web_search") == read
+    assert await sources_of("web_search", "fetch_url", "fetch_url") == read
+    unread = web("web_search", seen=("https://c.tw/3",))
+    assert await sources_of("web_search", search=unread) == ("https://c.tw/3",)
     assert await sources_of() == ()
+
+
+# ── 搜尋次數上限（#626）──
+
+
+def searches(*ids: str) -> list[ChatChunk]:
+    return calls(*((i, "web_search", {"value": "x"}) for i in ids))
+
+
+async def test_searches_are_limited_per_turn() -> None:
+    log: list[str] = []
+    provider = FakeProvider(searches("a", "b"), searches("c", "d"), searches("e"), text("好"))
+    *_, done = await run(provider, [make_tool("web_search", log=log, parallel_safe=True)])
+    assert isinstance(done, TurnCompleted) and done.text == "好"  # 還能把回答寫完
+    results = tool_messages(provider.requests[-1])
+    assert log.count("start web_search") == 3
+    assert results["a"].endswith("（這次回答還能搜尋 1 次）")
+    assert results["c"].endswith("（這次回答還能搜尋 0 次）")
+    assert "最多搜尋 3 次" in results["d"] and "最多搜尋 3 次" in results["e"]
+
+
+async def test_deep_research_can_search_more() -> None:
+    log: list[str] = []
+    provider = FakeProvider(
+        calls(("s", "use_skill", {"name": "deep-research"})), searches(*"abcdef"), text("好")
+    )
+    await run(
+        provider,
+        [make_tool("web_search", log=log)],
+        skills=[Skill("deep-research", "深入研究", "步驟")],
+        max_searches=2,
+        max_searches_research=5,
+    )
+    assert log.count("start web_search") == 5
+
+
+async def test_searches_of_children_count_for_the_turn() -> None:
+    log: list[str] = []
+    parent = FakeProvider(searches("a", "b"), calls(delegation()), searches("c"), text("好"))
+    child = FakeProvider(searches("x", "y"), text("結論"))
+    await run(
+        parent,
+        [make_tool("web_search", log=log)],
+        agents=[RESEARCHER.model_copy(update={"tools": ["web_search"]})],
+        agent_router=lambda role: Router.fixed(child, role, role),
+    )
+    assert log.count("start web_search") == 3
+    assert "最多搜尋 3 次" in tool_messages(child.requests[1])["y"]
+    assert "最多搜尋 3 次" in tool_messages(parent.requests[-1])["c"]
 
 
 async def test_sources_hidden_when_user_turned_them_off(profile_store: ProfileStore) -> None:
