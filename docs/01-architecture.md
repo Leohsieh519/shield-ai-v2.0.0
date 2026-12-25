@@ -192,12 +192,13 @@ class InboundMessage:            # agent/inbound.py
 AgentEvent = (TextDelta | ToolCallStarted | ToolCallFinished | PlanUpdated
               | QuestionAsked | TurnCompleted | TurnFailed         # Phase 1
               | FileProduced)                                      # P2（#125）
-#            + ApprovalRequested（P3）| StateChanged（之後）| Queued（#617：排第幾位，0 是輪到了）
+#            + ApprovalRequested（P3）| StateChanged（之後）| Queued（#617：排第幾位，0 是輪到了；可以改用的別家模型）
 
 class Agent(Protocol):           # agent/protocol.py
     def run_turn(self, inbound, *, session_id) -> AsyncIterator[AgentEvent]: ...
     def resume(self, session_id, answers) -> AsyncIterator[AgentEvent]: ...
     async def cancel(self, session_id) -> None: ...
+    async def switch_model(self, session_id, key) -> bool: ...   # 排隊時改用別家模型（#617）
 ```
 
 `session_id` 由呼叫端（UI）產生：卡片在 Agent 吐出第一個事件前就要放「取消」按鈕，按鈕的 custom_id 需要它。

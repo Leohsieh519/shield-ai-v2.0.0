@@ -57,6 +57,8 @@ class Turn:
     """只在搜尋結果看過摘要的網址；沒有讀過任何一頁時才列出。"""
     charge: Charge | None = None
     """正式計費的決定；None 是試用期（#318）。"""
+    model: str | None = None
+    """排隊時改用的模型（`Choice.key`，#617），只有這個回合用；None 是照原本的選擇。"""
     # 以下只在等待回答時有值
     ask_call_id: str | None = None
     questions: tuple[Question, ...] = ()
@@ -102,6 +104,7 @@ def dump(turn: Turn) -> str:
         "files": turn.files,
         "sources": turn.sources,
         "found": turn.found,
+        "model": turn.model,
         "charge": None if turn.charge is None else _dump_charge(turn.charge),
     }
     return json.dumps(data, ensure_ascii=False)
@@ -216,4 +219,6 @@ def load(raw: str) -> Turn | None:
         sources=list(data.get("sources", [])),
         found=list(data.get("found", [])),
         charge=None if charge is None else _charge(charge),
+        # `.get`：#617 之前存的狀態沒有這一項
+        model=data.get("model"),
     )

@@ -15,10 +15,13 @@ from shield_ai.adapters.discord import renderer
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import CHUNK_LIMIT
+from shield_ai.adapters.discord.ui.cards.answer import render_answer
+from shield_ai.adapters.discord.ui.cards.queue import Queueing
 from shield_ai.agent.events import (
     AgentEvent,
     ApprovalRequested,
     FileProduced,
+    ModelOption,
     Option,
     PlanItem,
     PlanUpdated,
@@ -522,3 +525,17 @@ async def test_queue_line_shows_place_and_disappears() -> None:
     renderer._apply(TextDelta("先查一下"))
     renderer._apply(Queued(0))  # 已經有文字時不再顯示「思考中」
     assert renderer.state.status is None
+
+
+async def test_switch_menu_is_only_there_while_queued() -> None:
+    options = (ModelOption("3", "deepseek/DeepSeek Flash", "這次扣 2 點"),)
+    renderer = AnswerRenderer(FakeSink(), stop_id="stop", asker=("s" * 32, 7))
+    renderer._apply(Queued(2, "可以換一家的模型。", options))
+    card = _dump(render_answer(renderer.state, ""))
+    assert _texts(card) == ["-# ⏳ 排隊中，前面還有 1 個", "-# 可以換一家的模型。"]
+    assert "deepseek/DeepSeek Flash" in card and "這次扣 2 點" in card
+    assert f"sa:1:switch:{'s' * 32}:7" in card and '"stop"' in card  # 停止鈕還在
+    for event in (Queued(0), TurnFailed("已停止")):
+        renderer.state.queue = Queueing(Queued(2, "x", options), "s" * 32, 7)
+        renderer._apply(event)
+        assert "sa:1:switch" not in _dump(render_answer(renderer.state, ""))
