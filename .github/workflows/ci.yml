@@ -50,8 +50,9 @@ jobs:
         run: uv run pytest -q --cov=shield_ai --cov-report=term-missing
 
       - name: 記憶體門檻
-        # 載入執行期模組並建立 bot（不連 Discord）後的最大 RSS（docs/09-deployment.md §2 / §3.2）
-        run: uv run python scripts/check_memory.py --max-mb 115
+        # 載入執行期模組並建立 bot（不連 Discord）後的最大 RSS（docs/09-deployment.md §2 / §3.2）。
+        # 和主機一樣只裝正式套件（裝著 rich、pygments 時 structlog 與 mako 會載入它們）、先編譯好
+        run: uv run --isolated --no-dev --compile-bytecode python scripts/check_memory.py --max-mb 115
 
       - name: 主機磁碟用量（程式 + 相依 < 100 MB）
         # 模擬主機：乾淨的 python:3.12-slim 裡 pip install --prefix（docs/09-deployment.md §4 / §6）
