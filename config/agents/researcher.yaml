@@ -2,4 +2,4 @@ name: researcher
 description: 針對一個問題做多來源搜尋並回傳附來源的摘要
 model: fast
 tools: [web_search, fetch_url]
-max_steps: 8
+max_steps: 12

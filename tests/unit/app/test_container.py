@@ -379,7 +379,7 @@ async def test_researcher_from_deployment_working_directory(
         assert agent._max_delegates == 2
         assert agent._tools["delegate"].flag == "tools.delegate"
         researcher = agent._agents["researcher"]
-        assert researcher.model == "fast" and researcher.max_steps == 8
+        assert researcher.model == "fast" and researcher.max_steps == 12
         assert researcher.tools == ["web_search", "fetch_url"]
     async with agent_services(_settings(tmp_path)) as services:
         assert "delegate" not in services.agent._tools  # 沒有註冊 web_search
