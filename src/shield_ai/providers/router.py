@@ -48,7 +48,7 @@ class Choice:
     model_id: str
     """送給供應商的模型 ID。"""
     name: str
-    """顯示名稱（回答卡 footer）。"""
+    """顯示名稱（回答卡 footer），`供應商/模型`。"""
     provider: ChatProvider
     price: Price | None = None
     """`None` 時用 `UsageRecorder` 的預設價格。"""
@@ -199,7 +199,7 @@ def _choice(catalog: Catalog, model_id: int) -> Choice | None:
     return Choice(
         key=str(model.id),
         model_id=model.model_id,
-        name=model.display_name,
+        name=catalog.label(model),
         provider=chat,
         price=Price(input=model.price_in, cache_hit=model.price_cache_hit, output=model.price_out),
         is_peak=is_deepseek_peak if schedule == "deepseek" else always_peak,

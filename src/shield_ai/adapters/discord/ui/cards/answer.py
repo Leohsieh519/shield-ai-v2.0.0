@@ -179,9 +179,9 @@ def _sources(urls: tuple[str, ...]) -> str:
 def _footer(state: AnswerState) -> str:
     parts = []
     if state.model:
-        model = _clip(state.model, 40)
+        model = _clip(state.model, 60)
         if state.fallback_from:
-            model += f"（{_clip(state.fallback_from, 40)} 無法使用，已改用備援）"
+            model += f"（{_clip(state.fallback_from, 60)} 無法使用，已改用備援）"
         parts.append(model)
     if state.thinking:
         parts.append(f"💭 {state.thinking}")
