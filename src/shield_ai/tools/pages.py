@@ -3,7 +3,9 @@
 只在同一回合裡用：下一個問題要讀到最新的內容，別人的連結也不會互相看到。只放在記憶體。
 """
 
+import asyncio
 from dataclasses import dataclass
+from weakref import WeakValueDictionary
 
 from yarl import URL
 
@@ -30,6 +32,11 @@ class Page:
 class PageCache:
     def __init__(self) -> None:
         self._pages: dict[tuple[str, str], Page] = {}
+        self._locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+
+    def lock(self, session_id: str, url: str) -> asyncio.Lock:
+        """抓網頁時拿著：同一步的幾個搜尋常找到同一頁，只抓一次。"""
+        return self._locks.setdefault((session_id, _same(url)), asyncio.Lock())
 
     def get(self, session_id: str, url: str) -> Page | None:
         return self._pages.get((session_id, _same(url)))

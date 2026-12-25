@@ -53,6 +53,15 @@ def test_many_headings_keep_only_the_top_levels() -> None:
     assert "第 89 章：" in found and "很長的小節標題 89：" not in found
 
 
+def test_brief_skips_what_comes_before_the_article() -> None:
+    """一次搜尋放好幾頁時篇幅很小：從大標題開始給，前面的選單和日期不要。"""
+    head = "# 柯基犬 - 新聞網\n\n柯基犬專區\n\n# 柯基犬走失\n\n記者報導。\n\n"
+    text = f"{head}{FILLER}## 後續\n\n柯基犬三天後找到了。\n\n{FILLER}"
+    found = find_passages(text, "柯基犬", 1600, brief=True)
+    assert found.startswith("〔開頭〕\n# 柯基犬走失\n\n記者報導。") and len(found) <= 1600
+    assert "柯基犬三天後找到了。" in found and "柯基犬專區" not in found
+
+
 async def test_read_part() -> None:
     text = FILLER * 3 + "女王養了柯基犬。"
     found, note = await read_part(text, 0, "柯基犬")

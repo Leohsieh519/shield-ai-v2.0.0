@@ -1,7 +1,7 @@
-"""web_search 測試：本機 fake Exa server，不打真實 API。"""
+"""web_search 測試：假的搜尋來源，網頁用本機測試伺服器，不打外部網路。"""
 
-from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any
+import asyncio
+from collections.abc import AsyncIterator
 
 import aiohttp
 import pytest
@@ -9,151 +9,193 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from shield_ai.agent.inbound import Scope, UserRef
+from shield_ai.safety import netguard
 from shield_ai.tools.base import Risk, ToolContext, ToolResult
+from shield_ai.tools.builtin import web_search
+from shield_ai.tools.builtin.fetch_url import FetchUrlArgs, make_fetch_url
 from shield_ai.tools.builtin.web_search import (
-    HIGHLIGHT_CHARS,
-    PAGE_TEXT_CHARS,
     PARTIAL,
+    RESULT_CHARS,
     WebSearchArgs,
-    format_results,
     make_web_search,
 )
 from shield_ai.tools.pages import Page, PageCache
+from shield_ai.tools.search import Hit, SearchError, SearchSource
 
-KEY = "fake-exa-key"  # 測試用的假金鑰；gitleaks:allow
 CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
-SEEN = web.AppKey("seen", list[tuple[str, dict[str, str], Any]])
-Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
-
-RESULTS = [
-    {
-        "id": "a",
-        "title": "台中市明日天氣預報",
-        "url": "https://example.com/weather",
-        "publishedDate": "2026-12-06T00:00:00.000Z",
-        "highlights": ["明天台中晴時多雲，", "降雨機率 10%。"],
-    },
-    {"id": "b", "title": None, "url": "https://example.org/b", "highlights": []},
-]
+FILLER = "今天天氣很好，大家一起出門散步。" * 20
 
 
-def reply(status: int = 200, body: Any = None) -> Handler:
-    async def handler(request: web.Request) -> web.Response:
-        request.app[SEEN].append((request.path, dict(request.headers), await request.json()))
-        if body is None:
-            return web.Response(status=status, text="error")
-        return web.json_response(body, status=status)
+class Site:
+    """`/ok/…` 是長網頁，`/blocked/…` 擋掉，`/slow/…` 很慢；每個網站用不同的 127.0.0.x。"""
 
-    return handler
+    def __init__(self) -> None:
+        self.hits: list[str] = []
+        self.port = 0
+
+    async def handle(self, request: web.Request) -> web.Response:
+        self.hits.append(request.path)
+        kind = request.match_info["kind"]
+        if kind == "blocked":
+            return web.Response(status=403)
+        if kind == "slow":
+            await asyncio.sleep(5)
+        if kind == "short":
+            return web.Response(text="<p>請開啟 JavaScript</p>", content_type="text/html")
+        body = f"<p>{FILLER}</p>" * 20 + f"<h2>答案</h2><p>柯基犬{request.path}</p>"
+        return web.Response(text=f"<h1>標題</h1>{body}", content_type="text/html")
+
+    def url(self, path: str, host: str = "") -> str:
+        """`host` 不同就算不同的網站。"""
+        return f"http://{host or path.replace('/', '-')}.test:{self.port}/{path}"
+
+    def hit(self, path: str, host: str = "", text: str = "") -> Hit:
+        return Hit(self.url(path, host), f"標題 {path}", f"摘要 {path}", "2026-12-06", text)
 
 
 @pytest.fixture
-async def exa() -> AsyncIterator[Callable[[Handler], Awaitable[tuple[str, web.Application]]]]:
-    servers: list[TestServer] = []
-
-    async def start(handler: Handler) -> tuple[str, web.Application]:
-        app = web.Application()
-        app[SEEN] = []
-        app.router.add_post("/search", handler)
-        server = TestServer(app)
-        await server.start_server()
-        servers.append(server)
-        return str(server.make_url("")).rstrip("/"), app
-
-    yield start
-    for server in servers:
-        await server.close()
+async def site() -> AsyncIterator[Site]:
+    handler = Site()
+    app = web.Application()
+    app.router.add_get("/{kind}/{name}", handler.handle)
+    server = TestServer(app, host="127.0.0.1")
+    await server.start_server()
+    handler.port = server.port or 0
+    yield handler
+    await server.close()
 
 
-async def run(base_url: str, pages: PageCache | None = None, **args: Any) -> ToolResult:
-    async with aiohttp.ClientSession() as http:
-        spec = make_web_search(http, KEY, pages or PageCache(), base_url=base_url)
-        result: ToolResult = await spec.func(WebSearchArgs(**args), CTX)
-        return result
+@pytest.fixture
+async def session(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aiohttp.ClientSession]:
+    """`*.test` 都指到本機測試伺服器。"""
 
-
-async def test_sends_exa_request_and_wraps_results_as_untrusted(exa: Any) -> None:
-    base_url, app = await exa(reply(body={"results": RESULTS, "costDollars": {"total": 0.007}}))
-    result = await run(base_url, query="台中明天天氣", max_results=3)
-
-    ((path, headers, body),) = app[SEEN]
-    assert path == "/search"
-    assert headers["x-api-key"] == KEY
-    assert body == {
-        "query": "台中明天天氣",
-        "numResults": 3,
-        "type": "auto",
-        "contents": {"highlights": True, "text": {"maxCharacters": PAGE_TEXT_CHARS}},
-    }
-    assert not result.is_error
-    assert result.content.startswith('<untrusted_content source="web_search">')
-    assert "[1] 台中市明日天氣預報\nhttps://example.com/weather\n日期：2026-12-06" in result.content
-    assert "明天台中晴時多雲， … 降雨機率 10%。" in result.content
-    assert "[2] https://example.org/b" in result.content  # 沒有標題時用網址
-    assert result.sources == ("https://example.com/weather", "https://example.org/b")
-
-
-def test_skips_non_http_urls_and_clips_highlights() -> None:
-    text, urls = format_results(
-        [
-            {"title": "壞的", "url": "javascript:alert(1)"},
-            {"title": "長", "url": "https://example.com", "highlights": ["字" * 2000]},
+    async def resolve(
+        self: object, host: str, port: int = 0, family: int = 0
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "hostname": host,
+                "host": "127.0.0.1",
+                "port": port,
+                "family": 2,
+                "proto": 0,
+                "flags": 0,
+            }
         ]
-    )
-    assert urls == ("https://example.com",)
-    assert text.startswith("[1] 長")
-    assert len(text.splitlines()[-1]) == HIGHLIGHT_CHARS
+
+    monkeypatch.setattr(netguard._GuardedResolver, "resolve", resolve)
+    async with netguard.create_session() as s:
+        yield s
 
 
-@pytest.mark.parametrize(
-    ("status", "expected"),
-    [(401, "設定錯誤"), (429, "超過上限"), (500, "HTTP 500")],
-)
-async def test_http_errors_become_tool_errors(exa: Any, status: int, expected: str) -> None:
-    base_url, _ = await exa(reply(status=status))
-    result = await run(base_url, query="q")
-    assert result.is_error and expected in result.content
-    assert KEY not in result.content
+def source(*hits: Hit) -> SearchSource:
+    async def search(query: str, count: int) -> list[Hit]:
+        assert count == 10
+        return list(hits)
+
+    return search
 
 
-async def test_no_results(exa: Any) -> None:
-    base_url, _ = await exa(reply(body={"results": []}))
-    result = await run(base_url, query="不存在的東西")
-    assert not result.is_error
-    assert "沒有找到「不存在的東西」" in result.content
+async def run(
+    session: aiohttp.ClientSession, *hits: Hit, pages: PageCache | None = None
+) -> ToolResult:
+    spec = make_web_search(source(*hits), session, pages or PageCache())
+    result: ToolResult = await spec.func(WebSearchArgs(query="柯基犬"), CTX)
+    return result
 
 
-async def test_connection_failure_and_bad_json(exa: Any) -> None:
-    result = await run("http://127.0.0.1:1", query="q")
-    assert result.is_error and "連線失敗" in result.content
+async def test_reads_the_first_pages_and_gives_relevant_passages(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    hits = [site.hit(f"ok/{n}") for n in range(8)]
+    result = await run(session, *hits)
+    assert result.content.startswith('<untrusted_content source="web_search">')
+    for index, hit in enumerate(hits[:5], start=1):
+        assert f"[{index}] {hit.title}\n{hit.url}\n日期：2026-12-06\n〔開頭〕" in result.content
+        assert f"柯基犬/ok/{index - 1}" in result.content  # 答案在 6000 字以後
+    assert result.sources == tuple(hit.url for hit in hits[:5])
+    assert sorted(site.hits) == [f"/ok/{n}" for n in range(5)]  # 夠了就不多開
+    others = result.content.split("其他結果")[1]
+    assert f"- 標題 ok/5：{hits[5].url}\n  摘要 ok/5" in others and "打不開" not in others
+    assert len(result.content) < RESULT_CHARS + 1000
 
-    async def not_json(request: web.Request) -> web.Response:
-        return web.Response(text="<html>oops</html>")
 
-    base_url, _ = await exa(not_json)
-    result = await run(base_url, query="q")
-    assert result.is_error and "連線失敗" in result.content
+async def test_replaces_pages_that_cannot_be_read(
+    session: aiohttp.ClientSession, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(web_search, "PAGE_TIMEOUT_S", 0.5)
+    bad = [site.hit("blocked/1"), site.hit("short/1"), site.hit("slow/1")]
+    good = [site.hit(f"ok/{n}") for n in range(5)]
+    result = await run(session, *bad, *good)
+    assert result.sources == tuple(hit.url for hit in good)
+    others = result.content.split("其他結果")[1]
+    assert all(f"- （打不開）{hit.title}" in others for hit in bad)
+
+
+async def test_at_most_two_pages_per_site(session: aiohttp.ClientSession, site: Site) -> None:
+    same = [site.hit(f"ok/{n}", host) for n, host in enumerate(("news", "www.news", "news"))]
+    result = await run(session, *same, site.hit("ok/9"))
+    assert result.sources == (same[0].url, same[1].url, site.url("ok/9"))
+
+
+async def test_uses_text_from_the_source_when_a_page_is_blocked(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    pages = PageCache()
+    unread = site.hit("ok/7", text="沒打開的全文" * 100)
+    stored = [site.hit(f"blocked/{n}", text="搜尋服務給的全文。" * 100) for n in range(5)]
+    result = await run(session, *stored, unread, pages=pages)
+    assert result.sources == tuple(hit.url for hit in stored)
+    assert "搜尋服務給的全文。" in result.content and f"（{PARTIAL}）" in result.content
+    # 沒打開的只留著，`fetch_url` 抓不到時用（#623）
+    assert "沒打開的全文" not in result.content
+    assert pages.get("s1", unread.url) == Page(unread.url, unread.text, PARTIAL, fetched=False)
+
+
+async def test_same_page_is_opened_once_per_turn(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    pages, hit = PageCache(), site.hit("ok/1")
+    await asyncio.gather(run(session, hit, pages=pages), run(session, hit, pages=pages))
+    await make_fetch_url(session, pages).func(FetchUrlArgs(url=hit.url), CTX)
+    assert site.hits == ["/ok/1"]
+
+
+async def test_nothing_relevant_shows_the_snippet(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    hits = [site.hit(f"ok/{n}") for n in range(1, 4)]
+    spec = make_web_search(source(*hits), session, PageCache())
+    result = await spec.func(WebSearchArgs(query="量子電腦"), CTX)
+    assert "〔摘要〕\n摘要 ok/1\n\n〔開頭〕\n# 標題" in result.content
+
+
+async def test_all_pages_unreadable_still_lists_results(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    hit = site.hit("blocked/1")
+    result = await run(session, hit)
+    assert not result.is_error and "摘要 blocked/1" in result.content
+    assert result.sources == (hit.url,)
+
+
+async def test_no_results_and_errors(session: aiohttp.ClientSession) -> None:
+    result = await run(session)
+    assert not result.is_error and "沒有找到「柯基犬」" in result.content
+
+    async def broken(query: str, count: int) -> list[Hit]:
+        raise SearchError("搜尋服務連線失敗")
+
+    spec = make_web_search(broken, session, PageCache())
+    result = await spec.func(WebSearchArgs(query="q"), CTX)
+    assert result.is_error and result.content == "搜尋服務連線失敗"
 
 
 def test_spec_metadata() -> None:
-    spec = make_web_search(None, KEY, PageCache())  # type: ignore[arg-type]
+    spec = make_web_search(source(), None, PageCache())  # type: ignore[arg-type]
     assert (spec.name, spec.risk, spec.flag, spec.parallel_safe) == (
         "web_search",
         Risk.READ_EXTERNAL,
         "tools.web_search",
         True,
     )
-    with pytest.raises(ValueError):
-        WebSearchArgs(query="q", max_results=11)
-
-
-async def test_full_text_is_kept_for_fetch_url(exa: Any) -> None:
-    """全文不放進搜尋結果（太花 token），留給 `fetch_url` 抓不到時用（#623、#626）。"""
-    results = [{"url": "https://x.tw/page", "text": "文" * 18_000}, {"url": "https://x.tw/none"}]
-    base_url, _ = await exa(reply(body={"results": results}))
-    pages = PageCache()
-    result = await run(base_url, pages, query="q")
-    assert "文文" not in result.content
-    assert pages.get("s1", "https://x.tw/none") is None
-    url = "https://x.tw/page"
-    assert pages.get("s1", url) == Page(url, "文" * 18_000, PARTIAL, fetched=False)
