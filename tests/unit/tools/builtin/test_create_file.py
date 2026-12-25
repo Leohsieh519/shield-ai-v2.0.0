@@ -123,3 +123,22 @@ async def test_only_recent_files_are_kept_in_memory() -> None:
         await _append(spec, "x", first=True, session=str(i))
     assert (await _append(spec, "y", session="0")).is_error
     assert not (await _append(spec, "y", session="1")).is_error
+
+
+async def test_replace_changes_only_one_passage() -> None:
+    """檢查後只改錯的那一句，不用整份重寫（#617）。"""
+    spec = make_create_file()
+
+    async def write(content: str, **kw: Any) -> Any:
+        return await spec.func(CreateFileArgs(filename="r.md", content=content, **kw), CTX)
+
+    assert (await write("新的", replace="舊的")).is_error  # 還沒建立
+    await write("# 標題\n在位最久的是甲。\n重複。重複。")
+    fixed = await write("在位最久的是乙。", replace="在位最久的是甲。")
+    assert fixed.files[0].data == "# 標題\n在位最久的是乙。\n重複。重複。".encode()
+    for missing in ("不存在", "重複。"):  # 找不到或不只一處：不改，也說明原因
+        failed = await write("x", replace=missing)
+        assert failed.is_error and not failed.files
+    assert (await write("結尾", append=True)).files[0].data == (
+        "# 標題\n在位最久的是乙。\n重複。重複。\n結尾".encode()
+    )

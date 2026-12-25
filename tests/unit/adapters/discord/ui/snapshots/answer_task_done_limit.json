@@ -6,7 +6,7 @@
     "components": [
       {
         "type": 10,
-        "content": "### ⚠️ 已達上限"
+        "content": "### ⚠️ 已達步數上限"
       },
       {
         "type": 10,
@@ -24,7 +24,7 @@
       },
       {
         "type": 10,
-        "content": "-# deepseek-chat ・ 42.0 秒 ・ ⚠️ 已達上限"
+        "content": "-# deepseek-chat ・ 42.0 秒 ・ ⚠️ 已達步數上限"
       }
     ]
   }

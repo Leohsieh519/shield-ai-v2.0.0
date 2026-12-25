@@ -252,7 +252,7 @@ def build(deps: ToolDeps) -> ToolSpec | None:
 run_turn(session, inbound):
     guard.check(inbound)                       # 存取、配額、輸入審查（fail-closed）
     ctx = context_builder.build(session)       # system + 記憶 + 壓縮後歷史 + 計畫
-    for step in range(policy.max_steps):       # 預設 12，可由開發者調整
+    for step in range(policy.max_steps):       # 主 Agent 預設 24（#617）
         resp = await router.complete(ctx, tools=registry.visible(scope), stream=True)
         yield TextDelta…                       # 邊收邊吐
         if not resp.tool_calls: break
@@ -285,7 +285,7 @@ run_turn(session, inbound):
 - **Session**：一次 `&問` 從開始到完成的執行，對應**一張卡片**。Session 有自己的計畫、工作區、成本累計，狀態存 DB，bot 重啟後可以繼續。
   - 進行中的 Session 存在 `sessions` 表（#255）：開始時與**每一步工具結果寫回後**各存一次（`status=running`，含訊息、計畫、用量），停在 `ask_user` 時改成 `waiting_answer`；完成、失敗、停止就刪掉，不保留歷史（#253）。
   - bot 啟動時，上次還在 `running` 的全部改成 `paused`，**不自動重跑**（避免重複呼叫有副作用的工具）；使用者按「▶ 繼續」才用 `proceed` 從最後存的那一步接著做。暫停超過 24 小時就過期。
-  - 使用者按「⏸ 暫停」時，這一步的工具做完、結果寫回後才停（不中斷執行中的工具），存成 `paused`，和重啟後一樣用 `proceed` 繼續（#259）。補充指示當成新的使用者訊息接在後面，先審查；被擋時任務維持暫停。步數用完時維持自動總結（最後一步強制直接回答），只送 `StateChanged("limit")` 讓卡片標「⚠️ 已達上限」；「再給 N 步」先不做（#259 決定）。
+  - 使用者按「⏸ 暫停」時，這一步的工具做完、結果寫回後才停（不中斷執行中的工具），存成 `paused`，和重啟後一樣用 `proceed` 繼續（#259）。補充指示當成新的使用者訊息接在後面，先審查；被擋時任務維持暫停。步數用完時維持自動總結（最後一步強制直接回答），只送 `StateChanged("limit")` 讓卡片標「⚠️ 已達步數上限」；「再給 N 步」先不做（#259 決定）。
   - 圖片不存進 DB：重啟後繼續的回合只看得到之前步驟寫下的內容。
   - 進行中的回合狀態**不算 Session 歷史**：無痕、「不保存對話」的回合也會存，但結束就刪掉、中途當掉最多留 24 小時，不會被當成對話紀錄讀回（docs/10 的無痕說明指的是對話紀錄）。
 - 卡片能更新多久、什麼時候轉私訊，見 [`11-user-flows.md`](11-user-flows.md) §3.4。

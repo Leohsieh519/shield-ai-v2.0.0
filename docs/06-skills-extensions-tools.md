@@ -34,7 +34,7 @@
 | | `read_attachment`（讀附件、連結、Google 雲端檔案，可分頁，見 12 文件） | READ_EXTERNAL | P2 |
 | **台灣在地** | `cwa_forecast`、`cwa_observation`、`ncdr_alerts` | READ_EXTERNAL | P2（從 v1 移植；`ncdr_suspensions` 無限期延後，見 03 Phase 2） |
 | **創作** | `image_gen`、`image_edit`（`image` 角色的模型；提示詞先審查，圖片網址直接交給 Discord） | WRITE | P2 |
-| | `create_file`（產出檔案附件：md / csv / py / html…；長檔案用 `append` 分段接著寫） | WRITE | P2 |
+| | `create_file`（產出檔案附件：md / csv / py / html…；長檔案用 `append` 分段接著寫，用 `replace` 只改其中一段） | WRITE | P2 |
 | | `chart`（資料 → 圖表 PNG；在 Colab 執行環境中繪製，主機不裝 matplotlib） | WRITE | P4 |
 | **Discord** | `discord_lookup`（用 ID 查使用者 / 伺服器 / 頻道的公開資訊；伺服器與頻道只限目前伺服器裡、提問者看得到的，#215） | READ_EXTERNAL | P2 |
 | | `discord_read_history`（讀目前頻道近期訊息做摘要） | READ_EXTERNAL | P3 |
@@ -142,7 +142,7 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 
 > **目前進度（#280、#288）**：已內建 `translate`、`taiwan-weather-brief`、`code-helper`、`deep-research` 與四個文件 Skill `pdf`、`docx`、`xlsx`、`pptx`（#282，12 文件 §4），並完成 `/技能 列表`（ephemeral）與 `&技能`（直接回覆在頻道）。
 >
-> `deep-research` 把題目拆成 2～3 個子問題，在同一步用 `delegate` 並行派給 `researcher`（每步上限為 `max_delegates`）。主 Agent 將研究員回覆和網頁都視為不可信資料，先檢查還缺什麼並補查一輪，再用 `create_file` 交付逐點附來源連結的 Markdown 報告（不用編號：分段寫會對不上）；全部最多派 5 位研究員，控制搜尋費用；聊天室的回答要能單獨看懂重點，不能只說報告已附上（#597）。無法委派時由主 Agent 自行搜尋、讀網頁。缺少 Exa 金鑰時也無法搜尋，可讀取使用者提供的連結。
+> `deep-research` 由**主 Agent 自己做**，不派研究員（#617）：一個任務同時只佔供應商的一個名額，留給其他人用；比較慢，Leo 決定沒關係。題目拆成 3～5 個部分，查完一個部分就用 `create_file` 寫進 Markdown 報告，再查下一個；工具結果之後會被壓縮，寫進檔案的內容不會不見。逐點附來源連結（不用編號：分段寫會對不上），全部完成後檢查一次，用 `replace` 修正。聊天室的回答要能單獨看懂重點，不能只說報告已附上（#597）。網頁都視為不可信資料。缺少 Exa 金鑰時無法搜尋，可讀取使用者提供的連結。研究員（`delegate`）仍然保留給其他情況。
 >
 > Skill 宣告的工具對照 `tools/registry.py` 的 `SKILL_TOOL_NAMES`（`TOOL_NAMES` 加上 Agent 動態提供的 `delegate`）檢查。工具當下不可用仍可載入 Skill，實際使用仍受權限與開關限制。
 >

@@ -394,4 +394,4 @@ async def test_researcher_from_deployment_working_directory(
     async with agent_services(_settings(tmp_path)) as services:
         assert "delegate" not in services.agent._tools  # 沒有註冊 web_search
         research = next(s for s in services.skills if s.name == "deep-research")
-        assert set(research.tools) == {"delegate", "web_search", "fetch_url", "create_file"}
+        assert set(research.tools) == {"web_search", "fetch_url", "create_file"}

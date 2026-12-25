@@ -115,7 +115,7 @@ class AnswerState:
     paused: bool = False
     """任務已暫停（`StateChanged("paused")` 或 bot 重啟）；`status` 是要顯示的說明。"""
     limit: bool = False
-    """步數用完、強制直接回答（`StateChanged("limit")`）；頁尾標「⚠️ 已達上限」。"""
+    """步數用完、強制直接回答（`StateChanged("limit")`）；頁尾標「⚠️ 已達步數上限」。"""
 
     @property
     def waiting(self) -> bool:
@@ -188,7 +188,7 @@ def _footer(state: AnswerState) -> str:
     if state.elapsed_s is not None:
         parts.append(f"{state.elapsed_s:.1f} 秒")
     if state.limit:
-        parts.append("⚠️ 已達上限")
+        parts.append("⚠️ 已達步數上限")
     if state.new_conversation:
         parts.append("🆕 新對話")
     if state.incognito:

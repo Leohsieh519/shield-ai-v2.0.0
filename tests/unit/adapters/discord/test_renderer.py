@@ -432,7 +432,7 @@ async def test_limit_is_marked_in_footer() -> None:
     sink = FakeSink()
     events = [StateChanged("limit"), TurnCompleted(text="目前的結果", model="m")]
     await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
-    assert "⚠️ 已達上限" in _texts(sink.messages[0])[-1]
+    assert "⚠️ 已達步數上限" in _texts(sink.messages[0])[-1]
 
 
 async def test_running_task_card_shows_tool_calls_and_elapsed() -> None:
