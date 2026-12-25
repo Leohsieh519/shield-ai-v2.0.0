@@ -115,11 +115,11 @@ def page_text(
     allowance: Allowance | None = None,
 ) -> str:
     model, chosen = current_model(catalog, pref, allowance)
-    name = model.display_name if model is not None else "（目前沒有可用的模型）"
+    name = catalog.label(model) if model is not None else "（目前沒有可用的模型）"
     lines = ["## 🧠 模型", f"目前使用：**{name}**（{'你選的' if chosen else '預設'}）"]
     if pref is not None and not chosen:
         picked = catalog.model(pref)
-        picked_name = picked.display_name if picked is not None else "你選的模型"
+        picked_name = catalog.label(picked) if picked is not None else "你選的模型"
         locked = picked is not None and catalog.usable(picked)
         why = "需要更高的等級" if locked else "目前停用"
         lines.append(f"-# {picked_name} {why}，先用預設的模型回答。")
@@ -131,7 +131,7 @@ def model_options(
     catalog: Catalog, pref: int | None, allowance: Allowance | None = None, page: int = 0
 ) -> list[discord.SelectOption]:
     default = [m for m in catalog.role("default") if _allowed(m, allowance)]
-    default_name = default[0].display_name if default else "無"
+    default_name = catalog.label(default[0]) if default else "無"
     options = [
         discord.SelectOption(
             label=f"跟隨預設（目前是 {default_name}）"[:100],
@@ -144,7 +144,7 @@ def model_options(
         lock = "" if _allowed(m, allowance) else "🔒 需要更高的等級 ・ "
         options.append(
             discord.SelectOption(
-                label=m.display_name[:100],
+                label=catalog.label(m)[:100],
                 value=str(m.id),
                 description=f"{lock}倍率 ×{m.multiplier:g}",
                 default=m.id == pref,

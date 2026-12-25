@@ -125,13 +125,13 @@ def interaction(values: list[str] | None = None) -> Any:
 
 def test_page_text_default(catalog: Catalog) -> None:
     text = page_text(catalog, None)
-    assert "目前使用：**DeepSeek Flash**（預設）" in text
+    assert "目前使用：**deepseek/DeepSeek Flash**（預設）" in text
     assert "現在是試用期，不扣點數。" in text
 
 
 def test_page_text_chosen(catalog: Catalog) -> None:
     text = page_text(catalog, ids(catalog)["pro"])
-    assert "**DeepSeek Pro**（你選的）" in text
+    assert "**deepseek/DeepSeek Pro**（你選的）" in text
 
 
 async def test_disabled_pref_falls_back(catalog: Catalog) -> None:
@@ -139,7 +139,9 @@ async def test_disabled_pref_falls_back(catalog: Catalog) -> None:
     await catalog.set_user_pref(USER, pro)
     await catalog.set_model_enabled(pro, False, actor_id=1)
     text = page_text(catalog, pro)
-    assert "**DeepSeek Flash**（預設）" in text and "DeepSeek Pro 目前停用" in text
+    assert (
+        "**deepseek/DeepSeek Flash**（預設）" in text and "deepseek/DeepSeek Pro 目前停用" in text
+    )
     # Router 也一樣改用 default 角色
     choices = await Router(catalog_source(catalog, preference=catalog.user_pref)).choices(USER)
     assert [c.model_id for c in choices] == ["flash"]
@@ -148,9 +150,9 @@ async def test_disabled_pref_falls_back(catalog: Catalog) -> None:
 def test_options_only_chat_models(catalog: Catalog) -> None:
     options = model_options(catalog, ids(catalog)["pro"])
     assert [(o.label, o.value, o.default) for o in options] == [
-        ("跟隨預設（目前是 DeepSeek Flash）", FOLLOW_DEFAULT, False),
-        ("DeepSeek Flash", str(ids(catalog)["flash"]), False),
-        ("DeepSeek Pro", str(ids(catalog)["pro"]), True),
+        ("跟隨預設（目前是 deepseek/DeepSeek Flash）", FOLLOW_DEFAULT, False),
+        ("deepseek/DeepSeek Flash", str(ids(catalog)["flash"]), False),
+        ("deepseek/DeepSeek Pro", str(ids(catalog)["pro"]), True),
     ]
     assert options[1].description == "倍率 ×1"
 
@@ -230,7 +232,10 @@ async def test_paid_shows_tier_and_points(
 ) -> None:
     pro = await _lock_pro(catalog, db_sessions)
     text = page_text(catalog, pro, allowance(used=15))
-    assert "**DeepSeek Flash**（預設）" in text and "DeepSeek Pro 需要更高的等級" in text
+    assert (
+        "**deepseek/DeepSeek Flash**（預設）" in text
+        and "deepseek/DeepSeek Pro 需要更高的等級" in text
+    )
     assert (
         "等級：**免費**" in text
         and "- 今天剩下 18.5 / 20 點" in text
@@ -238,7 +243,7 @@ async def test_paid_shows_tier_and_points(
     )
     assert "點數不夠用目前的模型" in page_text(catalog, None, allowance(used=195))
     assert "點數不限" in page_text(catalog, None, allowance(points=0, used=999))
-    assert "**DeepSeek Pro**（你選的）" in page_text(catalog, pro, allowance("plus"))
+    assert "**deepseek/DeepSeek Pro**（你選的）" in page_text(catalog, pro, allowance("plus"))
 
 
 def test_paid_shows_every_limit(catalog: Catalog) -> None:

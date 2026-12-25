@@ -187,10 +187,10 @@ def ids(c: Catalog) -> dict[str, int]:
 async def test_catalog_default_role_with_prices(catalog_repo: CatalogRepo) -> None:
     c = await catalog(catalog_repo)
     choices = await Router(catalog_source(c)).choices(1)
-    assert [x.name for x in choices] == ["Flash", "O1"]
+    assert [x.name for x in choices] == ["deepseek/Flash", "other/O1"]
     assert choices[0].price == Price(input=0.3, cache_hit=0.006, output=1.2)
     assert choices[0].is_peak is is_deepseek_peak and choices[1].is_peak is always_peak
-    assert await run(Router(catalog_source(c))) == [("Flash", "deepseek/flash")]
+    assert await run(Router(catalog_source(c))) == [("deepseek/Flash", "deepseek/flash")]
 
 
 async def test_user_preference_comes_first(catalog_repo: CatalogRepo) -> None:
@@ -200,10 +200,10 @@ async def test_user_preference_comes_first(catalog_repo: CatalogRepo) -> None:
         return ids(c)["pro"]
 
     choices = await Router(catalog_source(c, preference=prefers_pro)).choices(1)
-    assert [x.name for x in choices] == ["Pro", "Flash", "O1"]
+    assert [x.name for x in choices] == ["deepseek/Pro", "deepseek/Flash", "other/O1"]
     await c.set_model_enabled(ids(c)["pro"], False, actor_id=1)  # 停用的偏好略過
     choices = await Router(catalog_source(c, preference=prefers_pro)).choices(1)
-    assert [x.name for x in choices] == ["Flash", "O1"]
+    assert [x.name for x in choices] == ["deepseek/Flash", "other/O1"]
 
 
 async def test_preference_failure_uses_default(catalog_repo: CatalogRepo) -> None:
@@ -213,7 +213,7 @@ async def test_preference_failure_uses_default(catalog_repo: CatalogRepo) -> Non
         raise OSError("database is locked")
 
     choices = await Router(catalog_source(c, preference=broken)).choices(1)
-    assert [x.name for x in choices] == ["Flash", "O1"]
+    assert [x.name for x in choices] == ["deepseek/Flash", "other/O1"]
 
 
 async def test_repo_user_pref_is_none_by_default(catalog_repo: CatalogRepo) -> None:
@@ -232,7 +232,7 @@ async def test_vision_comes_from_capabilities(catalog_repo: CatalogRepo) -> None
     await c.reload()
     choices = await Router(catalog_source(c)).choices(1)
     # 能力沒寫 vision 就是 false
-    assert [(x.name, x.vision) for x in choices] == [("Flash", True), ("O1", False)]
+    assert [(x.name, x.vision) for x in choices] == [("deepseek/Flash", True), ("other/O1", False)]
 
 
 async def test_vision_uses_the_first_chat_model_that_can_see(catalog_repo: CatalogRepo) -> None:
@@ -242,19 +242,19 @@ async def test_vision_uses_the_first_chat_model_that_can_see(catalog_repo: Catal
     assert await vision.choices(1) == ()  # 沒有一個能看圖
     o1 = next(m.id for m in c.models() if m.display_name == "O1")
     await c.set_capability(o1, "vision", True, actor_id=1)
-    assert [x.name for x in await vision.choices(1)] == ["O1"]
+    assert [x.name for x in await vision.choices(1)] == ["other/O1"]
 
 
 async def test_background_role_follows_chat_when_unset(catalog_repo: CatalogRepo) -> None:
     c = await catalog(catalog_repo)
     background = Router(catalog_source(c, role=BACKGROUND))
-    assert [x.name for x in await background.choices(1)] == ["Flash", "O1"]
+    assert [x.name for x in await background.choices(1)] == ["deepseek/Flash", "other/O1"]
     o1 = next(m.id for m in c.models() if m.display_name == "O1")
     await c.set_role(BACKGROUND, [o1], actor_id=1)
-    assert [x.name for x in await background.choices(1)] == ["O1"]
+    assert [x.name for x in await background.choices(1)] == ["other/O1"]
     # 設定的模型停用時也跟著聊天模型；其他角色沒有設定就是沒有，不能自己拿聊天模型來用
     await c.set_model_enabled(o1, False, actor_id=1)
-    assert [x.name for x in await background.choices(1)] == ["Flash"]
+    assert [x.name for x in await background.choices(1)] == ["deepseek/Flash"]
     assert await Router(catalog_source(c, role="moderation")).choices(1) == ()
 
 
@@ -310,4 +310,7 @@ async def test_reasoning_comes_from_capabilities(catalog_repo: CatalogRepo) -> N
         )
     await c.reload()
     choices = await Router(catalog_source(c)).choices(1)
-    assert [(x.name, x.reasoning) for x in choices] == [("Flash", "toggle"), ("O1", "none")]
+    assert [(x.name, x.reasoning) for x in choices] == [
+        ("deepseek/Flash", "toggle"),
+        ("other/O1", "none"),
+    ]

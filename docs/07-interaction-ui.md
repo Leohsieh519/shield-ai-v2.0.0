@@ -77,7 +77,7 @@ discord.py 從 2.6 版開始提供 `discord.ui.LayoutView`、`Container`、`Sect
 | 標題 | `TextDisplay`（`### 標題`） |
 | 計畫清單 | 一個 `TextDisplay`（markdown 列表），所有步驟合在一個元件，節省元件數 |
 | 目前活動 | `TextDisplay`，最近 3 筆工具活動 |
-| 頁尾 | `TextDisplay`（`-#` 小字） |
+| 頁尾 | `TextDisplay`（`-#` 小字）；模型寫成 `供應商/模型`，例如 `aither/Nova`（#617） |
 | 控制鈕 | `ActionRow` + 4 個 `Button` |
 | 狀態色 | `Container(accent_color=...)` |
 

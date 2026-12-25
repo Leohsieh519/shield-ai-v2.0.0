@@ -195,6 +195,10 @@ class Catalog:
         provider = self._providers.get(model.provider_id)
         return model.enabled and provider is not None and provider.enabled
 
+    def label(self, model: ModelRecord) -> str:
+        """給使用者看的名稱：`供應商/模型`，例如 `aither/Nova`（#617）。"""
+        return f"{self._providers[model.provider_id].name}/{model.display_name}"
+
     def role(self, role: str) -> tuple[ModelRecord, ...]:
         """角色的主要模型與備援（依序），略過停用的；沒有設定時是空的。"""
         chain = (self._models.get(i) for i in self._roles.get(role, ()))
