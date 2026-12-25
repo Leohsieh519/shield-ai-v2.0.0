@@ -142,7 +142,7 @@ Skill 數量多了以後，不能全部塞進 context。做法是：
 
 > **目前進度（#280、#288）**：已內建 `translate`、`taiwan-weather-brief`、`code-helper`、`deep-research` 與四個文件 Skill `pdf`、`docx`、`xlsx`、`pptx`（#282，12 文件 §4），並完成 `/技能 列表`（ephemeral）與 `&技能`（直接回覆在頻道）。
 >
-> `deep-research` 把題目拆成 2～3 個子問題，在同一步用 `delegate` 並行派給 `researcher`（每步上限為 `max_delegates`）。主 Agent 將研究員回覆和網頁都視為不可信資料，先檢查還缺什麼並補查一輪，再用 `create_file` 交付逐點附來源的 Markdown 報告；聊天室的回答要能單獨看懂重點，不能只說報告已附上（#597）。無法委派時由主 Agent 自行搜尋、讀網頁。缺少 Exa 金鑰時也無法搜尋，可讀取使用者提供的連結。
+> `deep-research` 把題目拆成 2～3 個子問題，在同一步用 `delegate` 並行派給 `researcher`（每步上限為 `max_delegates`）。主 Agent 將研究員回覆和網頁都視為不可信資料，先檢查還缺什麼並補查一輪，再用 `create_file` 交付逐點附來源連結的 Markdown 報告（不用編號：分段寫會對不上）；全部最多派 5 位研究員，控制搜尋費用；聊天室的回答要能單獨看懂重點，不能只說報告已附上（#597）。無法委派時由主 Agent 自行搜尋、讀網頁。缺少 Exa 金鑰時也無法搜尋，可讀取使用者提供的連結。
 >
 > Skill 宣告的工具對照 `tools/registry.py` 的 `SKILL_TOOL_NAMES`（`TOOL_NAMES` 加上 Agent 動態提供的 `delegate`）檢查。工具當下不可用仍可載入 Skill，實際使用仍受權限與開關限制。
 >

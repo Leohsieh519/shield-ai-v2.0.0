@@ -41,6 +41,7 @@ SIMPLIFIED = frozenset("这们说时对为发过还进让认问题关车门难�
 """臺灣不會用的簡體字；只挑常見、日文也不用的。"""
 _NAMED_LINK = re.compile(r"\[[^\]]*\]\([^)]*\)")
 _LATEX = re.compile(r"\$\$|\\(?:frac|text|xrightarrow|times)\b")
+_NUMBERED = re.compile(r"\[\d{1,3}\](?!\()")
 _LINK = re.compile(r"https?://[^\s)\]>」）]+")
 _LIST = re.compile(r"^\s*(?:[-*+•]|\d+[.)、])\s|^#{1,6}\s|^\|")
 
@@ -94,6 +95,8 @@ def check(sample: Sample, answer: Answer) -> list[str]:
         out.append("沒有附 Markdown 檔")
     elif len(set(_LINK.findall("\n".join(reports)))) < MIN_LINKS:
         out.append(f"報告的來源不到 {MIN_LINKS} 個")
+    if any(_NUMBERED.search(report) for report in reports):
+        out.append("報告的來源用編號，分段寫會對不上")
     if len(answer.text) < MIN_CHAT_CHARS:
         out.append("聊天室的重點太短")
     return out

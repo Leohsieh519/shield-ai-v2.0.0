@@ -164,3 +164,14 @@ async def test_judge_keeps_why_there_is_no_score() -> None:
     assert scores == dict.fromkeys(CRITERIA, True) and reason == "太短"
     scores, reason = await run.judge(Judge("a", "b", "不是 JSON"), "m", sample, Answer(text="答"))
     assert scores is None and "不是 JSON" in reason
+
+
+def test_numbered_citations_in_a_report() -> None:
+    """報告分段寫，編號和最後的來源清單常常對不上（實測），要用連結。"""
+    sample = Sample("d", "deep", "詳細查", "m")
+    calls = ["web_search"] * 3 + ["fetch_url"] * 2
+    problems = [
+        check(sample, Answer(text="字" * 300, files={"r.md": f"{LINKS}\n重點 {cite}"}, calls=calls))
+        for cite in ("[1]", "[1](https://a.tw)", "（[氣象署](https://a.tw)）")
+    ]
+    assert problems == [["報告的來源用編號，分段寫會對不上"], [], []]
