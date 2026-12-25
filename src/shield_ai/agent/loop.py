@@ -102,6 +102,7 @@ from shield_ai.providers.base import (
     ChatProvider,
     ChatRequest,
     Effort,
+    FinishReason,
     GenParams,
     ImagePart,
     Message,
@@ -198,6 +199,17 @@ LAST_STEP = Message(
 LOW_STEPS = 3
 """剩幾步時開始提醒模型收尾（含不能用工具的最後一步）。"""
 FOUND = "以下是這次用工具查到的資料，工具已經用完了，根據它們回答上面的問題。"
+CUT_OFF = Message(
+    "system",
+    "上一次的輸出太長，超過上限被切掉，內容和工具呼叫都沒有收到。這次寫短很多；"
+    "要附的檔案控制在 2500 字以內，只留最重要的內容。",
+)
+"""輸出被切掉、什麼都沒收到時，附在下一次請求的尾端（#581）。"""
+GO_ON = Message(
+    "user",
+    "上面的回答太長，寫到一半被切掉了。從斷掉的地方直接接著寫完，不要重複前面寫過的，也不要說明。",
+)
+"""回答寫到一半被切掉時接在後面（#581）。"""
 NO_ANSWER = "這次沒有整理出答案。可以把問題拆小一點再問一次。"
 DENIED = "使用者拒絕了這個操作，沒有執行。不要再呼叫同一個操作；換別的方法，或直接回答。"
 """拒絕時交回模型的工具結果（07 §7）。"""
@@ -728,6 +740,9 @@ class AgentLoop:
         fallback_from: str | None = None
         used: Choice | None = None
         retried = False  # 模型回空白時，不給工具再問一次（#581）
+        cut = -1  # 哪一步的輸出被切掉、已經請模型寫短一點；一個回合只給一次機會
+        resumed = False  # 回答寫到一半被切掉，已經請模型接著寫；一個回合一次
+        joining = False  # 這次的文字要直接接在上一次後面
         while (step := turn.step) < self._max_steps:
             if session_id in self._cancelled:
                 yield TurnFailed("已停止")
@@ -743,7 +758,7 @@ class AgentLoop:
                 closing = LAST_STEP
             elif 0 < step >= self._max_steps - LOW_STEPS:
                 closing = _steps_left(self._max_steps - step)
-            tail = [m for m in (recitation, closing) if m]
+            tail = [m for m in (recitation, closing, CUT_OFF if cut == step else None) if m]
             choices = await self._choices(turn)
             tools = offered(
                 self._tools.values(),
@@ -771,6 +786,7 @@ class AgentLoop:
             # 供應商要原樣送回的資料（思考簽章等）：放進 assistant 訊息，只有產生它的適配器會讀
             meta: ProviderMeta | None = None
             step_usage: Usage | None = None
+            finish: FinishReason | None = None
             started = time.monotonic()
             first: float | None = None
             # `used` 在迴圈之後才用（記錄用量、footer）
@@ -785,7 +801,7 @@ class AgentLoop:
                 ):
                     first = time.monotonic() - started
                 if chunk.text_delta:
-                    if not text and turn.answer:
+                    if not text and turn.answer and not joining:
                         # 接在前面步驟的文字後面：空一行，標題、清單才會在行首（#371）
                         turn.answer.append("\n\n")
                         if self._moderator is None:
@@ -802,8 +818,10 @@ class AgentLoop:
                     meta = chunk.provider_meta
                 if chunk.usage:
                     step_usage = _add(step_usage, chunk.usage)
+                if chunk.finish_reason:
+                    finish = chunk.finish_reason
             model_s = time.monotonic() - started
-            if parent is not None:
+            if parent is not None and not joining:
                 turn.answer.clear()  # 只回傳最後一步的結論
             turn.answer.extend(text)
             if used is not None and used.key != choices[0].key:
@@ -833,7 +851,13 @@ class AgentLoop:
                 )
             )
             # 最後一步只看這一步寫的：前面的「我先查一下」不算答案
-            answer = "".join(text if last else turn.answer)
+            answer = "".join(text if last and not joining else turn.answer)
+            joining = False
+            if finish == "length" and not calls and "".join(text).strip() and not resumed:
+                messages += [Message("assistant", "".join(text)), GO_ON]
+                resumed = joining = True
+                log.info("answer_cut_off", step=step, model=used.model_id if used else None)
+                continue
             if not calls and not turn.files and not answer.strip():
                 log.warning(
                     "blank_answer",
@@ -842,7 +866,12 @@ class AgentLoop:
                     retried=retried,
                     asked=[c.name for _, c in sorted(partial.items())],
                     output_tokens=step_usage.output_tokens if step_usage else None,
+                    finish=finish,
                 )
+                if finish == "length" and not last and cut < 0:
+                    # 寫檔案寫到一半被切掉時，有些供應商會把整個工具呼叫丟掉；留著工具讓它寫短一點
+                    cut = step
+                    continue
                 if retried:
                     yield TurnFailed(NO_ANSWER, retryable=True)
                     return

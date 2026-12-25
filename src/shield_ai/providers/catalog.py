@@ -42,6 +42,12 @@ def _key_rpm(provider_name: str) -> int | None:
     return vendor.key_rpm if vendor is not None else None
 
 
+def _max_output(provider_name: str) -> int | None:
+    """內建廠商每次請求要的輸出上限；自訂供應商不送（#581）。"""
+    vendor = next((v for v in VENDORS if v.name == provider_name), None)
+    return vendor.max_output if vendor is not None else None
+
+
 ProviderFactory = Callable[[ProviderRecord, str], ChatProvider]
 """`(供應商, 金鑰)` → 這把金鑰的 `ChatProvider`。"""
 
@@ -55,7 +61,12 @@ class UnknownAdapter(ValueError):
 
 def default_adapters(http: aiohttp.ClientSession) -> dict[str, ProviderFactory]:
     def openai_chat(record: ProviderRecord, key: str) -> ChatProvider:
-        return OpenAIChatProvider(http, base_url=record.base_url, api_key=key)
+        return OpenAIChatProvider(
+            http,
+            base_url=record.base_url,
+            api_key=key,
+            max_output=_max_output(record.name),
+        )
 
     def xai(record: ProviderRecord, key: str) -> ChatProvider:
         return XAIChatProvider(http, base_url=record.base_url, api_key=key)

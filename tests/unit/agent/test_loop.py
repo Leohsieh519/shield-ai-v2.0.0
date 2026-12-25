@@ -32,6 +32,8 @@ from shield_ai.agent.events import (
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
 from shield_ai.agent.loop import (
+    CUT_OFF,
+    GO_ON,
     LAST_STEP,
     MAX_INPUT_CHARS,
     NEXT_STEP,
@@ -389,6 +391,64 @@ async def test_asking_again_hides_the_tool_calls_but_keeps_the_results() -> None
     assert len(results) == 2 and all(r in again.messages[-2].content for r in results)
     assert again.messages[-1] == LAST_STEP
     assert any(m.role == "user" and m.content == INBOUND.text for m in again.messages)
+
+
+CUT = [ChatChunk(usage=Usage(10, 8192), finish_reason="length")]
+"""寫檔案寫到一半超過輸出上限，整個工具呼叫都沒送來（2026-12-25 評測時 Nova 的行為）。"""
+
+
+async def test_cut_off_output_is_retried_shorter_with_tools() -> None:
+    """以前會不給工具重問，報告檔案就永遠寫不出來（#581）。"""
+    provider = FakeProvider(CUT, calls(("c", "a", {"value": "1"})), text("好了"))
+    log: list[str] = []
+    events = await run(provider, [make_tool("a", log=log)])
+    assert log.count("start a") == 1 and isinstance(events[-1], TurnCompleted)
+    assert provider.requests[1].tools and provider.requests[1].tool_choice == "auto"
+    assert provider.requests[1].messages[-1] == CUT_OFF
+    assert CUT_OFF not in provider.requests[2].messages
+
+
+def half(part: str) -> list[ChatChunk]:
+    return [
+        ChatChunk(text_delta=part),
+        ChatChunk(usage=Usage(10, 8192), finish_reason="length"),
+    ]
+
+
+@pytest.mark.parametrize("max_steps", [1, 5])
+async def test_cut_off_answer_is_continued(max_steps: int) -> None:
+    """以前會把寫到一半的回答直接送出去（#581）。"""
+    provider = FakeProvider(half("第一點是便宜，第二"), text("點是耐用。"))
+    events = await run(provider, max_steps=max_steps)
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].text == "第一點是便宜，第二點是耐用。"
+    messages = provider.requests[1].messages
+    i = messages.index(GO_ON)
+    assert (messages[i - 1].role, messages[i - 1].content) == ("assistant", "第一點是便宜，第二")
+
+
+async def test_answer_is_continued_only_once() -> None:
+    provider = FakeProvider(half("一"), half("二"))
+    events = await run(provider)
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == "一二"
+
+
+async def test_delegate_answer_is_continued() -> None:
+    child = FakeProvider(half("前半"), text("後半"))
+    parent = FakeProvider(calls(delegation()), text("完成"))
+    await run(
+        parent,
+        agents=[RESEARCHER],
+        agent_router=lambda role: Router.fixed(child, role, role),
+    )
+    assert "前半後半" in tool_messages(parent.requests[1])["0"]
+
+
+async def test_cut_off_twice_asks_for_a_plain_answer() -> None:
+    provider = FakeProvider(CUT, CUT, text("重點"))
+    events = await run(provider, [make_tool("a")])
+    assert [len(r.tools) for r in provider.requests] == [1, 1, 0]
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == "重點"
 
 
 async def test_model_is_told_when_few_steps_are_left() -> None:
