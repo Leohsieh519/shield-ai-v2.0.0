@@ -3,9 +3,8 @@
 - 被點的訊息照引用的規則帶入（11 §2.3、`quote.py`）：包成不可信內容、附件一起帶入、
   只帶那一則、對方在 `/設定` 拒絕被引用時不帶入。右鍵的訊息是 interaction 送來的，
   附件網址是當下簽的，不用再 `fetch_message`（使用者安裝的 App 在 bot 不在的地方也抓不到）。
-- 「摘要」「翻譯」用固定的問題送進同一個 Agent 主迴圈，**只給自己看**（ephemeral）：
-  是自己讀別人訊息用的，公開貼出來會像在對方訊息下面代讀（#290 第 3 點）。
-- 「交給 Agent 處理」先開 Modal 輸入要做什麼，和 `/問` 一樣是公開的卡片。
+- 「摘要」「翻譯」用固定的問題送進同一個 Agent 主迴圈；「交給 Agent 處理」先開 Modal
+  輸入要做什麼。三個都和 `/問` 一樣是公開的卡片（#610）。
 - 權限、配額、黑名單、輸入與輸出審查都在 `InboundHandler` 裡，和 `/問` 相同。
 """
 
@@ -16,11 +15,8 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
-from shield_ai.adapters.discord.commands import ASK_MODAL_MAX, InboundHandler, _ask, _scope
-from shield_ai.adapters.discord.inbound import user_ref
-from shield_ai.adapters.discord.interaction_sink import InteractionSink
+from shield_ai.adapters.discord.commands import ASK_MODAL_MAX, InboundHandler, _ask
 from shield_ai.adapters.discord.quote import REFUSED_QUOTE, Quote, quote_of
-from shield_ai.agent.inbound import InboundMessage
 
 Refuses = Callable[[Quote, int], Awaitable[bool]]
 """`(引用, 提問者 id)` → 被引用的人是否拒絕被引用（`/設定` →「隱私」）。"""
@@ -40,13 +36,7 @@ def _usable(quote: Quote) -> bool:
     return bool(quote.text.strip() or quote.attachments)
 
 
-def _inbound(interaction: discord.Interaction, text: str) -> InboundMessage:
-    return InboundMessage(
-        platform="discord", user=user_ref(interaction.user), scope=_scope(interaction), text=text
-    )
-
-
-async def _private(
+async def _run(
     handle: InboundHandler,
     refuses: Refuses,
     interaction: discord.Interaction,
@@ -61,10 +51,7 @@ async def _private(
     if not _usable(quote):
         await interaction.response.send_message(EMPTY, ephemeral=True)
         return
-    text = await prompt()
-    await interaction.response.defer(thinking=True, ephemeral=True)
-    sink = InteractionSink(interaction, ephemeral=True)
-    await handle(_inbound(interaction, text), sink=sink, quote=quote)
+    await _ask(handle, interaction, await prompt(), quote=quote)
 
 
 class DelegateModal(ui.Modal, title="交給 Agent 處理"):
@@ -97,13 +84,13 @@ def make_context_menus(
         async def prompt() -> str:
             return SUMMARIZE
 
-        await _private(handle, refuses, interaction, message, prompt)
+        await _run(handle, refuses, interaction, message, prompt)
 
     async def translate(interaction: discord.Interaction, message: discord.Message) -> None:
         async def prompt() -> str:
             return translate_prompt(await language_of(interaction.user.id, interaction.locale))
 
-        await _private(handle, refuses, interaction, message, prompt)
+        await _run(handle, refuses, interaction, message, prompt)
 
     async def delegate(interaction: discord.Interaction, message: discord.Message) -> None:
         quote = quote_of(message)
