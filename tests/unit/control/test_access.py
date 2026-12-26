@@ -14,6 +14,7 @@ from shield_ai.control.access import (
     MAINTENANCE_REPLY,
     AccessControl,
     Role,
+    beta_reply,
 )
 from shield_ai.storage import access as access_storage
 from shield_ai.storage.access import AccessRepo
@@ -134,6 +135,14 @@ async def test_combination(control: AccessControl, case: Case) -> None:
         assert not decision.allowed
         assert decision.reason is not None and case.expected in decision.reason
         assert "測試" not in decision.reason  # 黑名單原因不給使用者看
+
+
+def test_beta_reply_tells_how_to_apply() -> None:
+    text = beta_reply("https://discord.gg/example", "小明")
+    assert text.startswith(BETA_REPLY)
+    assert "https://discord.gg/example" in text and "私訊**小明**申請" in text
+    assert "私訊管理員申請" in beta_reply("https://discord.gg/example", None)
+    assert beta_reply(None, "小明") == BETA_REPLY  # 沒有邀請連結就不提怎麼申請
 
 
 async def test_mode_turned_off(control: AccessControl) -> None:

@@ -22,7 +22,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app import tailnet
 from shield_ai.app.settings import CONFIG_DIR, Settings, decode_key
-from shield_ai.control.access import AccessControl
+from shield_ai.control.access import AccessControl, beta_reply
 from shield_ai.control.approval import LayeredApproval
 from shield_ai.control.billing import Billing
 from shield_ai.control.debug_mode import DebugMode
@@ -571,7 +571,11 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             review_limits: dict[int, asyncio.Semaphore] = {}
             inputs = Inputs(web, drive=drive, memory=memory, moderator=moderator)
             master_key = decode_key(settings.master_key)
-            access = AccessControl(access_repo, owner_ids=settings.owner_ids)
+            access = AccessControl(
+                access_repo,
+                owner_ids=settings.owner_ids,
+                beta_reply=beta_reply(settings.beta_invite_url, settings.creator_name),
+            )
             moderation_repo = ModerationRepo(sessions, master_key=master_key)
             violations = ViolationRecorder(
                 moderation_repo,

@@ -5,7 +5,7 @@
   附件網址是當下簽的，不用再 `fetch_message`（使用者安裝的 App 在 bot 不在的地方也抓不到）。
 - 「摘要」「翻譯」用固定的問題送進同一個 Agent 主迴圈；「交給 Agent 處理」先開 Modal
   輸入要做什麼。三個都和 `/問` 一樣是公開的卡片（#610）。
-- 權限、配額、黑名單、輸入與輸出審查都在 `InboundHandler` 裡，和 `/問` 相同。
+- 權限、配額、黑名單、輸入與輸出審查都在 `GuardedHandler` 裡，和 `/問` 相同。
 """
 
 from collections.abc import Awaitable, Callable
@@ -15,7 +15,7 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
-from shield_ai.adapters.discord.commands import ASK_MODAL_MAX, InboundHandler, _ask
+from shield_ai.adapters.discord.commands import ASK_MODAL_MAX, GuardedHandler, _ask
 from shield_ai.adapters.discord.quote import REFUSED_QUOTE, Quote, quote_of
 
 Refuses = Callable[[Quote, int], Awaitable[bool]]
@@ -37,7 +37,7 @@ def _usable(quote: Quote) -> bool:
 
 
 async def _run(
-    handle: InboundHandler,
+    handle: GuardedHandler,
     refuses: Refuses,
     interaction: discord.Interaction,
     message: discord.Message,
@@ -62,7 +62,7 @@ class DelegateModal(ui.Modal, title="交給 Agent 處理"):
         max_length=ASK_MODAL_MAX,
     )
 
-    def __init__(self, handle: InboundHandler, quote: Quote) -> None:
+    def __init__(self, handle: GuardedHandler, quote: Quote) -> None:
         super().__init__()
         self._handle = handle
         self._quote = quote
@@ -78,7 +78,7 @@ def _contexts(command: app_commands.ContextMenu) -> app_commands.ContextMenu:
 
 
 def make_context_menus(
-    handle: InboundHandler, refuses: Refuses, language_of: LanguageOf
+    handle: GuardedHandler, refuses: Refuses, language_of: LanguageOf
 ) -> list[app_commands.ContextMenu]:
     async def summarize(interaction: discord.Interaction, message: discord.Message) -> None:
         async def prompt() -> str:

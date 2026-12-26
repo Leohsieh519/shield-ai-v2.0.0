@@ -22,7 +22,7 @@ from shield_ai.adapters.discord.branch import (
     resolved_card,
 )
 from shield_ai.adapters.discord.commands import (
-    InboundHandler,
+    GuardedHandler,
     IncognitoToggle,
     NewChatHandler,
     ZhTwTranslator,
@@ -116,7 +116,7 @@ class ShieldBot(commands.Bot):
         dev_guild_id: int | None,
         sync_state_path: Path,
         owner_ids: Collection[int] = (),
-        on_inbound: InboundHandler | None = None,
+        on_inbound: GuardedHandler | None = None,
         on_new_chat: NewChatHandler | None = None,
         on_stop: StopHandler | None = None,
         on_switch: SwitchHandler | None = None,

@@ -26,6 +26,7 @@ ENV_NAMES = [
     "OWNER_IDS",
     "CREATOR_ID",
     "CREATOR_NAME",
+    "BETA_INVITE_URL",
 ]
 
 

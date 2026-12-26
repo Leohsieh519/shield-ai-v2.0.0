@@ -11,7 +11,7 @@
 - 回答卡的「⏹ 停止」→ `RunningAnswers.stop` → `Agent.cancel`。
 - 提問區塊的回答 → `PendingQuestions.answer` → `Agent.resume`，在同一張卡片上繼續。
 - 卡片送出後記下位置（`track_card`）；bot 重啟後 `app/tasks.py` 把它改成暫停（#255）。
-- 前綴指令、私訊、`/問` 都先經過 `guard_inbound` 的存取控制（#130）。
+- 前綴指令、私訊、`/問` 都先經過 `GuardedInbound` 的存取控制（#130）。
 - 回合結束時，這回合記住的記憶顯示成「🧠 已記住 ・ [復原]」（`TurnWrites`，10 §4.1）。
 - 回答完成後在背景自動擷取記憶（`AutoLearner`），下一次在同一個地方回答時
   顯示「🧠 我記住了 ・ [不要記]」（10 §4.2）。
@@ -106,6 +106,10 @@ def _reference(reply_to: MessageRef) -> discord.MessageReference:
     return discord.MessageReference(
         message_id=reply_to.message_id, channel_id=reply_to.channel_id, fail_if_not_exists=False
     )
+
+
+REFUSAL_S = 60
+"""伺服器裡不能使用的提醒留多久（秒）；裡面有申請方式，要留時間點連結。"""
 
 
 class ChannelSink:
@@ -520,15 +524,28 @@ def make_inbound_handler(
     return handle
 
 
-def guard_inbound(
-    access: AccessGate, handle: InboundHandler, channel: ChannelLookup
-) -> InboundHandler:
+class GuardedInbound:
     """存取控制（#130）：黑名單、內測模式、緊急停止 / 維護模式擋下時，回覆原因、不呼叫模型。
 
-    回覆送到和回答卡一樣的地方（回覆使用者的訊息，或 interaction 的回覆）。
+    `/問`、右鍵選單等 interaction 先問 `refusal`，只回給本人看（#645）。一般訊息的回覆一定是公開的，
+    所以在伺服器裡 `REFUSAL_S` 秒後刪掉。
     """
 
-    async def guarded(
+    def __init__(self, access: AccessGate, handle: InboundHandler, channel: ChannelLookup) -> None:
+        self._access = access
+        self._handle = handle
+        self._channel = channel
+
+    async def refusal(self, inbound: InboundMessage) -> str | None:
+        scope = inbound.scope
+        decision = await self._access.check(inbound.user.id, scope.guild_id, scope.channel_id)
+        if decision.allowed:
+            return None
+        assert decision.reason is not None  # 不允許時一定有原因（Decision）
+        return decision.reason
+
+    async def __call__(
+        self,
         inbound: InboundMessage,
         *,
         anchor: int | None = None,
@@ -536,17 +553,21 @@ def guard_inbound(
         branch: CardBranch | None = None,
         quote: Quote | None = None,
     ) -> None:
-        scope = inbound.scope
-        decision = await access.check(inbound.user.id, scope.guild_id, scope.channel_id)
-        if decision.allowed:
-            await handle(inbound, anchor=anchor, sink=sink, branch=branch, quote=quote)
+        reason = await self.refusal(inbound)
+        if reason is None:
+            await self._handle(inbound, anchor=anchor, sink=sink, branch=branch, quote=quote)
             return
-        assert decision.reason is not None  # 不允許時一定有原因（Decision）
-        place = place_id(scope)
+        if sink is not None:
+            await sink.send(notice(reason))
+            return
+        place = place_id(inbound.scope)
         reply_to = MessageRef(place, anchor) if anchor is not None else None
-        await (sink or ChannelSink(channel(place), reply_to)).send(notice(decision.reason))
-
-    return guarded
+        here = ChannelSink(self._channel(place), reply_to)
+        if inbound.scope.guild_id is None:
+            await here.send(notice(reason))
+            return
+        sent = await here.send(notice(f"{reason}\n-# 這則訊息會在 {REFUSAL_S} 秒後自動刪除。"))
+        await sent.delete(delay=REFUSAL_S)
 
 
 class ButtonAccess:

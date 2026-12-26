@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     creator_id: int | None = None
     # 創造者的名稱：被問到是誰做的時回答（#597）；沒填 = 不提創造者
     creator_name: str | None = None
+    # 官方 Discord 伺服器的邀請連結：不在內測名單的人使用時，提醒怎麼申請（#645）；沒填 = 不提
+    beta_invite_url: str | None = None
     # 開發時只把指令同步到這個測試伺服器；None = 全域同步
     dev_guild_id: int | None = None
 
