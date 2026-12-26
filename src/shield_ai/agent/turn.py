@@ -57,6 +57,8 @@ class Turn:
     """只在搜尋結果看過摘要的網址；沒有讀過任何一頁時才列出。"""
     searches: int = 0
     """這個回合搜尋了幾次，包含子 Agent 的（#626）。"""
+    opened: int = 0
+    """這個回合用 `fetch_url` 開了幾次（#639）；子 Agent 各算各的。"""
     charge: Charge | None = None
     """正式計費的決定；None 是試用期（#318）。"""
     model: str | None = None
@@ -109,6 +111,7 @@ def dump(turn: Turn) -> str:
         "sources": turn.sources,
         "found": turn.found,
         "searches": turn.searches,
+        "opened": turn.opened,
         "model": turn.model,
         "charge": None if turn.charge is None else _dump_charge(turn.charge),
     }
@@ -224,6 +227,8 @@ def load(raw: str) -> Turn | None:
         sources=list(data.get("sources", [])),
         found=list(data.get("found", [])),
         searches=data.get("searches", 0),
+        # `.get`：#639 之前存的狀態沒有這一項
+        opened=data.get("opened", 0),
         charge=None if charge is None else _charge(charge),
         # `.get`：#617 之前存的狀態沒有這一項
         model=data.get("model"),

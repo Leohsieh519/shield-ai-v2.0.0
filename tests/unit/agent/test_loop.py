@@ -2972,6 +2972,25 @@ async def test_searches_of_children_count_for_the_turn() -> None:
     assert "最多搜尋 3 次" in tool_messages(parent.requests[-1])["c"]
 
 
+@pytest.mark.parametrize("research", [False, True])
+async def test_opening_many_pages_only_gets_a_reminder(research: bool) -> None:
+    log: list[str] = []
+    skill = calls(("s", "use_skill", {"name": "deep-research"}))
+    fetch = [calls((f"f{n}", "fetch_url", {"value": "x"})) for n in range(10)]
+    provider = FakeProvider(*([skill] if research else []), *fetch, text("好"))
+    *_, done = await run(
+        provider,
+        [make_tool("fetch_url", log=log)],
+        skills=[Skill("deep-research", "深入研究", "步驟")],
+    )
+    assert isinstance(done, TurnCompleted) and done.text == "好"
+    assert log.count("start fetch_url") == 10  # 只提醒，不擋
+    told = ["次網頁" in r.messages[-1].content for r in provider.requests]
+    assert told == ([False] * 12 if research else [False] * 8 + [True] * 3)
+    # 提醒只附在那一次請求，不留在對話裡
+    assert sum("次網頁" in m.content for m in provider.requests[-1].messages) == (not research)
+
+
 async def test_sources_hidden_when_user_turned_them_off(profile_store: ProfileStore) -> None:
     await profile_store.update(1, cite_sources=False)
     assert await sources_of("fetch_url", profiles=profile_store) == ()
