@@ -71,6 +71,7 @@ async def _catalog(
 def _settings(tmp_path: Path, **kwargs: object) -> Settings:
     # 明確給值，不受開發者 shell 裡 export 的 EXA_API_KEY、CWA_API_KEY 影響
     kwargs.setdefault("exa_api_key", None)
+    kwargs.setdefault("searxng_url", None)
     kwargs.setdefault("cwa_api_key", None)
     kwargs.setdefault("ncdr_proxy_url", None)
     return Settings(

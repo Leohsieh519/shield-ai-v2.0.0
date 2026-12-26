@@ -1,5 +1,6 @@
-"""搜尋來源測試：本機 fake Exa server，不打真實 API。"""
+"""搜尋來源測試：本機 fake server，不打真實 API。"""
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -7,8 +8,17 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from structlog.testing import capture_logs
 
-from shield_ai.tools.search import PAGE_TEXT_CHARS, Hit, SearchError, exa_source
+from shield_ai.tools import search as search_module
+from shield_ai.tools.search import (
+    PAGE_TEXT_CHARS,
+    SEARXNG_PAUSE_S,
+    Hit,
+    SearchError,
+    exa_source,
+    searxng_source,
+)
 
 KEY = "fake-exa-key"  # 測試用的假金鑰；gitleaks:allow
 SEEN = web.AppKey("seen", list[tuple[str, dict[str, str], Any]])
@@ -110,3 +120,116 @@ async def test_connection_failure_and_bad_json(exa: Any) -> None:
 async def test_no_results(exa: Any) -> None:
     base_url, _ = await exa(reply(body={"results": []}))
     assert await search(base_url) == []
+
+
+FOUND = {
+    "results": [
+        {
+            "url": "https://example.com/a",
+            "title": "標題",
+            "content": "摘要",
+            "publishedDate": "2026-12-06T00:00:00",
+        },
+        {"url": "https://example.org/b", "title": "", "content": None, "publishedDate": None},
+        {"url": "javascript:alert(1)", "title": "壞的"},
+        {"title": "沒有網址"},
+        {"url": "https://example.net/c", "title": "第三筆"},
+    ],
+    "unresponsive_engines": [["duckduckgo", "CAPTCHA"]],
+}
+
+
+class Searx:
+    """假的 SearXNG；`reply` 是狀態碼、JSON，或不是 JSON 的文字。"""
+
+    def __init__(self, reply: Any) -> None:
+        self.reply = reply
+        self.seen: list[tuple[str, str, dict[str, str]]] = []
+        self.busy = self.most = 0
+        self.url = ""
+
+    async def handle(self, request: web.Request) -> web.Response:
+        self.seen.append((request.host, request.path, dict(request.query)))
+        self.busy += 1
+        self.most = max(self.most, self.busy)
+        await asyncio.sleep(0.01)
+        self.busy -= 1
+        if isinstance(self.reply, int):
+            return web.Response(status=self.reply)
+        if isinstance(self.reply, str):
+            return web.Response(text=self.reply)
+        return web.json_response(self.reply)
+
+
+@pytest.fixture
+async def searx() -> AsyncIterator[Searx]:
+    fake = Searx(FOUND)
+    app = web.Application()
+    app.router.add_get("/search", fake.handle)
+    async with TestServer(app) as server:
+        fake.url = str(server.make_url(""))
+        yield fake
+
+
+async def test_searxng_request_and_hits(searx: Searx) -> None:
+    async with aiohttp.ClientSession() as http:
+        assert await searxng_source(http, searx.url)("台中天氣", 2) == [
+            Hit("https://example.com/a", "標題", "摘要", "2026-12-06"),
+            Hit("https://example.org/b", "https://example.org/b"),
+        ]
+    ((_, path, query),) = searx.seen
+    assert (path, query) == ("/search", {"q": "台中天氣", "format": "json"})
+
+
+async def test_searxng_through_a_proxy(searx: Searx) -> None:
+    """位址只有私人網路裡才解析得到，由 proxy 去連。"""
+    async with aiohttp.ClientSession() as http:
+        source = searxng_source(http, "http://search.invalid:8080", proxy=searx.url)
+        assert len(await source("q", 10)) == 3
+    assert searx.seen[0][:2] == ("search.invalid", "/search")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [500, "<html>oops</html>", {"results": [], "unresponsive_engines": [["ddg", "CAPTCHA"]]}],
+)
+async def test_searxng_pauses_after_a_failure(searx: Searx, reply: Any) -> None:
+    now = 100.0
+    async with aiohttp.ClientSession() as http:
+        source = searxng_source(http, searx.url, clock=lambda: now)
+        searx.reply = reply
+        for _ in range(2):
+            with pytest.raises(SearchError, match="請稍後再試"):
+                await source("q", 10)
+        assert len(searx.seen) == 1  # 第二次沒有真的去問
+        searx.reply = FOUND
+        now += SEARXNG_PAUSE_S
+        assert len(await source("q", 10)) == 3
+
+
+async def test_searxng_without_results_is_not_a_failure(searx: Searx) -> None:
+    searx.reply = {"results": [], "unresponsive_engines": []}
+    async with aiohttp.ClientSession() as http:
+        source = searxng_source(http, searx.url)
+        assert await source("q", 10) == await source("q", 10) == []
+
+
+async def test_searxng_timeout_and_unreachable(
+    searx: Searx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with capture_logs() as logs:
+        async with aiohttp.ClientSession() as http:
+            with pytest.raises(SearchError, match="連線失敗"):
+                await searxng_source(http, "http://127.0.0.1:1")("秘密的關鍵字", 10)
+            monkeypatch.setattr(search_module, "SEARXNG_TIMEOUT_S", 0.001)
+            with pytest.raises(SearchError, match="連線失敗"):
+                await searxng_source(http, searx.url)("秘密的關鍵字", 10)
+    assert [entry["event"] for entry in logs] == ["searxng_failed"] * 2
+    assert "秘密的關鍵字" not in str(logs) and "127.0.0.1" not in str(logs)
+
+
+async def test_searxng_asks_one_at_a_time(searx: Searx) -> None:
+    async with aiohttp.ClientSession() as http:
+        source = searxng_source(http, searx.url)
+        await asyncio.gather(*(source(f"q{n}", 10) for n in range(3)))
+    assert (len(searx.seen), searx.most) == (3, 1)

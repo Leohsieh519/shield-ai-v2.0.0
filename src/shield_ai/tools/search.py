@@ -1,9 +1,12 @@
 """搜尋來源：把關鍵字變成網址清單（#626）。網頁的內容由 `web_search` 自己打開來讀，來源可以替換。
 
-- Exa 是固定的 API 網址，不是使用者給的網址，所以不經過 netguard。
-- 金鑰只放在 header，不寫進日誌或錯誤訊息。
+- 自架的 SearXNG 是主力，只給標題、網址與摘要；Exa 是備用，還會附上全文（#639）。
+- 兩個的位址都來自設定，不是使用者給的網址，所以不經過 netguard。
+- 金鑰只放在 header；金鑰、SearXNG 的位址與關鍵字都不寫進日誌或錯誤訊息。
 """
 
+import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -16,6 +19,10 @@ EXA_BASE_URL = "https://api.exa.ai"
 PAGE_TEXT_CHARS = 50_000
 """每一頁最多拿幾個字的全文。"""
 TIMEOUT_S = 15
+SEARXNG_TIMEOUT_S = 8
+"""平常不到 1 秒；太久就改用備用來源。"""
+SEARXNG_PAUSE_S = 300
+"""失敗後多久不再試：DuckDuckGo 要求真人驗證時，實測約 5 分鐘後恢復。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +41,69 @@ class SearchError(Exception):
 
 SearchSource = Callable[[str, int], Awaitable[list[Hit]]]
 """`(關鍵字, 最多幾筆) -> 結果`；失敗時丟出 `SearchError`。"""
+
+
+def searxng_source(
+    http: aiohttp.ClientSession,
+    base_url: str,
+    *,
+    proxy: str | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> SearchSource:
+    """`proxy` 是連到私人網路用的 HTTP proxy。
+
+    一次只送一個查詢，失敗後 `SEARXNG_PAUSE_S` 內直接回報失敗：短時間搜太多次會被要求真人驗證。
+    """
+    turn = asyncio.Lock()
+    paused_until = float("-inf")
+
+    async def search(query: str, count: int) -> list[Hit]:
+        nonlocal paused_until
+        async with turn:
+            if clock() < paused_until:
+                raise SearchError("搜尋服務暫時無法使用，請稍後再試。")
+            try:
+                return (await _ask_searxng(http, base_url, proxy, query))[:count]
+            except SearchError:
+                paused_until = clock() + SEARXNG_PAUSE_S
+                raise
+
+    return search
+
+
+async def _ask_searxng(
+    http: aiohttp.ClientSession, base_url: str, proxy: str | None, query: str
+) -> list[Hit]:
+    try:
+        async with http.get(
+            f"{base_url.rstrip('/')}/search",
+            params={"q": query, "format": "json"},
+            proxy=proxy,
+            timeout=aiohttp.ClientTimeout(total=SEARXNG_TIMEOUT_S),
+        ) as resp:
+            if resp.status >= 400:
+                log.warning("searxng_failed", status=resp.status)
+                raise SearchError(f"搜尋服務暫時無法使用（HTTP {resp.status}），請稍後再試。")
+            data = await resp.json(content_type=None)
+    except (TimeoutError, aiohttp.ClientError, ValueError) as exc:
+        log.warning("searxng_failed", error=type(exc).__name__)
+        raise SearchError("搜尋服務連線失敗，請稍後再試。") from None
+    data = data if isinstance(data, dict) else {}
+    hits = [
+        Hit(
+            result["url"],
+            str(result.get("title") or result["url"]),
+            str(result.get("content") or ""),
+            str(result.get("publishedDate") or "")[:10],
+        )
+        for result in data.get("results") or []
+        if str(result.get("url")).startswith(("http://", "https://"))
+    ]
+    if not hits and (blocked := data.get("unresponsive_engines")):
+        # 不是真的沒有結果，是搜尋網站擋掉了
+        log.warning("searxng_failed", engines=blocked)
+        raise SearchError("搜尋服務暫時無法使用，請稍後再試。")
+    return hits
 
 
 def exa_source(

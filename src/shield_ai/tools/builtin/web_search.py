@@ -3,14 +3,17 @@
 - 搜尋來源（`tools/search.py`）只負責給網址，網頁由程式自己打開（#626）：
   前面的結果同時開，打不開、和讀過的是同一篇時換下一個，直到讀到 `READ_PAGES` 頁；
   同一個網站最多讀 `MAX_PER_SITE` 頁。
+- 有備用來源時，主力失敗、結果太少，或讀得到的網頁太少，就再問備用一次（#639）。
 - 每一頁只給和關鍵字有關的段落，合計約 `RESULT_CHARS` 字；其他結果只列標題、網址與摘要，
   需要時模型再用 `fetch_url` 打開。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
 import asyncio
+import contextlib
 from collections import Counter
 from collections.abc import Iterator
+from itertools import chain
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -22,7 +25,7 @@ from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.builtin.fetch_url import THIN_TEXT_CHARS, open_page
 from shield_ai.tools.pages import Page, PageCache
 from shield_ai.tools.passages import find_passages
-from shield_ai.tools.search import Hit, SearchError, SearchSource, exa_source
+from shield_ai.tools.search import Hit, SearchError, SearchSource, exa_source, searxng_source
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -33,6 +36,9 @@ RESULTS = 10
 """每次搜尋拿幾筆（Exa 10 筆以內同價）。"""
 READ_PAGES = 5
 MAX_PER_SITE = 2
+MIN_RESULTS = 5
+MIN_PAGES = 3
+"""結果或讀到的網頁比這個少時，再問備用來源。"""
 RESULT_CHARS = 8000
 """一次搜尋讀到的內容合計大約幾個字。"""
 SNIPPET_CHARS = 200
@@ -86,40 +92,50 @@ class _Reader:
         self._pages = pages
         self._session_id = session_id
         self._opening = opening
+        self._deadline = asyncio.get_running_loop().time() + READ_TIMEOUT_S
+        self.tried: dict[str, Page | None] = {}
+        """試過的網址 → 內容；打不開的是 None。"""
 
-    async def read(self, hits: list[Hit]) -> dict[str, Page | None]:
-        """試過的網址 → 內容；打不開的是 None。和別的結果是同一篇的從 `hits` 拿掉。"""
-        tried: dict[str, Page | None] = {}
-        waiting = iter(_candidates(hits))
-        deadline = asyncio.get_running_loop().time() + READ_TIMEOUT_S
+    def found(self) -> int:
+        """讀到幾頁。"""
+        return sum(page is not None for page in self.tried.values())
+
+    def late(self) -> bool:
+        return asyncio.get_running_loop().time() > self._deadline
+
+    def keep(self, hits: list[Hit]) -> None:
+        """先留著搜尋服務給的全文；剛才打不開的，有全文就再試一次。"""
+        for hit in hits:
+            if not hit.text:
+                continue
+            known = self._pages.get(self._session_id, hit.url)
+            if known is None or not known.fetched:
+                page = Page(hit.url, hit.text, PARTIAL, fetched=False)
+                self._pages.put(self._session_id, hit.url, page)
+            if self.tried.get(hit.url) is None:
+                self.tried.pop(hit.url, None)
+
+    async def read(self, hits: list[Hit]) -> None:
+        """讀到 `READ_PAGES` 頁為止；可以換一批結果接著讀。和別的結果是同一篇的從 `hits` 拿掉。"""
+        waiting = iter([hit for hit in _candidates(hits) if hit.url not in self.tried])
         copies: set[str] = set()
-        await asyncio.gather(
-            *(self._one(waiting, tried, copies, deadline) for _ in range(READ_PAGES))
-        )
+        missing = READ_PAGES - self.found()
+        await asyncio.gather(*(self._one(waiting, copies) for _ in range(missing)))
         hits[:] = [hit for hit in hits if hit.url not in copies]
-        return tried
 
-    async def _one(
-        self,
-        waiting: Iterator[Hit],
-        tried: dict[str, Page | None],
-        copies: set[str],
-        deadline: float,
-    ) -> None:
+    async def _one(self, waiting: Iterator[Hit], copies: set[str]) -> None:
         """讀到一頁為止，打不開或同一篇的換下一個。"""
         for hit in waiting:
             page = await self._open(hit)
             # 短網址和正式網址都出現在結果裡時，會重導到同一頁
             if page is not None and any(
                 other is not None and (other.url == page.url or other.text == page.text)
-                for other in tried.values()
+                for other in self.tried.values()
             ):
                 copies.add(hit.url)
                 continue
-            tried[hit.url] = page
-            if page is not None:
-                return
-            if asyncio.get_running_loop().time() > deadline:
+            self.tried[hit.url] = page
+            if page is not None or self.late():
                 return
 
     async def _open(self, hit: Hit) -> Page | None:
@@ -171,25 +187,65 @@ def format_results(hits: list[Hit], tried: dict[str, Page | None], query: str) -
     return "\n\n".join(blocks)
 
 
-def make_web_search(source: SearchSource, web: aiohttp.ClientSession, pages: PageCache) -> ToolSpec:
+def _merge(*groups: list[Hit]) -> list[Hit]:
+    """接在一起，同一個網址只留第一次出現的。"""
+    merged: dict[str, Hit] = {}
+    for hit in chain(*groups):
+        merged.setdefault(hit.url, hit)
+    return list(merged.values())
+
+
+def make_web_search(
+    source: SearchSource,
+    web: aiohttp.ClientSession,
+    pages: PageCache,
+    backup: SearchSource | None = None,
+) -> ToolSpec:
     """`web` 必須來自 `netguard.create_session()`：網頁的網址是搜尋結果給的。"""
     opening = asyncio.Semaphore(MAX_OPENING)
 
+    async def find(query: str) -> tuple[list[Hit], str]:
+        """`(結果, 為什麼問了備用來源)`；兩個都失敗時丟出 `SearchError`。"""
+        if backup is None:
+            return await source(query, RESULTS), ""
+        try:
+            hits = await source(query, RESULTS)
+        except SearchError:
+            return await backup(query, RESULTS), "failed"
+        if len(hits) >= MIN_RESULTS:
+            return hits, ""
+        try:
+            return _merge(await backup(query, RESULTS), hits), "few_results"
+        except SearchError:
+            return hits, "few_results"
+
     async def run(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
         try:
-            hits = await source(args.query, RESULTS)
+            hits, reason = await find(args.query)
         except SearchError as exc:
             return ToolResult(str(exc), is_error=True)
         if not hits:
             return ToolResult(f"沒有找到「{args.query}」的相關結果，可以換個關鍵字再試。")
-        for hit in hits:
-            known = pages.get(ctx.session_id, hit.url)
-            if hit.text and (known is None or not known.fetched):
-                page = Page(hit.url, hit.text, PARTIAL, fetched=False)
-                pages.put(ctx.session_id, hit.url, page)
-        tried = await _Reader(web, pages, ctx.session_id, opening).read(hits)
+        reader = _Reader(web, pages, ctx.session_id, opening)
+        reader.keep(hits)
+        await reader.read(hits)
+        tried = reader.tried
+        # 整個工具有時間上限，前面已經花太久就用現有的
+        if backup is not None and not reason and reader.found() < MIN_PAGES and not reader.late():
+            reason = "few_pages"
+            with contextlib.suppress(SearchError):
+                more = await backup(args.query, RESULTS)
+                hits = _merge([hit for hit in hits if tried.get(hit.url) is not None], more, hits)
+                reader.keep(more)
+                await reader.read(hits)
         read = tuple(hit.url for hit in hits if tried.get(hit.url) is not None)
-        log.info("web_search_read", results=len(hits), tried=len(tried), pages=len(read))
+        log.info(
+            "web_search_read",
+            results=len(hits),
+            tried=len(tried),
+            pages=len(read),
+            backup=reason or None,
+        )
         text = await asyncio.to_thread(format_results, hits, tried, args.query)
         seen = tuple(hit.url for hit in hits if hit.url not in read)
         return ToolResult.untrusted(text, source="web_search", sources=read, seen=seen)
@@ -218,8 +274,12 @@ def make_web_search(source: SearchSource, web: aiohttp.ClientSession, pages: Pag
 
 
 def build(deps: "ToolDeps") -> ToolSpec | None:
-    if deps.exa_key is None:
-        log.warning("未設定 EXA_API_KEY，不提供 web_search")
+    # 搜尋來源的位址來自設定，用一般 session；web 是給任意網址用的 netguard session
+    exa = exa_source(deps.http, deps.exa_key) if deps.exa_key is not None else None
+    if deps.searxng_url is not None:
+        searxng = searxng_source(deps.http, deps.searxng_url, proxy=deps.searxng_proxy_url)
+        return make_web_search(searxng, deps.web, deps.pages, backup=exa)
+    if exa is None:
+        log.warning("未設定 SEARXNG_URL 或 EXA_API_KEY，不提供 web_search")
         return None
-    # Exa 是固定的 API 網址，用一般 session；web 是給任意網址用的 netguard session
-    return make_web_search(exa_source(deps.http, deps.exa_key), deps.web, deps.pages)
+    return make_web_search(exa, deps.web, deps.pages)
