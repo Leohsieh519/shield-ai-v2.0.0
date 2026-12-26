@@ -3,7 +3,8 @@
 - 搜尋來源（`tools/search.py`）只負責給網址，網頁由程式自己打開（#626）：
   前面的結果同時開，打不開、和讀過的是同一篇時換下一個，直到讀到 `READ_PAGES` 頁；
   同一個網站最多讀 `MAX_PER_SITE` 頁。
-- 有備用來源時，主力失敗、結果太少，或讀得到的網頁太少，就再問備用一次（#639）。
+- 有備用來源時，主力失敗、結果太少，或讀得到的網頁太少，就再問備用一次（#639）；
+  哪一個當主力可以在 `/admin` 換。
 - 每一頁只給和關鍵字有關的段落，合計約 `RESULT_CHARS` 字；其他結果只列標題、網址與摘要，
   需要時模型再用 `fetch_url` 打開。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
@@ -12,7 +13,7 @@
 import asyncio
 import contextlib
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from itertools import chain
 from typing import TYPE_CHECKING
 
@@ -200,11 +201,17 @@ def make_web_search(
     web: aiohttp.ClientSession,
     pages: PageCache,
     backup: SearchSource | None = None,
+    backup_first: Callable[[], Awaitable[bool]] | None = None,
 ) -> ToolSpec:
-    """`web` 必須來自 `netguard.create_session()`：網頁的網址是搜尋結果給的。"""
+    """`web` 必須來自 `netguard.create_session()`：網頁的網址是搜尋結果給的。
+
+    `backup_first`：每次搜尋前問，要不要把主力和備用對調。
+    """
     opening = asyncio.Semaphore(MAX_OPENING)
 
-    async def find(query: str) -> tuple[list[Hit], str]:
+    async def find(
+        source: SearchSource, backup: SearchSource | None, query: str
+    ) -> tuple[list[Hit], str]:
         """`(結果, 為什麼問了備用來源)`；兩個都失敗時丟出 `SearchError`。"""
         if backup is None:
             return await source(query, RESULTS), ""
@@ -220,8 +227,12 @@ def make_web_search(
             return hits, "few_results"
 
     async def run(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
+        first, second = source, backup
+        swapped = backup is not None and backup_first is not None and await backup_first()
+        if backup is not None and swapped:
+            first, second = backup, source
         try:
-            hits, reason = await find(args.query)
+            hits, reason = await find(first, second, args.query)
         except SearchError as exc:
             return ToolResult(str(exc), is_error=True)
         if not hits:
@@ -231,10 +242,10 @@ def make_web_search(
         await reader.read(hits)
         tried = reader.tried
         # 整個工具有時間上限，前面已經花太久就用現有的
-        if backup is not None and not reason and reader.found() < MIN_PAGES and not reader.late():
+        if second is not None and not reason and reader.found() < MIN_PAGES and not reader.late():
             reason = "few_pages"
             with contextlib.suppress(SearchError):
-                more = await backup(args.query, RESULTS)
+                more = await second(args.query, RESULTS)
                 hits = _merge([hit for hit in hits if tried.get(hit.url) is not None], more, hits)
                 reader.keep(more)
                 await reader.read(hits)
@@ -245,6 +256,7 @@ def make_web_search(
             tried=len(tried),
             pages=len(read),
             backup=reason or None,
+            swapped=swapped,
         )
         text = await asyncio.to_thread(format_results, hits, tried, args.query)
         seen = tuple(hit.url for hit in hits if hit.url not in read)
@@ -278,7 +290,9 @@ def build(deps: "ToolDeps") -> ToolSpec | None:
     exa = exa_source(deps.http, deps.exa_key) if deps.exa_key is not None else None
     if deps.searxng_url is not None:
         searxng = searxng_source(deps.http, deps.searxng_url, proxy=deps.searxng_proxy_url)
-        return make_web_search(searxng, deps.web, deps.pages, backup=exa)
+        return make_web_search(
+            searxng, deps.web, deps.pages, backup=exa, backup_first=deps.exa_first
+        )
     if exa is None:
         log.warning("未設定 SEARXNG_URL 或 EXA_API_KEY，不提供 web_search")
         return None

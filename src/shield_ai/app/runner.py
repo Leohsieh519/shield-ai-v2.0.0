@@ -138,6 +138,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.billing,
         services.review_chain,
         services.violations,
+        services.search_default,
     )
     alerts = None
     if (creator_id := settings.creator_id) is not None:

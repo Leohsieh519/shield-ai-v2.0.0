@@ -40,6 +40,7 @@ from shield_ai.control.quotas import (
     SEARCH_POINTS,
     TrialQuota,
 )
+from shield_ai.control.search_default import SearchDefault
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
 from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter
@@ -281,6 +282,8 @@ class AgentServices:
     read_source: Read
     judge: Complete
     """監看用（#586）：讀來源、判斷要不要通知。"""
+    search_default: SearchDefault
+    """`/admin` 功能與工具頁的預設搜尋來源（#639）。"""
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -590,6 +593,10 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             sources = SourceReader(flags)
             # 工具的順序在 `tools.registry.BUILDERS`，新工具接在最後面（05 §7）。
             # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137），registry 統一套用
+            exa_key, searxng_url = _secret(settings.exa_api_key), _secret(settings.searxng_url)
+            search_default = SearchDefault(
+                access_repo, switchable=None not in (exa_key, searxng_url)
+            )
             tool_deps = ToolDeps(
                 http=http,
                 web=web,
@@ -605,8 +612,9 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 booking=booking,
                 read_source=sources.read,
                 images=functools.partial(_images, catalog) if catalog.role("image") else None,
-                exa_key=_secret(settings.exa_api_key),
-                searxng_url=_secret(settings.searxng_url),
+                exa_key=exa_key,
+                searxng_url=searxng_url,
+                exa_first=search_default.exa_first,
                 searxng_proxy_url=tailnet.PROXY_URL if settings.tailscale_enabled else None,
                 cwa_key=_secret(settings.cwa_api_key),
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
@@ -715,6 +723,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 booking,
                 sources.read,
                 _extraction(catalog, recorder, stats, "watch"),
+                search_default,
                 skills=skills,
             )
     finally:
