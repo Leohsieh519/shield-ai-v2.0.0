@@ -322,6 +322,14 @@ git push origin origin/main:deploy     # 快轉 deploy 到目前的 main（也�
    模型的金鑰依廠商填 `<廠商>_API_KEYS`（`.env.example` 有完整清單，#104）。最少填 `DEEPSEEK_API_KEYS` 與 `NVIDIA_NIM_API_KEYS`（內容審查，02 §4.5；**測試與正式主機必填**：`APP_ENV=production` 沒有審查模型時 Agent 拒絕回答；本機開發沒填時審查關閉），要搜尋功能再填 `EXA_API_KEY`，要天氣工具再填 `CWA_API_KEY`。
 4. 按 Restart → 主控台出現 `… INFO    [__main__] 啟動 …`（開頭是台灣時間，含 Python 與 glibc 版本）與「已同步指令」 → 在測試伺服器輸入 `/ping`，回「pong」。再重啟一次，日誌應該是「指令定義沒有變更，略過同步」。
 
+**連到自架的 SearXNG**（選用，#639）：
+1. `.env` 填 `SEARXNG_URL`（SearXNG 在 Tailscale 裡的位址，`http://100.x.y.z:8080`）與 `TAILSCALE_ENABLED=true`，按 Restart。
+2. bot 會下載官方的 Tailscale（版本與 SHA256 寫死在 `app/tailnet.py`）放到 `bin/tailscale/`，用不需要 root 的 userspace 模式在背景啟動。第一次啟動時主控台會出現 `tailnet_login_needed` 和一個網址，由 Tailscale 的管理員打開授權；出現 `tailnet_connected` 就是連上了。
+3. 身分存在 `data/tailscale/`，重啟不用再登入。**這個資料夾等同這台裝置的鑰匙，不要外流**；不用了就在 Tailscale 後台移除裝置。
+4. 在 Tailscale 的存取規則只允許 `tag:shield-bot` 連 `tag:shield-search` 的那一個連接埠。bot 這邊不接受任何連入，proxy 只聽 127.0.0.1。
+- 記憶體約多 34 MiB、磁碟約多 75 MiB（在搜尋主機上量的）；下載時暫時再多 40 MB。
+- 連不上時只記 `tailnet_failed`，5 分鐘後再試，搜尋改用 Exa。拿掉 `TAILSCALE_ENABLED` 與 `SEARXNG_URL` 再重啟就回到只用 Exa。
+
 - 磁碟目標：程式 + `.local` 相依 < 100 MB（§4 的預算）。CI 加一步：在乾淨的 python:3.12-slim 裡 `pip install --prefix` 後量大小，超過就失敗。
 - 重啟前 bot 會收到 SIGTERM：停止接新任務，把進行中的任務狀態存進 DB，重啟後從 DB 恢復（等待回答中的任務不受影響，見 07 文件 §8）。
 - Slash 指令只在指令定義有變更時才同步（比對雜湊值），避免 v1 每次啟動都同步。

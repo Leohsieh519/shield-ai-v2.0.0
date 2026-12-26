@@ -20,6 +20,7 @@ from shield_ai.agent.billing import TurnBilling
 from shield_ai.agent.delegate import load_agents
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
+from shield_ai.app import tailnet
 from shield_ai.app.settings import CONFIG_DIR, Settings, decode_key
 from shield_ai.control.access import AccessControl
 from shield_ai.control.approval import LayeredApproval
@@ -606,7 +607,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 images=functools.partial(_images, catalog) if catalog.role("image") else None,
                 exa_key=_secret(settings.exa_api_key),
                 searxng_url=_secret(settings.searxng_url),
-                searxng_proxy_url=_secret(settings.searxng_proxy_url),
+                searxng_proxy_url=tailnet.PROXY_URL if settings.tailscale_enabled else None,
                 cwa_key=_secret(settings.cwa_api_key),
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
                 episodes=episodes,
