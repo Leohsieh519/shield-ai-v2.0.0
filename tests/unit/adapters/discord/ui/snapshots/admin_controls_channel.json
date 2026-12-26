@@ -219,6 +219,38 @@
         ]
       },
       {
+        "type": 10,
+        "content": "### 🔎 預設搜尋\n-# 先用選的這個；它失敗、結果太少或網頁打不開時，再用另一個補。所有伺服器都一樣，即時生效。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 3,
+            "custom_id": "sa:1:panel:admin:controls.search_default",
+            "min_values": 1,
+            "max_values": 1,
+            "disabled": false,
+            "required": true,
+            "placeholder": "先用哪一個搜尋？",
+            "options": [
+              {
+                "label": "SearXNG",
+                "value": "searxng",
+                "default": true,
+                "description": "自架，免費"
+              },
+              {
+                "label": "Exa",
+                "value": "exa",
+                "default": false,
+                "description": "每次搜尋都要付費"
+              }
+            ]
+          }
+        ]
+      },
+      {
         "type": 14,
         "divider": true,
         "spacing": 1

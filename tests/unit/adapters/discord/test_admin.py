@@ -128,6 +128,7 @@ from shield_ai.control.quotas import (
     SEARCH_POINTS,
     TrialQuota,
 )
+from shield_ai.control.search_default import SearchDefault
 from shield_ai.observability.status import ModelHealth, ModelStats, Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
@@ -261,6 +262,7 @@ def home(
             role=access.role,
             clock=lambda: NOW,
         ),
+        SearchDefault(AccessRepo(db_sessions), switchable=True),
     )
 
 
@@ -3335,6 +3337,42 @@ async def test_forged_layer_and_feature_values_are_ignored(catalog: Catalog, hom
     keep = panel.flag_feature
     await panel._flag_feature(FakeInteraction(values=["nope"]))  # type: ignore[arg-type]
     assert panel.flag_feature == keep
+
+
+async def test_search_default(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    await panel._switch(FakeInteraction(values=["controls"]))  # type: ignore[arg-type]
+    for _ in range(2):
+        pick = FakeInteraction(values=["exa"])
+        await panel._search_default(pick)  # type: ignore[arg-type]
+        assert pick.response.edited == [panel]
+    assert "本來就是 Exa" in _text(panel) and await home.search.exa_first()
+    chosen = [
+        option.value
+        for item in panel.walk_children()
+        if isinstance(item, discord.ui.Select) and "search_default" in item.custom_id
+        for option in item.options
+        if option.default
+    ]
+    assert chosen == ["exa"]
+    # 選單的值被偽造時不變更
+    await panel._search_default(FakeInteraction(values=["nope"]))  # type: ignore[arg-type]
+    rows = await AuditRepo(db_sessions).recent(10)
+    assert [(r.actor_id, r.action, r.old, r.new) for r in rows] == [
+        (OWNER, "search.default", None, "exa")
+    ]
+
+
+async def test_search_default_needs_both_sources(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    only = replace(home, search=SearchDefault(AccessRepo(db_sessions), switchable=False))
+    panel = AdminPanel(catalog, no_discover, "developer", only, IDLE)
+    await panel._switch(FakeInteraction(values=["controls"]))  # type: ignore[arg-type]
+    assert "都設定時才能選" in _text(panel)
+    assert not any("search_default" in getattr(i, "custom_id", "") for i in panel.walk_children())
 
 
 async def test_controls_page_worst_case_within_limits(catalog: Catalog, home: Home) -> None:

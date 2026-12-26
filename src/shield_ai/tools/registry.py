@@ -4,7 +4,7 @@
 加工具：新增一個檔案，再把它的 `build` 加到 `BUILDERS` 的**最後面**。
 """
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 import aiohttp
@@ -70,6 +70,8 @@ class ToolDeps:
     exa_key: str | None = None
     searxng_url: str | None = None
     searxng_proxy_url: str | None = None
+    exa_first: Callable[[], Awaitable[bool]] | None = None
+    """兩個搜尋來源都設定時，要不要先問 Exa（`control/search_default.py`）。"""
     cwa_key: str | None = None
     ncdr_proxy_url: str | None = None
     episodes: EpisodeStore | None = None

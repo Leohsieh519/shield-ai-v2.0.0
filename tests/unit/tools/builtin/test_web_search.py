@@ -273,6 +273,26 @@ async def test_backup_fills_in_unreadable_pages(session: aiohttp.ClientSession, 
     assert not result.is_error and result.sources == (main[0].url,)
 
 
+async def test_backup_can_go_first(session: aiohttp.ClientSession, site: Site) -> None:
+    main, backup = Backup(site.hit("ok/1")), Backup(*(site.hit(f"ok/{n}") for n in range(2, 8)))
+    first = True
+
+    async def backup_first() -> bool:
+        return first
+
+    spec = make_web_search(main, session, PageCache(), backup=backup, backup_first=backup_first)
+    args = WebSearchArgs(query="柯基犬")
+    result = await spec.func(args, CTX)
+    assert (main.asked, backup.asked, result.is_error) == (0, 1, False)
+    # 對調後原本的主力變成備用
+    backup.broken = True
+    assert (await spec.func(args, CTX)).sources == (site.hit("ok/1").url,)
+    # 不用重啟就能換回來
+    first, main.asked, backup.asked = False, 0, 0
+    await spec.func(args, CTX)
+    assert (main.asked, backup.asked) == (1, 1)
+
+
 async def test_backup_skipped_when_time_is_short(
     session: aiohttp.ClientSession, site: Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:

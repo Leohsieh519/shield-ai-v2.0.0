@@ -15,6 +15,7 @@
   `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Developer，要先取消指派。
 - 功能與工具頁：功能旗標與要核准的工具。旗標是全域 / 這個伺服器 / 指定頻道三層，每項功能設
   開 / 關 / 沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認。原因選填。
+  也在這裡選預設的搜尋來源（`SearchDefault`，#639）。
 - 方案與額度頁：計費（`billing_admin.py`）、試用活動（`campaign_admin.py`）與配額與預算。配額
   列出預設與覆寫，Modal 設定（`TrialQuota.set`，和稽核同一個交易；留空 = 刪除覆寫），預算設成 0
   要二次確認（`quota_admin.py` 放驗證與頁面文字）。原因選填。
@@ -121,6 +122,7 @@ from shield_ai.control.moderation import (
     own_words,
 )
 from shield_ai.control.quotas import Period, QuotaScope, TrialQuota
+from shield_ai.control.search_default import SearchDefault, Source
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.balance import Balance
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
@@ -373,6 +375,8 @@ class Home:
     """🧪 測試文字審查用：目前的主要模型與備援（#575）。"""
     violations: ViolationRecorder
     """🛡️ 標成誤判：放行相同內容、解除自動冷卻（#598）。"""
+    search: SearchDefault
+    """🧰 預設的搜尋來源（#639）。"""
 
     async def status(self) -> Status:
         return Status(
@@ -437,6 +441,19 @@ def _own_label(row: FlagRow, layer: FlagLayer) -> str:
     if own:
         return "開（覆蓋預設）" if layer == "global" else "開（等於沿用上層）"
     return "關"
+
+
+SEARCH_SOURCES: dict[Source, tuple[str, str]] = {
+    "searxng": ("SearXNG", "自架，免費"),
+    "exa": ("Exa", "每次搜尋都要付費"),
+}
+SEARCH_TEXT = (
+    "### 🔎 預設搜尋\n"
+    "-# 先用選的這個；它失敗、結果太少或網頁打不開時，再用另一個補。所有伺服器都一樣，即時生效。"
+)
+SEARCH_SINGLE = (
+    "### 🔎 預設搜尋\n-# `SEARXNG_URL` 和 `EXA_API_KEY` 都設定時才能選；現在只用有設定的那一個。"
+)
 
 
 def flags_text(
@@ -959,6 +976,7 @@ class AdminPanel(_StaffOnly, PanelView):
         self.flag_rows: list[FlagRow] = []
         """🧰 功能與工具頁的資料：切換到該頁、換層、選頻道、變更之後、按 🔄 時讀。"""
         self.flag_note = ""
+        self.search_source: Source = "searxng"
         self.quota = QuotaView()
         """💳 配額與預算的資料：切換到方案與額度頁、變更之後、按 🔄 時讀。"""
         self.quota_note = ""
@@ -1645,6 +1663,7 @@ class AdminPanel(_StaffOnly, PanelView):
                 return "channel", self.flag_channel
 
     async def reload_flags(self) -> None:
+        self.search_source = await self.home.search.current()
         target = self.flag_target()
         if target is None:
             self.flag_rows = []
@@ -1735,6 +1754,23 @@ class AdminPanel(_StaffOnly, PanelView):
         )
         approvals.callback = self._approvals  # type: ignore[method-assign]
         items.append(ui.ActionRow(approvals))
+        items.append(ui.TextDisplay(SEARCH_TEXT if self.home.search.switchable else SEARCH_SINGLE))
+        if self.home.search.switchable:
+            search = ui.Select[AdminPanel](
+                placeholder="先用哪一個搜尋？",
+                options=[
+                    discord.SelectOption(
+                        label=label,
+                        value=key,
+                        description=description,
+                        default=key == self.search_source,
+                    )
+                    for key, (label, description) in SEARCH_SOURCES.items()
+                ],
+                custom_id=self.custom_id("search_default"),
+            )
+            search.callback = self._search_default  # type: ignore[method-assign]
+            items.append(ui.ActionRow(search))
         return items
 
     def plans_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -1854,6 +1890,20 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _flag_reload(self, interaction: discord.Interaction) -> None:
         self.flag_note = ""
+        await self.reload_flags()
+        await interaction.response.edit_message(view=self.render())
+
+    async def _search_default(self, interaction: discord.Interaction) -> None:
+        picked = _selected(interaction)
+        source = next((key for key in SEARCH_SOURCES if key == picked), self.search_source)
+        changed = await self.home.search.set(source, actor_id=interaction.user.id)
+        _audit(interaction, "search_default", source=source, changed=changed)
+        label = SEARCH_SOURCES[source][0]
+        self.flag_note = (
+            f"✅ 預設搜尋改成 {label}，下一次搜尋就生效。"
+            if changed
+            else f"預設搜尋本來就是 {label}，沒有變更。"
+        )
         await self.reload_flags()
         await interaction.response.edit_message(view=self.render())
 
