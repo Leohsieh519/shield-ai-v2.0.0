@@ -302,7 +302,7 @@ git push origin origin/main:deploy     # 快轉 deploy 到目前的 main（也�
 
 然後到 Pterodactyl 面板按 **Restart**：主機 `git pull` → `pip install` → 啟動。
 
-發布新版本時（#647）：先用 PR 更新 `CHANGELOG.md` 與版本號（`pyproject.toml`、`src/shield_ai/__init__.py`、`uv.lock`），合併後在那個 commit 打標籤（`git tag -a v2.0.0-pre.1`），再推標籤。
+發布新版本時（#647）：先用 PR 更新 `CHANGELOG.md` 與版本號（`pyproject.toml`、`src/shield_ai/__init__.py`、`uv.lock`），合併後先 `git fetch origin`，在合併的 commit 打標籤（`git tag -a v2.0.0-pre.1 <合併的 commit SHA>`），再推標籤。
 
 **回滾**：主機用 `git pull` 更新，把 `deploy` 倒退它是拉不到的（`deploy` 也禁止 force push）。所以回滾是在 `main` 上 `git revert` 有問題的 PR（走一般 PR 流程），再照上面發布一次。緊急時先在面板按 **Stop**，止血後再處理。
 
