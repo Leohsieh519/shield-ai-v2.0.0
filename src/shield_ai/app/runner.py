@@ -20,6 +20,7 @@ from shield_ai.adapters.discord.server import ServerSettings, make_server_comman
 from shield_ai.adapters.discord.settings import make_screen, make_settings_opener
 from shield_ai.adapters.discord.skills import make_skills_command
 from shield_ai.adapters.discord.tasks_panel import make_panel_opener as make_tasks_opener
+from shield_ai.app import tailnet
 from shield_ai.app.approvals import Approvers, PendingApprovals
 from shield_ai.app.auto_run import AutoRun
 from shield_ai.app.backup import daily_backup, seconds_until_next
@@ -293,6 +294,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         )
     )
     scheduled = asyncio.create_task(run_scheduler())
+    network = asyncio.create_task(tailnet.keep_connected()) if settings.tailscale_enabled else None
     try:
         async with bot:
             await bot.start(settings.discord_token.get_secret_value())
@@ -301,3 +303,6 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         cleanup.cancel()
         if backup is not None:
             backup.cancel()
+        if network is not None:
+            network.cancel()
+            await asyncio.wait([network])  # 等 tailscaled 停下來

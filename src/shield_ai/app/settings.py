@@ -93,8 +93,8 @@ class Settings(BaseSettings):
     memory_idle_hours: float = 12
     # web_search 的來源（#639）：有 SearXNG 時先用它，Exa 當備用；兩個都沒填 = 不提供 web_search
     searxng_url: SecretStr | None = None
-    # 連 SearXNG 用的 HTTP proxy（私人網路的本機 proxy）；沒填 = 直接連
-    searxng_proxy_url: SecretStr | None = None
+    # 由 bot 啟動 Tailscale，經過它連到 SearXNG（`app/tailnet.py`）；只支援 Linux x86_64 主機
+    tailscale_enabled: bool = False
     exa_api_key: SecretStr | None = None
     # 中央氣象署開放資料的金鑰；沒填 = 不提供 cwa_forecast、cwa_observation 工具
     cwa_api_key: SecretStr | None = None
