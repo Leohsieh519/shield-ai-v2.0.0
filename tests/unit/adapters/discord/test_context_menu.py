@@ -71,6 +71,9 @@ class Handle:
     async def __call__(self, inbound: InboundMessage, **kwargs: Any) -> None:
         self.calls.append({"inbound": inbound, **kwargs})
 
+    async def refusal(self, inbound: InboundMessage) -> str | None:
+        return None
+
 
 def message(content: str = "他說的話", attachments: tuple[Any, ...] = ()) -> Any:
     return SimpleNamespace(

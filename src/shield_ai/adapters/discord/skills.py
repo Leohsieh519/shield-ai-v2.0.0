@@ -15,7 +15,7 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
-from shield_ai.adapters.discord.commands import ASK_OPTION_MAX, InboundHandler, ask_with_skill
+from shield_ai.adapters.discord.commands import ASK_OPTION_MAX, GuardedHandler, ask_with_skill
 from shield_ai.adapters.discord.inbound import attachment_ref
 from shield_ai.adapters.discord.skill_forms import ManageView, SkillModal, manage_text
 from shield_ai.control.flags import Flags
@@ -121,7 +121,7 @@ def _skills_text(
 
 def make_skills_command(
     skills: Sequence[Skill],
-    handle: InboundHandler | None = None,
+    handle: GuardedHandler | None = None,
     user_skills: UserSkills | None = None,
     flags: Flags | None = None,
 ) -> app_commands.Group:

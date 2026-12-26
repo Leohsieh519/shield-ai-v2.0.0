@@ -58,7 +58,9 @@ BETA_MODE = "beta_mode"
 
 # 被擋下時的回覆（11 §5）。黑名單的原因是給開發者看的，不顯示給使用者。
 MAINTENANCE_REPLY = "🛠️ 輝盾 AI 維護中，請稍後再試。"
-BETA_REPLY = "🔒 輝盾 AI 目前在內測，只開放給內測名單中的使用者與伺服器。"
+BETA_REPLY = (
+    "### 🔒 輝盾 AI 還在內測\n目前只開放給內測名單中的使用者與伺服器，所以這次沒有處理你的訊息。"
+)
 _BLOCKED_WHO = {"user": "你", "guild": "這個伺服器", "channel": "這個頻道"}
 
 TAIPEI = timezone(timedelta(hours=8))
@@ -75,6 +77,20 @@ def blocked_reply(block: Block) -> str:
     return f"⏳ {who}暫時不能使用輝盾 AI，{until}（台灣時間）後恢復。"
 
 
+def beta_reply(invite_url: str | None, creator_name: str | None) -> str:
+    """不在內測名單時的回覆；主機設了 `BETA_INVITE_URL` 時加上怎麼申請（#645）。"""
+    if invite_url is None:
+        return BETA_REPLY
+    who = f"**{creator_name}**" if creator_name else "管理員"
+    return (
+        f"{BETA_REPLY}\n\n**想一起試用嗎？**\n"
+        f"1. 加入我們的 Discord 伺服器：{invite_url}\n"
+        f"2. 私訊{who}申請，說一下是你自己要用，還是想讓整個伺服器一起用\n\n"
+        "通過後就能直接使用，不用另外設定。\n"
+        "-# 伺服器通過後，成員在那個伺服器裡都能用；想私訊輝盾 AI，要另外申請個人使用。"
+    )
+
+
 class AccessControl:
     """`AccessGate` 的 DB 實作，加上 `/admin`「使用者與伺服器」頁要用的寫入 API（#132）。
 
@@ -87,10 +103,12 @@ class AccessControl:
         repo: AccessRepo,
         *,
         owner_ids: Collection[int],
+        beta_reply: str = BETA_REPLY,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._repo = repo
         self._owner_ids = frozenset(owner_ids)
+        self._beta_reply = beta_reply
         self._clock = clock
 
     def is_builtin(self, user_id: int) -> bool:
@@ -123,7 +141,7 @@ class AccessControl:
             # Developer 不用在名單中（Leo 2026-12-11 決定）
             and await self.role(user_id) == Role.USER
         ):
-            return Decision(False, BETA_REPLY)
+            return Decision(False, self._beta_reply)
         if modes.get(KILL_SWITCH):
             return Decision(False, MAINTENANCE_REPLY)
         if modes.get(MAINTENANCE) and await self.role(user_id) == Role.USER:

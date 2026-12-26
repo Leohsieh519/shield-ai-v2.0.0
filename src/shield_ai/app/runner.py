@@ -27,9 +27,9 @@ from shield_ai.app.backup import daily_backup, seconds_until_next
 from shield_ai.app.container import AgentServices, agent_services, quota_defaults
 from shield_ai.app.handler import (
     ButtonAccess,
+    GuardedInbound,
     PendingQuestions,
     RunningAnswers,
-    guard_inbound,
     make_inbound_handler,
 )
 from shield_ai.app.notify import Notifier
@@ -181,7 +181,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.inputs,
         button_access,
     )
-    handler = guard_inbound(
+    guarded = GuardedInbound(
         services.access, handler, lambda channel_id: bot.get_partial_messageable(channel_id)
     )
     auto_run = AutoRun(services.agent, running, services.sessions, services.writes, notifier)
@@ -221,7 +221,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         dev_guild_id=settings.dev_guild_id,
         sync_state_path=SYNC_STATE_PATH,
         owner_ids=settings.owner_ids,
-        on_inbound=handler,
+        on_inbound=guarded,
         on_new_chat=services.memory.reset,
         on_stop=running.stop,
         on_switch=services.agent.switch_model,
@@ -253,7 +253,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         prefixes=servers.prefixes,
         banners=make_banners(services.billing),
         server=make_server_command(servers, overrides, services.user_skills),
-        skills=make_skills_command(services.skills, handler, services.user_skills, services.flags),
+        skills=make_skills_command(services.skills, guarded, services.user_skills, services.flags),
         reply_channels=servers.reply_channels,
         mention_hint=servers.mention_hint,
         on_task=tasks.press,

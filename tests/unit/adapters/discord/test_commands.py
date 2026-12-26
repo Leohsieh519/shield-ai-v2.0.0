@@ -1,7 +1,7 @@
 """Slash 指令：`/問`、`/新對話`、`/無痕`（11 §1、§1.6、§3.4）。"""
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
@@ -145,6 +145,10 @@ class Recorder:
         self.calls: list[tuple[InboundMessage, int | None]] = []
         self.sinks: list[Any] = []
         self.branches: list[Any] = []
+        self.refused: str | None = None
+
+    async def refusal(self, inbound: InboundMessage) -> str | None:
+        return self.refused
 
     async def __call__(
         self,
@@ -158,6 +162,25 @@ class Recorder:
         self.calls.append((inbound, anchor))
         self.sinks.append(sink)
         self.branches.append(branch)
+
+
+@pytest.mark.parametrize("can_post", [True, False])
+async def test_refusal_is_only_shown_to_the_asker(can_post: bool) -> None:
+    """不在內測名單等情況：不公開確認、不交給 Agent（#645）。"""
+    handle = Recorder()
+    handle.refused = "還在內測"
+    interaction = MagicMock(user=FakeUser(), guild_id=1)
+    interaction.channel = MagicMock(spec=discord.TextChannel, id=10)
+    interaction.is_guild_integration.return_value = can_post
+    interaction.response.send_message = AsyncMock()
+    interaction.response.defer = AsyncMock()
+    await make_ask_command(handle).callback(interaction, "你好")  # type: ignore[arg-type]
+    interaction.response.send_message.assert_awaited_once()
+    sent = interaction.response.send_message.await_args.kwargs
+    assert sent["ephemeral"] is True
+    assert "還在內測" in str(sent["view"].to_components())
+    interaction.response.defer.assert_not_awaited()
+    assert handle.calls == []
 
 
 async def test_ask_confirms_publicly_then_hands_off_with_anchor() -> None:

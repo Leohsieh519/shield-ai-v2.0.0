@@ -7,7 +7,7 @@ import discord
 from shield_ai.adapters.discord.branch import CardBranch
 from shield_ai.adapters.discord.quote import Quote
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.app.handler import ButtonAccess, guard_inbound
+from shield_ai.app.handler import REFUSAL_S, ButtonAccess, GuardedInbound
 from shield_ai.control.access import MAINTENANCE_REPLY, Decision
 
 
@@ -25,12 +25,17 @@ class FakeChannel:
     def __init__(self) -> None:
         self.views: list[Any] = []
         self.references: list[discord.MessageReference | None] = []
+        self.deleted_after: list[int] = []
 
     async def send(
         self, *, view: Any, reference: discord.MessageReference | None = None, **_: Any
-    ) -> None:
+    ) -> Any:
         self.views.append(view)
         self.references.append(reference)
+        return self
+
+    async def delete(self, *, delay: int) -> None:
+        self.deleted_after.append(delay)
 
 
 class FakeSink:
@@ -69,7 +74,7 @@ async def test_allowed_goes_to_handler() -> None:
     # 回覆回答卡時的分支資訊（#129）與引用（#128）要原樣交給 handler
     card = CardBranch(2, running=False, question="q", answer="a")
     quote = Quote("sangege", "原文")
-    await guard_inbound(gate, handle, lambda _: FakeChannel())(  # type: ignore[arg-type,return-value]
+    await GuardedInbound(gate, handle, lambda _: FakeChannel())(  # type: ignore[arg-type,return-value]
         MESSAGE, anchor=5, branch=card, quote=quote
     )
     # 討論串用上層頻道判斷黑名單：封鎖頻道時，底下的討論串也一起擋
@@ -85,10 +90,27 @@ async def test_blocked_replies_without_calling_handler() -> None:
 
     channels = {30: FakeChannel()}
     gate = FakeGate(Decision(False, MAINTENANCE_REPLY))
-    await guard_inbound(gate, handle, channels.__getitem__)(MESSAGE, anchor=5)  # type: ignore[arg-type]
+    await GuardedInbound(gate, handle, channels.__getitem__)(MESSAGE, anchor=5)  # type: ignore[arg-type]
     ((view,), (reference,)) = (channels[30].views, channels[30].references)
     assert MAINTENANCE_REPLY in text_of(view)
     assert reference is not None and reference.message_id == 5  # 回覆使用者的訊息
+    # 一般訊息的回覆一定是公開的，所以過一陣子刪掉（#645）
+    assert channels[30].deleted_after == [REFUSAL_S] and "自動刪除" in text_of(view)
+
+
+async def test_blocked_reply_in_dm_stays() -> None:
+    async def handle(inbound: InboundMessage, **_: Any) -> None:
+        raise AssertionError("被擋下時不能送進 Agent")
+
+    channel = FakeChannel()
+    inbound = InboundMessage("discord", UserRef(7, "Leo"), Scope(channel_id=10), "台中天氣？")
+    guarded = GuardedInbound(
+        FakeGate(Decision(False, MAINTENANCE_REPLY)), handle, lambda _: channel
+    )  # type: ignore[arg-type,return-value]
+    assert await guarded.refusal(inbound) == MAINTENANCE_REPLY
+    await guarded(inbound)
+    (view,) = channel.views
+    assert channel.deleted_after == [] and "自動刪除" not in text_of(view)
 
 
 async def test_blocked_reply_goes_to_interaction_sink() -> None:
@@ -102,7 +124,7 @@ async def test_blocked_reply_goes_to_interaction_sink() -> None:
 
     sink = FakeSink()
     gate = FakeGate(Decision(False, MAINTENANCE_REPLY))
-    await guard_inbound(gate, handle, no_channel)(MESSAGE, sink=sink)  # type: ignore[arg-type]
+    await GuardedInbound(gate, handle, no_channel)(MESSAGE, sink=sink)  # type: ignore[arg-type]
     (view,) = sink.views
     assert MAINTENANCE_REPLY in text_of(view)
 

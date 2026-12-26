@@ -21,7 +21,7 @@ from shield_ai.adapters.discord.inbound import (
     scope_of,
     user_ref,
 )
-from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post
+from shield_ai.adapters.discord.interaction_sink import InteractionSink, can_post, notice
 from shield_ai.adapters.discord.quote import Quote
 from shield_ai.adapters.discord.renderer import MessageSink
 from shield_ai.adapters.discord.ui import ids, theme
@@ -46,6 +46,16 @@ class InboundHandler(Protocol):
         branch: CardBranch | None = None,
         quote: Quote | None = None,
     ) -> Awaitable[None]: ...
+
+
+class GuardedHandler(InboundHandler, Protocol):
+    """有存取控制的 `InboundHandler`。"""
+
+    async def refusal(self, inbound: InboundMessage) -> str | None:
+        """不能使用的原因；可以使用時是 None。
+
+        公開或只給本人看，由第一次回應 interaction 決定、之後不能改，所以要先問。"""
+        ...
 
 
 NewChatHandler = Callable[[int, Scope], Awaitable[None]]
@@ -142,7 +152,7 @@ async def _branch(
 
 
 async def _ask(
-    handle: InboundHandler,
+    handle: GuardedHandler,
     interaction: discord.Interaction,
     text: str,
     attachments: tuple[AttachmentRef, ...] = (),
@@ -163,6 +173,9 @@ async def _ask(
         attachments=attachments,
         skill=skill,
     )
+    if (refusal := await handle.refusal(inbound)) is not None:
+        await interaction.response.send_message(view=notice(refusal), ephemeral=True)
+        return
     if not can_post(interaction):
         # bot 不能自己發訊息：卡片就是 interaction 的回覆，約 13 分鐘後轉私訊（D6）
         await interaction.response.defer(thinking=True)
@@ -185,7 +198,7 @@ class AskModal(ui.Modal, title="問"):
 
     def __init__(
         self,
-        handle: InboundHandler,
+        handle: GuardedHandler,
         attachments: tuple[AttachmentRef, ...] = (),
         skill: str | None = None,
     ) -> None:
@@ -201,7 +214,7 @@ class AskModal(ui.Modal, title="問"):
 
 
 async def ask_with_skill(
-    handle: InboundHandler,
+    handle: GuardedHandler,
     interaction: discord.Interaction,
     skill: str,
     content: str | None,
@@ -214,7 +227,7 @@ async def ask_with_skill(
     await _ask(handle, interaction, content, attachments, skill=skill)
 
 
-def make_ask_command(handle: InboundHandler) -> app_commands.Command[Any, ..., None]:
+def make_ask_command(handle: GuardedHandler) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(
         name=locale_str("ask", zh_TW="問"), description="向輝盾 AI 提問或交辦事情"
     )
@@ -251,7 +264,7 @@ class FollowModal(ui.Modal, title="接著問"):
     )
 
     def __init__(
-        self, handle: InboundHandler, card: discord.Message | None, prefixes: PrefixLookup
+        self, handle: GuardedHandler, card: discord.Message | None, prefixes: PrefixLookup
     ) -> None:
         super().__init__()
         self._handle = handle
@@ -268,7 +281,7 @@ _FOLLOW_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(FOLLOW))
 
 
 def make_follow_button(
-    handle: InboundHandler, prefixes: PrefixLookup = default_prefixes
+    handle: GuardedHandler, prefixes: PrefixLookup = default_prefixes
 ) -> type[ui.DynamicItem[ui.Button[Any]]]:
     """回答卡「💬 接著問」的 handler：任何人都可以按，bot 重啟後也有效（07 §8）。"""
 
