@@ -599,6 +599,7 @@ async def test_admin_registered_globally(catalog: Catalog, tmp_path: Path, home:
         command = make_admin_command(catalog, no_discover, home)
         bot = ShieldBot(dev_guild_id=dev_guild_id, sync_state_path=tmp_path / "s", admin=command)
         bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+        bot.tree.fetch_commands = AsyncMock(return_value=[])  # type: ignore[method-assign]
         await bot.setup_hook()
         assert "admin" in {c.name for c in bot.tree.get_commands()}
         assert command.default_permissions is None

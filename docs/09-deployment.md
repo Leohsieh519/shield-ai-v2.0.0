@@ -334,7 +334,7 @@ git push origin origin/main:deploy     # 快轉 deploy 到目前的 main（也�
 
 - 磁碟目標：程式 + `.local` 相依 < 100 MB（§4 的預算）。CI 加一步：在乾淨的 python:3.12-slim 裡 `pip install --prefix` 後量大小，超過就失敗。
 - 重啟前 bot 會收到 SIGTERM：停止接新任務，把進行中的任務狀態存進 DB，重啟後從 DB 恢復（等待回答中的任務不受影響，見 07 文件 §8）。
-- Slash 指令只在指令定義有變更時才同步（比對雜湊值），避免 v1 每次啟動都同步。
+- Slash 指令只在需要時才同步，避免 v1 每次啟動都同步：啟動時讀取 Discord 上目前的指令，程式的定義和 Discord 上的指令都跟上次同步後一樣就略過；換過 token、或指令被別的程式蓋掉時會重新同步（#649）。
 - 開發環境：每位協作者在自己的電腦上跑 `uv run python -m shield_ai`，搭配本機 SQLite。瀏覽器可以用 `BROWSER_BACKEND=local`（本機 Chrome）或 `disabled`；`code_exec` 可以不設定 InstaBox 金鑰，或使用各自的免費帳號。
 
 ## 7. 升級路線

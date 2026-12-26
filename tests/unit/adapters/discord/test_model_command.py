@@ -204,6 +204,7 @@ async def test_registered_globally(catalog: Catalog, tmp_path: Path) -> None:
         model=make_model_command(catalog, FakeAccount()),
     )
     bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+    bot.tree.fetch_commands = AsyncMock(return_value=[])  # type: ignore[method-assign]
     await bot.setup_hook()
     assert "model" in {c.name for c in bot.tree.get_commands()}
     await bot.close()

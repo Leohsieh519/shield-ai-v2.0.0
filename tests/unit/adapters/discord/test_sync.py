@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Any
 
 import discord
+import pytest
 
 from shield_ai.adapters.discord.sync import commands_digest, sync_if_changed
 
@@ -14,12 +15,23 @@ class FakeCommand:
         return {"name": self.name, "description": "d"}
 
 
+class FakeRemoteCommand:
+    def __init__(self, id: int, name: str, application_id: int) -> None:
+        self.id = id
+        self.name = name
+        self.application_id = application_id
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "application_id": self.application_id, "name": self.name}
+
+
 class FakeTree:
     def __init__(self, names: list[str]) -> None:
         self.commands = [FakeCommand(n) for n in names]
         self.synced: list[discord.Object | None] = []
         self.copied_to: list[discord.Object] = []
         self.translator: object | None = None
+        self.remote: list[FakeRemoteCommand] = []
 
     def copy_global_to(self, *, guild: discord.Object) -> None:
         self.copied_to.append(guild)
@@ -29,6 +41,12 @@ class FakeTree:
 
     async def sync(self, *, guild: discord.Object | None = None) -> None:
         self.synced.append(guild)
+        self.remote = [FakeRemoteCommand(i, c.name, 1) for i, c in enumerate(self.commands, 1)]
+
+    async def fetch_commands(
+        self, *, guild: discord.Object | None = None
+    ) -> list[FakeRemoteCommand]:
+        return self.remote
 
 
 async def test_syncs_first_time_then_skips(tmp_path: Path) -> None:
@@ -76,3 +94,39 @@ async def test_resyncs_when_localization_changes(tmp_path: Path) -> None:
     assert await sync_if_changed(tree, None, state) is True  # type: ignore[arg-type]
     tree.commands = [FakeTranslatedCommand("newchat", "開新對話")]  # type: ignore[list-item]
     assert await sync_if_changed(tree, None, state) is True  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        pytest.param([], id="被刪掉"),
+        pytest.param([FakeRemoteCommand(9, "對話", 1)], id="被別的程式蓋掉"),
+        pytest.param([FakeRemoteCommand(1, "ping", 2)], id="換了 bot"),
+    ],
+)
+async def test_resyncs_when_discord_side_differs(
+    tmp_path: Path, remote: list[FakeRemoteCommand]
+) -> None:
+    state = tmp_path / "sync.sha256"
+    tree = FakeTree(["ping"])
+    await sync_if_changed(tree, None, state)  # type: ignore[arg-type]
+    tree.remote = remote
+    assert await sync_if_changed(tree, None, state) is True  # type: ignore[arg-type]
+    assert await sync_if_changed(tree, None, state) is False  # type: ignore[arg-type]
+
+
+async def test_old_state_file_resyncs_once(tmp_path: Path) -> None:
+    """舊版只存程式定義的雜湊值，更新後第一次啟動要重新同步。"""
+    state = tmp_path / "sync.sha256"
+    tree = FakeTree(["ping"])
+    old = commands_digest("global", [c.to_dict(tree) for c in tree.commands])
+    state.write_text(old, encoding="utf-8")
+    assert await sync_if_changed(tree, None, state) is True  # type: ignore[arg-type]
+
+
+async def test_order_from_discord_does_not_matter(tmp_path: Path) -> None:
+    state = tmp_path / "sync.sha256"
+    tree = FakeTree(["ping", "help"])
+    await sync_if_changed(tree, None, state)  # type: ignore[arg-type]
+    tree.remote.reverse()
+    assert await sync_if_changed(tree, None, state) is False  # type: ignore[arg-type]
