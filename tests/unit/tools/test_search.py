@@ -218,6 +218,27 @@ async def test_duckduckgo_only_when_yahoo_has_nothing(searx: Searx) -> None:
         assert [query["engines"] for *_, query in searx.seen] == ["yahoo", "duckduckgo"]
 
 
+async def test_only_the_blocked_engine_is_paused(searx: Searx) -> None:
+    """Yahoo 剛好沒有結果、DuckDuckGo 又擋掉時，下一次搜尋還是先問 Yahoo。"""
+    now = 100.0
+    captcha = {"results": [], "unresponsive_engines": [["duckduckgo", "CAPTCHA"]]}
+    searx.reply = {"yahoo": {"results": []}, "duckduckgo": captcha}
+    async with aiohttp.ClientSession() as http:
+        source = searxng_source(http, searx.url, clock=lambda: now)
+        for _ in range(2):
+            with pytest.raises(SearchError):
+                await source("q", 10)
+        searx.reply["yahoo"] = FOUND
+        assert len(await source("q", 10)) == 3
+        asked = [query["engines"] for *_, query in searx.seen]
+        assert asked == ["yahoo", "duckduckgo", "yahoo", "yahoo"]
+        searx.reply["yahoo"] = {"results": []}
+        now += SEARXNG_PAUSE_S
+        with pytest.raises(SearchError):
+            await source("q", 10)
+    assert searx.seen[-1][2]["engines"] == "duckduckgo"
+
+
 async def test_searxng_without_results_is_not_a_failure(searx: Searx) -> None:
     searx.reply = {"results": [], "unresponsive_engines": []}
     async with aiohttp.ClientSession() as http:

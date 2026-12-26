@@ -55,28 +55,32 @@ def searxng_source(
 ) -> SearchSource:
     """`proxy` 是連到私人網路用的 HTTP proxy。
 
-    一次只送一個查詢，失敗後 `SEARXNG_PAUSE_S` 內直接回報失敗：短時間搜太多次會被要求真人驗證。
+    一次只送一個查詢：短時間搜太多次會被要求真人驗證。擋掉的搜尋網站 `SEARXNG_PAUSE_S` 內
+    不再問，其他的照常；連不到 SearXNG 時全部暫停。
     """
     turn = asyncio.Lock()
-    paused_until = float("-inf")
+    paused_until = dict.fromkeys(SEARXNG_ENGINES, float("-inf"))
 
     async def search(query: str, count: int) -> list[Hit]:
-        nonlocal paused_until
         async with turn:
-            if clock() < paused_until:
-                raise SearchError("搜尋服務暫時無法使用，請稍後再試。")
-            try:
-                blocked = False
-                for engine in SEARXNG_ENGINES:
+            blocked = False
+            for engine in SEARXNG_ENGINES:
+                if clock() < paused_until[engine]:
+                    blocked = True
+                    continue
+                try:
                     hits, refused = await _ask_searxng(http, base_url, proxy, query, engine)
-                    if hits:
-                        return hits[:count]
-                    blocked = blocked or refused
-                if blocked:
-                    raise SearchError("搜尋服務暫時無法使用，請稍後再試。")
-            except SearchError:
-                paused_until = clock() + SEARXNG_PAUSE_S
-                raise
+                except SearchError:
+                    # 連不到 SearXNG，換一個搜尋網站也沒用
+                    paused_until.update(dict.fromkeys(SEARXNG_ENGINES, clock() + SEARXNG_PAUSE_S))
+                    raise
+                if hits:
+                    return hits[:count]
+                if refused:
+                    blocked = True
+                    paused_until[engine] = clock() + SEARXNG_PAUSE_S
+            if blocked:
+                raise SearchError("搜尋服務暫時無法使用，請稍後再試。")
             return []
 
     return search
@@ -114,6 +118,8 @@ async def _ask_searxng(
     refused = data.get("unresponsive_engines")
     if not hits and refused:
         log.warning("searxng_failed", engines=refused)
+    elif not hits:
+        log.info("searxng_empty", engine=engine)
     return hits, bool(refused)
 
 

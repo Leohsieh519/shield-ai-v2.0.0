@@ -92,7 +92,7 @@
 **讀得到更多網頁**（#623）：
 
 - **搜尋來源只給網址，內容自己讀**（#626）：來源可以替換（`tools/search.py`）。每次搜尋拿 10 筆，程式同時打開前面的網頁，打不開、和讀過的是同一篇時換下一個，直到讀到 5 頁；同一個網站最多 2 頁，每頁最多等 8 秒。每頁只給有關的段落，合計約 8000 字；其他結果列標題、網址與摘要，並標明哪些打不開。
-- **先用自架的 SearXNG，Exa 當備用**（#639）：設定 `SEARXNG_URL` 才會用，沒填就只用 Exa。下列情況再問 Exa 一次，不多算搜尋次數：SearXNG 失敗、結果不到 5 筆、讀得到的網頁不到 3 頁（Exa 會附全文，補上打不開的網頁）。SearXNG 一次只送一個查詢，失敗後 5 分鐘內直接用 Exa，因為 DuckDuckGo 短時間搜太多次會要求真人驗證。SearXNG 在私人網路裡，不對外開放；bot 主機沒有 root，由 bot 啟動 Tailscale、經過它在本機開的 proxy 連過去（`TAILSCALE_ENABLED`，09 §6）。日誌 `web_search_read` 的 `backup` 記錄為什麼用到 Exa（`failed`、`few_results`、`few_pages`），不記關鍵字。
+- **先用自架的 SearXNG，Exa 當備用**（#639）：設定 `SEARXNG_URL` 才會用，沒填就只用 Exa。下列情況再問 Exa 一次，不多算搜尋次數：SearXNG 失敗、結果不到 5 筆、讀得到的網頁不到 3 頁（Exa 會附全文，補上打不開的網頁）。SearXNG 一次只送一個查詢，因為 DuckDuckGo 短時間搜太多次會要求真人驗證；擋掉的搜尋網站休息 5 分鐘，其他的照常問，連不到 SearXNG 時才全部休息、直接用 Exa。SearXNG 在私人網路裡，不對外開放；bot 主機沒有 root，由 bot 啟動 Tailscale、經過它在本機開的 proxy 連過去（`TAILSCALE_ENABLED`，09 §6）。日誌 `web_search_read` 的 `backup` 記錄為什麼用到 Exa（`failed`、`few_results`、`few_pages`），不記關鍵字。
 - **SearXNG 先問 Yahoo**（#639，Leo 2026-12-26）：Yahoo 被擋或沒有結果才問 DuckDuckGo，兩個都不行才算失敗。原本每次同時問兩個，DuckDuckGo 連續搜三次就要求真人驗證。
 - **預設用哪一個可以在 `/admin` 換**（#639）：「🧰 功能與工具」頁的「🔎 預設搜尋」選 SearXNG（預設）或 Exa，另一個當備用，補的條件一樣。存在 `runtime_settings` 的 `search_default`，下一次搜尋就生效；讀不到時先用 SearXNG。換成 Exa 時日誌的 `swapped` 是 `True`。
 - **搜尋次數有上限**（#626）：一次回答最多 3 次（`max_searches`），載入 `deep-research` 時 8 次（`max_searches_research`），子 Agent 的算在一起。到上限後不執行也不扣點，還能用 `fetch_url` 打開網頁把回答寫完；每次搜尋結果後面會告訴模型還剩幾次。
