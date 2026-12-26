@@ -219,6 +219,9 @@ NO_MORE_SEARCHES = (
     "這次回答最多搜尋 {} 次，已經用完，這次沒有執行。不要再呼叫 web_search："
     "用 fetch_url 打開還沒讀的結果或網頁上的連結，再用手上的資料完成回答；查不到的直接說明。"
 )
+FETCH_TOOL = "fetch_url"
+MANY_PAGES = 8
+"""一般問題開了幾次網頁後開始提醒收尾（#639）。只是提醒，不擋；詳細研究不提醒。"""
 MAX_STEPS = 24
 """主 Agent 一個回合最多幾步。詳細研究自己一部分一部分查、寫，最後再檢查，12 步不夠（#617）；
 一般問題做完就停，不會用到這麼多。"""
@@ -306,6 +309,20 @@ def _steps_left(left: int) -> Message:
         "system",
         f"還剩 {left} 步，最後一步不能使用工具。不要再查新的資料，用手上的資料收尾："
         "要附檔案就現在建立或接著寫完，不用附檔案就直接寫出回答。",
+    )
+
+
+def _researching(turn: Turn) -> bool:
+    """載入了詳細研究的 Skill；子 Agent 看派它出去的主回合。"""
+    return RESEARCH_SKILL in (turn.main or turn).skills_loaded
+
+
+def _pages_opened(count: int) -> Message:
+    return Message(
+        "system",
+        f"這次已經用 fetch_url 開了 {count} 次網頁，搜尋時也讀過一些。手上的資料能回答就現在回答；"
+        "找不到直接的答案時，說明查到什麼、哪些查不到，不用一直找下去。"
+        "確定某一頁有必要的內容時才再打開。",
     )
 
 
@@ -852,6 +869,8 @@ class AgentLoop:
                 closing = LAST_STEP
             elif 0 < step >= self._max_steps - LOW_STEPS:
                 closing = _steps_left(self._max_steps - step)
+            elif turn.opened >= MANY_PAGES and not _researching(turn):
+                closing = _pages_opened(turn.opened)
             nudge = CUT_OFF if cut == step else KEEP_GOING if idle == step else None
             tail = [m for m in (recitation, closing, nudge) if m]
             choices = await self._choices(turn)
@@ -1106,6 +1125,7 @@ class AgentLoop:
                 ],
             )
             messages.extend(_tool_message(p, results[p.call.id], searches_left) for p in runnable)
+            turn.opened += sum(p.call.name == FETCH_TOOL for p in runnable)
             for p in runnable:
                 _note_sources(turn, results[p.call.id])
             files = [f for p in runnable for f in results[p.call.id].files]
@@ -1870,8 +1890,7 @@ class AgentLoop:
         回傳還剩幾次。
         """
         turn = turn.main or turn
-        research = RESEARCH_SKILL in turn.skills_loaded
-        limit = self._max_searches_research if research else self._max_searches
+        limit = self._max_searches_research if _researching(turn) else self._max_searches
         for p in prepared:
             if p.call.name != SEARCH_TOOL or p.error is not None:
                 continue

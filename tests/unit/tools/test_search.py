@@ -140,7 +140,7 @@ FOUND = {
 
 
 class Searx:
-    """假的 SearXNG；`reply` 是狀態碼、JSON，或不是 JSON 的文字。"""
+    """假的 SearXNG；`reply` 是狀態碼、JSON（可以依搜尋網站分開），或不是 JSON 的文字。"""
 
     def __init__(self, reply: Any) -> None:
         self.reply = reply
@@ -158,7 +158,7 @@ class Searx:
             return web.Response(status=self.reply)
         if isinstance(self.reply, str):
             return web.Response(text=self.reply)
-        return web.json_response(self.reply)
+        return web.json_response(self.reply.get(request.query["engines"], self.reply))
 
 
 @pytest.fixture
@@ -178,7 +178,7 @@ async def test_searxng_request_and_hits(searx: Searx) -> None:
             Hit("https://example.org/b", "https://example.org/b"),
         ]
     ((_, path, query),) = searx.seen
-    assert (path, query) == ("/search", {"q": "台中天氣", "format": "json"})
+    assert (path, query) == ("/search", {"q": "台中天氣", "format": "json", "engines": "yahoo"})
 
 
 async def test_searxng_through_a_proxy(searx: Searx) -> None:
@@ -201,10 +201,21 @@ async def test_searxng_pauses_after_a_failure(searx: Searx, reply: Any) -> None:
         for _ in range(2):
             with pytest.raises(SearchError, match="請稍後再試"):
                 await source("q", 10)
-        assert len(searx.seen) == 1  # 第二次沒有真的去問
+        # 連不到就不再問另一個；第二次沒有真的去問
+        assert len(searx.seen) == (2 if isinstance(reply, dict) else 1)
         searx.reply = FOUND
         now += SEARXNG_PAUSE_S
         assert len(await source("q", 10)) == 3
+
+
+async def test_duckduckgo_only_when_yahoo_has_nothing(searx: Searx) -> None:
+    blocked = {"results": [], "unresponsive_engines": [["yahoo", "Suspended"]]}
+    for yahoo in (blocked, {"results": []}):
+        searx.seen.clear()
+        searx.reply = {"yahoo": yahoo, "duckduckgo": FOUND}
+        async with aiohttp.ClientSession() as http:
+            assert len(await searxng_source(http, searx.url)("q", 10)) == 3
+        assert [query["engines"] for *_, query in searx.seen] == ["yahoo", "duckduckgo"]
 
 
 async def test_searxng_without_results_is_not_a_failure(searx: Searx) -> None:

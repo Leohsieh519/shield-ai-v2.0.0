@@ -61,6 +61,7 @@ def test_round_trip_keeps_every_field() -> None:
         sources=["https://a.tw/1"],
         found=["https://b.tw/2"],
         searches=2,
+        opened=3,
     )
     assert load(dump(turn)) == turn
 
@@ -111,5 +112,5 @@ def test_state_saved_before_episodes_still_loads() -> None:
     """#281、#597、#626 之前存的狀態沒有這幾項，讀回時是空的。"""
     turn = Turn(InboundMessage("discord", UserRef(1, "u"), Scope(2), "q"), [], None)
     raw = json.loads(dump(turn))
-    del raw["files"], raw["sources"], raw["found"], raw["searches"]
+    del raw["files"], raw["sources"], raw["found"], raw["searches"], raw["opened"]
     assert load(json.dumps(raw)) == turn
