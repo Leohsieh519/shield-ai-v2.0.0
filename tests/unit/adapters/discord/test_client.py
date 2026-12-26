@@ -154,6 +154,7 @@ async def test_agent_commands_registered_only_with_handlers(tmp_path: Path) -> N
             on_ask=on_ask,
         )
         bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+        bot.tree.fetch_commands = AsyncMock(return_value=[])  # type: ignore[method-assign]
         await bot.setup_hook()
         assert {c.name for c in bot.tree.get_commands()} == expected
         assert len(bot._connection._view_store._dynamic_items) == dynamic_items
@@ -172,6 +173,7 @@ async def test_memory_controls_registered(tmp_path: Path) -> None:
         dev_guild_id=None, sync_state_path=tmp_path / "s", on_undo=undo, memory_panel=open_panel
     )
     bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+    bot.tree.fetch_commands = AsyncMock(return_value=[])  # type: ignore[method-assign]
     await bot.setup_hook()
     assert {c.name for c in bot.tree.get_commands()} == {"ping", "memory"}
     # 復原、🔒 開啟
@@ -185,6 +187,7 @@ async def test_tasks_panel_registered(tmp_path: Path) -> None:
 
     bot = ShieldBot(dev_guild_id=None, sync_state_path=tmp_path / "s", tasks_panel=open_panel)
     bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+    bot.tree.fetch_commands = AsyncMock(return_value=[])  # type: ignore[method-assign]
     await bot.setup_hook()
     assert {c.name for c in bot.tree.get_commands()} == {"ping", "tasks"}
     # `&任務` 的「🔒 開啟」
@@ -205,6 +208,7 @@ async def test_task_button_registered_and_start_hook_runs_once(tmp_path: Path) -
         dev_guild_id=None, sync_state_path=tmp_path / "s", on_task=on_task, on_start=on_start
     )
     bot.tree.sync = AsyncMock()  # type: ignore[method-assign]
+    bot.tree.fetch_commands = AsyncMock(return_value=[])  # type: ignore[method-assign]
     await bot.setup_hook()
     assert len(bot._connection._view_store._dynamic_items) == 1  # 繼續 / 停止（#255）
     assert started == [True]
