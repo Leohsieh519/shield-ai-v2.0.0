@@ -54,6 +54,11 @@ def test_tools_without_dependencies_are_left_out() -> None:
     assert [t.name for t in build_tools(deps())] == [n for n in ALL if n not in missing]
 
 
+@pytest.mark.parametrize("fields", [{"exa_key": "k"}, {"searxng_url": "http://s"}])
+def test_web_search_needs_one_source(fields: dict[str, str]) -> None:
+    assert build_tools(deps(**fields))[0].name == "web_search"
+
+
 class _Args(BaseModel):
     pass
 

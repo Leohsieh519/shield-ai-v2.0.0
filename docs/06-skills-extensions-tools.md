@@ -29,7 +29,7 @@
 | | `current_time` | NONE | P1 |
 | | `delegate`（派子 Agent） | NONE | P3 |
 | | `ask_user`（向使用者提問 / 給選項按鈕，見 07 文件 §6） | NONE | P1（基本題型）/ P3（完整） |
-| **資訊** | `web_search`（Exa，可換） | READ_EXTERNAL | P1 |
+| **資訊** | `web_search`（SearXNG 或 Exa） | READ_EXTERNAL | P1 |
 | | `fetch_url` | READ_EXTERNAL | P1 |
 | | `read_attachment`（讀附件、連結、Google 雲端檔案，可分頁，見 12 文件） | READ_EXTERNAL | P2 |
 | **台灣在地** | `cwa_forecast`、`cwa_observation`、`ncdr_alerts` | READ_EXTERNAL | P2（從 v1 移植；`ncdr_suspensions` 無限期延後，見 03 Phase 2） |
@@ -63,12 +63,12 @@
 
 ### 2.3 資訊取得策略：API 優先，瀏覽器最後
 
-**決定：查資料沿用 API**（Exa 搜尋、CWA、NCDR 等），**瀏覽器只當最後手段。**
+**決定：查資料沿用 API**（SearXNG / Exa 搜尋、CWA、NCDR 等），**瀏覽器只當最後手段。**
 
 | 層級 | 工具 | 速度 | 成本 | 什麼時候用 |
 |---|---|---|---|---|
 | 1. 專用 API | `cwa_forecast`、`ncdr_alerts`… | < 1 秒 | 免費 / 極低 | 有專用 API 的資料（天氣、警特報） |
-| 2. 搜尋 API | `web_search`（Exa）＋打開前幾頁 | 2–10 秒 | 每次搜尋計費 | 一般查資料、找來源 |
+| 2. 搜尋 API | `web_search`（SearXNG，備用 Exa）＋打開前幾頁 | 2–10 秒 | SearXNG 免費，Exa 每次計費 | 一般查資料、找來源 |
 | 3. 抓網頁 | `fetch_url`（aiohttp + netguard，在 bot 主機上） | 1–5 秒 | 幾乎免費 | 已經知道網址，且頁面是靜態 HTML |
 | 4. 瀏覽器 | `browser_*`（主機上的 Obscura） | 數秒到數分鐘（要排隊） | 大量 token | 需要登入、需要互動、頁面靠 JavaScript 才能顯示內容 |
 
@@ -91,7 +91,8 @@
 
 **讀得到更多網頁**（#623）：
 
-- **搜尋來源只給網址，內容自己讀**（#626）：來源可以替換（`tools/search.py`，目前是 Exa）。每次搜尋拿 10 筆，程式同時打開前面的網頁，打不開、和讀過的是同一篇時換下一個，直到讀到 5 頁；同一個網站最多 2 頁，每頁最多等 8 秒。每頁只給有關的段落，合計約 8000 字；其他結果列標題、網址與摘要，並標明哪些打不開。
+- **搜尋來源只給網址，內容自己讀**（#626）：來源可以替換（`tools/search.py`）。每次搜尋拿 10 筆，程式同時打開前面的網頁，打不開、和讀過的是同一篇時換下一個，直到讀到 5 頁；同一個網站最多 2 頁，每頁最多等 8 秒。每頁只給有關的段落，合計約 8000 字；其他結果列標題、網址與摘要，並標明哪些打不開。
+- **先用自架的 SearXNG，Exa 當備用**（#639）：設定 `SEARXNG_URL` 才會用，沒填就只用 Exa。下列情況再問 Exa 一次，不多算搜尋次數：SearXNG 失敗、結果不到 5 筆、讀得到的網頁不到 3 頁（Exa 會附全文，補上打不開的網頁）。SearXNG 一次只送一個查詢，失敗後 5 分鐘內直接用 Exa，因為 DuckDuckGo 短時間搜太多次會要求真人驗證。SearXNG 在私人網路裡，不對外開放；bot 主機沒有 root，要經過 `SEARXNG_PROXY_URL` 指定的本機 proxy 連過去。日誌 `web_search_read` 的 `backup` 記錄為什麼用到 Exa（`failed`、`few_results`、`few_pages`），不記關鍵字。
 - **搜尋次數有上限**（#626）：一次回答最多 3 次（`max_searches`），載入 `deep-research` 時 8 次（`max_searches_research`），子 Agent 的算在一起。到上限後不執行也不扣點，還能用 `fetch_url` 打開網頁把回答寫完；每次搜尋結果後面會告訴模型還剩幾次。
 - **搜尋時順便拿全文**：Exa 的搜尋價格包含前 10 筆的全文，不另外收費。先留在記憶體（`tools/pages.py`），網站擋掉自動讀取時才用它，並告訴模型可能不完整。`fetch_url` 一律先自己抓：實測 15 萬字的網頁，Exa 只給 1.8 萬字（#626）。自己抓到的不到它的一半時（驗證頁、靠 JavaScript 顯示的網頁），也改用它。
 - **網頁只留正文**（#626）：不讀選單（`<nav>`、`role=navigation`）與整頁的頁尾；有 `<main>` 時只讀它；沒有 `<main>`、整頁只有一篇 `<article>` 而且佔一半以上時，只讀那一篇。剩下的太少（不到 500 字，又不到原本的一半）時多半是判斷錯了，改給範圍大一點的內容，最後是整頁。使用者訊息裡貼的連結用同一套。標題寫成 Markdown 的 `#`，和 Word 附件相同。

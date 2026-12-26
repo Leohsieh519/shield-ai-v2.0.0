@@ -605,6 +605,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 read_source=sources.read,
                 images=functools.partial(_images, catalog) if catalog.role("image") else None,
                 exa_key=_secret(settings.exa_api_key),
+                searxng_url=_secret(settings.searxng_url),
+                searxng_proxy_url=_secret(settings.searxng_proxy_url),
                 cwa_key=_secret(settings.cwa_api_key),
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
                 episodes=episodes,

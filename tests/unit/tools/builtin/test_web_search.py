@@ -204,6 +204,86 @@ async def test_no_results_and_errors(session: aiohttp.ClientSession) -> None:
     assert result.is_error and result.content == "搜尋服務連線失敗"
 
 
+class Backup:
+    """備用來源；記下被問了幾次。`hits` 是 None 時失敗。"""
+
+    def __init__(self, *hits: Hit, broken: bool = False) -> None:
+        self.hits = hits
+        self.broken = broken
+        self.asked = 0
+
+    async def __call__(self, query: str, count: int) -> list[Hit]:
+        self.asked += 1
+        if self.broken:
+            raise SearchError("備用也失敗")
+        return list(self.hits)
+
+
+async def with_backup(
+    session: aiohttp.ClientSession, main: SearchSource, backup: Backup
+) -> ToolResult:
+    spec = make_web_search(main, session, PageCache(), backup=backup)
+    result: ToolResult = await spec.func(WebSearchArgs(query="柯基犬"), CTX)
+    return result
+
+
+async def fail(query: str, count: int) -> list[Hit]:
+    raise SearchError("主力失敗")
+
+
+async def test_backup_not_asked_when_the_main_source_is_enough(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    backup = Backup(site.hit("ok/9"))
+    hits = [site.hit(f"ok/{n}") for n in range(3)] + [site.hit(f"blocked/{n}") for n in range(2)]
+    result = await with_backup(session, source(*hits), backup)
+    assert (backup.asked, len(result.sources)) == (0, 3)
+
+
+async def test_backup_used_when_the_main_source_fails(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    hit = site.hit("ok/9")
+    result = await with_backup(session, fail, Backup(hit))
+    assert not result.is_error and result.sources == (hit.url,)
+    result = await with_backup(session, fail, Backup(broken=True))
+    assert result.is_error and result.content == "備用也失敗"
+
+
+async def test_backup_adds_to_few_results(session: aiohttp.ClientSession, site: Site) -> None:
+    first, second = site.hit("ok/1"), site.hit("ok/2")
+    result = await with_backup(session, source(first), Backup(second, first))
+    assert result.sources == (second.url, first.url)
+    result = await with_backup(session, source(first), Backup(broken=True))
+    assert result.sources == (first.url,)  # 備用失敗時用現有的
+
+
+async def test_backup_fills_in_unreadable_pages(session: aiohttp.ClientSession, site: Site) -> None:
+    """同一個網址打不開時用備用來源附的全文，讀過的不重開，合計還是 5 頁。"""
+    main = [site.hit("ok/1"), *(site.hit(f"blocked/{n}") for n in range(5))]
+    stored = [site.hit(f"blocked/{n}", text=f"柯基犬的全文 {n}。" * 100) for n in range(2)]
+    backup = Backup(*stored, *(site.hit(f"ok/{n}") for n in range(1, 7)))
+    result = await with_backup(session, source(*main), backup)
+    assert backup.asked == 1
+    want = ["ok/1", "blocked/0", "blocked/1", "ok/2", "ok/3"]
+    assert sorted(result.sources) == sorted(site.url(path) for path in want)
+    assert result.content.count(PARTIAL) == 2 and site.hits.count("/ok/1") == 1
+    assert site.hits.count("/blocked/4") == 1
+    result = await with_backup(session, source(*main), Backup(broken=True))
+    assert not result.is_error and result.sources == (main[0].url,)
+
+
+async def test_backup_skipped_when_time_is_short(
+    session: aiohttp.ClientSession, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(web_search, "READ_TIMEOUT_S", 0)
+    backup = Backup(site.hit("ok/9"))
+    result = await with_backup(
+        session, source(*(site.hit(f"blocked/{n}") for n in range(5))), backup
+    )
+    assert (backup.asked, result.sources) == (0, ())
+
+
 def test_spec_metadata() -> None:
     spec = make_web_search(source(), None, PageCache())  # type: ignore[arg-type]
     assert (spec.name, spec.risk, spec.flag, spec.parallel_safe) == (

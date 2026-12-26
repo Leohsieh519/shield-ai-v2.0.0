@@ -50,7 +50,7 @@ class ToolDeps:
     """工具需要的依賴；由 `app/container.py` 建立。金鑰是 None 的工具不提供。"""
 
     http: aiohttp.ClientSession
-    """一般 session：固定網址的 API（Exa、NCDR proxy）。"""
+    """一般 session：位址固定或來自設定的 API（Exa、SearXNG、NCDR proxy）。"""
     web: aiohttp.ClientSession
     """`netguard.create_session()`：任意網址（使用者的連結、附件、CWA）。"""
     inputs: Inputs
@@ -68,6 +68,8 @@ class ToolDeps:
     images: ImageChain | None = None
     """`image` 角色的模型；沒有設定這個角色時是 None。"""
     exa_key: str | None = None
+    searxng_url: str | None = None
+    searxng_proxy_url: str | None = None
     cwa_key: str | None = None
     ncdr_proxy_url: str | None = None
     episodes: EpisodeStore | None = None
