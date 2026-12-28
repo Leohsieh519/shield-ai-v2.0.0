@@ -9,7 +9,8 @@
 - 「核准」頁：誰能按核准卡（02 §3.3、#279）：觸發者本人（預設）、有指定角色的人、
   只限 Developer。伺服器端的檢查在 `app/approvals.py`。也可以把某些工具設成在這個伺服器
   要先核准（`require_approval:<工具>` 的 `guild` 層；全域要求的這裡取消不了）。
-- 「技能」頁：審核與下架成員分享的 Skill（`skill_review.py`，#322）。
+- 「技能」頁：查看與下架這個伺服器核准的 Skill（`skill_review.py`，#322）；
+  核准、拒絕只有 Developer 可以，在 `/admin`（#651）。
 - 每則伺服器訊息都要查前綴，所以 `ServerSettings` 把設定快取在記憶體；bot 是單一程序，
   寫入時順便更新快取即可。
 """
@@ -25,7 +26,12 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.features import ADMIN_FEATURES, ApprovalOverrides, Feature
 from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES
-from shield_ai.adapters.discord.skill_review import open_share, review_text, share_select
+from shield_ai.adapters.discord.skill_review import (
+    manager_of,
+    open_share,
+    server_text,
+    share_select,
+)
 from shield_ai.adapters.discord.ui import panel
 from shield_ai.skills import UserSkills
 from shield_ai.storage.audit import Change
@@ -240,13 +246,14 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         self.required = required or {}
         """這個伺服器要求核准的工具類別（`ApprovalOverrides.required`）。"""
         self.skills = skills
-        self.pending: list[Share] = []
+        self.pending = 0
+        """這個伺服器等待 Developer 審核的有幾個。"""
         self.approved: list[Share] = []
 
     async def load_skills(self) -> None:
         """讀「技能」頁的資料；開面板與每次處理完之後都要重新讀。"""
         if self.skills is not None:
-            self.pending = await self.skills.pending(self.guild_id)
+            self.pending = len(await self.skills.pending(self.guild_id))
             self.approved = await self.skills.approved(self.guild_id)
 
     def skills_page(self) -> list[ui.Item["ServerPanel"]]:
@@ -255,16 +262,17 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         )
         reload.callback = self._reload_skills  # type: ignore[method-assign]
         items: list[ui.Item[ServerPanel]] = [
-            ui.TextDisplay(review_text(self.pending, self.approved))
+            ui.TextDisplay(server_text(self.pending, len(self.approved)))
         ]
-        for action, placeholder, shares in (
-            ("pending", "查看等待審核的技能…", self.pending),
-            ("approved", "查看已核准的技能…", self.approved),
-        ):
-            if shares:
-                items.append(
-                    share_select(self.custom_id(action), placeholder, shares, self._open_share)
+        if self.approved:
+            items.append(
+                share_select(
+                    self.custom_id("approved"),
+                    "查看已核准的技能…",
+                    self.approved,
+                    self._open_share,
                 )
+            )
         return [*items, ui.ActionRow(reload)]
 
     async def _reload_skills(self, interaction: discord.Interaction) -> None:
@@ -278,7 +286,10 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
             await self.load_skills()
             await self.refresh()
 
-        await open_share(interaction, self.skills, self.guild_id, share_id, changed)
+        # 只從已核准的裡面找：等待中的只有 Developer 能處理（#651）
+        approved = await self.skills.approved(self.guild_id)
+        share = next((s for s in approved if s.id == share_id), None)
+        await open_share(interaction, self.skills, share, manager_of(self.guild_id), changed)
 
     def approver_page(self) -> list[ui.Item["ServerPanel"]]:
         mode = ui.Select["ServerPanel"](

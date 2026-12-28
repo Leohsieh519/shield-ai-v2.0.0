@@ -13,6 +13,7 @@
 - 審查頁：使用者審查佇列（`moderation_events` 的待處理事件）：標記誤判 / 確認、顯示原文
   （按了才解密並寫 `moderation.view` 稽核）、處置（📨 警告、⏳ 冷卻、⛔ 封鎖）。寫入都走
   `ModerationRepo`，事件狀態、黑名單與稽核在同一個交易裡；不能處置 Developer，要先取消指派。
+- 審查頁的「🧩 技能審核」：核准、拒絕、下架分享到伺服器的 Skill（`skill_review.py`，#651）。
 - 功能與工具頁：功能旗標與要核准的工具。旗標是全域 / 這個伺服器 / 指定頻道三層，每項功能設
   開 / 關 / 沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認。原因選填。
   也在這裡選預設的搜尋來源（`SearchDefault`，#639）。
@@ -84,6 +85,7 @@ from shield_ai.adapters.discord.quota_admin import (
     stops_service,
     target_quota_lines,
 )
+from shield_ai.adapters.discord.skill_review import SkillAdminView
 from shield_ai.adapters.discord.system_admin import (
     DEBUG_LIST,
     debug_text,
@@ -131,6 +133,7 @@ from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.safety.moderation.base import ModerationProvider, ModerationUnavailable
+from shield_ai.skills import UserSkills
 from shield_ai.storage.access import Beta, Block
 from shield_ai.storage.audit import Change
 from shield_ai.storage.catalog import (
@@ -345,6 +348,8 @@ class Status:
     """🛡️ 審查佇列待處理的事件數（#207）。"""
     report: StatusReport | None = None
     """模型、費用與主機的統計（#139）。"""
+    pending_skills: int = 0
+    """🛡️ 所有伺服器等待審核的技能數（#651）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -377,6 +382,8 @@ class Home:
     """🛡️ 標成誤判：放行相同內容、解除自動冷卻（#598）。"""
     search: SearchDefault
     """🧰 預設的搜尋來源（#639）。"""
+    skills: UserSkills
+    """🛡️ 審核分享到伺服器的技能（#651）。"""
 
     async def status(self) -> Status:
         return Status(
@@ -385,6 +392,7 @@ class Home:
             await self.fail_open.status(),
             await self.moderation.pending_count(),
             await self.board.report(),
+            await self.skills.pending_count(),
         )
 
 
@@ -411,6 +419,8 @@ def home_text(status: Status) -> str:
         if status.pending
         else "- 🛡️ 審查佇列：沒有待處理的事件"
     )
+    if status.pending_skills:
+        lines.append(f"- 🧩 技能審核：**{status.pending_skills} 個等待中**，到 🛡️ 審查頁處理")
     lines.append("### 費用（全域，台灣時間）")
     for period, (spent, budget) in status.spend.items():
         # 預算 0 就是停止服務（02 §3.4）
@@ -1402,6 +1412,9 @@ class AdminPanel(_StaffOnly, PanelView):
         same = await repo.same_content(event.id)
         return replace(listed, selected=event, strikes=(day, len(strikes)), block=block, same=same)
 
+    async def _mod_skills(self, interaction: discord.Interaction) -> None:
+        await SkillAdminView(self.home.skills, self.interaction_check).show(interaction)
+
     def moderation_page(self) -> list[ui.Item["AdminPanel"]]:
         assert self.queue is not None  # 切換到審查頁時一定先讀過（`_switch`）
         queue = self.queue
@@ -1441,6 +1454,7 @@ class AdminPanel(_StaffOnly, PanelView):
         else:
             nav.append(("mod_everyone", "👥 所有人", style.secondary, self._mod_everyone))
         nav.append(("mod_reload", "🔄 重新整理", style.secondary, self._mod_reload))
+        nav.append(("mod_skills", "🧩 技能審核", style.primary, self._mod_skills))
         rows = [nav]
         selected = queue.selected
         if selected is not None and selected.status == "pending":

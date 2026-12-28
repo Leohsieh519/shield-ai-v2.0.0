@@ -136,6 +136,7 @@ from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.vendors import VENDORS
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Category
+from shield_ai.skills import SkillDraft, UserSkills
 from shield_ai.storage.access import AccessRepo, Beta, Block
 from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.campaigns import CampaignRepo, CampaignStats
@@ -146,6 +147,8 @@ from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import ModerationRepo, NewModerationEvent, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.resets import ResetRepo
+from shield_ai.storage.skill_shares import SkillShareRepo
+from shield_ai.storage.skills import SkillRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
 
@@ -263,6 +266,7 @@ def home(
             clock=lambda: NOW,
         ),
         SearchDefault(AccessRepo(db_sessions), switchable=True),
+        UserSkills(SkillRepo(db_sessions), SkillShareRepo(db_sessions), None, None, builtin=[]),
     )
 
 
@@ -1429,7 +1433,13 @@ async def test_moderation_queue_truncates(catalog: Catalog, home: Home) -> None:
     assert len(panel.queue.events) == 8 and panel.queue.total == 11  # type: ignore[union-attr]
     assert "### 待處理（11）" in _text(panel) and "第 1 / 2 頁" in _text(panel)
     # 沒選事件時沒有處置按鈕
-    assert set(_buttons(panel)) == {"▶ 下一頁", "🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
+    assert set(_buttons(panel)) == {
+        "▶ 下一頁",
+        "🔍 指定使用者",
+        "🔄 重新整理",
+        "🧩 技能審核",
+        FAIL_OPEN,
+    }
 
 
 async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> None:
@@ -1458,6 +1468,7 @@ async def test_moderation_pick_shows_detail(catalog: Catalog, home: Home) -> Non
         "⛔ 封鎖",
         "🔍 指定使用者",
         "🔄 重新整理",
+        "🧩 技能審核",
         FAIL_OPEN,
     }
     assert "狀態：待處理" in text and "判定：擋下" in text
@@ -4386,7 +4397,13 @@ async def test_handled_event_can_be_viewed_but_not_acted_on(catalog: Catalog, ho
     await panel._mod_pick(FakeInteraction(values=[str(done)]))  # type: ignore[arg-type]
     text = _text(panel)
     assert f"### #{done} 詳情" in text and "狀態：⚠️ 確認" in text and "✅ 誤判：" not in text
-    assert set(_buttons(panel)) == {"👁 顯示原文", "🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
+    assert set(_buttons(panel)) == {
+        "👁 顯示原文",
+        "🔍 指定使用者",
+        "🔄 重新整理",
+        "🧩 技能審核",
+        FAIL_OPEN,
+    }
     # 按鈕不畫出來之外，伺服器端也擋：不會把確認改成誤判
     for press in ("_mod_false", "_mod_confirm", "_mod_warn", "_mod_cooldown", "_mod_block"):
         tap = FakeInteraction()
@@ -4401,7 +4418,7 @@ async def test_logged_event_has_no_excerpt_button(catalog: Catalog, home: Home) 
     await panel._mod_filter(FakeInteraction(values=["logged"]))  # type: ignore[arg-type]
     await panel._mod_pick(FakeInteraction(values=[str(logged)]))  # type: ignore[arg-type]
     assert "判定：警告" in _text(panel) and "狀態：只記錄" in _text(panel)
-    assert set(_buttons(panel)) == {"🔍 指定使用者", "🔄 重新整理", FAIL_OPEN}
+    assert set(_buttons(panel)) == {"🔍 指定使用者", "🔄 重新整理", "🧩 技能審核", FAIL_OPEN}
 
 
 # ── 🛡️ 要核准的工具（#279 PR C2b）──
@@ -4548,3 +4565,22 @@ async def test_model_price_from_capabilities(catalog: Catalog, home: Home) -> No
     modal.tier._values = ["plus"]
     await modal.on_submit(FakeInteraction())
     assert "倍率 ×2 ・ 最低等級：進階" in _text(view)
+
+
+async def test_skill_review_from_moderation_page(catalog: Catalog, home: Home) -> None:
+    """🧩 技能審核（#651）：總覽顯示數量，審查頁的按鈕另外開清單；不是 Developer 不能按。"""
+    draft = SkillDraft("週報", "整理週報時使用", "先問期間")
+    assert await home.skills.save(1, draft, guild_id=None, channel_id=1) is None
+    [mine] = await home.skills.owned(1)
+    assert await home.skills.share(1, mine.id, GUILD) is None
+    status = await home.status()
+    assert "🧩 技能審核：**1 個等待中**" in home_text(status)
+    assert "技能審核" not in home_text(IDLE)
+
+    panel = AdminPanel(catalog, no_discover, "developer", home, status)
+    interaction: Any = FakeInteraction()
+    await panel._mod_skills(interaction)
+    view = interaction.response.sent[0][1]
+    assert "等待審核：1 個" in _text(view)
+    stranger: Any = FakeInteraction(user_id=OWNER + 1)
+    assert not await view.interaction_check(stranger)

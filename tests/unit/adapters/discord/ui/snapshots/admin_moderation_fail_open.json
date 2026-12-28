@@ -59,6 +59,13 @@
             "disabled": false,
             "label": "🔄 重新整理",
             "custom_id": "sa:1:panel:admin:moderation.mod_reload"
+          },
+          {
+            "type": 2,
+            "style": 1,
+            "disabled": false,
+            "label": "🧩 技能審核",
+            "custom_id": "sa:1:panel:admin:moderation.mod_skills"
           }
         ]
       },
