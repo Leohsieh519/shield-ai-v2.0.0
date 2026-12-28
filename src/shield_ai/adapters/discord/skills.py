@@ -5,7 +5,7 @@
 - 執行：和 `/問` 相同，只是 Agent 這回合一開始就載入指定的 Skill（`InboundMessage.skill`）。
   名稱不存在時由 Agent 回覆「沒有這個技能」，不送進模型。
 - 建立、編輯：輸入框在 `skill_forms.py`；前綴指令開不了輸入框，請使用者改用 Slash 指令。
-- 分享：把自己的送到目前的伺服器審核，管理員在 `/伺服器設定` 的「技能」頁處理（`skill_review.py`）。
+- 分享：把自己的送審，Developer 在 `/admin` 核准後目前的伺服器才能用（`skill_review.py`，#651）。
 """
 
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -215,8 +215,8 @@ def make_skills_command(
 def shared_text(name: str) -> str:
     return (
         f"📨 已送審技能「{discord.utils.escape_markdown(name.strip())}」。"
-        "管理員會看到完整內容，核准後這個伺服器的人都能用。\n"
-        "-# 管理員在 `/伺服器設定` 的「技能」頁審核；進度可以在 `/技能 列表` 查看。"
+        "輝盾的開發者會看到完整內容，核准後這個伺服器的人都能用。\n"
+        "-# 進度可以在 `/技能 列表` 查看。"
     )
 
 
@@ -254,7 +254,7 @@ def _add_forms(
 
     @group.command(
         name=locale_str("share", zh_TW="分享"),
-        description="把自己的技能送給這個伺服器的管理員審核，核准後大家都能用",
+        description="把自己的技能送給輝盾的開發者審核，核准後這個伺服器的人都能用",
     )
     @app_commands.rename(name=locale_str("name", zh_TW="名稱"))
     @app_commands.describe(name="要分享的技能")

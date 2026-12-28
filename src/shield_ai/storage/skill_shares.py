@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
@@ -31,6 +31,20 @@ class Share:
     name: str
     description: str
     body: str
+    guild_id: int
+
+
+def _share(row: SkillShare, owner_id: int) -> Share:
+    return Share(
+        row.id,
+        row.skill_id,
+        owner_id,
+        row.status,
+        row.name,
+        row.description,
+        row.body,
+        row.guild_id,
+    )
 
 
 ApproveResult = Literal["approved", "missing", "duplicate", "full"]
@@ -68,10 +82,28 @@ class SkillShareRepo:
                 .where(SkillShare.guild_id == guild_id, SkillShare.status == status)
                 .order_by(order)
             )
-            return [
-                Share(r.id, r.skill_id, owner_id, r.status, r.name, r.description, r.body)
-                for r, owner_id in rows
-            ]
+            return [_share(r, owner_id) for r, owner_id in rows]
+
+    async def everywhere(self, status: str, limit: int) -> list[Share]:
+        """所有伺服器某個狀態的分享：等待中的先送的在前，核准的最近核准的在前。"""
+        order = SkillShare.decided_at.desc() if status == APPROVED else SkillShare.id.asc()
+        async with self._sessions() as session:
+            rows = await session.execute(
+                select(SkillShare, UserSkill.owner_id)
+                .join(UserSkill, UserSkill.id == SkillShare.skill_id)
+                .where(SkillShare.status == status)
+                .order_by(order)
+                .limit(limit)
+            )
+            return [_share(r, owner_id) for r, owner_id in rows]
+
+    async def pending_count(self) -> int:
+        """所有伺服器等待中的分享有幾個。"""
+        async with self._sessions() as session:
+            count = await session.scalar(
+                select(func.count()).select_from(SkillShare).where(SkillShare.status == PENDING)
+            )
+            return count or 0
 
     async def statuses(self, owner_id: int, guild_id: int) -> dict[int, set[str]]:
         """自己的 Skill 在這個伺服器的狀態：Skill 編號 → 狀態。"""
@@ -89,7 +121,7 @@ class SkillShareRepo:
     async def request(self, owner_id: int, skill_id: int, guild_id: int, *, now: datetime) -> bool:
         """送審目前的內容，取代上一次等待中或沒通過的；不是自己的 Skill 回傳 False。
 
-        每次都是新的編號：管理員看過舊的內容之後按核准，不會核准到新的內容。
+        每次都是新的編號：Developer 看過舊的內容之後按核准，不會核准到新的內容。
         """
         async with self._sessions.begin() as session:
             await _lock(session)

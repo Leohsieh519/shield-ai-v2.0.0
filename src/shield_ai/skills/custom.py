@@ -4,7 +4,8 @@
 - 說明會進入每次提問的 prompt，所以要短、每人的數量有上限。
 - 存之前名稱、說明與內容都經過內容審查；審查無法使用時不存（fail-closed）。
   審查擋的是違規內容，不保證擋得住 prompt injection：內文照樣標成使用者提供的指示，不擴權。
-- 分享到伺服器要由有「管理伺服器」權限的人看過全文後核准；權限由呼叫端（Discord 面板）檢查。
+- 分享到伺服器要由 Developer 看過全文後核准（#651），伺服器管理員只能下架；
+  權限由呼叫端（Discord 面板）檢查。
 """
 
 import unicodedata
@@ -147,6 +148,17 @@ class UserSkills:
     async def pending(self, guild_id: int) -> list[Share]:
         return await self._shares.listed(guild_id, PENDING)
 
+    async def everywhere(self, limit: int) -> tuple[list[Share], list[Share]]:
+        """所有伺服器等待中的、最近核准的分享，各最多 `limit` 個，給 Developer 審核用。"""
+        return (
+            await self._shares.everywhere(PENDING, limit),
+            await self._shares.everywhere(APPROVED, limit),
+        )
+
+    async def pending_count(self) -> int:
+        """所有伺服器等待審核的分享有幾個。"""
+        return await self._shares.pending_count()
+
     async def share_statuses(self, user_id: int, guild_id: int) -> dict[int, set[str]]:
         """自己的 Skill 在這個伺服器的審核狀態。"""
         return await self._shares.statuses(user_id, guild_id)
@@ -175,7 +187,7 @@ class UserSkills:
         return None if done else SHARE_MISSING
 
     async def unshare(self, guild_id: int, share_id: int, *, actor_id: int) -> str | None:
-        """管理員下架核准過的分享。"""
+        """伺服器管理員或 Developer 下架核准過的分享。"""
         done = await self._shares.remove(guild_id, share_id, actor_id=actor_id, now=self._clock())
         return None if done else SHARE_MISSING
 

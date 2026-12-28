@@ -315,7 +315,7 @@ def test_full_list_fits_in_one_message() -> None:
     from shield_ai.storage.skills import StoredSkill
 
     mine = [StoredSkill(i, "_" * 32, "說" * 100, "b") for i in range(10)]
-    shared = [Share(i, i, 2, "approved", "_" * 32, "明" * 100, "b") for i in range(20)]
+    shared = [Share(i, i, 2, "approved", "_" * 32, "明" * 100, "b", 7) for i in range(20)]
     statuses = {i: ["approved", "pending"] for i in range(10)}
     builtin = load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES)
     text = skills_text(builtin, mine, shared, statuses)
