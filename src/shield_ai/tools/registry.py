@@ -42,6 +42,7 @@ from shield_ai.tools.builtin.discord_lookup import Lookup
 from shield_ai.tools.builtin.image import ImageChain
 from shield_ai.tools.builtin.memory import watch_external
 from shield_ai.tools.pages import PageCache
+from shield_ai.tools.sites import SiteOrderSource, no_order
 from shield_ai.tools.taiwan import cwa_forecast, cwa_observation, ncdr_alerts
 
 
@@ -72,6 +73,8 @@ class ToolDeps:
     searxng_proxy_url: str | None = None
     exa_first: Callable[[], Awaitable[bool]] | None = None
     """兩個搜尋來源都設定時，要不要先問 Exa（`control/search_default.py`）。"""
+    site_order: SiteOrderSource = no_order
+    """搜尋來源的順序（`control/search_sites.py`，#657）。"""
     cwa_key: str | None = None
     ncdr_proxy_url: str | None = None
     episodes: EpisodeStore | None = None

@@ -251,6 +251,22 @@
         ]
       },
       {
+        "type": 10,
+        "content": "### 📰 來源順序\n優先 0 ・ 往後排 0 ・ 最後才用 0 ・ 不使用 0\n-# 搜尋先讀哪些網站、哪些不使用。所有伺服器都一樣，即時生效。"
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "📰 來源順序…",
+            "custom_id": "sa:1:panel:admin:controls.search_sites"
+          }
+        ]
+      },
+      {
         "type": 14,
         "divider": true,
         "spacing": 1

@@ -16,7 +16,7 @@
 - 審查頁的「🧩 技能審核」：核准、拒絕、下架分享到伺服器的 Skill（`skill_review.py`，#651）。
 - 功能與工具頁：功能旗標與要核准的工具。旗標是全域 / 這個伺服器 / 指定頻道三層，每項功能設
   開 / 關 / 沿用上層（`LayeredFlags.set`，和稽核同一個交易）；全域關閉要二次確認。原因選填。
-  也在這裡選預設的搜尋來源（`SearchDefault`，#639）。
+  也在這裡選預設的搜尋來源（`SearchDefault`，#639）、設定來源順序（`SearchSites`，#657）。
 - 方案與額度頁：計費（`billing_admin.py`）、試用活動（`campaign_admin.py`）與配額與預算。配額
   列出預設與覆寫，Modal 設定（`TrialQuota.set`，和稽核同一個交易；留空 = 刪除覆寫），預算設成 0
   要二次確認（`quota_admin.py` 放驗證與頁面文字）。原因選填。
@@ -125,6 +125,7 @@ from shield_ai.control.moderation import (
 )
 from shield_ai.control.quotas import Period, QuotaScope, TrialQuota
 from shield_ai.control.search_default import SearchDefault, Source
+from shield_ai.control.search_sites import SearchSites, parse_domains
 from shield_ai.observability.status import Space, StatusBoard, StatusReport
 from shield_ai.providers.balance import Balance
 from shield_ai.providers.base import ChatRequest, GenParams, Message, ProviderError
@@ -148,6 +149,7 @@ from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.moderation import Cleared, ModerationRepo, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.tiers import TierInfo
+from shield_ai.tools.sites import SiteOrder, Tier
 
 log = structlog.get_logger(__name__)
 
@@ -381,6 +383,7 @@ class Home:
     violations: ViolationRecorder
     """🛡️ 標成誤判：放行相同內容、解除自動冷卻（#598）。"""
     search: SearchDefault
+    sites: SearchSites
     """🧰 預設的搜尋來源（#639）。"""
     skills: UserSkills
     """🛡️ 審核分享到伺服器的技能（#651）。"""
@@ -464,6 +467,24 @@ SEARCH_TEXT = (
 SEARCH_SINGLE = (
     "### 🔎 預設搜尋\n-# `SEARXNG_URL` 和 `EXA_API_KEY` 都設定時才能選；現在只用有設定的那一個。"
 )
+
+
+SITE_TIERS: dict[Tier, tuple[str, str]] = {
+    "first": ("優先", "搜尋結果裡有就先讀"),
+    "later": ("往後排", "排在沒設定的網站後面"),
+    "last": ("最後才用", "其他來源不到 3 頁時才讀"),
+    "blocked": ("不使用", "不讀也不列出；使用者明確要看時才用"),
+}
+
+
+def sites_text(order: SiteOrder) -> str:
+    """只列數量：名單可能很長。"""
+    counts = " ・ ".join(
+        f"{label} {len(getattr(order, tier))}" for tier, (label, _) in SITE_TIERS.items()
+    )
+    return (
+        f"### 📰 來源順序\n{counts}\n-# 搜尋先讀哪些網站、哪些不使用。所有伺服器都一樣，即時生效。"
+    )
 
 
 def flags_text(
@@ -979,6 +1000,7 @@ class AdminPanel(_StaffOnly, PanelView):
         """🧰 功能與工具頁的資料：切換到該頁、換層、選頻道、變更之後、按 🔄 時讀。"""
         self.flag_note = ""
         self.search_source: Source = "searxng"
+        self.site_order = SiteOrder()
         self.quota = QuotaView()
         """💳 配額與預算的資料：切換到方案與額度頁、變更之後、按 🔄 時讀。"""
         self.quota_note = ""
@@ -1670,6 +1692,7 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def reload_flags(self) -> None:
         self.search_source = await self.home.search.current()
+        self.site_order = await self.home.sites.current()
         target = self.flag_target()
         if target is None:
             self.flag_rows = []
@@ -1777,6 +1800,14 @@ class AdminPanel(_StaffOnly, PanelView):
             )
             search.callback = self._search_default  # type: ignore[method-assign]
             items.append(ui.ActionRow(search))
+        sites = ui.Button[AdminPanel](
+            label="📰 來源順序…",
+            style=discord.ButtonStyle.secondary,
+            custom_id=self.custom_id("search_sites"),
+        )
+        sites.callback = self._search_sites  # type: ignore[method-assign]
+        items.append(ui.TextDisplay(sites_text(self.site_order)))
+        items.append(ui.ActionRow(sites))
         return items
 
     def plans_page(self) -> list[ui.Item["AdminPanel"]]:
@@ -1898,6 +1929,10 @@ class AdminPanel(_StaffOnly, PanelView):
         self.flag_note = ""
         await self.reload_flags()
         await interaction.response.edit_message(view=self.render())
+
+    async def _search_sites(self, interaction: discord.Interaction) -> None:
+        self.site_order = await self.home.sites.current()
+        await interaction.response.send_modal(SitesModal(self))
 
     async def _search_default(self, interaction: discord.Interaction) -> None:
         picked = _selected(interaction)
@@ -2527,6 +2562,46 @@ class FlagReasonModal(_StaffOnly, ui.Modal, title="附上原因"):
         await self._panel.apply_flag(
             interaction, FLAG_VALUES[chosen], self.reason.value.strip() or None
         )
+
+
+class SitesModal(_StaffOnly, ui.Modal, title="來源順序"):
+    """每一種一欄，一行一個網域；整份換成送出的內容。"""
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+        self._before = panel.site_order
+        self.fields: dict[Tier, ui.TextInput[SitesModal]] = {}
+        for tier, (label, description) in SITE_TIERS.items():
+            field = ui.TextInput[SitesModal](
+                style=discord.TextStyle.paragraph,
+                default="\n".join(getattr(panel.site_order, tier)) or None,
+                placeholder="一行一個網域，例如 example.com；子網域也算",
+                required=False,
+                max_length=4000,
+            )
+            self.fields[tier] = field
+            self.add_item(ui.Label(text=label, description=description, component=field))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        sites, panel = self._panel.home.sites, self._panel
+        if await sites.current() != self._before:
+            await interaction.response.send_message(
+                "剛才有其他人改了來源順序，這次沒有儲存。請重新打開再改。", ephemeral=True
+            )
+            return
+        try:
+            order = SiteOrder(**{tier: parse_domains(f.value) for tier, f in self.fields.items()})
+            changed = await sites.set(order, actor_id=interaction.user.id)
+        except ValueError as exc:
+            await interaction.response.send_message(f"沒有儲存：{exc}。", ephemeral=True)
+            return
+        _audit(interaction, "search_sites", changed=changed)
+        panel.flag_note = (
+            "✅ 來源順序已更新，下一次搜尋就生效。" if changed else "來源順序沒有變更。"
+        )
+        await panel.reload_flags()
+        await interaction.response.edit_message(view=panel.render())
 
 
 @dataclass(frozen=True, slots=True)

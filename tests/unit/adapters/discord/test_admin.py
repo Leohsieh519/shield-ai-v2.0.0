@@ -66,6 +66,7 @@ from shield_ai.adapters.discord.admin import (
     RolesView,
     Sanction,
     SanctionConfirm,
+    SitesModal,
     Status,
     Target,
     TargetModal,
@@ -130,6 +131,7 @@ from shield_ai.control.quotas import (
     TrialQuota,
 )
 from shield_ai.control.search_default import SearchDefault
+from shield_ai.control.search_sites import SearchSites
 from shield_ai.observability.status import ModelHealth, ModelStats, Space, StatusBoard, StatusReport
 from shield_ai.providers.base import ChatChunk, ChatRequest, ProviderError
 from shield_ai.providers.catalog import Catalog
@@ -152,6 +154,7 @@ from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRecord, UsageRepo
+from shield_ai.tools.sites import SiteOrder
 
 SNAPSHOTS = Path(__file__).parent / "ui" / "snapshots"
 OWNER = 7
@@ -267,6 +270,7 @@ def home(
             clock=lambda: NOW,
         ),
         SearchDefault(AccessRepo(db_sessions), switchable=True),
+        SearchSites(AccessRepo(db_sessions)),
         UserSkills(SkillRepo(db_sessions), SkillShareRepo(db_sessions), None, None, builtin=[]),
     )
 
@@ -3198,6 +3202,7 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "📝 附原因…",
         "🔄 重新整理",
         "🛡️ 要核准的工具…",
+        "📰 來源順序…",
     }
     # 上層（全域預設）關掉的功能，伺服器層沿用上層仍然是關
     assert "📄 產生檔案 · ⛔ 關（全域）" in _text(panel)
@@ -3209,6 +3214,7 @@ async def test_lower_layer_has_no_on_button_and_cannot_open(catalog: Catalog, ho
         "📝 附原因…",
         "🔄 重新整理",
         "🛡️ 要核准的工具…",
+        "📰 來源順序…",
     }
 
 
@@ -3447,6 +3453,51 @@ async def test_search_default(
     assert [(r.actor_id, r.action, r.old, r.new) for r in rows] == [
         (OWNER, "search.default", None, "exa")
     ]
+
+
+async def _submit_sites(panel: AdminPanel, **values: str) -> FakeInteraction:
+    opened = FakeInteraction()
+    await panel._search_sites(opened)  # type: ignore[arg-type]
+    modal = opened.response.modals[0]
+    assert isinstance(modal, SitesModal)
+    for tier, field in modal.fields.items():
+        field._value = values.get(tier, field.default or "")
+    sent = FakeInteraction()
+    await modal.on_submit(sent)  # type: ignore[arg-type]
+    return sent
+
+
+async def test_search_sites(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    await panel._switch(FakeInteraction(values=["controls"]))  # type: ignore[arg-type]
+    assert "優先 0 ・ 往後排 0 ・ 最後才用 0 ・ 不使用 0" in _text(panel)
+    sent = await _submit_sites(
+        panel, first="https://www.News.example/list", blocked="state.example\ncn"
+    )
+    assert sent.response.edited == [panel]
+    assert "優先 1 ・ 往後排 0 ・ 最後才用 0 ・ 不使用 2" in _text(panel)
+    assert (await home.sites.current()).first == ("news.example",)
+    # 再打開時帶入目前的名單，沒改就不寫稽核
+    await _submit_sites(panel)
+    assert "沒有變更" in _text(panel)
+    # 填錯時不儲存，也說明是哪一個
+    for values, reason in (({"later": "news.example"}, "放在兩欄"), ({"last": "壞的"}, "看不懂")):
+        wrong = await _submit_sites(panel, **values)
+        assert reason in str(wrong.response.sent) and not wrong.response.edited
+    rows = await AuditRepo(db_sessions).recent(10)
+    assert [(r.actor_id, r.action) for r in rows] == [(OWNER, "search.sites")]
+
+
+async def test_search_sites_changed_by_someone_else(catalog: Catalog, home: Home) -> None:
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    modal = SitesModal(panel)
+    await home.sites.set(SiteOrder(first=("a.example",)), actor_id=OWNER)
+    sent = FakeInteraction()
+    await modal.on_submit(sent)  # type: ignore[arg-type]
+    assert "其他人改了" in str(sent.response.sent)
+    assert (await home.sites.current()).first == ("a.example",)
 
 
 async def test_search_default_needs_both_sources(
