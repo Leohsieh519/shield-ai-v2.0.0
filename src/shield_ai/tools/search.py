@@ -22,8 +22,13 @@ PAGE_TEXT_CHARS = 50_000
 TIMEOUT_S = 15
 SEARXNG_TIMEOUT_S = 8
 """平常不到 1 秒；太久就改用備用來源。"""
-SEARXNG_ENGINES = ("yahoo", "duckduckgo")
-"""依順序問，有結果就停。"""
+SEARXNG_ENGINES = {"yahoo": "all", "duckduckgo": "zh-TW"}
+"""搜尋網站 → 語言；依順序問，有結果就停。
+
+Yahoo 不限語言：SearXNG 的 Yahoo 不分繁簡，`zh-TW` 會變成只找簡體中文的網頁（#657）。
+"""
+EXA_LOCATION = "TW"
+"""Exa 依使用者的地區調整結果；使用者大多在台灣。"""
 SEARXNG_PAUSE_S = 300
 """失敗後多久不再試：DuckDuckGo 要求真人驗證時，實測約 5 分鐘後恢復。"""
 
@@ -64,12 +69,14 @@ def searxng_source(
     async def search(query: str, count: int) -> list[Hit]:
         async with turn:
             blocked = False
-            for engine in SEARXNG_ENGINES:
+            for engine, language in SEARXNG_ENGINES.items():
                 if clock() < paused_until[engine]:
                     blocked = True
                     continue
                 try:
-                    hits, refused = await _ask_searxng(http, base_url, proxy, query, engine)
+                    hits, refused = await _ask_searxng(
+                        http, base_url, proxy, query, engine, language
+                    )
                 except SearchError:
                     # 連不到 SearXNG，換一個搜尋網站也沒用
                     paused_until.update(dict.fromkeys(SEARXNG_ENGINES, clock() + SEARXNG_PAUSE_S))
@@ -87,13 +94,18 @@ def searxng_source(
 
 
 async def _ask_searxng(
-    http: aiohttp.ClientSession, base_url: str, proxy: str | None, query: str, engine: str
+    http: aiohttp.ClientSession,
+    base_url: str,
+    proxy: str | None,
+    query: str,
+    engine: str,
+    language: str,
 ) -> tuple[list[Hit], bool]:
     """`(結果, 是不是被搜尋網站擋掉)`；連不到 SearXNG 時丟出 `SearchError`。"""
     try:
         async with http.get(
             f"{base_url.rstrip('/')}/search",
-            params={"q": query, "format": "json", "engines": engine},
+            params={"q": query, "format": "json", "engines": engine, "language": language},
             proxy=proxy,
             timeout=aiohttp.ClientTimeout(total=SEARXNG_TIMEOUT_S),
         ) as resp:
@@ -132,6 +144,7 @@ def exa_source(
             "query": query,
             "numResults": count,
             "type": "auto",
+            "userLocation": EXA_LOCATION,
             "contents": {"highlights": True, "text": {"maxCharacters": PAGE_TEXT_CHARS}},
         }
         try:
