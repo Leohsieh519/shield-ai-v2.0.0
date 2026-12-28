@@ -96,7 +96,7 @@ capabilities:
   max_output: 32000
 ```
 
-**思考強度（#115）**：agent loop 每回合都送使用者 `/設定` 的強度（`none` / `low` / `medium` / `high`，預設 `high`，上限 `high`）。Router 依每個模型的 `reasoning` 調整（`router.effort_for`）：`none`（沒寫也是）不送、`always` 關不掉（「關」改送 `low`）、`toggle` 照送；備援模型各自調整。`none` 的送法：OpenAI 格式（Chat Completions、Responses）原樣送 `none`；Anthropic 送 `thinking: {type: "disabled"}`；Gemini 3 關不掉，送 `thinkingLevel: MINIMAL`。在 `/admin` →「🤖 模型」→「🧩 能力」編輯（見 §2）。
+**思考強度（#115）**：agent loop 每回合都送使用者 `/設定` 的強度（`none` / `low` / `medium` / `high`，預設 `high`，上限 `high`）。Router 依每個模型的 `reasoning` 調整（`router.effort_for`）：`none`（沒寫也是）不送、`always` 關不掉（「關」改送 `low`）、`toggle` 照送；備援模型各自調整。`none` 的送法：OpenAI 格式（Chat Completions、Responses）原樣送 `none`；Anthropic 送 `thinking: {type: "disabled"}`；Gemini 3 關不掉，送 `thinkingLevel: MINIMAL`。在 `/admin` →「🤖 模型」→「✏️ 管理模型」編輯（見 §2）。
 
 例如使用者選了不支援 vision 的模型又傳了圖片，Router 會自動把「看圖」這一步交給聊天模型（`default` 與備援）裡第一個能看圖的（#464），或者直接告知使用者，而不是丟一個錯誤出去。
 
@@ -106,11 +106,20 @@ capabilities:
 
 | 區塊 | 操作 |
 |---|---|
-| 供應商 | 列表（狀態、延遲、錯誤率）；「➕ 新增」→ 選內建廠商（base URL 與 `<廠商>_API_KEYS` 自動帶入；主機上有金鑰就直接列出 `/models` 的模型，可以接著新增，#104），或「其他 OpenAI 相容」→ Modal：名稱、base_url、`key_env`；「🧪 測試」打一次最小請求；啟用 / 停用 |
-| 模型 | 列表（狀態、延遲、今日用量、錯誤率，分頁）；「➕ 新增」→ 選供應商 → 列出供應商 `/models` 的模型（或手動輸入）→ Modal：模型 ID、顯示名稱、種類（選單）、價格（每百萬 token）；別名之後加；「🧩 能力」編輯模型能力（#132，見下）、倍率與最低等級（#318）；啟用 / 停用；「🧪 試跑」顯示 token 與費用 |
+| 供應商 | 列表（狀態、延遲、錯誤率）；「➕ 新增」→ 選內建廠商（base URL 與 `<廠商>_API_KEYS` 自動帶入；主機上有金鑰就直接列出 `/models` 的模型，可以接著新增，#104），或「其他 OpenAI 相容」→ Modal：名稱、base_url、`key_env`；「🧪 測試」打一次最小請求；啟用 / 停用在「✏️ 管理模型」 |
+| 模型 | 列表（狀態、延遲、今日用量、錯誤率，分頁）；「➕ 新增」→ 選供應商 → 列出供應商 `/models` 的模型（或手動輸入）→ Modal：模型 ID、顯示名稱、種類（選單）、價格（每百萬 token）；別名之後加；「✏️ 管理模型」修改名稱、價格、能力、倍率與最低等級，啟用 / 停用、刪除（#652，見下）；「🧪 試跑」顯示 token 與費用 |
 | 角色 | 💬 聊天（`default`）、⚙️ 背景工作（`fast`，可以不選 = 跟著聊天模型）、🛡️ 文字審查（`moderation`）、🛡️ 圖片審查（`moderation_image`）、🎨 生圖（`image`）各一列，用選單選主要模型與備援順序（審查模型細節見 02 文件 §4.5）。看圖不用設定：用聊天模型裡第一個能看圖的（#464）。新增 chat 模型時會問能不能看圖 |
 
-**模型能力編輯（#132）**：「🧩 能力」→ 選供應商 → 選 chat 模型，用兩個選單改程式有在讀的能力：`reasoning`（不思考 `none` / 一律思考 `always` / 可切換 `toggle`）與 `vision`（看圖開 / 關）。選了就存：寫進 `models.capabilities_json`、寫稽核（`model.capability`，對象是 `model:<供應商>/<模型 ID>:<能力>`，舊值 → 新值，沒寫過的能力以預設比較，沒有變更不寫）、重新載入目錄，不用重啟，下一次回答就照新的能力送請求。模型列表每個模型後面顯示能力摘要，例如「💭 可切換 · 👁 看圖」。其他能力（`tools`、`max_output` 等）程式還沒有在讀，介面不提供。
+**管理模型（#652）**：「✏️ 管理模型」→ 選供應商 → 選模型（所有種類），同一個畫面處理：
+
+- **名稱與價格**：Modal 修改顯示名稱與價格（留空 = 沒填價格），不用重啟。使用者選過的模型與角色存的是編號，不受影響；新價格只影響之後的費用。
+- **啟用 / 停用**：模型與整個供應商。停用後文字審查會沒有能用的模型時不停用（#102）。
+- **刪除**：在同一個畫面二次確認。還在角色裡（主要或備援）的不能刪，要先換掉；選了它的使用者改回跟隨預設，用量紀錄保留。
+- 不能修改供應商名稱：每分鐘上限、同時請求上限與輸出上限依名稱對應（`providers/vendors.py`）。
+
+角色的選單與摘要都寫「供應商/模型」，同名的模型才分得出來。
+
+**模型能力編輯（#132）**：在「✏️ 管理模型」選 chat 模型，用兩個選單改程式有在讀的能力：`reasoning`（不思考 `none` / 一律思考 `always` / 可切換 `toggle`）與 `vision`（看圖開 / 關）。選了就存：寫進 `models.capabilities_json`、寫稽核（`model.capability`，對象是 `model:<供應商>/<模型 ID>:<能力>`，舊值 → 新值，沒寫過的能力以預設比較，沒有變更不寫）、重新載入目錄，不用重啟，下一次回答就照新的能力送請求。模型列表每個模型後面顯示能力摘要，例如「💭 可切換 · 👁 看圖」。其他能力（`tools`、`max_output` 等）程式還沒有在讀，介面不提供。
 
 同一個畫面的「💳 倍率與等級…」設定 `multiplier`（0 到 100，最多 2 位小數，0 = 不扣點）與 `min_tier`（不限或某個等級），稽核是 `model.price`。只有正式計費時有作用（§4）。
 
@@ -122,6 +131,8 @@ capabilities:
 | 新增模型 | `model.add` | `model:<供應商>/<模型 ID>` | `null` → `{display_name, kind, price_in, price_out, price_cache_hit}` |
 | 啟用 / 停用供應商 | `provider.enabled` | `provider:<供應商>` | `true` → `false`（或相反） |
 | 啟用 / 停用模型 | `model.enabled` | `model:<供應商>/<模型 ID>` | `true` → `false`（或相反） |
+| 改名稱與價格 | `model.edit` | `model:<供應商>/<模型 ID>` | `{display_name, price_in, price_out, price_cache_hit}` → 同樣格式 |
+| 刪除模型 | `model.delete` | `model:<供應商>/<模型 ID>` | `{display_name, kind, price_in, price_out, price_cache_hit}` → `null` |
 | 改角色（主要模型、備援） | `model.role` | `role:<角色>` | `["<供應商>/<模型 ID>", …]` → 同樣格式的新清單（新角色的舊值是 `[]`） |
 | 貼上 / 清掉金鑰 | `provider.key` | `provider:<供應商>` | `{"key": "set" \| "unset"}` → 同樣格式；**只記有沒有設定，不記金鑰的值與密文**。已經有金鑰時再貼上一次算更新（`set` → `set`），本來就沒有時清掉不算變更 |
 | 編輯能力 | `model.capability` | `model:<供應商>/<模型 ID>:<能力>` | 舊值 → 新值（見上「模型能力編輯」） |

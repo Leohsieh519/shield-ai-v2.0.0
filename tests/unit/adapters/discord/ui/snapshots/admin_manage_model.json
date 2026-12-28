@@ -6,25 +6,25 @@
     "components": [
       {
         "type": 10,
-        "content": "### 🧩 deepseek 的模型能力\n**DeepSeek** `deepseek-chat`：沒有設定能力\n倍率 ×1 ・ 最低等級：不限\n-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。倍率與最低等級只有正式計費時有作用。"
+        "content": "### ✏️ deepseek　🟢 啟用中\n**DeepSeek** `deepseek-chat` · chat · 🟢 啟用中\n價格（輸入 / 輸出 / 快取）：0.3 / 1.2 / 0\n能力：沒有設定\n倍率 ×1 ・ 最低等級：不限\n-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。倍率與最低等級只有正式計費時有作用。"
       },
       {
         "type": 1,
         "components": [
           {
             "type": 3,
-            "custom_id": "admin:capability_model",
+            "custom_id": "admin:manage_model",
             "min_values": 1,
             "max_values": 1,
             "disabled": false,
             "required": true,
-            "placeholder": "選要編輯的模型",
+            "placeholder": "選要管理的模型",
             "options": [
               {
-                "label": "DeepSeek",
+                "label": "🟢 DeepSeek",
                 "value": "1",
                 "default": true,
-                "description": "沒有設定能力"
+                "description": "chat · deepseek-chat"
               }
             ]
           }
@@ -94,8 +94,41 @@
             "type": 2,
             "style": 2,
             "disabled": false,
+            "label": "✏️ 名稱與價格…",
+            "custom_id": "admin:manage:edit"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
             "label": "💳 倍率與等級…",
-            "custom_id": "admin:capability_price"
+            "custom_id": "admin:manage:price"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "⚫ 停用",
+            "custom_id": "admin:manage:enabled"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🗑️ 刪除…",
+            "custom_id": "admin:manage:delete"
+          }
+        ]
+      },
+      {
+        "type": 1,
+        "components": [
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "⚫ 停用整個供應商",
+            "custom_id": "admin:manage:provider_enabled"
           }
         ]
       }

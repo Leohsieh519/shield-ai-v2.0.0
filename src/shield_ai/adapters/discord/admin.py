@@ -32,8 +32,8 @@
 
 - 全域指令（D19，2026-12-12 修改）：誰都看得到，權限由程式判斷，只有 Developer 能用
   （02 §1），其他人用了回拒絕訊息；回覆都是 ephemeral。
-- 模型頁的「🧩 能力」：選供應商與 chat 模型後，用選單改 `reasoning` 與 `vision`（05 §2）；
-  寫入走 `Catalog.set_capability`，和稽核在同一個交易裡，沒有變更不寫。
+- 模型頁的「✏️ 管理模型」（05 §2、#652）：選供應商與模型後改名稱、價格、啟用 / 停用、刪除，
+  chat 模型另外可以改 `reasoning`、`vision`、倍率與等級；和稽核在同一個交易裡，沒有變更不寫。
 - 修改都經過 `Catalog`：寫進 DB 後重新載入，不用重啟就生效。
 - 每次變更寫結構化日誌（誰、什麼動作、哪個項目），不含金鑰；能力編輯另外寫 `audit_log`，
   其他模型頁的修改寫入稽核表之後補。
@@ -326,11 +326,11 @@ def page_text(catalog: Catalog) -> str:
     lines.append("### 角色")
     for role, label in ROLES.items():
         empty = "跟著聊天模型" if role == "fast" else "（沒有可用的模型）"
-        chain = " → ".join(m.display_name for m in catalog.role(role)) or empty
+        chain = " → ".join(catalog.label(m) for m in catalog.role(role)) or empty
         lines.append(f"- {label}：{chain}")
     seeing = next((m for m in catalog.role("default") if m.capabilities.get("vision")), None)
-    lines.append(f"- 👁 看圖：{seeing.display_name if seeing else '聊天模型都不能看圖'}（自動）")
-    lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）；💭 思考、👁 看圖在 🧩 能力編輯。")
+    lines.append(f"- 👁 看圖：{catalog.label(seeing) if seeing else '聊天模型都不能看圖'}（自動）")
+    lines.append("-# 價格是每百萬 token 的 USD（輸入 / 輸出）。修改、停用或刪除按 ✏️ 管理模型。")
     return _clip("\n".join(lines), PAGE_CHARS)
 
 
@@ -774,22 +774,6 @@ def notice(text: str) -> ui.LayoutView:
     return view
 
 
-def toggle_options(catalog: Catalog) -> list[discord.SelectOption]:
-    """所有供應商與模型；選單一次放 `MAX_OPTIONS` 個，超過時由 `models_page` 分頁。"""
-    options = []
-    for p in catalog.providers():
-        verb = "停用" if p.enabled else "啟用"
-        options.append(
-            discord.SelectOption(label=f"{verb}供應商 {p.name}"[:100], value=f"p:{p.id}")
-        )
-        for m in catalog.models(p.id):
-            verb = "停用" if m.enabled else "啟用"
-            options.append(
-                discord.SelectOption(label=f"{verb} {m.display_name}"[:100], value=f"m:{m.id}")
-            )
-    return options
-
-
 def masked(keys: Sequence[str]) -> str:
     """金鑰只顯示末四碼（05 §2）。"""
     return "、".join(f"`…{k[-4:]}`" for k in keys)
@@ -826,7 +810,7 @@ def role_options(
     """角色可以選的模型（種類相符、可用），依目錄順序；`chosen` 的預先選好。"""
     return [
         discord.SelectOption(
-            label=m.display_name[:100],
+            label=catalog.label(m)[:100],
             value=str(m.id),
             description=m.model_id[:100],
             default=m.id in chosen,
@@ -913,6 +897,16 @@ async def probe_review(chain: Sequence[ModerationProvider]) -> str:
     return "\n".join(lines)
 
 
+PRICE_LABEL = "每百萬 token 價格 USD（輸入 / 輸出 / 快取）"
+PRICE_HINT = "0.3 / 1.2 / 0.006（可留空，留空不計入預算）"
+
+
+def prices_text(model: ModelRecord) -> str:
+    """`parse_prices` 看得懂的寫法；都是 0（沒填）時是空字串。"""
+    prices = (model.price_in, model.price_out, model.price_cache_hit)
+    return " / ".join(f"{p:.12g}" for p in prices) if any(prices) else ""
+
+
 def parse_prices(text: str) -> tuple[float, float, float]:
     """「輸入 / 輸出 / 快取命中」，每百萬 token；快取命中可省略（等於 0）。
 
@@ -976,8 +970,6 @@ class AdminPanel(_StaffOnly, PanelView):
         """👤 選好的對象；None 是顯示清單。"""
         self.queue: ModerationQueue | None = None
         """🛡️ 審查頁的資料：切換到審查頁、選事件、處理之後、按 🔄 時讀。"""
-        self.toggle_page = 0
-        """🤖 模型頁「啟用 / 停用」選單的第幾頁（從 0 開始）。"""
         self.flag_layer: FlagLayer = "global"
         self.flag_guild: int | None = None
         """開面板的伺服器；切換到功能與工具頁時從 interaction 讀。"""
@@ -2004,54 +1996,23 @@ class AdminPanel(_StaffOnly, PanelView):
             label="🔑 金鑰", style=discord.ButtonStyle.secondary, custom_id=self.custom_id("keys")
         )
         keys.callback = self._keys  # type: ignore[method-assign]
-        capabilities = ui.Button[AdminPanel](
-            label="🧩 能力",
-            style=discord.ButtonStyle.secondary,
-            custom_id=self.custom_id("capabilities"),
+        manage = ui.Button[AdminPanel](
+            label="✏️ 管理模型",
+            style=discord.ButtonStyle.primary,
+            custom_id=self.custom_id("manage"),
         )
-        capabilities.callback = self._capabilities  # type: ignore[method-assign]
+        manage.callback = self._manage  # type: ignore[method-assign]
         balance = ui.Button[AdminPanel](
             label="💰 查額度",
             style=discord.ButtonStyle.secondary,
             custom_id=self.custom_id("balance"),
         )
         balance.callback = self._balance  # type: ignore[method-assign]
-        items: list[ui.Item[AdminPanel]] = [
+        return [
             ui.TextDisplay(page_text(self.catalog)),
-            ui.ActionRow(explore, add, roles, test, keys),
-            ui.ActionRow(capabilities, balance),
+            ui.ActionRow(manage, explore, add),
+            ui.ActionRow(roles, test, keys, balance),
         ]
-        if options := toggle_options(self.catalog):
-            pages = -(-len(options) // MAX_OPTIONS)
-            self.toggle_page = min(self.toggle_page, pages - 1)
-            start = self.toggle_page * MAX_OPTIONS
-            where = f"（{self.toggle_page + 1} / {pages}）" if pages > 1 else ""
-            toggle = ui.Select[AdminPanel](
-                placeholder=f"啟用 / 停用…{where}",
-                options=options[start : start + MAX_OPTIONS],
-                custom_id=self.custom_id("toggle"),
-            )
-            toggle.callback = self._toggle  # type: ignore[method-assign]
-            items.append(ui.ActionRow(toggle))
-            if pages > 1:
-                prev = ui.Button[AdminPanel](
-                    label="◀ 上一頁",
-                    custom_id=self.custom_id("toggle_prev"),
-                    disabled=self.toggle_page == 0,
-                )
-                prev.callback = functools.partial(self._toggle_turn, -1)  # type: ignore[method-assign]
-                nxt = ui.Button[AdminPanel](
-                    label="▶ 下一頁",
-                    custom_id=self.custom_id("toggle_next"),
-                    disabled=self.toggle_page == pages - 1,
-                )
-                nxt.callback = functools.partial(self._toggle_turn, 1)  # type: ignore[method-assign]
-                items.append(ui.ActionRow(prev, nxt))
-        return items
-
-    async def _toggle_turn(self, step: int, interaction: discord.Interaction) -> None:
-        self.toggle_page = max(0, self.toggle_page + step)
-        await interaction.response.edit_message(view=self.render())
 
     async def _add_provider(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(view=VendorPick(self), ephemeral=True)
@@ -2090,36 +2051,15 @@ class AdminPanel(_StaffOnly, PanelView):
         view = ProviderPick(self, providers, purpose=purpose)
         await interaction.response.send_message(view=view, ephemeral=True)
 
-    async def _capabilities(self, interaction: discord.Interaction) -> None:
-        providers = [p for p in self.catalog.providers() if _chat_models(self.catalog, p.id)]
+    async def _manage(self, interaction: discord.Interaction) -> None:
+        providers = list(self.catalog.providers())
         if not providers:
-            await interaction.response.send_message("還沒有 chat 模型。", ephemeral=True)
+            await interaction.response.send_message("還沒有供應商。", ephemeral=True)
             return
-        view = ProviderPick(self, providers, purpose="capabilities")
+        view = ProviderPick(self, providers, purpose="manage")
         await interaction.response.send_message(view=view, ephemeral=True)
 
-    async def _toggle(self, interaction: discord.Interaction) -> None:
-        kind, _, raw = _selected(interaction).partition(":")
-        item_id = int(raw)
-        if kind == "p" and (p := self.catalog.provider(item_id)) is not None:
-            if p.enabled and await self._stops_moderation(
-                interaction, lambda m: m.provider_id == item_id
-            ):
-                return
-            if await self.catalog.set_provider_enabled(
-                item_id, not p.enabled, actor_id=interaction.user.id
-            ):
-                _audit(interaction, "provider_enabled", provider=p.name, enabled=not p.enabled)
-        elif kind == "m" and (m := self.catalog.model(item_id)) is not None:
-            if m.enabled and await self._stops_moderation(interaction, lambda x: x.id == item_id):
-                return
-            if await self.catalog.set_model_enabled(
-                item_id, not m.enabled, actor_id=interaction.user.id
-            ):
-                _audit(interaction, "model_enabled", model=m.model_id, enabled=not m.enabled)
-        await interaction.response.edit_message(view=self.render())
-
-    async def _stops_moderation(
+    async def stops_moderation(
         self, interaction: discord.Interaction, off: Callable[[ModelRecord], bool]
     ) -> bool:
         """停用後 `moderation` 會從能用變成沒有模型時，不停用並提示（#102）。
@@ -3199,7 +3139,7 @@ class RolesView(_StaffOnly, ui.LayoutView):
         for role, label in ROLES.items():
             chain = catalog.role_ids(role)
             if keyless := [
-                m.display_name
+                catalog.label(m)
                 for m in catalog.role(role)
                 if not len(catalog.key_pool(m.provider_id))
             ]:
@@ -3260,6 +3200,9 @@ class RolesView(_StaffOnly, ui.LayoutView):
             await self._save(interaction, role, [])
             return
         first = int(picked[0])
+        if self._panel.catalog.model(first) is None:  # 畫面開著的時候被刪除了
+            await interaction.response.edit_message(view=self.render())
+            return
         rest = [i for i in self._panel.catalog.role_ids(role)[1:] if i != first]
         await self._save(interaction, role, [first, *rest])
 
@@ -3293,94 +3236,150 @@ class RolesView(_StaffOnly, ui.LayoutView):
         await self._panel.refresh()
 
 
-def _chat_models(catalog: Catalog, provider_id: int) -> list[ModelRecord]:
-    """能編輯能力的模型：思考與看圖只對 chat 模型有意義。"""
-    return [m for m in catalog.models(provider_id) if m.kind == "chat"]
+class ManageView(_StaffOnly, ui.LayoutView):
+    """✏️ 管理一個供應商的模型（05 §2、#652）：選模型後改名稱、價格、啟用 / 停用、刪除；
+    chat 模型另外可以改能力（`reasoning`、`vision`，選了就存）、倍率與等級。
 
-
-class CapabilityView(_StaffOnly, ui.LayoutView):
-    """🧩 編輯模型能力（05 §1.1）：先選模型，再用選單改 `reasoning` 與 `vision`。
-
-    選了就存：寫進 DB、寫稽核、重新載入，下一次回答就照新的能力送請求。
+    每次都從目錄讀目前的值；寫進 DB 後重新載入，不用重啟就生效。
     """
 
-    def __init__(
-        self, panel: AdminPanel, provider: ProviderRecord, model_id: int | None = None
-    ) -> None:
+    def __init__(self, panel: AdminPanel, provider_id: int, model_id: int | None = None) -> None:
         super().__init__(timeout=TIMEOUT_S)
-        self._panel, self._provider, self._model_id = panel, provider, model_id
+        self._panel, self._provider_id, self._model_id = panel, provider_id, model_id
         self._page = 0
+        self._note = ""
+        self._deleting = False
+        """按了刪除、等二次確認。"""
         self._tiers: list[TierInfo] = []
         """選了模型之後才讀，顯示最低等級的名稱。"""
         self.render()
 
-    def render(self) -> "CapabilityView":
+    def render(self) -> "ManageView":
         self.clear_items()
         catalog = self._panel.catalog
-        models = _chat_models(catalog, self._provider.id)
-        text = f"### 🧩 {self._provider.name} 的模型能力"
-        pages = page_count(len(models))
-        where = f"（{self._page + 1} / {pages}）" if pages > 1 else ""
-        pick = ui.Select[CapabilityView](
-            placeholder=f"選要編輯的模型{where}",
-            options=[
-                discord.SelectOption(
-                    label=m.display_name[:100],
-                    value=str(m.id),
-                    description=_clip(capability_summary(m.capabilities) or "沒有設定能力", 100),
-                    default=m.id == self._model_id,
-                )
-                for m in on_page(models, self._page)
-            ],
-            custom_id="admin:capability_model",
-        )
-        pick.callback = self._picked  # type: ignore[method-assign]
-        items: list[ui.Item[CapabilityView]] = [ui.TextDisplay(text), ui.ActionRow(pick)]
-        if pages > 1:
-            items.append(turn_buttons("admin:capability", self._page, pages, self._turn))
-        model = catalog.model(self._model_id) if self._model_id is not None else None
+        provider = catalog.provider(self._provider_id)
+        assert provider is not None  # 供應商不能刪除
+        models = catalog.models(provider.id)
+        model = None if self._model_id is None else catalog.model(self._model_id)
+        lines = [f"### ✏️ {provider.name}　{'🟢 啟用中' if provider.enabled else '⚫ 已停用'}"]
+        if self._note:
+            lines.append(self._note)
         if model is not None:
-            caps = {**CAPABILITY_DEFAULTS, **model.capabilities}
-            reasoning = ui.Select[CapabilityView](
-                placeholder="💭 思考",
+            lines += self._model_lines(model)
+        elif not models:
+            lines.append("還沒有模型，請用 ➕ 新增模型。")
+        items: list[ui.Item[ManageView]] = [ui.TextDisplay("\n".join(lines))]
+        if models:
+            pages = page_count(len(models))
+            where = f"（{self._page + 1} / {pages}）" if pages > 1 else ""
+            pick = ui.Select[ManageView](
+                placeholder=f"選要管理的模型{where}",
                 options=[
                     discord.SelectOption(
-                        label=f"思考：{label}", value=value, default=value == caps["reasoning"]
+                        label=f"{'🟢' if m.enabled else '⚫'} {m.display_name}"[:100],
+                        value=str(m.id),
+                        description=_clip(f"{m.kind} · {m.model_id}", 100),
+                        default=m.id == self._model_id,
                     )
-                    for value, label in REASONING.items()
+                    for m in on_page(models, self._page)
                 ],
-                custom_id="admin:capability_reasoning",
+                custom_id="admin:manage_model",
             )
-            reasoning.callback = functools.partial(self._set, "reasoning")  # type: ignore[method-assign]
-            vision = ui.Select[CapabilityView](
-                placeholder="👁 看圖",
-                options=[
-                    discord.SelectOption(
-                        label=f"看圖：{label}",
-                        value=str(on),
-                        default=on == bool(caps["vision"]),
-                    )
-                    for on, label in VISION.items()
-                ],
-                custom_id="admin:capability_vision",
+            pick.callback = self._picked  # type: ignore[method-assign]
+            items.append(ui.ActionRow(pick))
+            if pages > 1:
+                items.append(turn_buttons("admin:manage", self._page, pages, self._turn))
+        if model is not None:
+            if model.kind == "chat":
+                items += self._capability_rows(model)
+            items.append(self._model_buttons(model))
+        items.append(
+            self._buttons(
+                (
+                    f"{'⚫ 停用' if provider.enabled else '🟢 啟用'}整個供應商",
+                    "provider_enabled",
+                    self._toggle_provider,
+                )
             )
-            vision.callback = functools.partial(self._set, "vision")  # type: ignore[method-assign]
-            items[0] = ui.TextDisplay(
-                f"{text}\n**{model.display_name}** `{model.model_id}`："
-                f"{capability_summary(model.capabilities) or '沒有設定能力'}\n"
-                f"{price_text(model, self._tiers)}\n"
-                "-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。"
-                "倍率與最低等級只有正式計費時有作用。"
-            )
-            price = ui.Button[CapabilityView](
-                label="💳 倍率與等級…",
-                style=discord.ButtonStyle.secondary,
-                custom_id="admin:capability_price",
-            )
-            price.callback = self._price  # type: ignore[method-assign]
-            items += [ui.ActionRow(reasoning), ui.ActionRow(vision), ui.ActionRow(price)]
+        )
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
+
+    def _model_lines(self, model: ModelRecord) -> list[str]:
+        lines = [
+            f"**{model.display_name}** `{model.model_id}` · {model.kind}"
+            f" · {'🟢 啟用中' if model.enabled else '⚫ 已停用'}",
+            f"價格（輸入 / 輸出 / 快取）：{prices_text(model) or '未填，不計入預算'}",
+        ]
+        if model.kind == "chat":
+            lines += [
+                f"能力：{capability_summary(model.capabilities) or '沒有設定'}",
+                price_text(model, self._tiers),
+                "-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。"
+                "倍率與最低等級只有正式計費時有作用。",
+            ]
+        if self._deleting:
+            lines.append(
+                "🗑️ **確定要刪除這個模型嗎？** 不能復原，要用時得重新新增。"
+                "選了它的使用者會改回預設模型，用量紀錄會保留。"
+            )
+        return lines
+
+    def _capability_rows(self, model: ModelRecord) -> list[ui.Item["ManageView"]]:
+        caps = {**CAPABILITY_DEFAULTS, **model.capabilities}
+        reasoning = ui.Select[ManageView](
+            placeholder="💭 思考",
+            options=[
+                discord.SelectOption(
+                    label=f"思考：{label}", value=value, default=value == caps["reasoning"]
+                )
+                for value, label in REASONING.items()
+            ],
+            custom_id="admin:capability_reasoning",
+        )
+        reasoning.callback = functools.partial(self._set, "reasoning")  # type: ignore[method-assign]
+        vision = ui.Select[ManageView](
+            placeholder="👁 看圖",
+            options=[
+                discord.SelectOption(
+                    label=f"看圖：{label}", value=str(on), default=on == bool(caps["vision"])
+                )
+                for on, label in VISION.items()
+            ],
+            custom_id="admin:capability_vision",
+        )
+        vision.callback = functools.partial(self._set, "vision")  # type: ignore[method-assign]
+        return [ui.ActionRow(reasoning), ui.ActionRow(vision)]
+
+    def _model_buttons(self, model: ModelRecord) -> ui.ActionRow["ManageView"]:
+        if self._deleting:
+            return self._buttons(
+                ("🗑️ 確定刪除", "delete_confirm", self._delete),
+                ("取消", "delete_cancel", self._show),
+            )
+        buttons = [("✏️ 名稱與價格…", "edit", self._edit)]
+        if model.kind == "chat":
+            buttons.append(("💳 倍率與等級…", "price", self._price))
+        return self._buttons(
+            *buttons,
+            ("⚫ 停用" if model.enabled else "🟢 啟用", "enabled", self._toggle_model),
+            ("🗑️ 刪除…", "delete", self._ask_delete),
+        )
+
+    def _buttons(
+        self, *buttons: tuple[str, str, Callable[[discord.Interaction], Awaitable[None]]]
+    ) -> ui.ActionRow["ManageView"]:
+        row = ui.ActionRow[ManageView]()
+        for label, action, callback in buttons:
+            style = discord.ButtonStyle
+            button = ui.Button[ManageView](
+                label=label,
+                style=style.danger if action == "delete_confirm" else style.secondary,
+                custom_id=f"admin:manage:{action}",
+            )
+            button.callback = callback  # type: ignore[assignment, method-assign]
+            row.add_item(button)
+        return row
 
     async def _turn(self, step: int, interaction: discord.Interaction) -> None:
         self._page = max(0, self._page + step)
@@ -3390,23 +3389,40 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
         self._model_id = int(_selected(interaction))
         await self._show(interaction)
 
-    async def _show(self, interaction: discord.Interaction) -> None:
+    async def _show(self, interaction: discord.Interaction, note: str = "") -> None:
+        """重畫這個視窗；離開刪除的確認。"""
+        self._note, self._deleting = note, False
         self._tiers = await self._panel.home.billing.tiers()
         await interaction.response.edit_message(view=self.render())
 
-    async def _price(self, interaction: discord.Interaction) -> None:
+    async def _saved(self, interaction: discord.Interaction, note: str = "") -> None:
+        """改完之後：重畫這個視窗與模型頁。"""
+        await self._show(interaction, note)
+        await self._panel.refresh()
+
+    async def _current(self, interaction: discord.Interaction) -> ModelRecord | None:
+        """選好的模型；開著的時候被刪掉了就說明並重畫。"""
         assert self._model_id is not None
         model = self._panel.catalog.model(self._model_id)
-        assert model is not None
-        tiers = await self._panel.home.billing.tiers()
-        await interaction.response.send_modal(
-            PriceModal(self._panel.catalog, model, tiers, self.interaction_check, self._show)
-        )
+        if model is None:
+            await self._show(interaction, "⚠️ 這個模型已經被刪除。")
+        return model
+
+    async def _edit(self, interaction: discord.Interaction) -> None:
+        if (model := await self._current(interaction)) is not None:
+            modal = EditModelModal(self._panel, model, self._saved)
+            await interaction.response.send_modal(modal)
+
+    async def _price(self, interaction: discord.Interaction) -> None:
+        if (model := await self._current(interaction)) is not None:
+            tiers = await self._panel.home.billing.tiers()
+            await interaction.response.send_modal(
+                PriceModal(self._panel.catalog, model, tiers, self.interaction_check, self._show)
+            )
 
     async def _set(self, key: str, interaction: discord.Interaction) -> None:
-        assert self._model_id is not None
-        model = self._panel.catalog.model(self._model_id)
-        assert model is not None
+        if (model := await self._current(interaction)) is None:
+            return
         raw = _selected(interaction)
         value: str | bool = raw if key == "reasoning" else raw == "True"
         old = {**CAPABILITY_DEFAULTS, **model.capabilities}[key]
@@ -3421,8 +3437,91 @@ class CapabilityView(_StaffOnly, ui.LayoutView):
                 old=old,
                 new=value,
             )
+        await self._saved(interaction)
+
+    async def _toggle_model(self, interaction: discord.Interaction) -> None:
+        if (model := await self._current(interaction)) is None:
+            return
+        if model.enabled and await self._panel.stops_moderation(
+            interaction, lambda m: m.id == model.id
+        ):
+            return
+        enabled = not model.enabled
+        if await self._panel.catalog.set_model_enabled(
+            model.id, enabled, actor_id=interaction.user.id
+        ):
+            _audit(interaction, "model_enabled", model=model.model_id, enabled=enabled)
+        await self._saved(interaction)
+
+    async def _toggle_provider(self, interaction: discord.Interaction) -> None:
+        provider = self._panel.catalog.provider(self._provider_id)
+        assert provider is not None
+        if provider.enabled and await self._panel.stops_moderation(
+            interaction, lambda m: m.provider_id == provider.id
+        ):
+            return
+        enabled = not provider.enabled
+        if await self._panel.catalog.set_provider_enabled(
+            provider.id, enabled, actor_id=interaction.user.id
+        ):
+            _audit(interaction, "provider_enabled", provider=provider.name, enabled=enabled)
+        await self._saved(interaction)
+
+    async def _ask_delete(self, interaction: discord.Interaction) -> None:
+        self._note, self._deleting = "", True
         await interaction.response.edit_message(view=self.render())
-        await self._panel.refresh()
+
+    async def _delete(self, interaction: discord.Interaction) -> None:
+        if (model := await self._current(interaction)) is None:
+            return
+        used = await self._panel.catalog.delete_model(model.id, actor_id=interaction.user.id)
+        if used:
+            names = "、".join(ROLES.get(role, role) for role in used)
+            await self._show(
+                interaction, f"⚠️ 沒有刪除：它還在當「{names}」，請先在 🎭 角色換掉（含備援）。"
+            )
+            return
+        _audit(interaction, "model_deleted", model=model.model_id)
+        self._model_id = None
+        await self._saved(interaction, f"✅ 已刪除 **{model.display_name}**。")
+
+
+class EditModelModal(_StaffOnly, ui.Modal, title="名稱與價格"):
+    def __init__(
+        self,
+        panel: AdminPanel,
+        model: ModelRecord,
+        saved: Callable[[discord.Interaction], Awaitable[None]],
+    ) -> None:
+        super().__init__()
+        self._panel, self._model, self._saved = panel, model, saved
+        self.display_name: ui.TextInput[EditModelModal] = ui.TextInput(
+            label="顯示名稱", default=model.display_name, max_length=100
+        )
+        self.prices: ui.TextInput[EditModelModal] = ui.TextInput(
+            label=PRICE_LABEL,
+            placeholder=PRICE_HINT,
+            default=prices_text(model) or None,
+            required=False,
+        )
+        self.add_item(self.display_name)
+        self.add_item(self.prices)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        name = self.display_name.value.strip()
+        if not name:
+            await interaction.response.send_message("名稱不能是空白。", ephemeral=True)
+            return
+        try:
+            prices = parse_prices(self.prices.value)
+        except ValueError as exc:
+            await interaction.response.send_message(f"價格格式不對：{exc}", ephemeral=True)
+            return
+        if await self._panel.catalog.edit_model(
+            self._model.id, name, prices, actor_id=interaction.user.id
+        ):
+            _audit(interaction, "model_edited", model=self._model.model_id)
+        await self._saved(interaction)
 
 
 class QueueUserModal(_StaffOnly, ui.Modal, title="🔍 指定使用者"):
@@ -3530,7 +3629,7 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
         panel: AdminPanel,
         providers: list[ProviderRecord],
         *,
-        purpose: Literal["explore", "test", "keys", "capabilities", "balance"] = "explore",
+        purpose: Literal["explore", "test", "keys", "manage", "balance"] = "explore",
         pages: list[str] | None = None,
         page: int = 0,
         note: str = "",
@@ -3543,7 +3642,7 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
             "test": ("要測試哪個供應商？", "admin:test_provider"),
             "balance": ("要查哪個供應商的額度？", "admin:balance_provider"),
             "keys": ("要設定哪個供應商的金鑰？", "admin:keys_provider"),
-            "capabilities": ("要編輯哪個供應商的模型能力？", "admin:capability_provider"),
+            "manage": ("要管理哪個供應商的模型？", "admin:manage_provider"),
         }[purpose]
         select = ui.Select[ProviderPick](
             placeholder=placeholder,
@@ -3575,8 +3674,8 @@ class ProviderPick(_StaffOnly, ui.LayoutView):
         if self._purpose == "keys":
             await interaction.response.send_modal(KeysModal(self._panel, provider))
             return
-        if self._purpose == "capabilities":
-            await interaction.response.edit_message(view=CapabilityView(self._panel, provider))
+        if self._purpose == "manage":
+            await interaction.response.edit_message(view=ManageView(self._panel, provider.id))
             return
         await interaction.response.defer()
         if self._purpose == "balance":
@@ -3808,8 +3907,8 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
             ],
         )
         self.prices: ui.TextInput[ModelModal] = ui.TextInput(
-            label="每百萬 token 價格 USD（輸入 / 輸出 / 快取）",
-            placeholder="0.3 / 1.2 / 0.006（可留空，留空不計入預算）",
+            label=PRICE_LABEL,
+            placeholder=PRICE_HINT,
             default=price or None,
             required=False,
         )
