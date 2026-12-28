@@ -1,6 +1,6 @@
 """模型目錄資料表的 repository（05 §8）。
 
-讀取、「空的時候匯入一次」，以及 `/admin` 用的新增、啟用 / 停用、設定角色。
+讀取、「空的時候匯入一次」，以及 `/admin` 用的新增、修改、刪除、啟用 / 停用、設定角色。
 執行期由 `providers.catalog.Catalog` 讀進記憶體使用（#88）。
 """
 
@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
@@ -219,6 +219,46 @@ class CatalogRepo:
             add_audit(session, change, not enabled, enabled, now)
             return True
 
+    async def edit_model(
+        self,
+        model_id: int,
+        display_name: str,
+        prices: tuple[float, float, float],
+        *,
+        change: Change,
+        now: datetime,
+    ) -> bool:
+        """改顯示名稱與價格（輸入 / 輸出 / 快取命中），回傳有沒有實際變更；和稽核在同一個交易裡。"""
+        async with self._sessions.begin() as session:
+            row = await session.get(Model, model_id)
+            assert row is not None
+            old = _details(row)
+            row.display_name = display_name
+            row.price_in, row.price_out, row.price_cache_hit = prices
+            new = _details(row)
+            if old == new:
+                return False
+            add_audit(session, change, old, new, now)
+            return True
+
+    async def delete_model(self, model_id: int, *, change: Change, now: datetime) -> list[str]:
+        """刪除模型，和稽核在同一個交易裡。還在角色裡（主要或備援）時不刪，回傳那些角色。
+
+        選了它的使用者改回跟隨預設；用量紀錄存的是模型 ID 文字，不受影響。
+        """
+        async with self._sessions.begin() as session:
+            row = await session.get(Model, model_id)
+            assert row is not None
+            # 備援是 JSON 陣列，沒有外鍵擋著，要自己查
+            roles = (await session.scalars(select(ModelRole))).all()
+            used = [r.role for r in roles if model_id in (r.model_id, *r.fallback_ids)]
+            if used:
+                return used
+            await session.execute(delete(UserModelPref).where(UserModelPref.model_id == model_id))
+            add_audit(session, change, {**_details(row), "kind": row.kind}, None, now)
+            await session.delete(row)
+            return []
+
     async def set_capability(
         self, model_id: int, key: str, value: str | bool, *, change: Change, now: datetime
     ) -> bool:
@@ -376,6 +416,16 @@ async def _add_model(session: AsyncSession, provider_id: int, m: NewModel, order
 def _key_state(sealed: bytes | None) -> dict[str, str]:
     """稽核只記有沒有設定金鑰，絕不記金鑰（或密文）。"""
     return {"key": "unset" if sealed is None else "set"}
+
+
+def _details(row: Model) -> dict[str, Any]:
+    """稽核記的名稱與價格。"""
+    return {
+        "display_name": row.display_name,
+        "price_in": row.price_in,
+        "price_out": row.price_out,
+        "price_cache_hit": row.price_cache_hit,
+    }
 
 
 async def _model_refs(session: AsyncSession, ids: Sequence[int]) -> dict[int, str]:

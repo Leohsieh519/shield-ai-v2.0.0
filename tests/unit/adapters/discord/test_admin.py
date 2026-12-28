@@ -38,11 +38,11 @@ from shield_ai.adapters.discord.admin import (
     BetaRemoveModal,
     BlockConfirm,
     BlockModal,
-    CapabilityView,
     CooldownModal,
     DebugOnModal,
     DebugViewer,
     DeveloperModal,
+    EditModelModal,
     FailOpenConfirm,
     FailOpenModal,
     FlagConfirm,
@@ -51,6 +51,7 @@ from shield_ai.adapters.discord.admin import (
     KeysModal,
     KillConfirm,
     KillReasonModal,
+    ManageView,
     ModelModal,
     ModelPick,
     ModerationQueue,
@@ -336,7 +337,7 @@ def test_page_text(catalog: Catalog) -> None:
     text = page_text(catalog)
     assert "🟢 deepseek" in text and "金鑰 `DS_KEYS`（2 把）" in text
     assert "DeepSeek `deepseek-chat` · chat · $0.3 / $1.2" in text
-    assert "💬 聊天：DeepSeek" in text and "🛡️ 文字審查：（沒有可用的模型）" in text
+    assert "💬 聊天：deepseek/DeepSeek" in text and "🛡️ 文字審查：（沒有可用的模型）" in text
     # 沒設定背景工作：跟著聊天模型；看圖自動挑（#464）
     assert "⚙️ 背景工作：跟著聊天模型" in text and "👁 看圖：聊天模型都不能看圖（自動）" in text
     assert "sk-secret" not in text
@@ -407,12 +408,13 @@ async def test_owner_gets_ephemeral_panel(catalog: Catalog, home: Home) -> None:
 async def test_toggle_model_and_audit(catalog: Catalog, home: Home) -> None:
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     model = catalog.models()[0]
-    interaction = FakeInteraction(values=[f"m:{model.id}"])
+    view = ManageView(panel, model.provider_id, model.id)
+    interaction = FakeInteraction()
     with capture_logs() as logs:
-        await panel._toggle(interaction)  # type: ignore[arg-type]
+        await view._toggle_model(interaction)  # type: ignore[arg-type]
     assert not catalog.model(model.id).enabled  # type: ignore[union-attr]
     assert catalog.role("default") == ()
-    assert interaction.response.edited == [panel]
+    assert interaction.response.edited == [view] and "⚫ 已停用" in _text(view)
     assert logs[-1]["action"] == "model_enabled" and logs[-1]["user_id"] == OWNER
 
 
@@ -688,8 +690,8 @@ async def test_roles_warn_about_missing_keys(catalog: Catalog, home: Home) -> No
     view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
     shown = str(view.to_components())  # type: ignore[no-untyped-call]
     assert (
-        "⚠️ 🛡️ 文字審查：Titan 沒有金鑰，輪到時會失敗。" in shown
-        and "聊天：DeepSeek 沒有" not in shown
+        "⚠️ 🛡️ 文字審查：aither/Titan 沒有金鑰，輪到時會失敗。" in shown
+        and "聊天：deepseek/DeepSeek 沒有" not in shown
     )
 
 
@@ -746,7 +748,7 @@ async def test_background_role_can_be_cleared(catalog: Catalog, home: Home) -> N
     assert "admin:role:vision" not in picks
     await view._primary("fast", FakeInteraction(values=[str(v3)]))  # type: ignore[arg-type]
     assert ids(catalog, "fast") == ["deepseek-v3"]
-    assert "⚙️ 背景工作：V3" in page_text(catalog)
+    assert "⚙️ 背景工作：deepseek/V3" in page_text(catalog)
     clear = FakeInteraction(values=[])
     await view._primary("fast", clear)  # type: ignore[arg-type]
     assert catalog.role_ids("fast") == () and clear.response.edited == [view]
@@ -755,7 +757,7 @@ async def test_background_role_can_be_cleared(catalog: Catalog, home: Home) -> N
     # 看圖：聊天順序裡第一個標記能看圖的
     await catalog.set_role("default", [r1, v3], actor_id=OWNER)
     await catalog.set_capability(v3, "vision", True, actor_id=OWNER)
-    assert "👁 看圖：V3（自動）" in page_text(catalog)
+    assert "👁 看圖：deepseek/V3（自動）" in page_text(catalog)
 
 
 async def test_fallbacks_follow_catalog_order(catalog: Catalog, home: Home) -> None:
@@ -782,21 +784,6 @@ async def add_many(catalog: Catalog, count: int) -> list[int]:
         await catalog.add_model(provider, NewModel(f"m{i}", f"M{i}", "chat"), actor_id=OWNER)
         for i in range(count)
     ]
-
-
-async def test_toggle_pages_reach_every_model(catalog: Catalog, home: Home) -> None:
-    added = await add_many(catalog, 30)
-    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    last = f'"value": "m:{added[-1]}"'
-
-    def page() -> str:
-        panel.page = panel.panel.page("models", "developer") or panel.page
-        return json.dumps(panel.render().to_components(), ensure_ascii=False)  # type: ignore[no-untyped-call]
-
-    assert "（1 / 2）" in page() and last not in page()
-    await panel._toggle_turn(1, FakeInteraction())  # type: ignore[arg-type]
-    assert "（2 / 2）" in page() and last in page()
-    assert within_limits(panel)
 
 
 async def test_unlisted_fallback_survives_edit(catalog: Catalog, home: Home) -> None:
@@ -945,8 +932,9 @@ async def test_toggle_last_moderation_model_refused(catalog: Catalog, home: Home
     # #102：停用最後一個審查模型，bot 會拒絕所有訊息（fail-closed），所以不停用
     (guard,) = await _guarded(catalog, "guard")
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    interaction = FakeInteraction(values=[f"m:{guard}"])
-    await panel._toggle(interaction)  # type: ignore[arg-type]
+    interaction = FakeInteraction()
+    view = ManageView(panel, catalog.model(guard).provider_id, guard)  # type: ignore[union-attr]
+    await view._toggle_model(interaction)  # type: ignore[arg-type]
     assert catalog.model(guard).enabled  # type: ignore[union-attr]
     assert "沒有能用的審查模型" in (interaction.response.sent[0][0] or "")
     assert interaction.response.edited == []
@@ -955,8 +943,9 @@ async def test_toggle_last_moderation_model_refused(catalog: Catalog, home: Home
 async def test_toggle_moderation_provider_refused(catalog: Catalog, home: Home) -> None:
     await _guarded(catalog, "guard-a", "guard-b")
     nim = catalog.providers()[-1]
-    interaction = FakeInteraction(values=[f"p:{nim.id}"])
-    await AdminPanel(catalog, no_discover, "developer", home, IDLE)._toggle(interaction)  # type: ignore[arg-type]
+    interaction = FakeInteraction()
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    await ManageView(panel, nim.id)._toggle_provider(interaction)  # type: ignore[arg-type]
     assert catalog.provider(nim.id).enabled  # type: ignore[union-attr]
     assert interaction.response.sent
 
@@ -965,9 +954,10 @@ async def test_toggle_moderation_model_with_backup(catalog: Catalog, home: Home)
     # 還有備援的話照常停用；重新啟用也不擋
     first, _ = await _guarded(catalog, "guard-a", "guard-b")
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    view = ManageView(panel, catalog.model(first).provider_id, first)  # type: ignore[union-attr]
     for enabled in (False, True):
-        interaction = FakeInteraction(values=[f"m:{first}"])
-        await panel._toggle(interaction)  # type: ignore[arg-type]
+        interaction = FakeInteraction()
+        await view._toggle_model(interaction)  # type: ignore[arg-type]
         assert catalog.model(first).enabled is enabled  # type: ignore[union-attr]
         assert interaction.response.sent == []
 
@@ -1039,8 +1029,9 @@ async def test_model_page_writes_are_audited(
     await roles._fallbacks("default", FakeInteraction(user_id=DEV, values=[]))  # type: ignore[arg-type]
     await roles._fallbacks("default", FakeInteraction(user_id=DEV, values=[str(v3.id)]))  # type: ignore[arg-type]
     # 啟用 / 停用
-    await panel._toggle(FakeInteraction(user_id=DEV, values=[f"m:{v3.id}"]))  # type: ignore[arg-type]
-    await panel._toggle(FakeInteraction(user_id=DEV, values=[f"p:{provider.id}"]))  # type: ignore[arg-type]
+    view = ManageView(panel, provider.id, v3.id)
+    await view._toggle_model(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
+    await view._toggle_provider(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
 
     rows = (await _runtime_audit(db_sessions))[1:]  # 第一筆是指派 Developer
     assert [r[:3] for r in rows] == [
@@ -2227,7 +2218,7 @@ async def test_developer_can_use_model_page_views(catalog: Catalog, home: Home) 
         KeysModal(panel, provider),
         ModelModal(panel, provider, None),
         ProviderModal(panel),
-        CapabilityView(panel, provider),
+        ManageView(panel, provider.id),
     ]
     for view in views:
         assert await view.interaction_check(FakeInteraction(user_id=DEV)), view  # type: ignore[arg-type]
@@ -2831,16 +2822,16 @@ async def _edit_capability(
     key: str,
     value: str,
     user: int = OWNER,
-) -> CapabilityView:
-    """走完整條路：🧩 能力 → 選供應商 → 選模型 → 改一項。"""
+) -> ManageView:
+    """走完整條路：✏️ 管理模型 → 選供應商 → 選模型 → 改一項。"""
     start = FakeInteraction(user_id=user)
-    await panel._capabilities(start)  # type: ignore[arg-type]
+    await panel._manage(start)  # type: ignore[arg-type]
     pick = start.response.sent[0][1]
     assert isinstance(pick, ProviderPick)
     chose = FakeInteraction(user_id=user, values=[str(provider.id)])
     await pick._picked(chose)  # type: ignore[arg-type]
     view = chose.response.edited[0]
-    assert isinstance(view, CapabilityView)
+    assert isinstance(view, ManageView)
     await view._picked(FakeInteraction(user_id=user, values=[str(model_id)]))  # type: ignore[arg-type]
     select = f"admin:capability_{key}"
     callback = next(
@@ -2926,34 +2917,115 @@ async def test_capability_view_is_staff_only(catalog: Catalog, home: Home) -> No
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     provider = catalog.providers()[0]
     for view in (
-        CapabilityView(panel, provider),
-        ProviderPick(panel, [provider], purpose="capabilities"),
+        ManageView(panel, provider.id),
+        ProviderPick(panel, [provider], purpose="manage"),
     ):
         denied = FakeInteraction(user_id=99)
         assert not await view.interaction_check(denied)  # type: ignore[arg-type]
         assert denied.response.sent == [(DENIED, None)]
     # 被取消 Developer 之後，已經開著的編輯視窗立刻失效
     await make_developer(home)
-    view = CapabilityView(panel, provider)
+    view = ManageView(panel, provider.id)
     assert await view.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
     await home.access.set_role(DEV, Role.USER, actor_id=OWNER, reason=None)
     assert not await view.interaction_check(FakeInteraction(user_id=DEV))  # type: ignore[arg-type]
 
 
-async def test_capability_button_lists_providers_with_chat_models(
+async def test_moderation_model_has_no_capabilities_but_can_be_managed(
     catalog: Catalog, home: Home
 ) -> None:
+    (guard,) = await _guarded(catalog, "guard")
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    guards = NewProvider(
-        "guards", "openai_chat", "https://g", "G", (NewModel("g", "G", "moderation"),)
-    )
-    await catalog.add_provider(guards, actor_id=OWNER)
-    interaction = FakeInteraction()
-    await panel._capabilities(interaction)  # type: ignore[arg-type]
-    view = interaction.response.sent[0][1]
-    select = next(c for c in view.walk_children() if isinstance(c, discord.ui.Select))
-    # 只有審查模型的供應商不列出
-    assert [o.label for o in select.options] == ["deepseek"]
+    view = ManageView(panel, catalog.model(guard).provider_id, guard)  # type: ignore[union-attr]
+    labels = set(_buttons(view))
+    assert {"✏️ 名稱與價格…", "⚫ 停用", "🗑️ 刪除…"} <= labels and "💳 倍率與等級…" not in labels
+    selects = [c for c in view.walk_children() if isinstance(c, discord.ui.Select)]
+    assert [s.custom_id for s in selects] == ["admin:manage_model"]
+
+
+async def test_rename_and_reprice_model(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """#652：改名稱與價格不用重啟；角色與使用者選過的模型不受影響。"""
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    model = catalog.models()[0]
+    await catalog.set_user_pref(7, model.id)
+    view = ManageView(panel, model.provider_id, model.id)
+
+    async def submit(name: str, prices: str) -> FakeInteraction:
+        click = FakeInteraction()
+        await view._edit(click)  # type: ignore[arg-type]
+        [modal] = click.response.modals
+        assert isinstance(modal, EditModelModal)
+        fill(modal, display_name=name, prices=prices)
+        done = FakeInteraction()
+        await modal.on_submit(done)  # type: ignore[arg-type]
+        return done
+
+    opened = FakeInteraction()
+    await view._edit(opened)  # type: ignore[arg-type]
+    assert opened.response.modals[0].display_name.default == "DeepSeek"
+    assert opened.response.modals[0].prices.default == "0.3 / 1.2 / 0"
+
+    await submit(" 快速版 ", "0.5 / 2 / 0.01")
+    renamed = catalog.model(model.id)
+    assert renamed is not None and catalog.label(renamed) == "deepseek/快速版"
+    assert (renamed.price_in, renamed.price_out, renamed.price_cache_hit) == (0.5, 2, 0.01)
+    assert "**快速版** `deepseek-chat`" in _text(view) and "0.5 / 2 / 0.01" in _text(view)
+    assert catalog.role("default") == (renamed,) and await catalog.user_pref(7) == model.id
+
+    await submit("快速版", "0.5 / 2 / 0.01")  # 沒有變更：不寫稽核
+    for name, prices in (("  ", ""), ("快速版", "abc")):
+        assert (await submit(name, prices)).response.sent
+    old = {"display_name": "DeepSeek", "price_in": 0.3, "price_out": 1.2, "price_cache_hit": 0}
+    new = {"display_name": "快速版", "price_in": 0.5, "price_out": 2, "price_cache_hit": 0.01}
+    assert await _runtime_audit(db_sessions) == [
+        (OWNER, "model.edit", "model:deepseek/deepseek-chat", old, new, None)
+    ]
+
+
+async def test_delete_model(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """#652：確認後才刪除；選了它的使用者改回預設；別的視窗還開著時說明已經刪除。"""
+    [extra] = await add_many(catalog, 1)
+    await catalog.set_user_pref(7, extra)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    provider = catalog.providers()[0].id
+    view, stale = ManageView(panel, provider, extra), ManageView(panel, provider, extra)
+    before = len(await _runtime_audit(db_sessions))
+
+    await view._ask_delete(FakeInteraction())  # type: ignore[arg-type]
+    assert "確定要刪除" in _text(view) and catalog.model(extra) is not None
+    assert within_limits(view)
+    await view._show(FakeInteraction())  # type: ignore[arg-type]  # 取消
+    assert "確定要刪除" not in _text(view)
+
+    await view._ask_delete(FakeInteraction())  # type: ignore[arg-type]
+    await view._delete(FakeInteraction())  # type: ignore[arg-type]
+    assert catalog.model(extra) is None and await catalog.user_pref(7) is None
+    assert "已刪除 **M0**" in _text(view)
+    [row] = (await _runtime_audit(db_sessions))[before:]
+    assert row[:3] == (OWNER, "model.delete", "model:deepseek/m0") and row[4] is None
+    assert row[3]["display_name"] == "M0" and row[3]["kind"] == "chat"
+
+    await stale._delete(FakeInteraction())  # type: ignore[arg-type]
+    assert "已經被刪除" in _text(stale)
+    roles = RolesView(panel)
+    await roles._primary("default", FakeInteraction(values=[str(extra)]))  # type: ignore[arg-type]
+    assert ids(catalog, "default") == ["deepseek-chat"]
+
+
+async def test_model_in_a_role_cannot_be_deleted(catalog: Catalog, home: Home) -> None:
+    [backup] = await add_many(catalog, 1)
+    first = catalog.role_ids("default")[0]
+    await catalog.set_role("default", [first, backup], actor_id=OWNER)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    for model_id in (first, backup):  # 主要與備援都不行
+        view = ManageView(panel, catalog.providers()[0].id, model_id)
+        await view._delete(FakeInteraction())  # type: ignore[arg-type]
+        assert catalog.model(model_id) is not None
+        assert "沒有刪除" in _text(view) and "聊天" in _text(view)
 
 
 async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home) -> None:
@@ -2972,8 +3044,8 @@ async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home
     panel.render()
     assert len(page_text(catalog)) <= 3500 and within_limits(panel)
 
-    # 編輯視窗：模型多於選單上限時分頁
-    view = CapabilityView(panel, provider, model_id)
+    # 管理視窗：模型多於選單上限時分頁
+    view = ManageView(panel, provider.id, model_id)
     assert within_limits(view)
     select = next(c for c in view.walk_children() if isinstance(c, discord.ui.Select))
     assert len(select.options) == 25 and all(
@@ -2988,10 +3060,10 @@ async def test_models_page_worst_case_within_limits(catalog: Catalog, home: Home
     assert within_limits(view)
 
 
-def test_capability_view_snapshot(catalog: Catalog, home: Home) -> None:
+def test_manage_view_snapshot(catalog: Catalog, home: Home) -> None:
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
-    view = CapabilityView(panel, catalog.providers()[0], catalog.models()[0].id)
-    _snapshot(view, "admin_capabilities.json")
+    view = ManageView(panel, catalog.providers()[0].id, catalog.models()[0].id)
+    _snapshot(view, "admin_manage_model.json")
 
 
 # ── 🧰 功能與工具：功能旗標（#132）──
@@ -4555,7 +4627,7 @@ async def test_model_price_from_capabilities(catalog: Catalog, home: Home) -> No
     await home.billing.save_tier(TierInfo("plus", "進階", 1, 5, True), actor_id=OWNER)
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     model = catalog.models()[0]
-    view = CapabilityView(panel, catalog.providers()[0])
+    view = ManageView(panel, catalog.providers()[0].id)
     await view._picked(FakeInteraction(values=[str(model.id)]))  # type: ignore[arg-type]
     assert "倍率 ×1 ・ 最低等級：不限" in _text(view) and within_limits(view)
     click = FakeInteraction()

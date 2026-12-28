@@ -323,6 +323,31 @@ class Catalog:
             await self.reload()
         return changed
 
+    async def edit_model(
+        self,
+        model_id: int,
+        display_name: str,
+        prices: tuple[float, float, float],
+        *,
+        actor_id: int,
+    ) -> bool:
+        """改顯示名稱與價格，寫稽核；回傳有沒有實際變更（#652）。"""
+        change = self._change(actor_id, "model.edit", self._model_target(model_id))
+        changed = await self._repo.edit_model(
+            model_id, display_name, prices, change=change, now=self._clock()
+        )
+        if changed:
+            await self.reload()
+        return changed
+
+    async def delete_model(self, model_id: int, *, actor_id: int) -> list[str]:
+        """刪除模型，寫稽核。還在角色裡時不刪，回傳那些角色；空的 = 已經刪除（#652）。"""
+        change = self._change(actor_id, "model.delete", self._model_target(model_id))
+        used = await self._repo.delete_model(model_id, change=change, now=self._clock())
+        if not used:
+            await self.reload()
+        return used
+
     async def set_capability(
         self, model_id: int, key: str, value: str | bool, *, actor_id: int
     ) -> bool:

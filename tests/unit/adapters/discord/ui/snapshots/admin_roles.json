@@ -21,19 +21,19 @@
             "placeholder": "💬 聊天：主要模型",
             "options": [
               {
-                "label": "DeepSeek",
+                "label": "deepseek/DeepSeek",
                 "value": "1",
                 "default": true,
                 "description": "deepseek-chat"
               },
               {
-                "label": "R1",
+                "label": "deepseek/R1",
                 "value": "2",
                 "default": false,
                 "description": "deepseek-reasoner"
               },
               {
-                "label": "V3",
+                "label": "deepseek/V3",
                 "value": "3",
                 "default": false,
                 "description": "deepseek-v3"
@@ -55,13 +55,13 @@
             "placeholder": "💬 聊天：備援（可以不選）",
             "options": [
               {
-                "label": "R1",
+                "label": "deepseek/R1",
                 "value": "2",
                 "default": false,
                 "description": "deepseek-reasoner"
               },
               {
-                "label": "V3",
+                "label": "deepseek/V3",
                 "value": "3",
                 "default": false,
                 "description": "deepseek-v3"
@@ -83,19 +83,19 @@
             "placeholder": "⚙️ 背景工作：主要模型（不選 = 跟著聊天）",
             "options": [
               {
-                "label": "DeepSeek",
+                "label": "deepseek/DeepSeek",
                 "value": "1",
                 "default": false,
                 "description": "deepseek-chat"
               },
               {
-                "label": "R1",
+                "label": "deepseek/R1",
                 "value": "2",
                 "default": false,
                 "description": "deepseek-reasoner"
               },
               {
-                "label": "V3",
+                "label": "deepseek/V3",
                 "value": "3",
                 "default": false,
                 "description": "deepseek-v3"
@@ -117,7 +117,7 @@
             "placeholder": "🛡️ 文字審查：主要模型",
             "options": [
               {
-                "label": "Guard",
+                "label": "deepseek/Guard",
                 "value": "4",
                 "default": false,
                 "description": "guard"
@@ -139,7 +139,7 @@
             "placeholder": "🛡️ 圖片審查：主要模型",
             "options": [
               {
-                "label": "Guard",
+                "label": "deepseek/Guard",
                 "value": "4",
                 "default": false,
                 "description": "guard"
