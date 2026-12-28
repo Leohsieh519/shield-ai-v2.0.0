@@ -263,7 +263,7 @@ def render_answer(
     if first and state.plan:
         items.extend(_plan_block(state, streaming))
     body = part + (theme.CURSOR if streaming and part else "")
-    if body:
+    if body.strip():
         items.append(ui.TextDisplay(body, id=ANSWER_TEXT_ID))
     if last:
         items.extend(_file_items(attached(state)))
@@ -318,7 +318,9 @@ def render_answer(
     else:
         accent = theme.RED if state.error is not None else theme.ANSWER_COLOR
     view = ui.LayoutView(timeout=None)
-    view.add_item(ui.Container(*items, accent_color=accent))
+    if items:
+        # 直接反問、還沒有本文時是空的：Discord 不接受空的 Container（#655）
+        view.add_item(ui.Container(*items, accent_color=accent))
     if last and state.done and state.error is None and state.welcome_owner is not None:
         view.add_item(render_welcome(state.welcome_owner))
     if last and state.asking is not None:

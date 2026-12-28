@@ -10,6 +10,7 @@ import aiohttp
 import discord
 import pytest
 from discord import ui
+from structlog.testing import capture_logs
 
 from shield_ai.adapters.discord import renderer
 from shield_ai.adapters.discord.renderer import AnswerRenderer
@@ -283,6 +284,36 @@ async def test_question_adds_purple_block_to_same_card() -> None:
     assert question["accent_color"] == theme.QUESTION_COLOR
     assert "⏹" not in sink.messages[0]  # 等待回答時沒有在跑，不放停止鈕
     assert f"sa:1:ask:{'s' * 32}:7_0_1" in sink.messages[0]
+
+
+@pytest.mark.parametrize("before", [[], [TextDelta("\n\n")]])
+@pytest.mark.parametrize("waiting", ["ask", "approval"])
+async def test_waiting_without_text_has_no_empty_container(
+    before: list[AgentEvent], waiting: str
+) -> None:
+    """#655：開著輸出審查時本文還沒放上卡片；空的 Container 會讓 Discord 回 400，卡片停在思考中。"""
+    sink = FakeSink()
+    event = ASKED if waiting == "ask" else APPROVAL
+    await AnswerRenderer(sink, stop_id="stop", asker=("s" * 32, 7)).run(_events([*before, event]))
+    [block] = json.loads(sink.messages[0])
+    color = theme.QUESTION_COLOR if waiting == "ask" else theme.APPROVAL_COLOR
+    assert block["accent_color"] == color and block["components"]
+
+
+async def test_rejected_fields_are_logged_without_content() -> None:
+    body = {
+        "code": 50035,
+        "message": "Invalid Form Body",
+        "errors": {"components": {"0": {"components": {"_errors": [{"message": "祕密內容"}]}}}},
+    }
+    error = discord.HTTPException(MagicMock(status=400, reason="x"), body)
+    sink = FailingSink(error, times=1)
+    with capture_logs() as logs:
+        await AnswerRenderer(sink, interval_s=0.02).run(
+            _events([TextDelta("好"), TurnCompleted(text="好", model="m")], delay=0.05)
+        )
+    [entry] = [e for e in logs if e["event"] == "更新回答卡失敗"]
+    assert entry["fields"] == "components.0.components" and "祕密內容" not in str(entry)
 
 
 async def test_question_without_asker_shows_error() -> None:
