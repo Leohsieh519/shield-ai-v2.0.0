@@ -19,6 +19,7 @@ import discord
 import structlog
 from discord import ui
 
+from shield_ai.adapters.discord.errors import rejected_fields
 from shield_ai.adapters.discord.ui.budget import split_text, within_limits
 from shield_ai.adapters.discord.ui.cards.answer import (
     MAX_ACTIVITY,
@@ -161,7 +162,7 @@ class AnswerRenderer:
         match event:
             case TextDelta(text=text):
                 s.text += text
-                if text:
+                if s.text.strip():
                     s.status = None
             case ToolCallStarted(name=name):
                 s.tool_calls += 1
@@ -232,7 +233,7 @@ class AnswerRenderer:
                 self.state.deleted = True
             except discord.HTTPException as exc:
                 # 暫時性錯誤：下一次 tick 再試。
-                log.warning("更新回答卡失敗", status=exc.status)
+                log.warning("更新回答卡失敗", status=exc.status, fields=rejected_fields(exc))
                 self._dirty = True
             except (aiohttp.ClientError, OSError) as exc:
                 # 連線中斷：discord.py 不會包成 HTTPException
