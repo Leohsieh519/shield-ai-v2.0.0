@@ -90,6 +90,7 @@ async def test_exa_request_and_hits(exa: Any) -> None:
         "query": "台中明天天氣",
         "numResults": 10,
         "type": "auto",
+        "userLocation": "TW",
         "contents": {"highlights": True, "text": {"maxCharacters": PAGE_TEXT_CHARS}},
     }
 
@@ -178,7 +179,10 @@ async def test_searxng_request_and_hits(searx: Searx) -> None:
             Hit("https://example.org/b", "https://example.org/b"),
         ]
     ((_, path, query),) = searx.seen
-    assert (path, query) == ("/search", {"q": "台中天氣", "format": "json", "engines": "yahoo"})
+    assert (path, query) == (
+        "/search",
+        {"q": "台中天氣", "format": "json", "engines": "yahoo", "language": "all"},
+    )
 
 
 async def test_searxng_through_a_proxy(searx: Searx) -> None:
@@ -215,7 +219,11 @@ async def test_duckduckgo_only_when_yahoo_has_nothing(searx: Searx) -> None:
         searx.reply = {"yahoo": yahoo, "duckduckgo": FOUND}
         async with aiohttp.ClientSession() as http:
             assert len(await searxng_source(http, searx.url)("q", 10)) == 3
-        assert [query["engines"] for *_, query in searx.seen] == ["yahoo", "duckduckgo"]
+        # Yahoo 指定 zh-TW 會變成只找簡體中文的網頁（#657）
+        assert [(query["engines"], query["language"]) for *_, query in searx.seen] == [
+            ("yahoo", "all"),
+            ("duckduckgo", "zh-TW"),
+        ]
 
 
 async def test_only_the_blocked_engine_is_paused(searx: Searx) -> None:
