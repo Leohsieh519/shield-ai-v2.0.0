@@ -41,6 +41,7 @@ from shield_ai.control.quotas import (
     TrialQuota,
 )
 from shield_ai.control.search_default import SearchDefault
+from shield_ai.control.search_sites import SearchSites
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
 from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter
@@ -124,6 +125,10 @@ TOOL_GUIDE = (
     "useful) instead of rewording the same one. When the passages are not enough, open the other "
     "results, follow links or look further into a page with fetch_url. Do not rely on one page: "
     "check important claims against at least two sites, and say so when sources disagree. "
+    "Search in Traditional Chinese with Taiwan terms, or in English for topics outside Taiwan; "
+    "avoid Simplified Chinese queries unless the user wants sources from China. For news and "
+    "politics, use Taiwanese and international media, and when accounts differ or the source is a "
+    "government or state media, say who claims it. "
     "Then answer in the chat. "
     "The card lists the pages you read under your answer, so do not end with a list of "
     "sources. A broad topic is no reason to ask back: search, then "
@@ -284,6 +289,8 @@ class AgentServices:
     """監看用（#586）：讀來源、判斷要不要通知。"""
     search_default: SearchDefault
     """`/admin` 功能與工具頁的預設搜尋來源（#639）。"""
+    search_sites: SearchSites
+    """同一頁的來源順序（#657）。"""
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -601,6 +608,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             search_default = SearchDefault(
                 access_repo, switchable=None not in (exa_key, searxng_url)
             )
+            search_sites = SearchSites(access_repo)
             tool_deps = ToolDeps(
                 http=http,
                 web=web,
@@ -619,6 +627,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 exa_key=exa_key,
                 searxng_url=searxng_url,
                 exa_first=search_default.exa_first,
+                site_order=search_sites.order,
                 searxng_proxy_url=tailnet.PROXY_URL if settings.tailscale_enabled else None,
                 cwa_key=_secret(settings.cwa_api_key),
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
@@ -728,6 +737,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 sources.read,
                 _extraction(catalog, recorder, stats, "watch"),
                 search_default,
+                search_sites,
                 skills=skills,
             )
     finally:

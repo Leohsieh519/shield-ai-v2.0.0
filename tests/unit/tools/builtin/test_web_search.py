@@ -21,6 +21,7 @@ from shield_ai.tools.builtin.web_search import (
 )
 from shield_ai.tools.pages import Page, PageCache
 from shield_ai.tools.search import Hit, SearchError, SearchSource
+from shield_ai.tools.sites import BLOCKED_NOTE, SiteOrder
 
 CTX = ToolContext(session_id="s1", user=UserRef(id=1, display_name="u"), scope=Scope(channel_id=2))
 FILLER = "今天天氣很好，大家一起出門散步。" * 20
@@ -302,6 +303,72 @@ async def test_backup_skipped_when_time_is_short(
         session, source(*(site.hit(f"blocked/{n}") for n in range(5))), backup
     )
     assert (backup.asked, result.sources) == (0, ())
+
+
+ORDER = SiteOrder(
+    first=("first.test",), later=("later.test",), last=("last.test",), blocked=("blocked.test",)
+)
+
+
+async def ordered(
+    session: aiohttp.ClientSession,
+    main: SearchSource,
+    backup: SearchSource | None = None,
+    all_sites: bool = False,
+) -> ToolResult:
+    async def order() -> SiteOrder:
+        return ORDER
+
+    spec = make_web_search(main, session, PageCache(), backup=backup, site_order=order)
+    args = WebSearchArgs(query="柯基犬", all_sites=all_sites)
+    result: ToolResult = await spec.func(args, CTX)
+    return result
+
+
+async def test_sites_are_read_in_the_configured_order(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    last, later, blocked = (site.hit("ok/1", t) for t in ("last", "later", "blocked"))
+    plain = [site.hit(f"ok/{n}") for n in range(2, 5)]
+    first = site.hit("ok/5", "www.first")
+    result = await ordered(session, source(last, later, blocked, *plain, first))
+    assert result.sources == tuple(h.url for h in (first, *plain, later))
+    assert result.seen == (last.url,)  # 夠了就只列標題
+    assert "blocked.test" not in result.content
+
+
+async def test_last_sites_only_fill_up_to_three_pages(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    last = [site.hit(f"ok/{n}", f"{n}.last") for n in range(1, 6)]
+    plain, extra = site.hit("ok/6"), site.hit("ok/7")
+    backup = Backup(extra)
+    result = await ordered(session, source(*last, plain), backup)
+    # 結果有 6 筆，但排在最後的不算，所以先問備用來源
+    assert backup.asked == 1
+    assert result.sources == (extra.url, plain.url, last[0].url)
+
+
+async def test_blocked_sites_only_when_asked_for(
+    session: aiohttp.ClientSession, site: Site
+) -> None:
+    blocked = site.hit("ok/1", "blocked")
+    result = await ordered(session, source(blocked), Backup(blocked))
+    assert "不使用的來源" in result.content and blocked.url not in result.content
+    assert (result.sources, site.hits) == ((), [])
+    result = await ordered(session, source(blocked), all_sites=True)
+    assert result.sources == (blocked.url,) and BLOCKED_NOTE in result.content
+
+
+async def test_fetching_a_blocked_site_says_so(session: aiohttp.ClientSession, site: Site) -> None:
+    async def order() -> SiteOrder:
+        return ORDER
+
+    fetch = make_fetch_url(session, PageCache(), order)
+    result = await fetch.func(FetchUrlArgs(url=site.url("ok/1", "blocked")), CTX)
+    assert not result.is_error and BLOCKED_NOTE in result.content
+    result = await fetch.func(FetchUrlArgs(url=site.url("ok/2")), CTX)
+    assert BLOCKED_NOTE not in result.content
 
 
 def test_spec_metadata() -> None:

@@ -29,6 +29,7 @@ from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, Too
 from shield_ai.tools.builtin.mathml import MathReader
 from shield_ai.tools.pages import Page, PageCache
 from shield_ai.tools.passages import MAX_FIND_CHARS, PAGE_CHARS, read_part, scores
+from shield_ai.tools.sites import BLOCKED_NOTE, SiteOrderSource, no_order
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -659,7 +660,11 @@ async def open_page(
 
 
 async def _fetch_url(
-    session: aiohttp.ClientSession, pages: PageCache, args: FetchUrlArgs, ctx: ToolContext
+    session: aiohttp.ClientSession,
+    pages: PageCache,
+    site_order: SiteOrderSource,
+    args: FetchUrlArgs,
+    ctx: ToolContext,
 ) -> ToolResult:
     known = await open_page(session, pages, ctx.session_id, args.url)
     if isinstance(known, str):
@@ -676,16 +681,20 @@ async def _fetch_url(
     notes = [known.note] if known.note else []
     if note:
         notes.append(f"{note}。")
+    if (await site_order()).tier(known.url) == "blocked":
+        notes.append(f"{BLOCKED_NOTE}。")
     if notes:
         page += "\n\n" + "\n".join(f"（{note}）" for note in notes)
     return ToolResult.untrusted(page, source=known.url, sources=(known.url,))
 
 
-def make_fetch_url(session: aiohttp.ClientSession, pages: PageCache) -> ToolSpec:
+def make_fetch_url(
+    session: aiohttp.ClientSession, pages: PageCache, site_order: SiteOrderSource = no_order
+) -> ToolSpec:
     """`session` 必須來自 `netguard.create_session()`，由呼叫端建立並負責關閉。"""
 
     async def run(args: FetchUrlArgs, ctx: ToolContext) -> ToolResult:
-        return await _fetch_url(session, pages, args, ctx)
+        return await _fetch_url(session, pages, site_order, args, ctx)
 
     return ToolSpec(
         name="fetch_url",
@@ -712,4 +721,4 @@ def make_fetch_url(session: aiohttp.ClientSession, pages: PageCache) -> ToolSpec
 
 
 def build(deps: "ToolDeps") -> ToolSpec:
-    return make_fetch_url(deps.web, deps.pages)
+    return make_fetch_url(deps.web, deps.pages, deps.site_order)

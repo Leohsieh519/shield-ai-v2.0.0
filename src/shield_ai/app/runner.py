@@ -139,6 +139,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.review_chain,
         services.violations,
         services.search_default,
+        services.search_sites,
         services.user_skills,
     )
     alerts = None

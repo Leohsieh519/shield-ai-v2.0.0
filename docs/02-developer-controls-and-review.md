@@ -80,6 +80,7 @@ config/default.yaml（進版控的預設）
   - 寫入走 `LayeredFlags.set`，和稽核（`flag.set`，target `<層>:<ID>:<旗標>`，舊值 → 新值，全域的 ID 是 0）在同一個交易裡，沒變更不寫（頁面顯示「本來就是…，沒有變更」）；一個類別有多個旗標時每個旗標各寫一筆。變更即時生效。讀某一層自己的設定用 `FlagRepo.values`（`LayeredFlags` 只回答「開不開」）。
   - 權限：Developer；頁面與每個互動（按鈕、選單、Modal、確認訊息）都在伺服器端重查角色。不改 DB schema、Protocol 與 `control/`。
   - **🔎 預設搜尋**（#639）：選單選 SearXNG 或 Exa，兩個都有設定才會出現。寫入走 `SearchDefault.set`，和稽核（`search.default`，target `runtime:search_default`）在同一個交易，沒變更不寫；直接套用，不用確認。
+  - **📰 來源順序**（#657）：「📰 來源順序…」開一個表單，優先、往後排、最後才用、不使用各一欄，一行一個網域；整份換成送出的內容，開著表單時別人改過就不儲存。寫入走 `SearchSites.set`，和稽核（`search.sites`，target `runtime:search_sites`）在同一個交易。各欄的意思見 06 §2.3。
 - 💳 方案與額度目前的實作（#132、#318、#464）：
   - **💳 計費**（#318，`billing_admin.py`）：按鈕另開一則 ephemeral 訊息，列出目前的模式與排程、等級、沒過期的授予（最多 10 筆，選單可以選最新的 25 筆）。
     - 「🔁 切換模式…」：選試用期或正式計費、時間（台灣時間，留空 = 立即）、原因（選填）。**立即切換要二次確認**，排程不用（可以「取消排程」）。沒有等級時不能切到正式計費。

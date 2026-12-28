@@ -5,6 +5,7 @@
   同一個網站最多讀 `MAX_PER_SITE` 頁。
 - 有備用來源時，主力失敗、結果太少，或讀得到的網頁太少，就再問備用一次（#639）；
   哪一個當主力可以在 `/admin` 換。
+- 先讀哪些網站、哪些不使用也在 `/admin` 設定（`tools/sites.py`，#657）。
 - 每一頁只給和關鍵字有關的段落，合計約 `RESULT_CHARS` 字；其他結果只列標題、網址與摘要，
   需要時模型再用 `fetch_url` 打開。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
@@ -27,6 +28,7 @@ from shield_ai.tools.builtin.fetch_url import THIN_TEXT_CHARS, open_page
 from shield_ai.tools.pages import Page, PageCache
 from shield_ai.tools.passages import find_passages
 from shield_ai.tools.search import Hit, SearchError, SearchSource, exa_source, searxng_source
+from shield_ai.tools.sites import BLOCKED_NOTE, SiteOrder, SiteOrderSource, no_order
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -59,6 +61,13 @@ class WebSearchArgs(BaseModel):
         description=(
             "Search keywords or question, in the language of the pages you want; "
             "also used to pick the relevant passages"
+        ),
+    )
+    all_sites: bool = Field(
+        default=False,
+        description=(
+            "Also use sources that are normally left out, such as state-controlled media. "
+            "Only when the user explicitly asks what such a source says"
         ),
     )
 
@@ -116,11 +125,11 @@ class _Reader:
             if self.tried.get(hit.url) is None:
                 self.tried.pop(hit.url, None)
 
-    async def read(self, hits: list[Hit]) -> None:
-        """讀到 `READ_PAGES` 頁為止；可以換一批結果接著讀。和別的結果是同一篇的從 `hits` 拿掉。"""
+    async def read(self, hits: list[Hit], limit: int = READ_PAGES) -> None:
+        """讀到 `limit` 頁為止；可以換一批結果接著讀。和別的結果是同一篇的從 `hits` 拿掉。"""
         waiting = iter([hit for hit in _candidates(hits) if hit.url not in self.tried])
         copies: set[str] = set()
-        missing = READ_PAGES - self.found()
+        missing = limit - self.found()
         await asyncio.gather(*(self._one(waiting, copies) for _ in range(missing)))
         hits[:] = [hit for hit in hits if hit.url not in copies]
 
@@ -163,8 +172,10 @@ def _shown(hit: Hit, page: Page, query: str, limit: int) -> str:
     return f"{found}\n（全文共 {len(page.text)} 字）"
 
 
-def format_results(hits: list[Hit], tried: dict[str, Page | None], query: str) -> str:
-    """給模型讀的文字；讀過的在前面，照搜尋的順序編號。大的網頁要一些 CPU。"""
+def format_results(
+    hits: list[Hit], tried: dict[str, Page | None], query: str, order: SiteOrder
+) -> str:
+    """給模型讀的文字；讀過的在前面，照 `hits` 的順序編號。大的網頁要一些 CPU。"""
     blocks: list[str] = []
     left = RESULT_CHARS
     opened = [(hit, page) for hit in hits if (page := tried.get(hit.url)) is not None]
@@ -173,6 +184,8 @@ def format_results(hits: list[Hit], tried: dict[str, Page | None], query: str) -
         shown = _shown(hit, page, query, left // (len(opened) - index + 1))
         left -= len(shown)
         note = f"\n（{page.note}）" if page.note else ""
+        if order.tier(hit.url) == "blocked":
+            note += f"\n（{BLOCKED_NOTE}。）"
         date = f"\n日期：{hit.date}" if hit.date else ""
         blocks.append(f"[{index}] {_clip(hit.title, 200)}\n{hit.url}{date}\n{shown}{note}")
     if opened:
@@ -202,15 +215,16 @@ def make_web_search(
     pages: PageCache,
     backup: SearchSource | None = None,
     backup_first: Callable[[], Awaitable[bool]] | None = None,
+    site_order: SiteOrderSource = no_order,
 ) -> ToolSpec:
     """`web` 必須來自 `netguard.create_session()`：網頁的網址是搜尋結果給的。
 
-    `backup_first`：每次搜尋前問，要不要把主力和備用對調。
+    `backup_first`：每次搜尋前問，要不要把主力和備用對調。`site_order`：網站的順序，也是每次問。
     """
     opening = asyncio.Semaphore(MAX_OPENING)
 
     async def find(
-        source: SearchSource, backup: SearchSource | None, query: str
+        source: SearchSource, backup: SearchSource | None, query: str, order: SiteOrder
     ) -> tuple[list[Hit], str]:
         """`(結果, 為什麼問了備用來源)`；兩個都失敗時丟出 `SearchError`。"""
         if backup is None:
@@ -219,36 +233,56 @@ def make_web_search(
             hits = await source(query, RESULTS)
         except SearchError:
             return await backup(query, RESULTS), "failed"
-        if len(hits) >= MIN_RESULTS:
+        if sum(order.tier(hit.url) not in ("last", "blocked") for hit in hits) >= MIN_RESULTS:
             return hits, ""
         try:
             return _merge(await backup(query, RESULTS), hits), "few_results"
         except SearchError:
             return hits, "few_results"
 
+    async def read_preferred(reader: _Reader, hits: list[Hit], order: SiteOrder) -> None:
+        """先不讀排在最後的網站；同一篇的從 `hits` 拿掉。"""
+        last = [hit for hit in hits if order.tier(hit.url) == "last"]
+        preferred = [hit for hit in hits if order.tier(hit.url) != "last"]
+        await reader.read(preferred)
+        hits[:] = preferred + last
+
     async def run(args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
         first, second = source, backup
         swapped = backup is not None and backup_first is not None and await backup_first()
         if backup is not None and swapped:
             first, second = backup, source
+        listed = await site_order()
+        order = SiteOrder() if args.all_sites else listed
         try:
-            hits, reason = await find(first, second, args.query)
+            found, reason = await find(first, second, args.query, order)
         except SearchError as exc:
             return ToolResult(str(exc), is_error=True)
+        hits = order.arrange(found)
+        dropped = len(found) - len(hits)
         if not hits:
-            return ToolResult(f"沒有找到「{args.query}」的相關結果，可以換個關鍵字再試。")
+            why = "，找到的都是管理者設定不使用的來源" if dropped else ""
+            return ToolResult(
+                f"沒有找到「{args.query}」的相關結果{why}，可以換個關鍵字或換一種語言再試。"
+            )
         reader = _Reader(web, pages, ctx.session_id, opening)
         reader.keep(hits)
-        await reader.read(hits)
+        await read_preferred(reader, hits, order)
         tried = reader.tried
         # 整個工具有時間上限，前面已經花太久就用現有的
         if second is not None and not reason and reader.found() < MIN_PAGES and not reader.late():
             reason = "few_pages"
             with contextlib.suppress(SearchError):
                 more = await second(args.query, RESULTS)
-                hits = _merge([hit for hit in hits if tried.get(hit.url) is not None], more, hits)
-                reader.keep(more)
-                await reader.read(hits)
+                kept = order.arrange(more)
+                dropped += len(more) - len(kept)
+                hits = order.arrange(
+                    _merge([hit for hit in hits if tried.get(hit.url) is not None], kept, hits)
+                )
+                reader.keep(kept)
+                await read_preferred(reader, hits, order)
+        if reader.found() < MIN_PAGES and not reader.late():
+            await reader.read(hits, MIN_PAGES)  # 其他來源不夠，才讀排在最後的
         read = tuple(hit.url for hit in hits if tried.get(hit.url) is not None)
         log.info(
             "web_search_read",
@@ -257,8 +291,11 @@ def make_web_search(
             pages=len(read),
             backup=reason or None,
             swapped=swapped,
+            first=sum(order.tier(url) == "first" for url in read),
+            last=sum(order.tier(url) == "last" for url in read),
+            dropped=dropped,
         )
-        text = await asyncio.to_thread(format_results, hits, tried, args.query)
+        text = await asyncio.to_thread(format_results, hits, tried, args.query, listed)
         seen = tuple(hit.url for hit in hits if hit.url not in read)
         return ToolResult.untrusted(text, source="web_search", sources=read, seen=seen)
 
@@ -291,9 +328,14 @@ def build(deps: "ToolDeps") -> ToolSpec | None:
     if deps.searxng_url is not None:
         searxng = searxng_source(deps.http, deps.searxng_url, proxy=deps.searxng_proxy_url)
         return make_web_search(
-            searxng, deps.web, deps.pages, backup=exa, backup_first=deps.exa_first
+            searxng,
+            deps.web,
+            deps.pages,
+            backup=exa,
+            backup_first=deps.exa_first,
+            site_order=deps.site_order,
         )
     if exa is None:
         log.warning("未設定 SEARXNG_URL 或 EXA_API_KEY，不提供 web_search")
         return None
-    return make_web_search(exa, deps.web, deps.pages)
+    return make_web_search(exa, deps.web, deps.pages, site_order=deps.site_order)
