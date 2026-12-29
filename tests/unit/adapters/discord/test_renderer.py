@@ -123,7 +123,7 @@ async def test_saved_sources_add_a_button_to_the_card() -> None:
     events = [TurnCompleted(text="明天晴。", model="m", sources=pages, sources_id="abc")]
     sink = FakeSink()
     await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
-    assert "sa:1:sources:abc:" in str(sink.messages[0].to_components())
+    assert "sa:1:sources:abc:" in sink.messages[0]
 
 
 async def test_fast_deltas_are_throttled() -> None:
