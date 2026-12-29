@@ -31,7 +31,7 @@
 
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import structlog
@@ -45,7 +45,7 @@ from shield_ai.agent.ask_user import (
     format_answers,
     to_event,
 )
-from shield_ai.agent.billing import Charge, Offer, TurnBilling
+from shield_ai.agent.billing import Charge, TurnBilling
 from shield_ai.agent.compaction import compact, needs_compaction
 from shield_ai.agent.delegate import (
     DELEGATE,
@@ -55,16 +55,14 @@ from shield_ai.agent.delegate import (
 )
 from shield_ai.agent.events import (
     AgentEvent,
-    ModelOption,
     PlanUpdated,
     QuestionAsked,
-    Queued,
     StateChanged,
-    TextDelta,
     TurnCompleted,
     TurnFailed,
 )
 from shield_ai.agent.inbound import InboundMessage
+from shield_ai.agent.model_call import ModelCaller, ModelReply, add_usage
 from shield_ai.agent.planner import PLAN_TOOL, Planner
 from shield_ai.agent.protocol import Answers, Decision
 from shield_ai.agent.review import Review
@@ -102,15 +100,12 @@ from shield_ai.providers.base import (
     ChatProvider,
     ChatRequest,
     Effort,
-    FinishReason,
     GenParams,
     ImagePart,
     Message,
     NoModelAvailable,
     ProviderError,
-    ProviderMeta,
     ToolCall,
-    ToolCallDelta,
     ToolSchema,
     Usage,
 )
@@ -186,8 +181,6 @@ LAST_STEP = Message(
     "不完整的地方說明還缺什麼，不要再說接下來要做什麼。",
 )
 """附在最後一次請求的尾端；不寫進 `messages`（#581）。"""
-QUEUE_NOTICE_S = 3.0
-"""排隊超過幾秒才顯示在卡片上（#617）：很快就輪到的不用讓畫面閃一下。"""
 FETCH_TOOL = "fetch_url"
 MANY_PAGES = 8
 """一般問題開了幾次網頁後開始提醒收尾（#639）。只是提醒，不擋；詳細研究不提醒。"""
@@ -236,25 +229,6 @@ def _numbers(images: Sequence[tuple[int, ImagePart]]) -> str:
     return "、".join(str(index) for index, _ in images)
 
 
-@dataclass(slots=True)
-class _PartialCall:
-    id: str = ""
-    name: str = ""
-    arguments: str = ""
-    provider_meta: ProviderMeta | None = None
-
-
-def _merge(calls: dict[int, _PartialCall], delta: ToolCallDelta) -> None:
-    call = calls.setdefault(delta.index, _PartialCall())
-    if delta.id:
-        call.id = delta.id
-    if delta.name:
-        call.name = delta.name
-    call.arguments += delta.arguments_delta
-    if delta.provider_meta is not None:
-        call.provider_meta = delta.provider_meta
-
-
 def _steps_left(left: int) -> Message:
     return Message(
         "system",
@@ -279,17 +253,6 @@ def _without_calls(messages: Sequence[Message]) -> tuple[Message, ...]:
         return tuple(messages)
     kept = (m for m in messages if m.role != "tool" and not m.tool_calls)
     return (*kept, Message("user", "\n\n".join((FOUND, *found))))
-
-
-def _add(total: Usage | None, usage: Usage) -> Usage:
-    if total is None:
-        return usage
-    return Usage(
-        input_tokens=total.input_tokens + usage.input_tokens,
-        output_tokens=total.output_tokens + usage.output_tokens,
-        cached_tokens=total.cached_tokens + usage.cached_tokens,
-        reasoning_tokens=total.reasoning_tokens + usage.reasoning_tokens,
-    )
 
 
 def _shown(event: QuestionAsked) -> str:
@@ -424,14 +387,21 @@ class AgentLoop:
         if sessions is not None:
             tools = [*tools, ask_user_tool()]
             system_prompt = f"{system_prompt}\n\n{ASK_RULES}"
-        self._router = (
-            provider if isinstance(provider, Router) else Router.fixed(provider, model, model_name)
-        )
         self._agents = {a.name: a for a in agents}
         self._agent_router = agent_router
         self._max_delegates = max_delegates
         self._approvals = Approvals(approval, audit, can_wait=sessions is not None)
         self._cancelled: set[str] = set()
+        self._router = (
+            provider if isinstance(provider, Router) else Router.fixed(provider, model, model_name)
+        )
+        self._model = ModelCaller(
+            self._router,
+            billing=billing,
+            recorder=recorder,
+            stopped=lambda session_id: session_id in self._cancelled,
+            live=moderator is None,
+        )
         self._subagents = SubAgents(
             self._agents,
             self._start_child,
@@ -483,9 +453,6 @@ class AgentLoop:
         self._loaded_skills = LoadedTools()
         """同一段對話載入過的 Skill（和 `tool_search` 載入的工具同一套，#280）。"""
         self._pausing: set[str] = set()
-        self._offers: dict[str, dict[str, Offer]] = {}
-        """排隊中的回合現在可以改用的模型（`Choice.key` → 選項，#617）；輪到就清掉。"""
-        self._switched: dict[str, Offer] = {}
 
     async def run_turn(
         self, inbound: InboundMessage, *, session_id: str
@@ -651,48 +618,16 @@ class AgentLoop:
                 # 刪不掉的紀錄會在過期後清掉（`save` 時一起刪）
                 log.warning("session_cleanup_failed", error=type(exc).__name__)
 
-    async def _choices(self, turn: Turn) -> tuple[Choice, ...]:
-        """這一步依序要用的模型；正式計費時只留等級與點數允許的（#318）。"""
-        choices = await self._router.choices(turn.inbound.user.id)
-        if self._billing is None:
-            return choices
-        if turn.charge is not None:
-            choices = self._billing.choices(turn.charge, choices)
-        if turn.model is not None and (picked := self._billing.find(turn.model)) is not None:
-            return (picked, *(c for c in choices if c.key != picked.key))
-        return choices
-
-    async def _queued(self, turn: Turn, session_id: str, position: int, current: Choice) -> Queued:
-        """排隊的狀態；還沒呼叫過模型的回合附上可以改用的別家模型（#617）。"""
-        self._offers.pop(session_id, None)
-        if not position or self._billing is None or turn.step or turn.usage is not None:
-            return Queued(position)
-        try:
-            note, offers = await self._billing.offers(turn.charge, turn.inbound, current)
-        except Exception as exc:
-            # 讀不到點數時只是不能換，繼續排隊
-            log.warning("queue_offers_failed", error=type(exc).__name__)
-            return Queued(position)
-        if not offers:
-            return Queued(position)
-        self._offers[session_id] = {o.choice.key: o for o in offers}
-        options = tuple(ModelOption(o.choice.key, o.choice.name, o.detail) for o in offers)
-        return Queued(position, note, options)
-
     async def switch_model(self, session_id: str, key: str) -> bool:
         """排隊中的回合改用別家模型，下一次回報位置時（1 秒內）生效。"""
-        offer = self._offers.get(session_id, {}).get(key)
-        if offer is None:
-            return False
-        self._switched[session_id] = offer
-        return True
+        return self._model.switch(session_id, key)
 
     async def _user_message(self, turn: Turn, session_id: str) -> Message:
         """這回合的 user 訊息：第一個模型有 vision 就直接帶圖片，否則接上圖片的文字描述。"""
         inbound = turn.inbound
         if not turn.images:
             return Message("user", inbound.text)
-        choices = await self._choices(turn)
+        choices = await self._model.choices(turn)
         if choices and choices[0].vision:
             note = IMAGES_ATTACHED.format(_numbers(turn.images))
             images = tuple(image for _, image in turn.images)
@@ -724,7 +659,7 @@ class AgentLoop:
                 async for used, chunk in self._vision.stream(choices, request):  # noqa: B007
                     text.append(chunk.text_delta or "")
                     if chunk.usage:
-                        usage = _add(usage, chunk.usage)
+                        usage = add_usage(usage, chunk.usage)
             except ProviderError as exc:
                 log.warning("image_describe_failed", status=exc.status)
                 parts.append(DESCRIBE_FAILED.format(index))
@@ -755,8 +690,7 @@ class AgentLoop:
         self._running.discard(session_id)
         self._cancelled.discard(session_id)
         self._pausing.discard(session_id)
-        self._offers.pop(session_id, None)
-        self._switched.pop(session_id, None)
+        self._model.forget(session_id)
         if self._planner is not None:
             self._planner.clear(session_id)
 
@@ -822,7 +756,7 @@ class AgentLoop:
                 closing = _pages_opened(turn.opened)
             nudge = CUT_OFF if cut == step else KEEP_GOING if idle == step else None
             tail = [m for m in (recitation, closing, nudge) if m]
-            choices = await self._choices(turn)
+            choices = await self._model.choices(turn)
             tools = offered(
                 self._tools.values(),
                 visible,
@@ -843,103 +777,40 @@ class AgentLoop:
                 tool_choice="none" if last else "auto",
                 params=params,
             )
-            text: list[str] = []
-            reasoning: list[str] = []
-            partial: dict[int, _PartialCall] = {}
-            # 供應商要原樣送回的資料（思考簽章等）：放進 assistant 訊息，只有產生它的適配器會讀
-            meta: ProviderMeta | None = None
-            step_usage: Usage | None = None
-            finish: FinishReason | None = None
-            started = time.monotonic()
-            first: float | None = None
-            queued_at: float | None = None
-            position = 0  # 卡片上顯示的排隊位置
-            switched: Offer | None = None
-            # `used` 在迴圈之後才用（記錄用量、footer）
-            async for used, chunk in self._router.stream(
-                choices, request, blind=lambda r: self._blind(turn, session_id, r)
+            reply: ModelReply | None = None
+            async for item in self._model.call(
+                turn,
+                session_id,
+                choices,
+                request,
+                blind=lambda r: self._blind(turn, session_id, r),
+                joining=joining,
+                show_queue=parent is None,
             ):
-                if session_id in self._cancelled:
-                    yield TurnFailed("已停止")
-                    return
-                if chunk.queued is not None:
-                    started = time.monotonic()  # 排隊不算模型的時間
-                    queued_at = queued_at or started
-                    waited = started - queued_at >= QUEUE_NOTICE_S or position
-                    if parent is None and waited and chunk.queued != position:
-                        position = chunk.queued
-                        yield await self._queued(turn, session_id, position, used)
-                    # 輪到時（0）請求還沒送出，這時換也不會多花一次
-                    if (switched := self._switched.pop(session_id, None)) is not None:
-                        break
+                if isinstance(item, ModelReply):
+                    reply = item
                     continue
-                if first is None and (
-                    chunk.text_delta or chunk.reasoning_delta or chunk.tool_call_delta
-                ):
-                    first = time.monotonic() - started
-                if chunk.text_delta:
-                    if not text and turn.answer and not joining:
-                        # 接在前面步驟的文字後面：空一行，標題、清單才會在行首（#371）
-                        turn.answer.append("\n\n")
-                        if self._moderator is None:
-                            yield TextDelta("\n\n")
-                    text.append(chunk.text_delta)
-                    # 有輸出審查時先不顯示：審查通過才在 TurnCompleted 一次送出（#84 決定 A）
-                    if self._moderator is None:
-                        yield TextDelta(chunk.text_delta)
-                if chunk.reasoning_delta:
-                    reasoning.append(chunk.reasoning_delta)
-                if chunk.tool_call_delta:
-                    _merge(partial, chunk.tool_call_delta)
-                if chunk.provider_meta is not None:
-                    meta = chunk.provider_meta
-                if chunk.usage:
-                    step_usage = _add(step_usage, chunk.usage)
-                if chunk.finish_reason:
-                    finish = chunk.finish_reason
-            if switched is not None and self._billing is not None:
-                self._offers.pop(session_id, None)
-                await self._billing.switch(turn.charge, inbound.user.id, switched)
-                turn.model = switched.choice.key
-                log.info("queue_model_switched", model=turn.model)
-                if position:
-                    yield Queued(0)
-                continue
-            model_s = time.monotonic() - started
+                yield item
+                if isinstance(item, TurnFailed):
+                    return
+            if reply is None:
+                continue  # 排隊時換了模型：用新的重新來
+            used = reply.model or used
             if parent is not None and not joining:
                 turn.answer.clear()  # 只回傳最後一步的結論
-            turn.answer.extend(text)
+            if reply.text:
+                turn.answer.append(reply.text)
             if used is not None and used.key != choices[0].key:
                 fallback_from = choices[0].name
-            if step_usage is not None and used is not None:
-                turn.usage = _add(turn.usage, step_usage)
-                # 每次呼叫都記：之後的步驟失敗了，這一步的錢也已經花掉。
-                if self._recorder is not None:
-                    await self._recorder.record(
-                        user_id=inbound.user.id,
-                        guild_id=inbound.scope.guild_id,
-                        session_id=session_id,
-                        model=used.model_id,
-                        usage=step_usage,
-                        price=used.price,
-                        is_peak=used.is_peak,
-                        points=turn.charge.take(used) if turn.charge is not None else None,
-                    )
+            await self._model.record(turn, session_id, reply)
 
             # 最後一步就算模型仍要求工具也不執行，直接用目前的文字結束。
-            calls = (
-                ()
-                if last
-                else tuple(
-                    ToolCall(c.id, c.name, c.arguments, c.provider_meta)
-                    for _, c in sorted(partial.items())
-                )
-            )
+            calls = () if last else reply.calls
             # 最後一步只看這一步寫的：前面的「我先查一下」不算答案
-            answer = "".join(text if last and not joining else turn.answer)
+            answer = reply.text if last and not joining else "".join(turn.answer)
             joining = False
-            if finish == "length" and not calls and "".join(text).strip() and not resumed:
-                messages += [Message("assistant", "".join(text)), GO_ON]
+            if reply.finish == "length" and not calls and reply.text.strip() and not resumed:
+                messages += [Message("assistant", reply.text), GO_ON]
                 resumed = joining = True
                 log.info("answer_cut_off", step=step, model=used.model_id if used else None)
                 continue
@@ -949,11 +820,11 @@ class AgentLoop:
                     step=step,
                     model=used.model_id if used else None,
                     retried=retried,
-                    asked=[c.name for _, c in sorted(partial.items())],
-                    output_tokens=step_usage.output_tokens if step_usage else None,
-                    finish=finish,
+                    asked=[c.name for c in reply.calls],
+                    output_tokens=reply.usage.output_tokens if reply.usage else None,
+                    finish=reply.finish,
                 )
-                if finish == "length" and not last and cut < 0:
+                if reply.finish == "length" and not last and cut < 0:
                     # 寫檔案寫到一半被切掉時，有些供應商會把整個工具呼叫丟掉；留著工具讓它寫短一點
                     cut = step
                     continue
@@ -969,20 +840,20 @@ class AgentLoop:
             messages.append(
                 Message(
                     "assistant",
-                    "".join(text),
+                    reply.text,
                     tool_calls=calls,
-                    reasoning="".join(reasoning) or None,
-                    provider_meta=meta,
+                    reasoning=reply.reasoning,
+                    provider_meta=reply.meta,
                 )
             )
             step_log = {
                 "step": step,
                 "model": used.model_id if used is not None else None,
-                "first_token": _secs(first) if first is not None else None,
-                "model_time": _secs(model_s),
-                "input_tokens": step_usage.input_tokens if step_usage else None,
-                "cached_tokens": step_usage.cached_tokens if step_usage else None,
-                "output_tokens": step_usage.output_tokens if step_usage else None,
+                "first_token": _secs(reply.first) if reply.first is not None else None,
+                "model_time": _secs(reply.seconds),
+                "input_tokens": reply.usage.input_tokens if reply.usage else None,
+                "cached_tokens": reply.usage.cached_tokens if reply.usage else None,
+                "output_tokens": reply.usage.output_tokens if reply.usage else None,
             }
             if not calls:
                 log.info("agent_step", **step_log)
@@ -1007,7 +878,7 @@ class AgentLoop:
                         turn.loaded,
                         _question(turn),
                         final,
-                        "".join(reasoning) or None,
+                        reply.reasoning,
                         stored,
                     )
                 if self._episodes is not None and turn.loaded is not None:
@@ -1096,13 +967,13 @@ class AgentLoop:
                 yield TurnFailed("已停止")
                 return
             # context 快滿：較早的工具結果換成一行（#259 C2）。壓縮後的 messages 照樣存檔
-            if step_usage is not None and needs_compaction(step_usage.input_tokens):
+            if reply.usage is not None and needs_compaction(reply.usage.input_tokens):
                 log.info("turn_compacted", step=step, results=compact(messages))
             if ask is not None:
                 yield await self._pause(turn, session_id, ask)
                 return
             if approval is not None:
-                yield await self._wait_approval(turn, session_id, approval, "".join(text))
+                yield await self._wait_approval(turn, session_id, approval, reply.text)
                 return
             turn.step = step + 1
             if session_id in self._pausing:

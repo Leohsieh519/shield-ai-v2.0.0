@@ -109,6 +109,7 @@ shield-ai/
 │   │   ├── loop.py             # AgentLoop：主迴圈
 │   │   ├── review.py           # 回合裡的內容審查：輸入、模型寫的文字、檔案、被擋的圖片
 │   │   ├── approvals.py        # 工具核准：要不要問、一次問哪一個、稽核紀錄
+│   │   ├── model_call.py       # 呼叫一次模型：排隊與換模型、收完整份回覆、記用量
 │   │   ├── tool_runner.py      # 執行工具：檢查參數、次數與點數、並行、寫回結果並審查檔案
 │   │   ├── session.py          # Session / Turn 狀態
 │   │   ├── events.py           # AgentEvent 型別（TextDelta, ToolStart, PlanUpdated…）
