@@ -57,6 +57,15 @@ def test_code_comments_are_not_headings() -> None:
     assert "範例：0" in found and "計算總和：" not in found
 
 
+@pytest.mark.parametrize(
+    ("query", "found"),
+    [("WHO 建議", True), ("IT 薪資", True), ("Who is it", False), ("What IS the", False)],
+)
+def test_acronyms_are_not_question_words(query: str, found: bool) -> None:
+    text = "The WHO said what the IT team is doing"
+    assert (scores([text, "今天天氣很好"], query)[0] > 0) is found
+
+
 def test_pdf_passages_say_which_page() -> None:
     pages = "".join(f"〔第 {n} 頁〕\n{FILLER[:3000]}\n" for n in range(1, 6))
     found = find_passages(f"{pages}〔第 6 頁〕\n違約金是一萬元。\n{FILLER}", "違約金", PAGE_CHARS)
