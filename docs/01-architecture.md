@@ -116,7 +116,8 @@ shield-ai/
 │   │   ├── context/
 │   │   │   ├── builder.py      # 組 system prompt + 記憶 + 歷史 + 計畫
 │   │   │   └── compactor.py    # 超過預算時摘要舊回合（保留參照）
-│   │   └── subagents/          # 子 Agent 執行器
+│   │   ├── subagent.py         # 派出子 Agent：進度轉送、停止、整理結論
+│   │   └── use_skill.py        # `use_skill` 工具與 Skill 的載入
 │   ├── providers/              # 詳見 05-model-management.md
 │   │   ├── base.py             # ChatProvider / JudgmentProvider / ImageProvider Protocol、統一訊息格式
 │   │   ├── adapters/           # openai_chat（DeepSeek 等）、anthropic、gemini、
