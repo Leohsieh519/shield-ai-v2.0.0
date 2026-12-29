@@ -197,6 +197,27 @@ async def test_pauses_only_after_many_unreadable_checks(world: Watching) -> None
     assert len(world.notices) == 1
 
 
+@pytest.mark.parametrize("why", ["quiet", "budget"])
+async def test_skipped_check_does_not_reset_failures(world: Watching, why: str) -> None:
+    """沒有真的檢查不算成功：不然每晚都歸零，來源壞了也永遠不會通知。"""
+    world.content = None
+    for i in range(MAX_WATCH_FAILURES - 1):
+        await world.tick(AT + timedelta(minutes=30 * i), WATCH)
+    at = AT + timedelta(minutes=30 * (MAX_WATCH_FAILURES - 1))
+    if why == "quiet":
+        hour = (at.hour + 8) % 24
+        await world.profiles.update(1, quiet_hours=f"{hour}-{(hour + 1) % 24}")
+    else:
+        world.content, world.budget = "大雨特報", False
+    await world.tick(at, WATCH)
+    [row] = await world.rows()
+    assert row.status == "active" and row.failures == MAX_WATCH_FAILURES - 1
+    world.content = None
+    await world.tick(at + timedelta(hours=1), WATCH)
+    [row] = await world.rows()
+    assert row.status == "paused" and row.pause_reason == WATCH_ERRORS
+
+
 async def test_late_check_still_runs(world: Watching) -> None:
     world.content = "大雨特報"
     await world.tick(AT + timedelta(hours=5), WATCH)

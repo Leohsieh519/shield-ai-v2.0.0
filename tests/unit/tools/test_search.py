@@ -133,6 +133,7 @@ FOUND = {
         },
         {"url": "https://example.org/b", "title": "", "content": None, "publishedDate": None},
         {"url": "javascript:alert(1)", "title": "壞的"},
+        {"url": "https://example.com:abc/", "title": "格式錯誤"},
         {"title": "沒有網址"},
         {"url": "https://example.net/c", "title": "第三筆"},
     ],
@@ -183,6 +184,16 @@ async def test_searxng_request_and_hits(searx: Searx) -> None:
         "/search",
         {"q": "台中天氣", "format": "json", "engines": "yahoo", "language": "all"},
     )
+
+
+async def test_malformed_urls_are_left_out(searx: Searx, exa: Any) -> None:
+    """一個壞的網址不能讓其他結果也不見：`web_search` 之後要讀每個網址的網域。"""
+    async with aiohttp.ClientSession() as http:
+        found = await searxng_source(http, searx.url)("台中天氣", 10)
+    assert [hit.url[-1] for hit in found] == ["a", "b", "c"]
+    bad = [{"url": "https://example.com:abc/"}, {"url": "https://[bad/"}]
+    base_url, _ = await exa(reply(body={"results": [*bad, *RESULTS]}))
+    assert len(await search(base_url)) == 2
 
 
 async def test_searxng_through_a_proxy(searx: Searx) -> None:

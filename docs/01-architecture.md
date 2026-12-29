@@ -109,14 +109,15 @@ shield-ai/
 │   │   ├── loop.py             # AgentLoop：主迴圈
 │   │   ├── review.py           # 回合裡的內容審查：輸入、模型寫的文字、檔案、被擋的圖片
 │   │   ├── approvals.py        # 工具核准：要不要問、一次問哪一個、稽核紀錄
-│   │   ├── tool_runner.py      # 檢查過參數、準備執行的工具呼叫（#664 之後的 PR 移入執行）
+│   │   ├── tool_runner.py      # 執行工具：檢查參數、次數與點數、並行、寫回結果並審查檔案
 │   │   ├── session.py          # Session / Turn 狀態
 │   │   ├── events.py           # AgentEvent 型別（TextDelta, ToolStart, PlanUpdated…）
 │   │   ├── planner.py          # 計畫清單（todo）工具 + 狀態
 │   │   ├── context/
 │   │   │   ├── builder.py      # 組 system prompt + 記憶 + 歷史 + 計畫
 │   │   │   └── compactor.py    # 超過預算時摘要舊回合（保留參照）
-│   │   └── subagents/          # 子 Agent 執行器
+│   │   ├── subagent.py         # 派出子 Agent：進度轉送、停止、整理結論
+│   │   └── use_skill.py        # `use_skill` 工具與 Skill 的載入
 │   ├── providers/              # 詳見 05-model-management.md
 │   │   ├── base.py             # ChatProvider / JudgmentProvider / ImageProvider Protocol、統一訊息格式
 │   │   ├── adapters/           # openai_chat（DeepSeek 等）、anthropic、gemini、
@@ -382,7 +383,7 @@ scheduler/
 > - 用現有的唯讀工具讀（netguard、逾時、工具旗標照舊）；網頁只看 `fetch_url` 的第一段（前 8,000 字）。
 > - 建立前先讀一次來源，讀不到就不出確認卡；確認卡寫明不能當成即時的災害警報。
 > - 建立時先記下目前的內容，之後和上次比對，**沒變就不呼叫模型**。有變時把差異當成不可信內容交給 `fast` 角色，它沒有工具，只回答要不要通知與摘要；摘要經過輸出審查、移除裡面的網址（外部網頁可以誘導模型寫出釣魚連結）才私訊。
-> - 通知送出後才記下新的內容：讀不到、判斷失敗、審查無法使用時，下次重新判斷。連續 10 次才暫停。
+> - 通知送出後才記下新的內容：讀不到、判斷失敗、審查無法使用時，下次重新判斷。連續 10 次才暫停；勿擾時段延後、預算用完沒有判斷的，不算成功也不算失敗。
 > - 不扣點，用量記成 `watch`；全站預算用完時先不判斷。和排程合計最多 5 個，一樣每 30 天續期。
 > - 提醒和排程各有自己的迴圈：排程跑很久時，提醒照樣準時。
 > - 重複的排程每 30 天續一次：到期前 3 天私訊問，按「再續 30 天」；沒按就暫停、不刪除，之後按同一顆按鈕可以恢復。沒問過的不會因為到期而暫停。

@@ -115,7 +115,7 @@ class Watcher:
     async def check(self, task: ScheduledTask) -> Delivery:
         if until := quiet_until(await self._profiles.get(task.user_id), self._clock()):
             await self._repo.postpone(task.id, until)
-            return Delivery.SENT
+            return Delivery.SKIPPED
         source = Source.model_validate(task.source)
         try:
             current = await self._read(task.user_id, source)
@@ -125,7 +125,7 @@ class Watcher:
             return Delivery.SENT
         if not await self._budget_left():
             # 全站預算用完：不呼叫模型，也不當成失敗；恢復後再判斷
-            return Delivery.SENT
+            return Delivery.SKIPPED
         # 惡意的網頁可以讓比對很慢，不能卡住其他人
         changes = await asyncio.to_thread(difference, task.seen or "", current)
         try:
