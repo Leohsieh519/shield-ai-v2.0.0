@@ -12,6 +12,7 @@ import discord
 from discord import ui
 
 from shield_ai.adapters.discord.ui import ids, theme
+from shield_ai.adapters.discord.ui.cards.answer import render_sources
 from shield_ai.adapters.discord.ui.cards.queue import SWITCH
 
 STOP = "stop"
@@ -111,3 +112,49 @@ def make_switch_select(switch: SwitchHandler) -> type[ui.DynamicItem[ui.Select[A
             await interaction.response.defer()
 
     return SwitchSelect
+
+
+SOURCES = "sources"
+SourcesLookup = Callable[[str], Awaitable[tuple[str, ...]]]
+"""session_id → 那次回答的全部來源（`SourceRepo.get`）；過期或刪掉了是空的。"""
+SOURCES_GONE = "這則回答的來源已經過了保存期限，或已被刪除。"
+_SOURCES_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(SOURCES))
+
+
+def sources_custom_id(session_id: str) -> str:
+    return ids.encode(SOURCES, session_id)
+
+
+def make_sources_button(lookup: SourcesLookup) -> type[ui.DynamicItem[ui.Button[Any]]]:
+    """回答卡「🔗 全部來源」：看得到卡片的人都可以按，bot 重啟後也有效（#660）。"""
+
+    class SourcesButton(ui.DynamicItem[ui.Button[Any]], template=_SOURCES_TEMPLATE):
+        def __init__(self, custom_id: str) -> None:
+            super().__init__(
+                ui.Button(label=theme.SOURCES_LABEL, emoji=theme.SOURCES_EMOJI, custom_id=custom_id)
+            )
+            parsed = ids.decode(custom_id)
+            # template 已保證格式正確
+            assert parsed is not None
+            self.parsed = parsed
+
+        @classmethod
+        async def from_custom_id(
+            cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+        ) -> "SourcesButton":
+            return cls(match.string)
+
+        async def callback(self, interaction: discord.Interaction) -> None:
+            if self.parsed.expired:
+                await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
+                return
+            urls = await lookup(self.parsed.session_id)
+            if not urls:
+                await interaction.response.send_message(SOURCES_GONE, ephemeral=True)
+                return
+            first, *rest = render_sources(urls)
+            await interaction.response.send_message(view=first, ephemeral=True)
+            for view in rest:
+                await interaction.followup.send(view=view, ephemeral=True)
+
+    return SourcesButton

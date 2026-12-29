@@ -118,6 +118,14 @@ async def test_new_conversation_footer() -> None:
     assert _texts(sink.messages[0]) == ["明天晴。", "-# deepseek-chat ・ 1.5 秒 ・ 🆕 新對話"]
 
 
+async def test_saved_sources_add_a_button_to_the_card() -> None:
+    pages = ("https://a.tw/1", "https://a.tw/2")
+    events = [TurnCompleted(text="明天晴。", model="m", sources=pages, sources_id="abc")]
+    sink = FakeSink()
+    await AnswerRenderer(sink, clock=FakeClock()).run(_events(events))
+    assert "sa:1:sources:abc:" in str(sink.messages[0].to_components())
+
+
 async def test_fast_deltas_are_throttled() -> None:
     sink = FakeSink()
     deltas: list[AgentEvent] = [TextDelta(str(i)) for i in range(50)]

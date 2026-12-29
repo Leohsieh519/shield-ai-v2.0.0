@@ -20,6 +20,7 @@ import structlog
 from discord import ui
 
 from shield_ai.adapters.discord.errors import rejected_fields
+from shield_ai.adapters.discord.interactions import sources_custom_id
 from shield_ai.adapters.discord.ui.budget import split_text, within_limits
 from shield_ai.adapters.discord.ui.cards.answer import (
     MAX_ACTIVITY,
@@ -192,6 +193,8 @@ class AnswerRenderer:
                 s.done, s.status, s.model, s.fallback_from = True, None, model, fallback
                 s.new_conversation, s.notice = new, event.notice
                 s.sources = event.sources
+                if event.sources_id is not None:
+                    s.sources_id = sources_custom_id(event.sources_id)
                 s.thinking = thinking(event)
             case TurnFailed(message=message):
                 s.error, s.status = message, None

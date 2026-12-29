@@ -41,6 +41,7 @@ from shield_ai.scheduler import REMIND, RUN, WATCH, Scheduler, TaskManager
 from shield_ai.scheduler.watch import Watcher
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.db import reclaim_space
+from shield_ai.storage.sources import SourceRepo
 
 log = structlog.get_logger(__name__)
 
@@ -62,6 +63,7 @@ async def daily_cleanup(
     violations: ViolationRecorder,
     conversations: ConversationRepo,
     profiles: ProfileStore,
+    sources: SourceRepo,
     database_url: str,
 ) -> None:
     """背景任務：每天清空超過保留期限的審查原文片段與對話，再回收 DB 空間（09 §4）。
@@ -83,6 +85,13 @@ async def daily_cleanup(
             log.info("conversations_purged", count=purged)
         except Exception:
             log.exception("對話清理失敗")
+        try:
+            purged = await sources.purge(
+                datetime.now(UTC), days=RETENTION_DAYS, shorter=await profiles.retention()
+            )
+            log.info("answer_sources_purged", count=purged)
+        except Exception:
+            log.exception("回答來源清理失敗")
         try:
             await reclaim_space(database_url)
         except Exception:
@@ -244,6 +253,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         model=make_model_command(services.catalog, services.billing),
         on_incognito=services.incognito.toggle,
         on_undo=services.store.undo,
+        on_sources=services.answer_sources.get,
         memory_panel=memory_panel,
         tasks_panel=make_tasks_opener(
             tasks.listed,
@@ -293,7 +303,11 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     backup = asyncio.create_task(daily_backup(settings)) if settings.backup_enabled else None
     cleanup = asyncio.create_task(
         daily_cleanup(
-            services.violations, services.conversations, services.profiles, settings.database_url
+            services.violations,
+            services.conversations,
+            services.profiles,
+            services.answer_sources,
+            settings.database_url,
         )
     )
     scheduled = asyncio.create_task(run_scheduler())

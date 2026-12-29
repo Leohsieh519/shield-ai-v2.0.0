@@ -40,8 +40,10 @@ from shield_ai.adapters.discord.help import (
 )
 from shield_ai.adapters.discord.inbound import PrefixLookup, default_prefixes, to_inbound
 from shield_ai.adapters.discord.interactions import (
+    SourcesLookup,
     StopHandler,
     SwitchHandler,
+    make_sources_button,
     make_stop_button,
     make_switch_select,
 )
@@ -125,6 +127,7 @@ class ShieldBot(commands.Bot):
         model: app_commands.Command[Any, ..., None] | None = None,
         on_incognito: IncognitoToggle | None = None,
         on_undo: UndoHandler | None = None,
+        on_sources: SourcesLookup | None = None,
         memory_panel: PanelOpener | None = None,
         tasks_panel: PanelOpener | None = None,
         profiles: ProfileStore | None = None,
@@ -190,6 +193,7 @@ class ShieldBot(commands.Bot):
         self._skills = skills
         self._on_incognito = on_incognito
         self._on_undo = on_undo
+        self._on_sources = on_sources
         self._memory_panel = memory_panel
         self._tasks_panel = tasks_panel
         self._profiles = profiles
@@ -241,6 +245,8 @@ class ShieldBot(commands.Bot):
             self.add_dynamic_items(make_alert_button(self._alerts))
         if self._on_undo is not None:
             self.add_dynamic_items(make_undo_button(self._on_undo))
+        if self._on_sources is not None:
+            self.add_dynamic_items(make_sources_button(self._on_sources))
         if self._memory_panel is not None:
             self.tree.add_command(make_memory_command(self._memory_panel))
             self.add_dynamic_items(make_open_button(self._memory_panel))
