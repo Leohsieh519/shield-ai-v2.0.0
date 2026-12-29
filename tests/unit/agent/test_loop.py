@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
-from shield_ai.agent import loop as loop_module
+from shield_ai.agent import model_call
 from shield_ai.agent.delegate import AgentSpec, load_agents
 from shield_ai.agent.events import (
     AgentEvent,
@@ -3066,7 +3066,7 @@ class Queueing:
 
 
 async def test_queue_position_is_shown_until_its_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(loop_module, "QUEUE_NOTICE_S", 0)
+    monkeypatch.setattr(model_call, "QUEUE_NOTICE_S", 0)
     loop = AgentLoop(
         Router.fixed(Queueing(3, 3, 1, 0), "m", "m"), tools=[], system_prompt="你是輝盾"
     )
