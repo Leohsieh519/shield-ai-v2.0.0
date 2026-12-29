@@ -219,8 +219,12 @@ async def test_moderation_from_role(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         )
         await catalog.set_role("moderation", [nemo], actor_id=1)
         assert isinstance(moderator._providers()[0], ChatGuard)
-        await catalog.set_role("moderation_image", [second], actor_id=1)
-        assert isinstance(moderator._image_providers()[0], ChatGuard)
+        # 圖片審查：看不到圖的一般模型可能照樣回答安全，要跳過（#662）
+        await catalog.set_role("moderation_image", [second, nemo], actor_id=1)
+        assert [type(g) for g in moderator._image_providers()] == [ChatGuard]
+        assert [g.name for g in services.image_review_chain()] == ["NemoGuard-8B"]
+        await catalog.set_capability(second, "vision", True, actor_id=1)
+        assert [type(g) for g in moderator._image_providers()] == [LlmGuard, ChatGuard]
 
 
 async def test_backup_without_key_is_not_skipped_silently(

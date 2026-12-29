@@ -348,6 +348,17 @@ class Catalog:
             await self.reload()
         return used
 
+    async def set_kind(self, model_id: int, kind: str, *, actor_id: int) -> list[str]:
+        """改模型的種類（`chat`、`moderation`），寫稽核。
+
+        還在當聊天或背景工作時不能改成 `moderation`，回傳那些角色；空的 = 已經是這個種類（#662）。
+        """
+        change = self._change(actor_id, "model.kind", self._model_target(model_id))
+        used = await self._repo.set_kind(model_id, kind, change=change, now=self._clock())
+        if not used:
+            await self.reload()
+        return used
+
     async def set_capability(
         self, model_id: int, key: str, value: str | bool, *, actor_id: int
     ) -> bool:

@@ -19,6 +19,7 @@ import asyncio
 import base64
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any, Protocol
 
@@ -40,6 +41,20 @@ USER_SAFETY = "User Safety"
 RESPONSE_SAFETY = "Response Safety"
 MAX_CONCURRENT = 3
 """長內容同時送審的段數上限：一次送太多容易碰到 429，全部失敗就變成 fail-closed。"""
+
+
+def is_safety_guard(model_id: str) -> bool:
+    """專用的安全分類模型（用 `ChatGuard`，只能審查）；其他的都當成一般聊天模型（`LlmGuard`）。"""
+    name = model_id.lower()
+    return "safety-guard" in name or "nemoguard" in name
+
+
+def reviews_images(model_id: str, capabilities: Mapping[str, object]) -> bool:
+    """可以審查圖片：專用審查模型，或開了 `vision` 的一般模型。
+
+    看不到圖的一般模型可能照樣回答安全，不能用（#662）。
+    """
+    return is_safety_guard(model_id) or bool(capabilities.get("vision"))
 
 
 class KeySource(Protocol):
@@ -246,6 +261,11 @@ class ChatCompletionsGuard(ABC):
         return content
 
 
+def image_part(media_type: str, data: bytes) -> dict[str, Any]:
+    url = f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
 class ChatGuard(ChatCompletionsGuard):
     async def _check(self, part: str, prompt: str | None) -> tuple[CategoryScore, ...]:
         if prompt is None:
@@ -259,6 +279,5 @@ class ChatGuard(ChatCompletionsGuard):
         return parse_verdict(content, RESPONSE_SAFETY)
 
     async def classify_image(self, media_type: str, data: bytes) -> tuple[CategoryScore, ...]:
-        url = f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"
-        content = [{"type": "image_url", "image_url": {"url": url}}]
+        content = [image_part(media_type, data)]
         return parse_verdict(await self._complete([{"role": "user", "content": content}]))

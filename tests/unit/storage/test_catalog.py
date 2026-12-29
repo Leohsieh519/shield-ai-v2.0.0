@@ -113,6 +113,7 @@ async def test_writes_roll_back_when_audit_fails(
     # 05 §2：模型頁的每次變更都要有稽核。稽核寫不進去時，變更也不能生效（#205）。
     await catalog_repo.seed_if_empty([CHAT, GUARD], ROLES)
     flash = (await catalog_repo.models())[0]
+    guard = next(m for m in await catalog_repo.models() if m.kind == "moderation")
     chat = (await catalog_repo.providers())[0]
     change = Change(7, "x", "x", None)
     now = datetime(2026, 12, 12, tzinfo=UTC)
@@ -134,6 +135,7 @@ async def test_writes_roll_back_when_audit_fails(
         catalog_repo.set_provider_keys(chat.id, b"sealed", change=change, now=now),
         catalog_repo.set_model_enabled(flash.id, False, change=change, now=now),
         catalog_repo.set_capability(flash.id, "vision", True, change=change, now=now),
+        catalog_repo.set_kind(guard.id, "chat", change=change, now=now),
         catalog_repo.set_role("default", [flash.id + 1], change=change, now=now),
     ]
     for write in writes:

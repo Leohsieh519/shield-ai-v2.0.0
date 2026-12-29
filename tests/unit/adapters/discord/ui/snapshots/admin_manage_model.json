@@ -108,6 +108,13 @@
             "type": 2,
             "style": 2,
             "disabled": false,
+            "label": "🛡️ 改成只審查",
+            "custom_id": "admin:manage:kind"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
             "label": "⚫ 停用",
             "custom_id": "admin:manage:enabled"
           },
