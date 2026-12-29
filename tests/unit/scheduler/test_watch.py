@@ -197,6 +197,31 @@ async def test_pauses_only_after_many_unreadable_checks(world: Watching) -> None
     assert len(world.notices) == 1
 
 
+async def test_one_undelivered_notice_after_unreadable_checks_does_not_pause(
+    world: Watching,
+) -> None:
+    """讀不到 2 次後恢復，通知剛好傳失敗 1 次：不是連續 3 次傳送失敗，不能暫停。"""
+    world.content = None
+    for i in range(2):
+        await world.tick(AT + timedelta(minutes=30 * i), WATCH)
+    world.content, world.results = "大雨特報", [Delivery.FAILED]
+    await world.tick(AT + timedelta(minutes=60), WATCH)
+    [row] = await world.rows()
+    assert row.status == "active" and row.failures == 3
+    await world.tick(AT + timedelta(minutes=65), WATCH)
+    [row] = await world.rows()
+    assert await world.seen() == "大雨特報" and row.failures == 0
+
+
+async def test_pauses_after_many_undelivered_notices(world: Watching) -> None:
+    world.content, world.results = "大雨特報", [Delivery.FAILED] * MAX_WATCH_FAILURES
+    for i in range(MAX_WATCH_FAILURES):
+        assert (await world.rows())[0].status == "active"
+        await world.tick(AT + timedelta(minutes=5 * i), WATCH)
+    [row] = await world.rows()
+    assert row.status == "paused" and row.pause_reason == WATCH_ERRORS
+
+
 @pytest.mark.parametrize("why", ["quiet", "budget"])
 async def test_skipped_check_does_not_reset_failures(world: Watching, why: str) -> None:
     """沒有真的檢查不算成功：不然每晚都歸零，來源壞了也永遠不會通知。"""
