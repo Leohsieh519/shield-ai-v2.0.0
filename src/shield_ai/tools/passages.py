@@ -44,13 +44,16 @@ _CJK = "\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
 _WORD = re.compile(rf"[{_CJK}]+|[^\W_{_CJK}]+")
 _LIST_MARK = re.compile(r"^(?:#{1,6} |- |\d+[.、]? )")
 _TAGS = re.compile(r"(?:#[^\s#]+ ?)+")
-_START = r"(?<![^\W_])"
-"""前面不是字母或數字；`wait_for` 的底線算分隔。"""
+_LETTER = rf"[^\W_{_CJK}]"
+_START = rf"(?<!{_LETTER})"
+_END = rf"(?!{_LETTER})"
+"""前後不是英文字母或數字；`wait_for` 的底線算分隔，中文也算：「用Python開發」沒有空格。"""
 _QUESTION_WORDS = re.compile(
     "為什麼|是什麼|什麼|怎麼|如何|多少|哪些|哪個|哪裡|誰|嗎|呢|"
-    r"\b(?:a|an|and|are|at|by|did|do|does|for|from|how|in|is|it|of|on|or|the|to|"
+    r"\b(?!(?:WHO|IT)\b)(?i:a|an|and|are|at|by|did|do|does|for|from|how|in|is|it|of|on|or|the|to|"
     r"was|were|what|when|where|which|who|why|with)\b"
 )
+"""大寫的 WHO、IT 是縮寫，不是問句的字。"""
 
 
 @dataclass(slots=True)
@@ -187,12 +190,12 @@ def _outline(headings: list[tuple[int, int, str]], limit: int) -> str:
 
 def _patterns(query: str) -> list[re.Pattern[str]]:
     terms: dict[str, None] = {}
-    for word in _WORD.findall(_QUESTION_WORDS.sub(" ", _plain(query))):
+    for word in _WORD.findall(_plain(_QUESTION_WORDS.sub(" ", query))):
         if re.match(f"[{_CJK}]", word):
             pairs = [word[at : at + 2] for at in range(len(word) - 1)] or [word]
             terms.update(dict.fromkeys(pairs))
         elif len(word) <= 5 or word.isdigit():
-            terms[rf"{_START}{word}(?:e?s)?(?![^\W_])"] = None
+            terms[rf"{_START}{word}(?:e?s)?{_END}"] = None
         else:  # 字尾會變：economic、economy
             terms[rf"{_START}{word[: max(5, len(word) - 3)]}"] = None
     return [re.compile(term) for term in terms]

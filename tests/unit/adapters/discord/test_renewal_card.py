@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-from shield_ai.adapters.discord.renewal import GONE, make_renew_button, renewal_card
+from shield_ai.adapters.discord.renewal import GONE, STILL_PAUSED, make_renew_button, renewal_card
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 
@@ -35,10 +35,15 @@ def test_card_quotes_every_line_and_has_the_button() -> None:
 
 
 async def test_press_renews_with_the_pressing_user() -> None:
-    renew = AsyncMock(return_value=BY)
+    renew = AsyncMock(return_value=(BY, False))
     sent = await press("sa:1:renew:12:", renew)
     renew.assert_awaited_once_with(7, 12)
     sent.assert_awaited_once_with(f"✅ 已續期到 {STAMP}。", ephemeral=True)
+
+
+async def test_press_says_when_the_task_is_still_paused() -> None:
+    sent = await press("sa:1:renew:12:", AsyncMock(return_value=(BY, True)))
+    sent.assert_awaited_once_with(f"✅ 已續期到 {STAMP}。{STILL_PAUSED}", ephemeral=True)
 
 
 async def test_missing_task_and_old_button() -> None:
