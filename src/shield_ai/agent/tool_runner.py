@@ -208,7 +208,7 @@ class ToolRunner:
                     activity = asyncio.Queue()
                 run = partial(
                     self._delegate,
-                    allowed=frozenset(tools),
+                    tools=tools,
                     call_id=p.call.id,
                     activity=activity,
                     turn=turn,
