@@ -1,6 +1,6 @@
 """`usage_events` 的 repository（01 §10：只有 `storage/` 碰 SQL）。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 
 from sqlalchemy import Select, func, or_, select
@@ -63,6 +63,20 @@ class UsageRepo:
                     points=record.points,
                 )
             )
+
+    async def of_session(self, session_id: str, since: datetime) -> list[UsageRecord]:
+        """一次回答從 `since` 起呼叫的模型與工具，舊的在前（#681）。沒有 `session_id` 的索引，
+        所以要給 `since`。"""
+        stmt = (
+            select(UsageEvent)
+            .where(UsageEvent.created_at >= since, UsageEvent.session_id == session_id)
+            .order_by(UsageEvent.id)
+        )
+        async with self._sessions() as session:
+            return [
+                UsageRecord(**{f.name: getattr(row, f.name) for f in fields(UsageRecord)})
+                for row in await session.scalars(stmt)
+            ]
 
     async def counted_from(self, user_id: int, start: datetime) -> datetime:
         """點數從什麼時候開始算：`start`（週期或視窗的開始）或之後最後一次重置（#318）。"""

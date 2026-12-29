@@ -55,6 +55,7 @@ from discord import app_commands, ui
 from discord.ext import commands
 from sqlalchemy.exc import IntegrityError
 
+from shield_ai.adapters.discord import turn_usage
 from shield_ai.adapters.discord.billing_admin import (
     BillingView,
     PriceModal,
@@ -1206,6 +1207,7 @@ class AdminPanel(_StaffOnly, PanelView):
             ("debug_on", "🔍 開啟除錯模式…", discord.ButtonStyle.danger, self._debug_on, False),
             ("debug_view", "👁 查看對話", discord.ButtonStyle.primary, self._debug_view, True),
             ("debug_off", "⏹ 關閉除錯模式", discord.ButtonStyle.secondary, self._debug_off, True),
+            ("turn", "🧾 查詢一次回答…", discord.ButtonStyle.secondary, self._turn_usage, False),
         ]
         row = ui.ActionRow[AdminPanel]()
         for key, label, style, callback, needs_user in buttons:
@@ -1227,6 +1229,9 @@ class AdminPanel(_StaffOnly, PanelView):
 
     async def _debug_on(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(DebugOnModal(self))
+
+    async def _turn_usage(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(TurnUsageModal(self))
 
     async def _debug_pick(self, interaction: discord.Interaction) -> None:
         picked = _selected(interaction)
@@ -2349,6 +2354,45 @@ class DebugOnModal(_StaffOnly, ui.Modal, title="開啟除錯模式"):
         )
         await panel.reload_debug()
         await interaction.response.edit_message(view=panel.render())
+
+
+class TurnUsageModal(_StaffOnly, ui.Modal, title="查詢一次回答"):
+    """貼上回答卡的訊息連結，結果只有自己看得到（#681）。"""
+
+    link: ui.TextInput["TurnUsageModal"] = ui.TextInput(
+        label="訊息連結", max_length=200, placeholder="https://discord.com/channels/…"
+    )
+
+    def __init__(self, panel: AdminPanel) -> None:
+        super().__init__()
+        self._panel = panel
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        target = turn_usage.parse_link(self.link.value)
+        if target is None:
+            await interaction.response.send_message(turn_usage.BAD_LINK, ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.edit_original_response(
+            view=notice(await self._found(interaction, *target)),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _found(self, interaction: discord.Interaction, channel_id: int, card_id: int) -> str:
+        client = interaction.client
+        try:
+            card = await client.get_partial_messageable(channel_id).fetch_message(card_id)
+        except DISCORD_ERRORS:
+            return turn_usage.UNREADABLE
+        ours = client.user is not None and card.author.id == client.user.id
+        session_id = turn_usage.session_of(card) if ours else None
+        if session_id is None:
+            return turn_usage.NOT_A_CARD
+        records = await self._panel.home.board.turn(
+            session_id, card.created_at - turn_usage.LOOK_BACK
+        )
+        _audit(interaction, "turn_usage", session_id=session_id, found=len(records))
+        return turn_usage.usage_text(records) if records else turn_usage.NO_USAGE
 
 
 class DebugViewer(_StaffOnly, ui.LayoutView):
