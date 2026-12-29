@@ -81,7 +81,7 @@
 - [ ] **InstaBox 整合**：client、InstaBoxScheduler（佇列、喚醒、activity lease、冷卻處理）、每日啟動次數統計（只給 `code_exec` 用，H8）
 - [ ] **Colab 整合**：`ComputeBackend` + Colab API client、執行環境用完即刪、運算單元統計（09 文件 §5.4）
 - [ ] **個人雲端瀏覽器**：BrowserService + agent-browser + Obscura（主機）、唯讀工具、`/瀏覽器` 指令 → 鑰匙圈（`browser_login`、Cloudflare Workers 加密輸入、網域綁定）、失敗網域統計 → 操作工具 + `browser_submit` 核准（見 08 文件 §7）
-- [ ] `/admin`「系統」頁的 Trace 查詢（從 DB 讀取 trace；OpenTelemetry exporter 為選用，見 09 文件 §3.2）
+- [x] `/admin`「系統」頁查詢一次回答的用量（#681，從 `usage_events` 讀；OpenTelemetry exporter 為選用，見 09 文件 §3.2）
 - [ ] `code_exec` + `code_exec` 使用名單（`/admin`「使用者與伺服器」頁管理，F12）：InstaBox exec 容器（無網路、每次新建、資源上限）；`chart`：Colab
 - [ ] **影片製作**：`video-maker` Skill + `render_video`（程式產生，不用影片模型，12 文件 §5）；文件 OCR 與大型檔案改在 Colab 處理
 

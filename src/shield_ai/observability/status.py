@@ -18,7 +18,7 @@ from pathlib import Path
 
 from shield_ai.control.quotas import TAIPEI
 from shield_ai.storage.campaigns import CampaignRepo, CampaignStats
-from shield_ai.storage.usage import UsageRepo
+from shield_ai.storage.usage import UsageRecord, UsageRepo
 
 STATS_WINDOW_S = 3600.0
 DISK_LIMIT_BYTES = 512 * 2**20
@@ -170,6 +170,10 @@ class StatusBoard:
         self._disk_path = disk_path
         self._root = root
         self._clock = clock
+
+    async def turn(self, session_id: str, since: datetime) -> list[UsageRecord]:
+        """一次回答用了哪些模型與工具（「⚙️ 系統」頁，#681）。"""
+        return await self._usage.of_session(session_id, since)
 
     async def report(self) -> StatusReport:
         local = self._clock().astimezone(TAIPEI)

@@ -4,7 +4,7 @@
 寫入走 `ModerationFailOpen`、`DebugMode`（都和稽核同一個交易），這個模組只讀。
 
 還沒做的項目（02 §3.0）：**重新載入 YAML**（目前沒有執行期可重新載入的 YAML：模型目錄在 DB，
-Skills / Agents 的 YAML 是 P3）、**Trace 查詢**（P4）。
+Skills / Agents 的 YAML 是 P3）。查詢一次回答的用量在 `turn_usage.py`（#681）。
 """
 
 import re
@@ -84,7 +84,12 @@ def system_text(debug: Sequence[DebugSession], note: str = "") -> str:
         "最近的對話（只有使用者與 bot 的訊息）；每次查看都寫稽核，不通知對方，不寫進日誌。"
         "只看得到還在保留期限內的對話，已刪除與 `/無痕` 的本來就沒有。"
     )
-    lines.append("-# 重新載入 YAML（P3）、Trace 查詢（P4）還沒做。")
+    lines += [
+        "### 查詢一次回答",
+        "貼上回答卡的訊息連結，看那次用了哪些模型與工具、token、費用和點數。"
+        "只有用量，沒有提問與回答的內容。",
+        "-# 重新載入 YAML（P3）還沒做。",
+    ]
     return "\n".join(lines)
 
 
