@@ -16,8 +16,10 @@ from shield_ai.adapters.discord.ui import ids, theme
 RENEW = "renew"
 GONE = "找不到這個任務，可能已經取消了。"
 
-RenewHandler = Callable[[int, int], Awaitable[datetime | None]]
-"""`(按的人, 任務編號)` → 新的期限；不是他的或已經刪除時是 None。"""
+STILL_PAUSED = "\n⏸️ 這個任務目前還是暫停的，要執行請到 `/任務` 按「繼續」。"
+
+RenewHandler = Callable[[int, int], Awaitable[tuple[datetime, bool] | None]]
+"""`(按的人, 任務編號)` → 新的期限、是不是還暫停著；不是他的或已經刪除時是 None。"""
 
 
 def renewal_card(task_id: int, prompt: str, renew_by: datetime) -> ui.LayoutView:
@@ -64,12 +66,13 @@ def make_renew_button(renew: RenewHandler) -> type[ui.DynamicItem[ui.Button[Any]
             if self.parsed.expired:
                 await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
                 return
-            renew_by = await renew(interaction.user.id, int(self.parsed.session_id))
-            text = (
-                GONE
-                if renew_by is None
-                else f"✅ 已續期到 {discord.utils.format_dt(renew_by, 'f')}。"
-            )
+            renewed = await renew(interaction.user.id, int(self.parsed.session_id))
+            text = GONE
+            if renewed is not None:
+                renew_by, paused = renewed
+                text = f"✅ 已續期到 {discord.utils.format_dt(renew_by, 'f')}。"
+                if paused:
+                    text += STILL_PAUSED
             await interaction.response.send_message(text, ephemeral=True)
 
     return RenewButton
