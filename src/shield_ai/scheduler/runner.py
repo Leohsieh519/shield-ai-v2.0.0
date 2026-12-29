@@ -6,7 +6,8 @@
 - bot 停機錯過的：一次性的一律補做並註明原本的時間；重複的超過 1 小時就跳過，等下一次。
 - 功能關閉、維護、不能使用 bot 的人：不動任務，恢復後照上一條處理。
 - 重複的排程每 30 天要續一次：到期前 3 天問，沒續就暫停、不刪除。
-- 監看晚了照樣做一次；連續讀不到或判斷不了 10 次才暫停，來源暫時停擺很常見。
+- 監看晚了照樣做一次；連續讀不到、判斷不了或傳不出通知，合計 10 次才暫停，
+  來源暫時停擺很常見。
 - 日誌只記編號與種類，不記內容。
 """
 
@@ -46,7 +47,7 @@ ASK_BEFORE = timedelta(days=3)
 REFUSED = "傳不了私訊給你"
 FAILED = "連續 3 次傳送失敗"
 ERRORS = "連續 3 次執行失敗"
-WATCH_ERRORS = "連續 10 次讀不到來源或沒辦法判斷"
+WATCH_ERRORS = "連續 10 次讀不到來源、沒辦法判斷或傳不出通知"
 ERROR = "執行失敗，原因寫在那次的卡片上"
 CAPPED = "當天自動執行的次數已經到上限"
 EXPIRED = "超過 30 天沒有續期"
@@ -184,8 +185,9 @@ class Scheduler:
             await self._errored(task, now, once=upcoming is None)
         elif result is Delivery.REFUSED:
             await self._repo.pause(task.id, REFUSED)
-        elif task.failures + 1 >= MAX_FAILURES:
-            await self._repo.pause(task.id, FAILED)
+        elif task.failures + 1 >= (MAX_WATCH_FAILURES if task.kind == WATCH else MAX_FAILURES):
+            # 監看的次數和讀不到、判斷不了合計，不能只傳不出去一次就說是連續 3 次
+            await self._repo.pause(task.id, WATCH_ERRORS if task.kind == WATCH else FAILED)
         else:
             await self._repo.retry(task.id, now + RETRY)
 
