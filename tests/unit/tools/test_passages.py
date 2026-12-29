@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from shield_ai.tools.passages import MAX_FIND_CHARS, PAGE_CHARS, find_passages, read_part
+from shield_ai.tools.passages import MAX_FIND_CHARS, PAGE_CHARS, find_passages, read_part, scores
 
 FILLER = "今天天氣很好，大家一起出門散步。\n\n" * 200
 ENGLISH = "The weather was fine and people walked in the park.\n\n" * 200
@@ -28,6 +28,22 @@ def test_finds_the_passage_far_from_the_start(filler: str, answer: str, query: s
     assert f"  細節：{text.index('## 細節')}" in found  # 章節標題附上位置
     offset = int(found.split("〔offset=")[1].split("，")[0])
     assert text[offset:].startswith("## 細節")
+
+
+@pytest.mark.parametrize(
+    ("text", "query", "found"),
+    [
+        ("在2026年使用Python開發", "Python", True),
+        ("在2026年使用Python開發", "2026", True),
+        ("新的iPhone上市", "iphone", True),
+        ("第12026號", "2026", False),
+        ("concatenate兩個字串", "cat", False),
+        ("用MyPython開發", "Python", False),
+    ],
+)
+def test_latin_words_next_to_chinese(text: str, query: str, found: bool) -> None:
+    """中文文章的英文與數字前後常常沒有空格。"""
+    assert (scores([text, "今天天氣很好"], query)[0] > 0) is found
 
 
 def test_nothing_matches() -> None:
