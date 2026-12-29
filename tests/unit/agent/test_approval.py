@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from shield_ai.agent.approvals import APPROVAL_TTL, DENIED
 from shield_ai.agent.events import (
     AgentEvent,
     ApprovalRequested,
@@ -21,7 +22,7 @@ from shield_ai.agent.events import (
     TurnFailed,
 )
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.agent.loop import APPROVAL_TTL, DENIED, AgentLoop
+from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.turn import load
 from shield_ai.memory.episodes import Finished
 from shield_ai.memory.session import ConversationMemory
