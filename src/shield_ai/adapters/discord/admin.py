@@ -42,6 +42,7 @@
 
 import asyncio
 import functools
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
@@ -986,6 +987,9 @@ def parse_prices(text: str) -> tuple[float, float, float]:
     if not 2 <= len(parts) <= 3:
         raise ValueError("價格要填「輸入 / 輸出」或「輸入 / 輸出 / 快取命中」")
     values = [float(p.lstrip("$")) for p in parts]
+    if not all(math.isfinite(v) for v in values):
+        # float() 也接受 nan 和 inf
+        raise ValueError("價格要填數字")
     if any(v < 0 for v in values):
         raise ValueError("價格不能是負的")
     return values[0], values[1], values[2] if len(values) == 3 else 0.0
