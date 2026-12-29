@@ -30,8 +30,8 @@
 """
 
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import replace
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, timezone
 
 import structlog
@@ -117,7 +117,14 @@ from shield_ai.safety.moderation.violations import (
 )
 from shield_ai.skills import Skill, UserSkills
 from shield_ai.storage.conversations import StoredAttachment
-from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING, SessionRepo
+from shield_ai.storage.sessions import (
+    APPROVAL,
+    PAUSED,
+    RUNNING,
+    WAITING,
+    SessionRepo,
+    StoredSession,
+)
 from shield_ai.storage.sources import SourceRepo
 from shield_ai.tools.base import (
     Risk,
@@ -304,6 +311,51 @@ def _summary_message(summary: str) -> Message:
     """較早輪次的滾動摘要（#259）。摘要是模型寫的、可能帶到回答裡的外部內容，標成不可信。"""
     body = wrap_untrusted(summary, source="先前對話的摘要")
     return Message("system", f"這段對話較早的輪次已經整理成摘要（只是背景資料）：\n{body}")
+
+
+class _Unreadable(Exception):
+    """讀不回停下來的回合。"""
+
+
+@dataclass(slots=True)
+class _Run:
+    """`_steps` 執行期間的狀態；不存檔，恢復的回合重新開始算。"""
+
+    turn: Turn
+    ctx: ToolContext
+    params: GenParams
+    visible: frozenset[str]
+    finder: ToolSpec | None
+    skill_tool: ToolSpec | None
+    parent: "AgentLoop | None"
+    """派它出來的主迴圈；主回合是 None。"""
+    begun: float = field(default_factory=time.monotonic)
+    # 每一步都重新選模型：主要模型恢復了就換回來；用了備援時 footer 註明原本的選擇
+    used: Choice | None = None
+    fallback_from: str | None = None
+    retried: bool = False
+    """模型回空白時，不給工具再問一次（#581）。"""
+    cut: int = -1
+    """哪一步的輸出被切掉、已經請模型寫短一點；一個回合只給一次機會。"""
+    idle: int = -1
+    """哪一步已經有檔案卻回空白、請模型繼續過；同一步只請一次。"""
+    resumed: bool = False
+    """回答寫到一半被切掉，已經請模型接著寫；一個回合一次。"""
+    joining: bool = False
+    """這次的文字要直接接在上一次後面。"""
+
+
+def _step_log(run: _Run, reply: ModelReply) -> dict[str, object]:
+    usage = reply.usage
+    return {
+        "step": run.turn.step,
+        "model": run.used.model_id if run.used is not None else None,
+        "first_token": _secs(reply.first) if reply.first is not None else None,
+        "model_time": _secs(reply.seconds),
+        "input_tokens": usage.input_tokens if usage else None,
+        "cached_tokens": usage.cached_tokens if usage else None,
+        "output_tokens": usage.output_tokens if usage else None,
+    }
 
 
 class AgentLoop:
@@ -698,6 +750,82 @@ class AgentLoop:
         self, turn: Turn, session_id: str, *, parent: "AgentLoop | None" = None
     ) -> AsyncIterator[AgentEvent]:
         """從 `turn.step` 開始跑到回合結束，或停在 `ask_user` 等待回答、等待核准。"""
+        run = await self._begin(turn, session_id, parent)
+        if isinstance(run, TurnFailed):
+            yield run
+            return
+        while (step := turn.step) < self._max_steps:
+            if session_id in self._cancelled:
+                yield TurnFailed("已停止")
+                return
+            # 子 Agent 到了時限會整份丟掉，所以快到時先用查到的資料寫結論（#581）
+            late = parent is not None and step > 0 and time.monotonic() - run.begun > WRAP_UP_S
+            last = run.retried or late or step == self._max_steps - 1
+            if last and step > 0 and not run.retried:
+                # 前面每一步都在用工具，步數用完：這一步強制直接回答（#259 決定維持自動總結）
+                yield StateChanged("limit")
+            choices = await self._model.choices(turn)
+            request, tools = self._request(run, last=last)
+            reply: ModelReply | None = None
+            async for item in self._model.call(
+                turn,
+                session_id,
+                choices,
+                request,
+                blind=lambda r: self._blind(turn, session_id, r),
+                joining=run.joining,
+                show_queue=parent is None,
+            ):
+                if isinstance(item, ModelReply):
+                    reply = item
+                    continue
+                yield item
+                if isinstance(item, TurnFailed):
+                    return
+            if reply is None:
+                continue  # 排隊時換了模型：用新的重新來
+            run.used = reply.model or run.used
+            if parent is not None and not run.joining:
+                turn.answer.clear()  # 只回傳最後一步的結論
+            if reply.text:
+                turn.answer.append(reply.text)
+            if run.used is not None and run.used.key != choices[0].key:
+                run.fallback_from = choices[0].name
+            await self._model.record(turn, session_id, reply)
+            # 最後一步就算模型仍要求工具也不執行，直接用目前的文字結束。
+            calls = () if last else reply.calls
+            again = self._ask_again(run, reply, calls, last=last)
+            if isinstance(again, TurnFailed):
+                yield again
+                return
+            if again:
+                continue
+            turn.messages.append(
+                Message(
+                    "assistant",
+                    reply.text,
+                    tool_calls=calls,
+                    reasoning=reply.reasoning,
+                    provider_meta=reply.meta,
+                )
+            )
+            if not calls:
+                log.info("agent_step", **_step_log(run, reply))
+                yield await self._complete(run, reply.reasoning, choices[0])
+                return
+            async for event in self._use_tools(run, reply, calls, tools):
+                yield event
+            if turn.step == step:
+                return  # 停在這一步，原因已經送出
+            if session_id in self._pausing:
+                yield await self._paused(turn, session_id)
+                return
+            await self._checkpoint(turn, session_id)
+
+    async def _begin(
+        self, turn: Turn, session_id: str, parent: "AgentLoop | None"
+    ) -> "_Run | TurnFailed":
+        """準備這次執行：能用哪些工具與 Skill、思考強度。"""
         inbound = turn.inbound
         try:
             visible = await self._visible(inbound)
@@ -706,8 +834,7 @@ class AgentLoop:
         except Exception as exc:
             # 讀不到旗標時拒絕（fail-closed）：放行等於被關閉的工具又能用
             log.error("flags_check_failed", error=type(exc).__name__)
-            yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
-            return
+            return TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
         # 延遲載入的工具要先 `tool_search` 找到才提供（#233）
         deferred = deferred_of(self._tools.values(), visible)
         finder = tool_search_tool(deferred, self._finder(turn, deferred)) if deferred else None
@@ -720,266 +847,221 @@ class AgentLoop:
             if turn.skills
             else None
         )
-        ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
-        messages = turn.messages
         # 每次都明確送出使用者選的思考強度，不交給模型預設，上限才有意義（#115）
         params = replace(
             self._params, reasoning_effort=_EFFORTS[effort(await self._profile(inbound.user.id))]
         )
-        # 每一步都重新選模型：主要模型恢復了就換回來；用了備援時 footer 註明原本的選擇
-        fallback_from: str | None = None
-        used: Choice | None = None
-        retried = False  # 模型回空白時，不給工具再問一次（#581）
-        cut = -1  # 哪一步的輸出被切掉、已經請模型寫短一點；一個回合只給一次機會
-        idle = -1  # 哪一步已經有檔案卻回空白、請模型繼續過；同一步只請一次
-        resumed = False  # 回答寫到一半被切掉，已經請模型接著寫；一個回合一次
-        joining = False  # 這次的文字要直接接在上一次後面
-        begun = time.monotonic()
-        while (step := turn.step) < self._max_steps:
-            if session_id in self._cancelled:
-                yield TurnFailed("已停止")
-                return
-            # 子 Agent 到了時限會整份丟掉，所以快到時先用查到的資料寫結論（#581）
-            late = parent is not None and step > 0 and time.monotonic() - begun > WRAP_UP_S
-            last = retried or late or step == self._max_steps - 1
-            if last and step > 0 and not retried:
-                # 前面每一步都在用工具，步數用完：這一步強制直接回答（#259 決定維持自動總結）
-                yield StateChanged("limit")
-            # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
-            recitation = self._planner.recitation(session_id) if self._planner is not None else None
-            closing = None
-            if last and (step > 0 or retried):
-                closing = LAST_STEP
-            elif 0 < step >= self._max_steps - LOW_STEPS:
-                closing = _steps_left(self._max_steps - step)
-            elif turn.opened >= MANY_PAGES and not researching(turn):
-                closing = _pages_opened(turn.opened)
-            nudge = CUT_OFF if cut == step else KEEP_GOING if idle == step else None
-            tail = [m for m in (recitation, closing, nudge) if m]
-            choices = await self._model.choices(turn)
-            tools = offered(
-                self._tools.values(),
-                visible,
-                finder,
-                turn.tools_loaded,
-                [skill_tool] if skill_tool is not None else [],
-            )
-            request = ChatRequest(
-                model="",  # Router 換成實際模型的 ID
-                # 有些模型看到前面都是工具呼叫就會照著繼續呼叫，不給工具也一樣（#581）
-                messages=(*(_without_calls(messages) if retried else messages), *tail),
-                tools=()
-                if retried
-                else tuple(
-                    _schema(t) if t is finder or t is skill_tool else self._schemas[t.name]
-                    for t in tools.values()
-                ),
-                tool_choice="none" if last else "auto",
-                params=params,
-            )
-            reply: ModelReply | None = None
-            async for item in self._model.call(
-                turn,
-                session_id,
-                choices,
-                request,
-                blind=lambda r: self._blind(turn, session_id, r),
-                joining=joining,
-                show_queue=parent is None,
-            ):
-                if isinstance(item, ModelReply):
-                    reply = item
-                    continue
-                yield item
-                if isinstance(item, TurnFailed):
-                    return
-            if reply is None:
-                continue  # 排隊時換了模型：用新的重新來
-            used = reply.model or used
-            if parent is not None and not joining:
-                turn.answer.clear()  # 只回傳最後一步的結論
-            if reply.text:
-                turn.answer.append(reply.text)
-            if used is not None and used.key != choices[0].key:
-                fallback_from = choices[0].name
-            await self._model.record(turn, session_id, reply)
+        ctx = ToolContext(session_id=session_id, user=inbound.user, scope=inbound.scope)
+        return _Run(turn, ctx, params, visible, finder, skill_tool, parent)
 
-            # 最後一步就算模型仍要求工具也不執行，直接用目前的文字結束。
-            calls = () if last else reply.calls
-            # 最後一步只看這一步寫的：前面的「我先查一下」不算答案
-            answer = reply.text if last and not joining else "".join(turn.answer)
-            joining = False
-            if reply.finish == "length" and not calls and reply.text.strip() and not resumed:
-                messages += [Message("assistant", reply.text), GO_ON]
-                resumed = joining = True
-                log.info("answer_cut_off", step=step, model=used.model_id if used else None)
-                continue
-            if not calls and not answer.strip():
-                log.warning(
-                    "blank_answer",
-                    step=step,
-                    model=used.model_id if used else None,
-                    retried=retried,
-                    asked=[c.name for c in reply.calls],
-                    output_tokens=reply.usage.output_tokens if reply.usage else None,
-                    finish=reply.finish,
-                )
-                if reply.finish == "length" and not last and cut < 0:
-                    # 寫檔案寫到一半被切掉時，有些供應商會把整個工具呼叫丟掉；留著工具讓它寫短一點
-                    cut = step
-                    continue
-                if turn.files and not last and idle != step:
-                    idle = step
-                    continue
-                if not retried:
-                    retried = True
-                    continue
-                if not turn.files:
-                    yield TurnFailed(NO_ANSWER, retryable=True)
-                    return
-            messages.append(
-                Message(
-                    "assistant",
-                    reply.text,
-                    tool_calls=calls,
-                    reasoning=reply.reasoning,
-                    provider_meta=reply.meta,
-                )
+    def _request(self, run: "_Run", *, last: bool) -> tuple[ChatRequest, dict[str, ToolSpec]]:
+        """這一步要送的請求，和這一步能用的工具。`last`：這一步不能再用工具。"""
+        turn, step = run.turn, run.turn.step
+        # 目前計畫只附在這次請求的尾端，不寫進 messages（01 §5.5）
+        recitation = (
+            self._planner.recitation(run.ctx.session_id) if self._planner is not None else None
+        )
+        closing = None
+        if last and (step > 0 or run.retried):
+            closing = LAST_STEP
+        elif 0 < step >= self._max_steps - LOW_STEPS:
+            closing = _steps_left(self._max_steps - step)
+        elif turn.opened >= MANY_PAGES and not researching(turn):
+            closing = _pages_opened(turn.opened)
+        nudge = CUT_OFF if run.cut == step else KEEP_GOING if run.idle == step else None
+        tail = [m for m in (recitation, closing, nudge) if m]
+        tools = offered(
+            self._tools.values(),
+            run.visible,
+            run.finder,
+            turn.tools_loaded,
+            [run.skill_tool] if run.skill_tool is not None else [],
+        )
+        request = ChatRequest(
+            model="",  # Router 換成實際模型的 ID
+            # 有些模型看到前面都是工具呼叫就會照著繼續呼叫，不給工具也一樣（#581）
+            messages=(*(_without_calls(turn.messages) if run.retried else turn.messages), *tail),
+            tools=()
+            if run.retried
+            else tuple(
+                _schema(t) if t is run.finder or t is run.skill_tool else self._schemas[t.name]
+                for t in tools.values()
+            ),
+            tool_choice="none" if last else "auto",
+            params=run.params,
+        )
+        return request, tools
+
+    def _ask_again(
+        self, run: "_Run", reply: ModelReply, calls: Sequence[ToolCall], *, last: bool
+    ) -> bool | TurnFailed:
+        """回答寫到一半被切掉、或是空白時，要不要再問一次；已經問過還是空白就失敗。"""
+        turn, step = run.turn, run.turn.step
+        # 最後一步只看這一步寫的：前面的「我先查一下」不算答案
+        answer = reply.text if last and not run.joining else "".join(turn.answer)
+        run.joining = False
+        if reply.finish == "length" and not calls and reply.text.strip() and not run.resumed:
+            turn.messages += [Message("assistant", reply.text), GO_ON]
+            run.resumed = run.joining = True
+            log.info("answer_cut_off", step=step, model=run.used.model_id if run.used else None)
+            return True
+        if not calls and not answer.strip():
+            log.warning(
+                "blank_answer",
+                step=step,
+                model=run.used.model_id if run.used else None,
+                retried=run.retried,
+                asked=[c.name for c in reply.calls],
+                output_tokens=reply.usage.output_tokens if reply.usage else None,
+                finish=reply.finish,
             )
-            step_log = {
-                "step": step,
-                "model": used.model_id if used is not None else None,
-                "first_token": _secs(reply.first) if reply.first is not None else None,
-                "model_time": _secs(reply.seconds),
-                "input_tokens": reply.usage.input_tokens if reply.usage else None,
-                "cached_tokens": reply.usage.cached_tokens if reply.usage else None,
-                "output_tokens": reply.usage.output_tokens if reply.usage else None,
-            }
-            if not calls:
-                log.info("agent_step", **step_log)
-                final = "".join(turn.answer)
-                # 空白回答不用審查（有些審查服務遇到空內容會回錯誤，變成誤擋）
-                if final.strip() and (
-                    blocked := await self._review.check(
-                        inbound, session_id, inbound.text, response=final
-                    )
-                ):
-                    yield blocked
-                    return
-                # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
-                # 這個 generator，yield 之後的程式不一定會執行。
-                if turn.loaded is not None:
-                    self._loaded_tools.keep(_place(turn.loaded), turn.tools_loaded)
-                    self._loaded_skills.keep(_place(turn.loaded), turn.skills_loaded)
-                if self._memory is not None and turn.loaded is not None:
-                    stored = self._attachments(session_id) if self._attachments else ()
-                    await self._save(
-                        self._memory,
-                        turn.loaded,
-                        _question(turn),
-                        final,
-                        reply.reasoning,
-                        stored,
-                    )
-                if self._episodes is not None and turn.loaded is not None:
-                    plan = self._planner.get(session_id) if self._planner is not None else ()
-                    self._episodes.schedule(
-                        Finished(
-                            inbound.user.id,
-                            session_id,
-                            inbound.scope,
-                            _question(turn),
-                            final,
-                            tuple(plan),
-                            tuple(turn.files),
-                        )
-                    )
-                notice = None
-                if self._billing is not None and turn.charge is not None:
-                    notice = await self._billing.notice(turn.charge, inbound.user.id)
-                sources, sources_id = await self._cited(turn, session_id)
-                yield TurnCompleted(
+            if reply.finish == "length" and not last and run.cut < 0:
+                # 寫檔案寫到一半被切掉時，有些供應商會把整個工具呼叫丟掉；留著工具讓它寫短一點
+                run.cut = step
+                return True
+            if turn.files and not last and run.idle != step:
+                run.idle = step
+                return True
+            if not run.retried:
+                run.retried = True
+                return True
+            if not turn.files:
+                return TurnFailed(NO_ANSWER, retryable=True)
+        return False
+
+    async def _complete(
+        self, run: "_Run", reasoning: str | None, primary: Choice
+    ) -> TurnCompleted | TurnFailed:
+        """回答寫完了：審查、保存，做成 `TurnCompleted`。"""
+        turn, session_id, inbound = run.turn, run.ctx.session_id, run.turn.inbound
+        final = "".join(turn.answer)
+        # 空白回答不用審查（有些審查服務遇到空內容會回錯誤，變成誤擋）
+        if final.strip() and (
+            blocked := await self._review.check(inbound, session_id, inbound.text, response=final)
+        ):
+            return blocked
+        # 要在吐出 TurnCompleted 之前保存：呼叫端收到它就會停止讀取並關閉
+        # generator，yield 之後的程式不一定會執行。
+        if turn.loaded is not None:
+            self._loaded_tools.keep(_place(turn.loaded), turn.tools_loaded)
+            self._loaded_skills.keep(_place(turn.loaded), turn.skills_loaded)
+        if self._memory is not None and turn.loaded is not None:
+            stored = self._attachments(session_id) if self._attachments else ()
+            await self._save(
+                self._memory,
+                turn.loaded,
+                _question(turn),
+                final,
+                reasoning,
+                stored,
+            )
+        if self._episodes is not None and turn.loaded is not None:
+            plan = self._planner.get(session_id) if self._planner is not None else ()
+            self._episodes.schedule(
+                Finished(
+                    inbound.user.id,
+                    session_id,
+                    inbound.scope,
+                    _question(turn),
                     final,
-                    model=used.name if used is not None else choices[0].name,
-                    fallback_from=fallback_from,
-                    effort=effort_for(used, params.reasoning_effort) if used else None,
-                    usage=turn.usage,
-                    new_conversation=turn.loaded is not None and turn.loaded.is_new,
-                    notice=notice,
-                    sources=sources,
-                    sources_id=sources_id,
+                    tuple(plan),
+                    tuple(turn.files),
                 )
-                return
-
-            prepared = [self._runner.prepare(c, tools) for c in calls]
-            delegates = [p for p in prepared if p.call.name == DELEGATE and not p.error]
-            for p in delegates[self._max_delegates :]:
-                p.error = f"每一步最多派出 {self._max_delegates} 個子 Agent"
-            ask = self._pick_ask(prepared)
-            try:
-                approval = await self._approvals.pick(prepared, ask, turn, ctx)
-            except Exception as exc:
-                # 讀不到核准規則時拒絕（fail-closed）：放行等於要核准的工具不經核准就執行
-                log.error("approval_check_failed", error=type(exc).__name__)
-                yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
-                return
-            results: dict[str, ToolResult] = {}
-            runnable = [p for p in prepared if p is not ask and p is not approval]
-            searches_left = await (parent or self)._runner.admit(turn, runnable, ctx)
-            plan_before = self._planner.get(session_id) if self._planner is not None else ()
-            durations: dict[str, float] = {}
-            async for event in self._runner.execute(runnable, ctx, results, durations, tools, turn):
-                yield event
-            # 一步一行：哪裡慢（第一個字、整步、各工具）直接看主控台就知道（提案第 7 節）
-            log.info(
-                "agent_step",
-                **step_log,
-                tools=[
-                    f"{p.call.name} {_secs(durations.get(p.call.id, 0))}"
-                    + ("" if not results[p.call.id].is_error else " 失敗")
-                    for p in runnable
-                ],
             )
-            turn.opened += sum(p.call.name == FETCH_TOOL for p in runnable)
-            files = await self._runner.settle(turn, session_id, runnable, results, searches_left)
-            if isinstance(files, TurnFailed):
-                yield files
-                return
-            for file in files:
-                yield file
-            if self._planner is not None and any(
-                p.call.name == PLAN_TOOL and not results[p.call.id].is_error for p in runnable
+        notice = None
+        if self._billing is not None and turn.charge is not None:
+            notice = await self._billing.notice(turn.charge, inbound.user.id)
+        sources, sources_id = await self._cited(turn, session_id)
+        return TurnCompleted(
+            final,
+            model=run.used.name if run.used is not None else primary.name,
+            fallback_from=run.fallback_from,
+            effort=effort_for(run.used, run.params.reasoning_effort) if run.used else None,
+            usage=turn.usage,
+            new_conversation=turn.loaded is not None and turn.loaded.is_new,
+            notice=notice,
+            sources=sources,
+            sources_id=sources_id,
+        )
+
+    async def _use_tools(
+        self,
+        run: "_Run",
+        reply: ModelReply,
+        calls: Sequence[ToolCall],
+        tools: dict[str, ToolSpec],
+    ) -> AsyncIterator[AgentEvent]:
+        """執行這一步的工具，把結果寫回 `turn.messages`，前進到下一步。
+
+        回合要在這裡停下來時（失敗、停止、提問、等待核准）送出原因，`turn.step` 不前進。
+        """
+        turn, session_id, inbound = run.turn, run.ctx.session_id, run.turn.inbound
+        ctx, step = run.ctx, run.turn.step
+        prepared = [self._runner.prepare(c, tools) for c in calls]
+        delegates = [p for p in prepared if p.call.name == DELEGATE and not p.error]
+        for p in delegates[self._max_delegates :]:
+            p.error = f"每一步最多派出 {self._max_delegates} 個子 Agent"
+        ask = self._pick_ask(prepared)
+        try:
+            approval = await self._approvals.pick(prepared, ask, turn, ctx)
+        except Exception as exc:
+            # 讀不到核准規則時拒絕（fail-closed）：放行等於要核准的工具不經核准就執行
+            log.error("approval_check_failed", error=type(exc).__name__)
+            yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
+            return
+        results: dict[str, ToolResult] = {}
+        runnable = [p for p in prepared if p is not ask and p is not approval]
+        searches_left = await (run.parent or self)._runner.admit(turn, runnable, ctx)
+        plan_before = self._planner.get(session_id) if self._planner is not None else ()
+        durations: dict[str, float] = {}
+        async for event in self._runner.execute(runnable, ctx, results, durations, tools, turn):
+            yield event
+        # 一步一行：哪裡慢（第一個字、整步、各工具）直接看主控台就知道（提案第 7 節）
+        log.info(
+            "agent_step",
+            **_step_log(run, reply),
+            tools=[
+                f"{p.call.name} {_secs(durations.get(p.call.id, 0))}"
+                + ("" if not results[p.call.id].is_error else " 失敗")
+                for p in runnable
+            ],
+        )
+        turn.opened += sum(p.call.name == FETCH_TOOL for p in runnable)
+        files = await self._runner.settle(turn, session_id, runnable, results, searches_left)
+        if isinstance(files, TurnFailed):
+            yield files
+            return
+        for file in files:
+            yield file
+        if self._planner is not None and any(
+            p.call.name == PLAN_TOOL and not results[p.call.id].is_error for p in runnable
+        ):
+            plan = self._planner.get(session_id)
+            # 計畫項目也是模型寫的、會顯示在卡片上：新出現的項目要審查（#84）。
+            # 之前的項目審查過了，只改狀態時不用再送審。
+            reviewed = {i.text for i in plan_before}
+            added = "\n".join(i.text for i in plan if i.text not in reviewed)
+            if added and (
+                blocked := await self._review.check(
+                    inbound, session_id, inbound.text, response=added
+                )
             ):
-                plan = self._planner.get(session_id)
-                # 計畫項目也是模型寫的、會顯示在卡片上：新出現的項目要審查（#84）。
-                # 之前的項目審查過了，只改狀態時不用再送審。
-                reviewed = {i.text for i in plan_before}
-                added = "\n".join(i.text for i in plan if i.text not in reviewed)
-                if added and (
-                    blocked := await self._review.check(
-                        inbound, session_id, inbound.text, response=added
-                    )
-                ):
-                    yield blocked
-                    return
-                yield PlanUpdated(plan)
-            if session_id in self._cancelled:
-                yield TurnFailed("已停止")
+                yield blocked
                 return
-            # context 快滿：較早的工具結果換成一行（#259 C2）。壓縮後的 messages 照樣存檔
-            if reply.usage is not None and needs_compaction(reply.usage.input_tokens):
-                log.info("turn_compacted", step=step, results=compact(messages))
-            if ask is not None:
-                yield await self._pause(turn, session_id, ask)
-                return
-            if approval is not None:
-                yield await self._wait_approval(turn, session_id, approval, reply.text)
-                return
-            turn.step = step + 1
-            if session_id in self._pausing:
-                yield await self._paused(turn, session_id)
-                return
-            await self._checkpoint(turn, session_id)
+            yield PlanUpdated(plan)
+        if session_id in self._cancelled:
+            yield TurnFailed("已停止")
+            return
+        # context 快滿：較早的工具結果換成一行（#259 C2）。壓縮後的 messages 照樣存檔
+        if reply.usage is not None and needs_compaction(reply.usage.input_tokens):
+            log.info("turn_compacted", step=step, results=compact(turn.messages))
+        if ask is not None:
+            yield await self._pause(turn, session_id, ask)
+            return
+        if approval is not None:
+            yield await self._wait_approval(turn, session_id, approval, reply.text)
+            return
+        turn.step = step + 1
 
     def _pick_ask(self, prepared: list[Prepared]) -> Prepared | None:
         """同一步有多個合法的 `ask_user` 時只問第一個，其餘當成錯誤交回模型。"""
@@ -1010,6 +1092,17 @@ class AgentLoop:
         await self._approvals.record_request(inbound.user.id, session_id, p.spec.name)
         return event
 
+    async def _stored(
+        self, read: Callable[[SessionRepo], Awaitable[StoredSession | None]]
+    ) -> tuple[StoredSession | None, Turn | None]:
+        """讀回停下來的回合。DB 讀不到或狀態壞掉時丟出 `_Unreadable`，由呼叫端回覆可重試的錯誤。"""
+        try:
+            stored = await read(self._sessions) if self._sessions is not None else None
+            return stored, load(stored.state) if stored is not None else None
+        except Exception as exc:
+            log.error("session_load_failed", error=type(exc).__name__)
+            raise _Unreadable from exc
+
     async def approve(
         self, session_id: str, call_id: str, decision: Decision
     ) -> AsyncIterator[AgentEvent]:
@@ -1018,13 +1111,7 @@ class AgentLoop:
         狀態從 DB 讀回，bot 重啟後也能呼叫。過期的不執行（逾時視為拒絕）。
         """
         try:
-            try:
-                stored = await self._sessions.peek_approval(session_id) if self._sessions else None
-                turn = load(stored.state) if stored is not None else None
-            except Exception as exc:
-                log.error("session_load_failed", error=type(exc).__name__)
-                yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
-                return
+            stored, turn = await self._stored(lambda s: s.peek_approval(session_id))
             call = _pending_call(turn, call_id) if turn is not None else None
             if stored is None or turn is None or turn.approval_call_id != call_id or call is None:
                 yield TurnFailed("這個核准已經結束或過期了，請重新提問。")
@@ -1076,6 +1163,8 @@ class AgentLoop:
             await self._checkpoint(turn, session_id)
             async for event in self._steps(turn, session_id):
                 yield event
+        except _Unreadable:
+            yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
         except ProviderError as exc:
             yield _failed(exc)
         finally:
@@ -1113,14 +1202,7 @@ class AgentLoop:
     async def resume(self, session_id: str, answers: Answers) -> AsyncIterator[AgentEvent]:
         """回答 `QuestionAsked` 後從下一步繼續；狀態從 DB 讀回，bot 重啟後也能呼叫。"""
         try:
-            try:
-                waiting = await self._sessions.take_waiting(session_id) if self._sessions else None
-                turn = load(waiting.state) if waiting is not None else None
-            except Exception as exc:
-                # DB 讀不到或狀態壞掉：回覆可重試的錯誤，不要讓卡片停住沒有訊息
-                log.error("session_load_failed", error=type(exc).__name__)
-                yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
-                return
+            waiting, turn = await self._stored(lambda s: s.take_waiting(session_id))
             if (
                 waiting is None
                 or turn is None
@@ -1161,6 +1243,8 @@ class AgentLoop:
             await self._checkpoint(turn, session_id)
             async for event in self._steps(turn, session_id):
                 yield event
+        except _Unreadable:
+            yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
         except ProviderError as exc:
             yield _failed(exc)
         finally:
@@ -1182,13 +1266,7 @@ class AgentLoop:
     ) -> AsyncIterator[AgentEvent]:
         """暫停的 Session（使用者暫停或 bot 重啟）從最後存的那一步繼續（#255、#259）。"""
         try:
-            try:
-                paused = await self._sessions.peek_paused(session_id) if self._sessions else None
-                turn = load(paused.state) if paused is not None else None
-            except Exception as exc:
-                log.error("session_load_failed", error=type(exc).__name__)
-                yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
-                return
+            paused, turn = await self._stored(lambda s: s.peek_paused(session_id))
             if paused is None or turn is None or paused.expires_at < self._clock():
                 yield TurnFailed("這個任務已經結束或過期了，請重新提問。")
                 return
@@ -1211,6 +1289,8 @@ class AgentLoop:
             await self._checkpoint(turn, session_id)
             async for event in self._steps(turn, session_id):
                 yield event
+        except _Unreadable:
+            yield TurnFailed("服務暫時無法使用，請稍後再試", retryable=True)
         except ProviderError as exc:
             yield _failed(exc)
         finally:
