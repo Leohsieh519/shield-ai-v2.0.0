@@ -40,7 +40,6 @@ from shield_ai.agent.loop import (
     KEEP_GOING,
     LAST_STEP,
     MAX_INPUT_CHARS,
-    NEXT_STEP,
     NO_ANSWER,
     NO_VISION,
     UNTRUSTED_NOTICE,
@@ -48,6 +47,7 @@ from shield_ai.agent.loop import (
     today_block,
 )
 from shield_ai.agent.planner import Planner
+from shield_ai.agent.tool_runner import NEXT_STEP
 from shield_ai.agent.turn import load
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.episodes import Finished

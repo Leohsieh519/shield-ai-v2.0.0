@@ -349,6 +349,28 @@ async def test_files_from_an_approved_tool_go_to_episodes(
     assert [task.files for task in finished] == [("a.md",)]
 
 
+async def test_files_from_an_approved_tool_are_moderated(session_repo: SessionRepo) -> None:
+    # 核准的是「執行這個操作」，產生的內容照樣要審查才能送出（#84）
+    async def make(args: Args, ctx: ToolContext) -> ToolResult:
+        return ToolResult("已產生", files=(FileProduced("a.md", data="壞內容".encode()),))
+
+    provider = FakeProvider(calls(("c1", "make", {"value": "x"})), text("不該被呼叫"))
+    loop = AgentLoop(
+        provider,
+        model="m",
+        tools=[ToolSpec("make", "產生檔案", Args, make, Risk.DANGEROUS)],
+        system_prompt="你是輝盾",
+        sessions=session_repo,
+        clock=Clock(),
+        moderator=Moderator([Guard("壞內容")]),
+    )
+    await collect(loop.run_turn(INBOUND, session_id="s1"))
+    events = await collect(loop.approve("s1", "c1", "once"))
+    assert events[-1] == TurnFailed("⚠️ 這個回答不符合使用規範，已經移除。")
+    assert not any(isinstance(e, FileProduced) for e in events)
+    assert len(provider.requests) == 1
+
+
 def confirmed_agent(
     provider: FakeProvider, sessions: SessionRepo | None, ran: list[str], **kwargs: Any
 ) -> AgentLoop:

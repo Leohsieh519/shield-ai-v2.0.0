@@ -109,14 +109,15 @@ shield-ai/
 │   │   ├── loop.py             # AgentLoop：主迴圈
 │   │   ├── review.py           # 回合裡的內容審查：輸入、模型寫的文字、檔案、被擋的圖片
 │   │   ├── approvals.py        # 工具核准：要不要問、一次問哪一個、稽核紀錄
-│   │   ├── tool_runner.py      # 檢查過參數、準備執行的工具呼叫（#664 之後的 PR 移入執行）
+│   │   ├── tool_runner.py      # 執行工具：檢查參數、次數與點數、並行、寫回結果並審查檔案
 │   │   ├── session.py          # Session / Turn 狀態
 │   │   ├── events.py           # AgentEvent 型別（TextDelta, ToolStart, PlanUpdated…）
 │   │   ├── planner.py          # 計畫清單（todo）工具 + 狀態
 │   │   ├── context/
 │   │   │   ├── builder.py      # 組 system prompt + 記憶 + 歷史 + 計畫
 │   │   │   └── compactor.py    # 超過預算時摘要舊回合（保留參照）
-│   │   └── subagents/          # 子 Agent 執行器
+│   │   ├── subagent.py         # 派出子 Agent：進度轉送、停止、整理結論
+│   │   └── use_skill.py        # `use_skill` 工具與 Skill 的載入
 │   ├── providers/              # 詳見 05-model-management.md
 │   │   ├── base.py             # ChatProvider / JudgmentProvider / ImageProvider Protocol、統一訊息格式
 │   │   ├── adapters/           # openai_chat（DeepSeek 等）、anthropic、gemini、
