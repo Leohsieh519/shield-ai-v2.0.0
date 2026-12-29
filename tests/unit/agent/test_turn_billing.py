@@ -673,6 +673,23 @@ async def test_queue_goes_on_when_there_is_nothing_to_switch_to(
     assert isinstance(events[-1], TurnCompleted) and events[-1].text == "排到了"
 
 
+@pytest.mark.usefixtures("at_once")
+async def test_cannot_switch_after_stopping_in_the_queue(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    current = vendor(choice("nova", Line(2, 1, 0), 1), "aither")
+    flash = vendor(choice("flash", Fake(), 1), "deepseek")
+    loop = agent(db_sessions, billing, [current], [current, flash])
+    events = []
+    async for e in loop.run_turn(INBOUND, session_id="s"):
+        events.append(e)
+        if isinstance(e, Queued):
+            assert e.options
+            await loop.cancel("s")
+    assert events[-1] == TurnFailed("已停止")
+    assert not await loop.switch_model("s", "flash")
+
+
 def test_switched_model_survives_a_pause() -> None:
     turn = load(dump(Turn(INBOUND, [], None, model="7")))
     assert turn is not None and turn.model == "7"
