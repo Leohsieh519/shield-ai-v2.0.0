@@ -32,23 +32,21 @@ from shield_ai.agent.events import (
     TurnCompleted,
     TurnFailed,
 )
+from shield_ai.agent.images import NO_VISION
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.agent.loop import (
+from shield_ai.agent.loop import MAX_INPUT_CHARS, AgentLoop
+from shield_ai.agent.planner import Planner
+from shield_ai.agent.prompts import (
     CREATOR,
     CUT_OFF,
     GO_ON,
     KEEP_GOING,
     LAST_STEP,
-    MAX_INPUT_CHARS,
-    NO_ANSWER,
-    NO_VISION,
     UNTRUSTED_NOTICE,
-    AgentLoop,
     today_block,
 )
-from shield_ai.agent.planner import Planner
 from shield_ai.agent.tool_runner import NEXT_STEP
-from shield_ai.agent.turn import load
+from shield_ai.agent.turn import NO_ANSWER, load
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.episodes import Finished
 from shield_ai.memory.incognito import Incognito
