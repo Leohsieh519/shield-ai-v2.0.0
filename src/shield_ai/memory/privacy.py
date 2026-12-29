@@ -1,7 +1,7 @@
 """`/設定` →「🔒 隱私」：匯出 / 刪除我的所有資料（10 §3，#135）。
 
-「我的資料」= 使用者本人的記憶（含回顧，#281）、對話（含附件文字）、等待回答的 Session、設定、
-選的模型、自己關掉的功能、自己建立的 Skill，以及分享到
+「我的資料」= 使用者本人的記憶（含回顧，#281）、對話（含附件文字）、回答的來源（#660）、
+等待回答的 Session、設定、選的模型、自己關掉的功能、自己建立的 Skill，以及分享到
 伺服器的副本（#322）、提醒等自動執行的任務（#586）。
 下列是營運紀錄，不算使用者資料，**不刪也不匯出**：用量（`usage_events`，計費與配額）、
 等級授予、活動領取與重置（`tier_grants`、`campaign_claims`、`reset_cards`、`usage_resets`、`point_windows`，#318、#464）、稽核日誌、黑名單與內測名單、角色、配額覆寫。
@@ -21,6 +21,7 @@ from shield_ai.memory.episodes import EpisodeWriter
 from shield_ai.memory.extract import AutoLearner
 from shield_ai.storage.models import (
     AgentSession,
+    AnswerSources,
     Conversation,
     ConversationAttachment,
     ConversationMessage,
@@ -48,6 +49,7 @@ DELETED_TABLES = frozenset(
         "memory_events",
         "episodes",
         "sessions",
+        "answer_sources",
         "user_profiles",
         "user_guild_profiles",
         "user_model_prefs",
@@ -154,6 +156,11 @@ class UserData:
                 .where(ScheduledTaskRow.user_id == user_id)
                 .order_by(ScheduledTaskRow.id)
             )
+            sources = await rows(
+                select(AnswerSources)
+                .where(AnswerSources.user_id == user_id)
+                .order_by(AnswerSources.created_at)
+            )
         moderation = await self._moderation.export_user(user_id)
         profile_fields = [c.name for c in UserProfile.__table__.columns if c.name != "user_id"]
         guild_fields = [
@@ -218,6 +225,7 @@ class UserData:
                 )
                 for t in tasks
             ],
+            "answer_sources": [_row(s, "urls", "created_at") for s in sources],
             "moderation_events": moderation,
         }
 
@@ -261,6 +269,9 @@ class UserData:
             )
             await run("episodes", delete(Episode).where(Episode.user_id == user_id))
             await run("sessions", delete(AgentSession).where(AgentSession.user_id == user_id))
+            await run(
+                "answer_sources", delete(AnswerSources).where(AnswerSources.user_id == user_id)
+            )
             await run("user_profiles", delete(UserProfile).where(UserProfile.user_id == user_id))
             await run(
                 "user_guild_profiles",

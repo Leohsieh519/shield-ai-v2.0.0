@@ -189,6 +189,8 @@ class TurnCompleted:
     """要告訴使用者的計費說明，例如點數不夠、改用較便宜的模型（05 §4、#318）；顯示在頁尾。"""
     sources: tuple[str, ...] = ()
     """這回合讀過的網址，依讀到的順序；使用者選「不用附上來源」時是空的（#597）。"""
+    sources_id: str | None = None
+    """`sources` 有存下來時是它的編號（session_id），卡片才放「🔗 全部來源」（#660）。"""
 
 
 @dataclass(frozen=True, slots=True)

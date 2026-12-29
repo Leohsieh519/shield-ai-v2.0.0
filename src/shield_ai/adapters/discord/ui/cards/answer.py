@@ -7,7 +7,7 @@
 """
 
 from dataclasses import dataclass, replace
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import discord
 from discord import ui
@@ -38,6 +38,11 @@ MAX_SOURCES = 5
 """來源最多列幾個網站，其餘只寫網頁數。"""
 MAX_SOURCE_URL = 200
 """網址太長時只寫網站名稱、不附連結：卡片總共只有 4000 字。"""
+
+MAX_LISTED_URL = 1500
+"""「全部來源」裡的網址上限；更長的只寫網址開頭，不附連結。"""
+MAX_LIST_CHARS = 3900
+_PLAIN = str.maketrans("[]<>", "()()")
 
 _PLAN_ICONS = {"done": "✅", "in_progress": "⏳", "pending": "⬜"}
 MAX_ACTIVITY = 3
@@ -94,6 +99,8 @@ class AnswerState:
     """計費說明與活動公告（`TurnCompleted.notice`，每行自己帶圖示），頁尾每行各一列（#318）。"""
     sources: tuple[str, ...] = ()
     """這回合讀過的網址；完成的卡片在頁尾上面列出網站（#597）。"""
+    sources_id: str | None = None
+    """「🔗 全部來源」按鈕的 `custom_id`；None 是沒有存下來（#660）。"""
     incognito: bool = False
     """提問者開著無痕模式；頁尾加上「🕶 無痕模式」（11 §3.9）。"""
     files: tuple[FileProduced, ...] = ()
@@ -156,12 +163,9 @@ def _file_items(files: tuple[FileProduced, ...]) -> list[ui.Item[ui.LayoutView]]
     return items
 
 
-def _sources(urls: tuple[str, ...]) -> str:
-    """每個網站列一次，連到第一個讀過的網頁。
-
-    只顯示網站名稱：網頁標題是外部內容，沒有經過輸出審查。
-    """
-    sites: dict[str, str] = {}
+def _pages(urls: tuple[str, ...]) -> list[tuple[str, str]]:
+    """`(網站名稱, 可以放進 markdown 連結的網址)`；格式錯誤的網址略過。"""
+    pages = []
     for url in urls:
         try:
             host = urlsplit(url).hostname
@@ -169,7 +173,18 @@ def _sources(urls: tuple[str, ...]) -> str:
             continue
         if host:
             # 括號、空白與角括號會讓 markdown 連結提早結束
-            sites.setdefault(host.removeprefix("www."), quote(url, safe=":/?#@!$&*+,;=%~'"))
+            pages.append((host.removeprefix("www."), quote(url, safe=":/?#@!$&*+,;=%~'")))
+    return pages
+
+
+def _sources(urls: tuple[str, ...]) -> str:
+    """每個網站列一次，連到第一個讀過的網頁。
+
+    只顯示網站名稱：網頁標題是外部內容，沒有經過輸出審查。
+    """
+    sites: dict[str, str] = {}
+    for host, url in _pages(urls):
+        sites.setdefault(host, url)
     links = [
         f"[{host}]({url})" if len(url) <= MAX_SOURCE_URL else host for host, url in sites.items()
     ]
@@ -177,6 +192,41 @@ def _sources(urls: tuple[str, ...]) -> str:
         return ""
     more = f" 等 {len(urls)} 頁" if len(links) > MAX_SOURCES else ""
     return f"-# 🔗 來源：{'・'.join(links[:MAX_SOURCES])}{more}"
+
+
+def _all_listed(urls: tuple[str, ...]) -> bool:
+    """卡片的來源列已經連到每一頁，不用再放「全部來源」。"""
+    pages = _pages(urls)
+    return (
+        len(pages) <= MAX_SOURCES
+        and len({host for host, _ in pages}) == len(pages)
+        and all(len(url) <= MAX_SOURCE_URL for _, url in pages)
+    )
+
+
+def render_sources(urls: tuple[str, ...]) -> list[ui.LayoutView]:
+    """「🔗 全部來源」按下後的訊息：每一頁一行，一則放不下就分成幾則（#660）。
+
+    顯示網址而不是標題，理由同 `_sources`。
+    """
+    texts = [f"### {theme.SOURCES_EMOJI} {theme.SOURCES_LABEL}"]
+    for number, (host, url) in enumerate(_pages(urls), 1):
+        parts = urlsplit(url)
+        path = unquote(parts.path + (f"?{parts.query}" if parts.query else "")).strip("/")
+        # 網址也是外部內容：換行、提及與連結的符號不能生效
+        path = " ".join(path.translate(_PLAIN).split())
+        label = discord.utils.escape_markdown(f"{host}/{_clip(path, 60)}" if path else host)
+        line = f"{number}. [{label}]({url})" if len(url) <= MAX_LISTED_URL else f"{number}. {label}"
+        if len(texts[-1]) + len(line) >= MAX_LIST_CHARS:
+            texts.append(line)
+        else:
+            texts[-1] += f"\n{line}"
+    views = []
+    for text in texts:
+        view = ui.LayoutView(timeout=None)
+        view.add_item(ui.Container(ui.TextDisplay(text), accent_color=theme.ANSWER_COLOR))
+        views.append(view)
+    return views
 
 
 def _footer(state: AnswerState) -> str:
@@ -304,14 +354,25 @@ def render_answer(
                 custom_id=state.stop_id,
             )
             items.append(ui.ActionRow(stop))
-        elif state.done and state.error is None and state.follow_id is not None:
-            follow = ui.Button[ui.LayoutView](
-                style=discord.ButtonStyle.secondary,
-                label=theme.FOLLOW_LABEL,
-                emoji=theme.FOLLOW_EMOJI,
-                custom_id=state.follow_id,
-            )
-            items.append(ui.ActionRow(follow))
+        elif state.done and state.error is None:
+            buttons = []
+            if state.follow_id is not None:
+                buttons.append((theme.FOLLOW_LABEL, theme.FOLLOW_EMOJI, state.follow_id))
+            # 放不下來源列時 `sources` 是空的，這時更需要按鈕
+            if state.sources_id is not None and not (state.sources and _all_listed(state.sources)):
+                buttons.append((theme.SOURCES_LABEL, theme.SOURCES_EMOJI, state.sources_id))
+            if buttons:
+                row = ui.ActionRow[ui.LayoutView]()
+                for label, emoji, custom_id in buttons:
+                    row.add_item(
+                        ui.Button(
+                            style=discord.ButtonStyle.secondary,
+                            label=label,
+                            emoji=emoji,
+                            custom_id=custom_id,
+                        )
+                    )
+                items.append(row)
 
     if state.plan or state.paused:
         accent: int | None = theme.STATE_STYLES[task_state(state)].color

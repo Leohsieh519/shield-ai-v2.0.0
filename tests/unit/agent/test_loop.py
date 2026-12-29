@@ -51,6 +51,7 @@ from shield_ai.agent.planner import Planner
 from shield_ai.agent.turn import load
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.episodes import Finished
+from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
@@ -2996,6 +2997,42 @@ async def test_sources_hidden_when_user_turned_them_off(profile_store: ProfileSt
     assert await sources_of("fetch_url", profiles=profile_store) == ()
     await profile_store.update(1, cite_sources=True)
     assert await sources_of("fetch_url", profiles=profile_store) == ("https://a.tw/1",)
+
+
+class FakeSourceRepo:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.saved: list[tuple[str, int, tuple[str, ...]]] = []
+        self.error = error
+
+    async def save(self, session_id: str, user_id: int, urls: tuple[str, ...], now: Any) -> None:
+        if self.error is not None:
+            raise self.error
+        self.saved.append((session_id, user_id, urls))
+
+
+async def test_all_sources_are_saved_only_when_history_is_kept(
+    profile_store: ProfileStore,
+) -> None:
+    """#660：有存下來才給卡片按鈕的編號；無痕、「不保存」與存檔失敗都照常回答。"""
+
+    async def sources_id(repo: FakeSourceRepo, *, fetch: bool = True, **kwargs: Any) -> str | None:
+        asked = [calls(("f", "fetch_url", {"value": "x"}))] if fetch else []
+        provider = FakeProvider(*asked, text("好了"))
+        *_, done = await run(provider, [FETCH], source_repo=repo, profiles=profile_store, **kwargs)
+        assert isinstance(done, TurnCompleted) and done.text == "好了"
+        assert done.sources == (("https://a.tw/1",) if fetch else ())
+        return done.sources_id
+
+    repo = FakeSourceRepo()
+    saved = await sources_id(repo)
+    assert repo.saved == [(saved, 1, ("https://a.tw/1",))]
+    assert await sources_id(FakeSourceRepo(RuntimeError("壞掉"))) is None
+    quiet = FakeSourceRepo()
+    assert await sources_id(quiet, fetch=False) is None
+    assert await sources_id(quiet, incognito=Incognito([1])) is None
+    await profile_store.update(1, retention_days=0)
+    assert await sources_id(quiet) is None
+    assert quiet.saved == []
 
 
 async def test_sources_read_by_researcher_are_listed() -> None:

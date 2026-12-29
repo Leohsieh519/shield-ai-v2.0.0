@@ -169,6 +169,17 @@ class AgentSession(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 
+class AnswerSources(Base):
+    """回答讀過的全部網址（#660）；保存期限和對話相同，無痕與「不保存」的使用者不存。"""
+
+    __tablename__ = "answer_sources"
+
+    session_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger)
+    urls: Mapped[list[str]] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
 class Provider(Base):
     """模型供應商：一個 API 端點 + 一組金鑰（05 §2、§8）。"""
 

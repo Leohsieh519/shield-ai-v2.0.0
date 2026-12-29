@@ -104,6 +104,7 @@ from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.storage.sessions import SessionRepo
 from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
+from shield_ai.storage.sources import SourceRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRepo
 from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
@@ -291,6 +292,8 @@ class AgentServices:
     """`/admin` 功能與工具頁的預設搜尋來源（#639）。"""
     search_sites: SearchSites
     """同一頁的來源順序（#657）。"""
+    answer_sources: SourceRepo
+    """回答卡「🔗 全部來源」按鈕讀的網址（#660）。"""
     skills: tuple[Skill, ...] = ()
     """內建 Skill（#280）：Agent 的 `use_skill` 與 `/技能 列表` 共用。"""
 
@@ -524,6 +527,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             await catalog.reload()
             usage = UsageRepo(sessions)
             session_repo = SessionRepo(sessions)
+            answer_sources = SourceRepo(sessions)
             # 價格依模型：目錄的每個模型都有價格，Router 每次呼叫都會傳進來（#89）
             recorder = UsageRecorder(usage, price=Price(0, 0, 0))
             # 回答與記憶擷取的 Router 共用統計：總覽看的是所有模型呼叫
@@ -679,6 +683,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 billing=TurnBilling(billing, functools.partial(chat_choices, catalog)),
                 planner=Planner(),
                 sessions=session_repo,
+                source_repo=answer_sources,
                 moderator=moderator,
                 violations=violations,
                 flags=flags,
@@ -738,6 +743,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 _extraction(catalog, recorder, stats, "watch"),
                 search_default,
                 search_sites,
+                answer_sources,
                 skills=skills,
             )
     finally:

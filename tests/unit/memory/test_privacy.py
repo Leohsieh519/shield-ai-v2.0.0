@@ -28,6 +28,7 @@ from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
 from shield_ai.storage.sessions import WAITING, SessionRepo
 from shield_ai.storage.skill_shares import SkillShareRepo
 from shield_ai.storage.skills import SkillRepo
+from shield_ai.storage.sources import SourceRepo
 
 NOW = datetime(2026, 12, 12, tzinfo=UTC)
 KEY = bytes(32)
@@ -83,6 +84,7 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
         now=NOW,
         expires_at=NOW + timedelta(hours=1),
     )
+    await SourceRepo(sessions).save(f"s{user_id}", user_id, [f"https://{user_id}.tw/"], NOW)
     flags = LayeredFlags(FlagRepo(sessions), defaults={})
     await flags.set("user", user_id, "tools.web_search", False, actor_id=user_id, reason=None)
     await SkillRepo(sessions).save(
@@ -181,6 +183,9 @@ async def test_export_has_my_data_only(
     assert [m["content"] for m in conversation["messages"]] == ["問題1", "回答1"]
     assert conversation["summary"] == "摘要1"  # 滾動摘要也是我的資料（#262）
     assert conversation["attachments"][0]["text"] == "附件1"
+    assert exported["answer_sources"] == [
+        {"urls": ["https://1.tw/"], "created_at": NOW.isoformat()}
+    ]
     # 審查事件只匯出中繼資料，不含片段
     assert exported["moderation_events"] == [
         {

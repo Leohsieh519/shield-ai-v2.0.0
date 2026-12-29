@@ -37,7 +37,7 @@
 | 🧰 **功能** | 逐項**關閉**工具類別：網路搜尋、讀取連結、生圖、瀏覽器、程式執行…（只能關，不能開上層關掉的，02 文件 §2）；**核准偏好**：可以選「`WRITE` 等級的操作（生圖、發訊息、瀏覽器點擊…）執行前也先問我」。和其他設定一樣**只能更嚴、不能更鬆**：上層規定要核准的（例如 `DANGEROUS`）使用者不能關掉（07 文件 §7）。實作：「✍️ 寫入前先問我」按鈕（`flags` 的 `require_approval:@write`，#279） | P2 / P3 |
 | 🧠 **記憶** | 記憶總開關、自動學習開關、公開頻道是否使用記憶（§6）；「開啟記憶面板」按鈕（`/記憶`） | P2 |
 | 🔔 **通知** | 長任務完成時：私訊我（預設，#579）/ 在頻道 @我 / 只更新卡片；是否允許 bot 私訊我（D6 轉私訊交付需要）；提醒與排程的開關、監看的勿擾時段（P4，#586） | P2 / P4 |
-| 🔒 **隱私** | 對話保留：7 天 / 30 天（預設）/ 不保存（等於永遠無痕），不能超過系統上限；預設開啟無痕；**別人回覆我的訊息時可以帶入**（預設開，D16、11 文件 §2.3）；**匯出我的所有資料**（JSON；超過 Discord 上傳上限時壓縮成 zip）；**刪除我的所有資料**（記憶、對話、設定、自建的 Skill、提醒與排程、瀏覽器 profile、鑰匙圈、連接器授權，二次確認） | P2 |
+| 🔒 **隱私** | 對話保留：7 天 / 30 天（預設）/ 不保存（等於永遠無痕），不能超過系統上限；預設開啟無痕；**別人回覆我的訊息時可以帶入**（預設開，D16、11 文件 §2.3）；**匯出我的所有資料**（JSON；超過 Discord 上傳上限時壓縮成 zip）；**刪除我的所有資料**（記憶、對話、回答的來源、設定、自建的 Skill、提醒與排程、瀏覽器 profile、鑰匙圈、連接器授權，二次確認） | P2 |
 
 **面板的共通規則**：
 
@@ -268,6 +268,8 @@ memories_fts  -- FTS5 虛擬表（trigram tokenizer），external content 指向
 episodes(id, user_id, session_id, title, summary, artifacts_json,
          visibility[anywhere|dm_only], created_at)   -- migration 0014（#281）；和 bot 私訊裡的任務是 dm_only
 episodes_fts  -- FTS5（trigram），external content 指向 episodes 的 title、summary，trigger 同步
+
+answer_sources(session_id, user_id, urls, created_at)   -- migration 0027（#660）；「🔗 全部來源」按鈕用，保存期限和對話相同
 
 memory_events(id, memory_id, action[create|update|delete|use|reject|confirm|dismiss],
               actor[user|system], at)          -- 只有統計用，不含內容；memory_id 不設外鍵

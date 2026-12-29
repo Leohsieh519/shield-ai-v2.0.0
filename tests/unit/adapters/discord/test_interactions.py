@@ -6,10 +6,13 @@ from typing import Any
 import pytest
 
 from shield_ai.adapters.discord.interactions import (
+    SOURCES_GONE,
     STOP_FINISHED,
     SWITCH_TOO_LATE,
+    make_sources_button,
     make_stop_button,
     make_switch_select,
+    sources_custom_id,
     stop_custom_id,
     stop_not_owner,
 )
@@ -113,3 +116,41 @@ async def test_only_the_asker_can_switch_models_in_time(
     assert asked == ([("abc", "3")] if user_id == 7 else [])
     assert interaction.response.sent == ([] if reply is None else [(reply, True)])
     assert interaction.response.deferred == (reply is None)
+
+
+class SourcesInteraction:
+    """`response` 與 `followup` 都記下 `(文字或元件, ephemeral)`。"""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, bool]] = []
+        self.response = self.followup = self
+
+    async def send_message(self, content: str = "", *, view: Any = None, ephemeral: bool) -> None:
+        self.sent.append((content or str(view.to_components()), ephemeral))
+
+    send = send_message
+
+
+@pytest.mark.parametrize(
+    ("custom_id", "expected"),
+    [
+        (sources_custom_id("abc"), "a.tw/39"),
+        (sources_custom_id("gone"), SOURCES_GONE),
+        ("sa:0:sources:abc:", theme.EXPIRED_BUTTON),
+    ],
+)
+async def test_anyone_can_open_all_sources_privately(custom_id: str, expected: str) -> None:
+    """#660：只靠 `custom_id` 查，bot 重啟後也能用。"""
+    stored = {"abc": tuple(f"https://a.tw/{i}/{'x' * 200}" for i in range(40))}
+
+    async def lookup(session_id: str) -> tuple[str, ...]:
+        return stored.get(session_id, ())
+
+    button_cls = make_sources_button(lookup)
+    match = re.fullmatch(button_cls.__discord_ui_compiled_template__, custom_id)  # type: ignore[attr-defined]
+    assert match is not None
+    button = await button_cls.from_custom_id(None, None, match)  # type: ignore[arg-type]
+    interaction = SourcesInteraction()
+    await button.callback(interaction)  # type: ignore[arg-type]
+    assert expected in interaction.sent[-1][0]
+    assert all(ephemeral for _, ephemeral in interaction.sent)

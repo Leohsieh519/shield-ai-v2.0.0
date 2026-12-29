@@ -5,6 +5,7 @@
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from shield_ai.adapters.discord.ui.cards.answer import (
     AnswerState,
     _footer,
     render_answer,
+    render_sources,
     tool_status,
 )
 from shield_ai.agent.events import PlanItem
@@ -347,3 +349,48 @@ def test_sources_are_dropped_when_the_card_is_full() -> None:
     # 還沒完成、不是最後一則時不列
     assert "來源" not in str(_components(AnswerState(text="字", sources=urls), "字"))
     assert "來源" not in str(_components(state, "字", last=False))
+
+
+def _labels(state: AnswerState, body: str = "好") -> list[str]:
+    row = render_answer(state, body).to_components()[0]["components"][-1]
+    return [b["label"] for b in row.get("components", [])]
+
+
+def test_all_sources_button_only_when_the_card_leaves_pages_out() -> None:
+    """#660"""
+    follow, sources = "sa:1:follow:s:1", "sa:1:sources:s:"
+    state = AnswerState(text="好", done=True, follow_id=follow, sources_id=sources)
+    few = replace(state, sources=("https://a.tw/1", "https://b.tw/1"))
+    assert _labels(few) == ["接著問"]
+    same_site = replace(state, sources=("https://a.tw/1", "https://a.tw/2"))
+    assert _labels(same_site) == ["接著問", "全部來源"]
+    assert _labels(replace(same_site, sources_id=None)) == ["接著問"]
+    # 答案太長、放不下來源列時，兩個網站也要有按鈕
+    long = tuple(f"https://s{i}.tw/{'x' * 150}" for i in range(MAX_SOURCES))
+    assert _labels(replace(state, sources=long), "字" * CHUNK_LIMIT) == ["接著問", "全部來源"]
+
+
+def test_all_sources_lists_every_page() -> None:
+    urls = (
+        "https://www.a.tw/%E6%96%B0%E8%81%9E?id=1",
+        "https://a.tw/<@1>\n[x](y)",
+        "https://a.tw/",
+        "http://[壞掉",
+    )
+    [view] = render_sources(urls)
+    text = view.to_components()[0]["components"][0]["content"]
+    assert text.splitlines() == [
+        "### 🔗 全部來源",
+        "1. [a.tw/新聞?id=1](https://www.a.tw/%E6%96%B0%E8%81%9E?id=1)",
+        "2. [a.tw/(@1) (x)(y)](https://a.tw/%3C@1%3E%0A%5Bx%5D%28y%29)",
+        "3. [a.tw](https://a.tw/)",
+    ]
+
+
+def test_all_sources_are_split_into_messages() -> None:
+    urls = tuple(f"https://a.tw/{i}/{'x' * 300}" for i in range(40))
+    views = render_sources((*urls, "https://long.tw/" + "x" * 2000))
+    assert len(views) > 1 and all(within_limits(v) for v in views)
+    dumped = "".join(str(v.to_components()) for v in views)
+    assert all(f"]({url})" in dumped for url in urls)
+    assert "long.tw" in dumped and "(https://long.tw" not in dumped

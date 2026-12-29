@@ -138,6 +138,7 @@ from shield_ai.safety.moderation.violations import (
 from shield_ai.skills import USER_SKILLS_FLAG, Skill, UserSkills, read_reference
 from shield_ai.storage.conversations import StoredAttachment
 from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING, SessionRepo
+from shield_ai.storage.sources import SourceRepo
 from shield_ai.tools.base import (
     Risk,
     ToolContext,
@@ -467,6 +468,7 @@ class AgentLoop:
         audit: Audit | None = None,
         approval: ApprovalPolicy | None = None,
         episodes: EpisodeWriter | None = None,
+        source_repo: SourceRepo | None = None,
         skills: Sequence[Skill] = (),
         user_skills: UserSkills | None = None,
         creator_id: int | None = None,
@@ -547,6 +549,7 @@ class AgentLoop:
         self._audit = audit
         self._approval = approval
         self._episodes = episodes
+        self._source_repo = source_repo
         self._clock = clock
         self._running: set[str] = set()
         self._loaded_tools = LoadedTools()
@@ -691,6 +694,26 @@ class AgentLoop:
             log.warning("session_checkpoint_failed", error=type(exc).__name__)
             return False
         return True
+
+    async def _cited(self, turn: Turn, session_id: str) -> tuple[tuple[str, ...], str | None]:
+        """`(卡片要列的來源, 存下來的編號)`；無痕與「不保存」的使用者不存（#660）。"""
+        user_id = turn.inbound.user.id
+        sources = tuple(turn.sources or turn.found)
+        if not sources:
+            return (), None
+        profile = await self._profile(user_id, turn.inbound.scope.guild_id)
+        if profile.cite_sources is False:
+            return (), None
+        incognito = self._incognito is not None and user_id in self._incognito
+        if self._source_repo is None or incognito or not keeps_history(profile):
+            return sources, None
+        try:
+            await self._source_repo.save(session_id, user_id, sources, self._clock())
+        except Exception as exc:
+            # 存不進去只是沒有按鈕，不該讓寫好的回答失敗
+            log.warning("sources_save_failed", error=type(exc).__name__)
+            return sources, None
+        return sources, session_id
 
     async def _end(self, session_id: str) -> None:
         """回合結束（完成、失敗、停止、停在提問）：刪掉執行中的紀錄，清掉記憶體裡的狀態。"""
@@ -1077,11 +1100,7 @@ class AgentLoop:
                 notice = None
                 if self._billing is not None and turn.charge is not None:
                     notice = await self._billing.notice(turn.charge, inbound.user.id)
-                sources = tuple(turn.sources or turn.found)
-                if sources:
-                    profile = await self._profile(inbound.user.id, inbound.scope.guild_id)
-                    if profile.cite_sources is False:
-                        sources = ()
+                sources, sources_id = await self._cited(turn, session_id)
                 yield TurnCompleted(
                     final,
                     model=used.name if used is not None else choices[0].name,
@@ -1091,6 +1110,7 @@ class AgentLoop:
                     new_conversation=turn.loaded is not None and turn.loaded.is_new,
                     notice=notice,
                     sources=sources,
+                    sources_id=sources_id,
                 )
                 return
 
