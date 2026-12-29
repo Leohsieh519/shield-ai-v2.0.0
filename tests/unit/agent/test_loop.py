@@ -1428,6 +1428,17 @@ async def test_footer_shows_the_model_that_wrote_the_answer() -> None:
     assert (done.model, done.fallback_from) == ("備援", "主要")
 
 
+async def test_text_after_a_continued_answer_starts_a_new_paragraph() -> None:
+    """只有接著寫的那一次直接接上；之後用了工具再寫的，照樣空一行。"""
+    provider = FakeProvider(
+        [ChatChunk(text_delta="上半", usage=Usage(10, 5), finish_reason="length")],
+        [ChatChunk(text_delta="下半"), *calls(("c1", "echo", {"value": "x"}))],
+        text("結論"),
+    )
+    *_, done = await run(provider, [make_tool("echo")])
+    assert isinstance(done, TurnCompleted) and done.text == "上半下半\n\n結論"
+
+
 # ── 輸出審查（#84）──
 
 
