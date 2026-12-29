@@ -61,6 +61,8 @@ class Delivery(StrEnum):
     """暫時的錯誤，可以重試。"""
     ERROR = "error"
     """做了但沒有成功，原因已經告訴使用者：等下一次，不重試（重試要再花一次模型的錢）。"""
+    SKIPPED = "skipped"
+    """這次沒有真的做（勿擾時段、全站預算用完）：不算成功，也不算失敗。"""
 
 
 Handler = Callable[[ScheduledTask, datetime | None], Awaitable[Delivery]]
@@ -170,6 +172,8 @@ class Scheduler:
             return
         result = await self._handlers[task.kind](task, task.next_run_at if late > LATE else None)
         log.info("scheduled_task_ran", task=task.id, kind=task.kind, result=result.value)
+        if result is Delivery.SKIPPED:
+            return
         if result is Delivery.SENT:
             await self._repo.finish(task.id, now)
         elif result is Delivery.ERROR:
