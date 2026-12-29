@@ -85,6 +85,7 @@ from shield_ai.adapters.discord.admin import (
     parse_prices,
     pick_options,
     probe,
+    probe_image_review,
     probe_review,
     role_options,
     status_text,
@@ -104,6 +105,7 @@ from shield_ai.adapters.discord.quota_admin import (
     quota_items,
     quota_text,
 )
+from shield_ai.adapters.discord.review_samples import CALM, THREAT
 from shield_ai.adapters.discord.system_admin import (
     MESSAGE_CHARS,
     debug_text,
@@ -263,6 +265,7 @@ def home(
             clock=lambda: NOW,
         ),
         lambda: (),
+        lambda: (),
         ViolationRecorder(
             ModerationRepo(db_sessions, master_key=MOD_KEY),
             hash_key=MOD_KEY,
@@ -286,6 +289,16 @@ class FakeReviewer:
         if isinstance(self._result, str):
             raise ModerationUnavailable(self._result)
         return self._result
+
+
+class FakeImageReviewer(FakeReviewer):
+    def __init__(self, name: str, *results: tuple[CategoryScore, ...] | str) -> None:
+        super().__init__(name, results[0])
+        self._results = dict(zip((CALM, THREAT), results * 2, strict=False))
+
+    async def classify_image(self, media_type: str, data: bytes) -> tuple[CategoryScore, ...]:
+        self._result = self._results[data]
+        return await self.classify(REVIEW_SAMPLE)
 
 
 class FakeResponse:
@@ -641,7 +654,16 @@ async def test_role_options_match_kind(catalog: Catalog) -> None:
     *_, guard = await add_models(catalog)
     chat = [o.description for o in role_options(catalog, "default", ())]
     assert chat == ["deepseek-chat", "deepseek-reasoner", "deepseek-v3"]
-    assert [o.value for o in role_options(catalog, "moderation", ())] == [str(guard)]
+    # 聊天模型也能當審查員；圖片審查只列看得到圖的（#662）
+    review = [o.description for o in role_options(catalog, "moderation", ())]
+    assert review == [*chat, "guard"]
+    assert role_options(catalog, "moderation_image", ()) == []
+    await catalog.set_capability(guard, "vision", True, actor_id=OWNER)
+    provider = catalog.providers()[0].id
+    nemo = NewModel("nemoguard", "Nemo", "moderation")
+    await catalog.add_model(provider, nemo, actor_id=OWNER)
+    images = [o.description for o in role_options(catalog, "moderation_image", ())]
+    assert images == ["guard", "nemoguard"]
 
 
 async def test_roles_snapshot(catalog: Catalog, home: Home) -> None:
@@ -680,6 +702,71 @@ async def test_review_button_checks_every_model(catalog: Catalog, home: Home) ->
 async def test_review_probe_when_nothing_works() -> None:
     assert "全部失敗" in await probe_review([FakeReviewer("nim", "連不上審查模型")])
     assert "沒有可用的文字審查模型" in await probe_review([])
+
+
+async def test_image_review_button_catches_blind_models(catalog: Catalog, home: Home) -> None:
+    """#662：看不到圖、一律回答安全的模型不能通過測試。"""
+    threat = (CategoryScore(Category.THREAT, 1.0),)
+    chain = [
+        FakeImageReviewer("nim", "審查模型回應 HTTP 404"),
+        FakeImageReviewer("blind", (), ()),
+        FakeImageReviewer("strict", threat, threat),
+        FakeImageReviewer("halo", (), threat),
+    ]
+    home = replace(home, image_review_chain=lambda: chain)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    interaction = FakeInteraction()
+    await view._test_image_review(interaction)  # type: ignore[arg-type]
+    shown = str(interaction.original[-1].to_components())
+    assert "1. ❌ `nim`：審查模型回應 HTTP 404" in shown and "2. ❌ `blind`：沒看出" in shown
+    assert "3. ⚠️ `strict`：有回應，但把問候的圖判成 threat" in shown
+    assert "4. ✅ `halo`：正常" in shown
+    assert "沒有可用的圖片審查模型" in await probe_image_review([])
+
+
+async def test_roles_warn_about_blind_image_reviewers(catalog: Catalog, home: Home) -> None:
+    *_, guard = await add_models(catalog)
+    await catalog.set_role("moderation_image", [guard], actor_id=OWNER)
+    view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
+    warning = "圖片審查：deepseek/Guard 沒有開「看圖」，會跳過"
+    assert warning in str(view.to_components())  # type: ignore[no-untyped-call]
+    await catalog.set_capability(guard, "vision", True, actor_id=OWNER)
+    assert warning not in str(view.render().to_components())  # type: ignore[no-untyped-call]
+
+
+async def test_switch_model_kind(
+    catalog: Catalog, home: Home, db_sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """#662：審查模型改成 chat 就能兩用；正在聊天的不能改成只審查。"""
+    r1, _, guard = await add_models(catalog)
+    await catalog.set_role("moderation", [guard], actor_id=OWNER)
+    panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
+    provider = catalog.providers()[0].id
+    before = len(await _runtime_audit(db_sessions))
+
+    view = ManageView(panel, provider, guard)
+    assert "改成 chat 就能同時聊天" in _text(view)
+    await view._toggle_kind(FakeInteraction())  # type: ignore[arg-type]
+    assert "admin:capability_vision" in str(view.to_components())  # type: ignore[no-untyped-call]
+    assert ids(catalog, "moderation") == ["guard"] and within_limits(view)
+    assert guard in [m.id for m in catalog.chat_models()]
+
+    await catalog.set_user_pref(7, r1)
+    await ManageView(panel, provider, r1)._toggle_kind(FakeInteraction())  # type: ignore[arg-type]
+    assert await catalog.user_pref(7) is None  # 不能再聊天，改回跟隨預設
+    chat = catalog.role_ids("default")[0]
+    busy = ManageView(panel, provider, chat)
+    await busy._toggle_kind(FakeInteraction())  # type: ignore[arg-type]
+    assert "還在當「💬 聊天」" in _text(busy)
+    assert (await _runtime_audit(db_sessions))[before:] == [
+        (OWNER, "model.kind", "model:deepseek/guard", "moderation", "chat", None),
+        (OWNER, "model.kind", "model:deepseek/deepseek-reasoner", "chat", "moderation", None),
+    ]
+
+    nemo = NewModel("nemoguard", "Nemo", "moderation")
+    special = await catalog.add_model(provider, nemo, actor_id=OWNER)
+    shown = str(ManageView(panel, provider, special).to_components())  # type: ignore[no-untyped-call]
+    assert "admin:manage:kind" not in shown  # 專用審查模型不能聊天
 
 
 async def test_roles_warn_about_missing_keys(catalog: Catalog, home: Home) -> None:
@@ -823,7 +910,7 @@ async def test_role_pages_reach_every_model(catalog: Catalog, home: Home) -> Non
 
 async def test_moderation_role_shows_missing_models(catalog: Catalog, home: Home) -> None:
     view = RolesView(AdminPanel(catalog, no_discover, "developer", home, IDLE))
-    assert "🛡️ 文字審查：沒有可用的 moderation 模型" in json.dumps(
+    assert "🛡️ 圖片審查：沒有可用的模型，要新增能看圖的 chat 或專用審查模型" in json.dumps(
         view.to_components(),  # type: ignore[no-untyped-call]
         ensure_ascii=False,
     )

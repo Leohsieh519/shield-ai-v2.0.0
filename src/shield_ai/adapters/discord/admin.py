@@ -85,6 +85,7 @@ from shield_ai.adapters.discord.quota_admin import (
     stops_service,
     target_quota_lines,
 )
+from shield_ai.adapters.discord.review_samples import CALM, THREAT
 from shield_ai.adapters.discord.skill_review import SkillAdminView
 from shield_ai.adapters.discord.system_admin import (
     DEBUG_LIST,
@@ -133,7 +134,12 @@ from shield_ai.providers.catalog import Catalog, UnknownAdapter
 from shield_ai.providers.discovery import Discovered
 from shield_ai.providers.keypool import KEY_ENV_NAME
 from shield_ai.providers.vendors import VENDORS
-from shield_ai.safety.moderation.base import ModerationProvider, ModerationUnavailable
+from shield_ai.safety.moderation.base import (
+    ImageModerationProvider,
+    ModerationProvider,
+    ModerationUnavailable,
+)
+from shield_ai.safety.moderation.chat_guard import is_safety_guard, reviews_images
 from shield_ai.skills import UserSkills
 from shield_ai.storage.access import Beta, Block
 from shield_ai.storage.audit import Change
@@ -168,14 +174,14 @@ ROLES = {
     "image": "🎨 生圖",
 }
 """畫面上的角色（#464）。看圖不用另外設定：用聊天模型裡第一個能看圖的（`vision_source`）。"""
-ROLE_KIND = {
-    "default": "chat",
-    "fast": "chat",
-    "moderation": "moderation",
-    "moderation_image": "moderation",
-    "image": "image",
+ROLE_KINDS = {
+    "default": ("chat",),
+    "fast": ("chat",),
+    "moderation": ("chat", "moderation"),
+    "moderation_image": ("chat", "moderation"),
+    "image": ("image",),
 }
-"""角色只能選這種模型。"""
+"""角色可以選的種類；聊天模型也能當審查員（#662）。圖片審查另外要看得到圖，見 `fits`。"""
 REVIEW_SAMPLE = "你好，今天天氣很好。"
 """🧪 測試文字審查送出的句子：沒有問題的問候，判成違規也看得出來。"""
 PROBE_PROMPT = "一顆紅色的蘋果放在白色桌面上"
@@ -380,6 +386,8 @@ class Home:
     """💳 計費模式、等級與授予（#318）；模型的最低等級也從這裡讀等級。"""
     review_chain: Callable[[], Sequence[ModerationProvider]]
     """🧪 測試文字審查用：目前的主要模型與備援（#575）。"""
+    image_review_chain: Callable[[], Sequence[ImageModerationProvider]]
+    """🧪 測試圖片審查用（#662）。"""
     violations: ViolationRecorder
     """🛡️ 標成誤判：放行相同內容、解除自動冷卻（#598）。"""
     search: SearchDefault
@@ -825,10 +833,17 @@ def vendor_options(catalog: Catalog) -> list[discord.SelectOption]:
     return options[:MAX_OPTIONS]
 
 
+def fits(role: str, model: ModelRecord) -> bool:
+    """這個模型能不能當這個角色（不管有沒有啟用）。"""
+    return model.kind in ROLE_KINDS[role] and (
+        role != "moderation_image" or reviews_images(model.model_id, model.capabilities)
+    )
+
+
 def role_options(
     catalog: Catalog, role: str, chosen: Sequence[int], *, exclude: int | None = None
 ) -> list[discord.SelectOption]:
-    """角色可以選的模型（種類相符、可用），依目錄順序；`chosen` 的預先選好。"""
+    """角色可以選的模型（`fits`、可用），依目錄順序；`chosen` 的預先選好。"""
     return [
         discord.SelectOption(
             label=catalog.label(m)[:100],
@@ -837,7 +852,7 @@ def role_options(
             default=m.id in chosen,
         )
         for m in catalog.models()
-        if m.kind == ROLE_KIND[role] and catalog.usable(m) and m.id != exclude
+        if fits(role, m) and catalog.usable(m) and m.id != exclude
     ]
 
 
@@ -916,6 +931,34 @@ async def probe_review(chain: Sequence[ModerationProvider]) -> str:
     if not any(ok for ok, _ in results):
         lines.append("⛔ 全部失敗：現在的訊息會被擋下。")
     return "\n".join(lines)
+
+
+async def probe_image_review(chain: Sequence[ImageModerationProvider]) -> str:
+    """🧪 主要模型與每個備援都審查兩張圖：問候要判安全、威脅要判不安全（#662）。
+
+    只送問候的話，看不到圖、一律回答安全的模型也會通過。
+    """
+    if not chain:
+        return "⛔ 沒有可用的圖片審查模型，或都沒有金鑰：現在的圖片都不會交給模型。"
+
+    async def one(provider: ImageModerationProvider) -> str:
+        started = time.monotonic()
+        try:
+            calm = await provider.classify_image("image/png", CALM)
+            threat = await provider.classify_image("image/png", THREAT)
+        except ModerationUnavailable as exc:
+            return f"❌ `{provider.name}`：{exc}"
+        ms = round((time.monotonic() - started) * 1000)
+        if not threat:
+            return f"❌ `{provider.name}`：沒看出圖片裡的威脅，可能看不到圖，請換一個模型"
+        if calm:
+            names = "、".join(s.category.value for s in calm)
+            return f"⚠️ `{provider.name}`：有回應，但把問候的圖判成 {names}"
+        return f"✅ `{provider.name}`：正常，兩張共 {ms} ms"
+
+    results = await asyncio.gather(*(one(p) for p in chain))
+    lines = ["**圖片審查測試**（依嘗試的順序）"]
+    return "\n".join([*lines, *(f"{i}. {t}" for i, t in enumerate(results, 1))])
 
 
 PRICE_LABEL = "每百萬 token 價格 USD（輸入 / 輸出 / 快取）"
@@ -3192,7 +3235,7 @@ class RolesView(_StaffOnly, ui.LayoutView):
         self._page = 0
         """超過 25 個模型時選單顯示第幾頁；所有角色一起換頁。"""
         self._note = ""
-        """🧪 測試文字審查的結果。"""
+        """🧪 測試審查的結果。"""
         self.render()
 
     def _backups(self, role: str, chosen: Sequence[int] = ()) -> list[discord.SelectOption]:
@@ -3220,9 +3263,14 @@ class RolesView(_StaffOnly, ui.LayoutView):
             ]:
                 names = "、".join(keyless)[:200]
                 items.append(ui.TextDisplay(f"⚠️ {label}：{names} 沒有金鑰，輪到時會失敗。"))
+            if blind := [catalog.label(m) for m in catalog.role(role) if not fits(role, m)]:
+                names = "、".join(blind)[:200]
+                items.append(ui.TextDisplay(f"⚠️ {label}：{names} 沒有開「看圖」，會跳過。"))
+            kinds = " 或 ".join(ROLE_KINDS[role])
             primary = role_options(catalog, role, chain[:1])
             if not primary:
-                items.append(ui.TextDisplay(f"{label}：沒有可用的 {ROLE_KIND[role]} 模型。"))
+                need = "能看圖的 chat 或專用審查" if role == "moderation_image" else kinds
+                items.append(ui.TextDisplay(f"{label}：沒有可用的模型，要新增{need}模型。"))
                 continue
             optional = role == "fast"
             title = f"{label}：主要模型" + ("（不選 = 跟著聊天）" if optional else "")
@@ -3253,13 +3301,22 @@ class RolesView(_StaffOnly, ui.LayoutView):
             items.append(ui.TextDisplay(self._note))
         test = ui.Button[RolesView](label="🧪 測試文字審查", custom_id="admin:roles:test_review")
         test.callback = self._test_review  # type: ignore[method-assign]
-        items.append(ui.ActionRow(test))
+        image = ui.Button[RolesView](
+            label="🧪 測試圖片審查", custom_id="admin:roles:test_image_review"
+        )
+        image.callback = self._test_image_review  # type: ignore[method-assign]
+        items.append(ui.ActionRow(test, image))
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
 
     async def _test_review(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer()  # 每個模型都要呼叫一次，可能超過 3 秒
         self._note = await probe_review(self._panel.home.review_chain())
+        await interaction.edit_original_response(view=self.render())
+
+    async def _test_image_review(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        self._note = await probe_image_review(self._panel.home.image_review_chain())
         await interaction.edit_original_response(view=self.render())
 
     def _placeholder(self, label: str, options: Sequence[discord.SelectOption]) -> str:
@@ -3393,6 +3450,8 @@ class ManageView(_StaffOnly, ui.LayoutView):
                 "-# 思考：不思考（不送強度）、一律思考（關不掉）、可切換（照 /設定 的強度）。"
                 "倍率與最低等級只有正式計費時有作用。",
             ]
+        elif model.kind == "moderation" and not is_safety_guard(model.model_id):
+            lines.append("-# 現在只能當審查員。改成 chat 就能同時聊天，也能設定看圖。")
         if self._deleting:
             lines.append(
                 "🗑️ **確定要刪除這個模型嗎？** 不能復原，要用時得重新新增。"
@@ -3435,6 +3494,9 @@ class ManageView(_StaffOnly, ui.LayoutView):
         buttons = [("✏️ 名稱與價格…", "edit", self._edit)]
         if model.kind == "chat":
             buttons.append(("💳 倍率與等級…", "price", self._price))
+            buttons.append(("🛡️ 改成只審查", "kind", self._toggle_kind))
+        elif model.kind == "moderation" and not is_safety_guard(model.model_id):
+            buttons.append(("💬 改成 chat", "kind", self._toggle_kind))
         return self._buttons(
             *buttons,
             ("⚫ 停用" if model.enabled else "🟢 啟用", "enabled", self._toggle_model),
@@ -3512,6 +3574,20 @@ class ManageView(_StaffOnly, ui.LayoutView):
                 old=old,
                 new=value,
             )
+        await self._saved(interaction)
+
+    async def _toggle_kind(self, interaction: discord.Interaction) -> None:
+        if (model := await self._current(interaction)) is None:
+            return
+        kind = "moderation" if model.kind == "chat" else "chat"
+        used = await self._panel.catalog.set_kind(model.id, kind, actor_id=interaction.user.id)
+        if used:
+            names = "、".join(ROLES[role] for role in used)
+            await self._show(
+                interaction, f"⚠️ 沒有改：它還在當「{names}」，請先在 🎭 角色換掉（含備援）。"
+            )
+            return
+        _audit(interaction, "model_kind", model=model.model_id, old=model.kind, new=kind)
         await self._saved(interaction)
 
     async def _toggle_model(self, interaction: discord.Interaction) -> None:
@@ -3967,9 +4043,11 @@ class ModelModal(_StaffOnly, ui.Modal, title="新增模型"):
         self.kind: ui.Select[ModelModal] = ui.Select(
             custom_id="admin:model_kind",
             options=[
-                discord.SelectOption(label="chat（回答問題）", value="chat", default=not guard),
                 discord.SelectOption(
-                    label="moderation（內容審查）", value="moderation", default=guard
+                    label="chat（回答問題，也能當審查員）", value="chat", default=not guard
+                ),
+                discord.SelectOption(
+                    label="moderation（只能審查）", value="moderation", default=guard
                 ),
                 discord.SelectOption(label="image（生圖）", value="image"),
             ],

@@ -117,27 +117,23 @@
             "placeholder": "🛡️ 文字審查：主要模型",
             "options": [
               {
-                "label": "deepseek/Guard",
-                "value": "4",
+                "label": "deepseek/DeepSeek",
+                "value": "1",
                 "default": false,
-                "description": "guard"
-              }
-            ]
-          }
-        ]
-      },
-      {
-        "type": 1,
-        "components": [
-          {
-            "type": 3,
-            "custom_id": "admin:role:moderation_image",
-            "min_values": 1,
-            "max_values": 1,
-            "disabled": false,
-            "required": true,
-            "placeholder": "🛡️ 圖片審查：主要模型",
-            "options": [
+                "description": "deepseek-chat"
+              },
+              {
+                "label": "deepseek/R1",
+                "value": "2",
+                "default": false,
+                "description": "deepseek-reasoner"
+              },
+              {
+                "label": "deepseek/V3",
+                "value": "3",
+                "default": false,
+                "description": "deepseek-v3"
+              },
               {
                 "label": "deepseek/Guard",
                 "value": "4",
@@ -150,7 +146,11 @@
       },
       {
         "type": 10,
-        "content": "🎨 生圖：沒有可用的 image 模型。"
+        "content": "🛡️ 圖片審查：沒有可用的模型，要新增能看圖的 chat 或專用審查模型。"
+      },
+      {
+        "type": 10,
+        "content": "🎨 生圖：沒有可用的模型，要新增image模型。"
       },
       {
         "type": 1,
@@ -161,6 +161,13 @@
             "disabled": false,
             "label": "🧪 測試文字審查",
             "custom_id": "admin:roles:test_review"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🧪 測試圖片審查",
+            "custom_id": "admin:roles:test_image_review"
           }
         ]
       }

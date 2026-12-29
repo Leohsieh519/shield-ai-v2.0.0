@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Literal, overload
 
 import aiohttp
 import structlog
@@ -81,8 +80,13 @@ from shield_ai.providers.router import (
 )
 from shield_ai.providers.vendors import STARTER_MODELS, VENDORS
 from shield_ai.safety import netguard
-from shield_ai.safety.moderation.base import ModerationProvider
-from shield_ai.safety.moderation.chat_guard import MAX_CONCURRENT, ChatGuard
+from shield_ai.safety.moderation.base import ImageModerationProvider, ModerationProvider
+from shield_ai.safety.moderation.chat_guard import (
+    MAX_CONCURRENT,
+    ChatGuard,
+    is_safety_guard,
+    reviews_images,
+)
 from shield_ai.safety.moderation.llm_guard import LlmGuard
 from shield_ai.safety.moderation.moderator import FailOpenCheck, Moderator
 from shield_ai.scheduler.booking import Booking
@@ -282,6 +286,8 @@ class AgentServices:
     """計費模式與等級（#318）：`/模型` 顯示等級與點數。"""
     review_chain: Callable[[], Sequence[ModerationProvider]]
     """`/admin` 測試文字審查：目前的主要模型與備援（#575）。"""
+    image_review_chain: Callable[[], Sequence[ImageModerationProvider]]
+    """`/admin` 測試圖片審查（#662）。"""
     scheduled_tasks: ScheduledTaskRepo
     """時間到自動執行的任務（#586）：`scheduler` 的背景迴圈用。"""
     booking: Booking
@@ -388,24 +394,6 @@ def key_env(env_file: str = ".env") -> dict[str, str]:
     return {k: v for k, v in env.items() if KEY_ENV_NAME.fullmatch(k)}
 
 
-@overload
-def _guards(
-    catalog: Catalog,
-    http: aiohttp.ClientSession,
-    limits: dict[int, asyncio.Semaphore],
-    role: Literal["moderation"] = "moderation",
-) -> Sequence[ChatGuard | LlmGuard]: ...
-
-
-@overload
-def _guards(
-    catalog: Catalog,
-    http: aiohttp.ClientSession,
-    limits: dict[int, asyncio.Semaphore],
-    role: Literal["moderation_image"],
-) -> Sequence[ChatGuard]: ...
-
-
 def _guards(
     catalog: Catalog,
     http: aiohttp.ClientSession,
@@ -421,22 +409,22 @@ def _guards(
 
     鏈裡有別的模型能用時，沒有金鑰的也留著：輪到它時會寫日誌，不會悄悄跳過（#575）。
     全部都沒有金鑰就當成沒有設定。
+
+    圖片審查跳過沒開 `vision` 的一般模型：看不到圖的可能照樣回答安全（#662）。
     """
     guards: list[ChatGuard | LlmGuard] = []
     keyed = False
     for model in catalog.role(role):
+        if role == "moderation_image" and not reviews_images(model.model_id, model.capabilities):
+            log.warning("image_moderation_skipped", model=model.model_id)
+            continue
         provider = catalog.provider(model.provider_id)
         assert provider is not None  # `role` 只列出供應商啟用中的模型
         pool = catalog.review_pool(model.provider_id)
         keyed = keyed or len(pool) > 0
         if model.id not in limits:
             limits[model.id] = asyncio.Semaphore(MAX_CONCURRENT)
-        name = model.model_id.lower()
-        guard = (
-            ChatGuard
-            if role == "moderation_image" or "safety-guard" in name or "nemoguard" in name
-            else LlmGuard
-        )
+        guard = ChatGuard if is_safety_guard(model.model_id) else LlmGuard
         guards.append(
             guard(
                 http,
@@ -737,6 +725,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 user_skills,
                 billing,
                 lambda: _guards(catalog, http, review_limits),
+                lambda: _guards(catalog, http, review_limits, "moderation_image"),
                 scheduled_tasks,
                 booking,
                 sources.read,

@@ -18,6 +18,8 @@ from shield_ai.storage.models import Model, ModelRole, Provider, Tier, UserModel
 GLOBAL = "global"
 """P1 只有全域層級；伺服器 / 頻道層級是 P2。全域的 `scope_id` 固定為 0。"""
 
+CHAT_ROLES = ("default", "fast")
+"""只能用 `chat` 種類的角色。"""
 CAPABILITY_DEFAULTS: Mapping[str, str | bool] = {"reasoning": "none", "vision": False}
 """程式有在讀的能力與沒寫時的預設（05 §1.1）；`/admin` 只編輯這些。"""
 
@@ -257,6 +259,34 @@ class CatalogRepo:
             await session.execute(delete(UserModelPref).where(UserModelPref.model_id == model_id))
             add_audit(session, change, {**_details(row), "kind": row.kind}, None, now)
             await session.delete(row)
+            return []
+
+    async def set_kind(
+        self, model_id: int, kind: str, *, change: Change, now: datetime
+    ) -> list[str]:
+        """`chat` 與 `moderation` 互換，和稽核在同一個交易裡（#662）。
+
+        還在當聊天或背景工作（主要或備援）的不能改成 `moderation`，回傳那些角色。
+        改成 `moderation` 時，選了它的使用者改回跟隨預設。
+        """
+        async with self._sessions.begin() as session:
+            row = await session.get(Model, model_id)
+            assert row is not None
+            if row.kind == kind:
+                return []
+            if kind == "moderation":
+                roles = (await session.scalars(select(ModelRole))).all()
+                used = [
+                    r.role
+                    for r in roles
+                    if r.role in CHAT_ROLES and model_id in (r.model_id, *r.fallback_ids)
+                ]
+                if used:
+                    return used
+                prefs = delete(UserModelPref).where(UserModelPref.model_id == model_id)
+                await session.execute(prefs)
+            add_audit(session, change, row.kind, kind, now)
+            row.kind = kind
             return []
 
     async def set_capability(
