@@ -5,13 +5,14 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from shield_ai.agent import loop as loop_module
+from shield_ai.agent import model_call
 from shield_ai.agent.billing import (
     CHEAPEST,
     HAS_CARDS,
@@ -548,7 +549,7 @@ def vendor(c: Choice, name: str, *, busy: bool = False) -> Choice:
 
 @pytest.fixture
 def at_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(loop_module, "QUEUE_NOTICE_S", 0)
+    monkeypatch.setattr(model_call, "QUEUE_NOTICE_S", 0)
 
 
 async def play(loop: AgentLoop, pick: str | None, *, at: int = 2) -> list[AgentEvent]:
@@ -653,7 +654,40 @@ async def test_no_switch_after_the_answer_was_charged(
     charge = await billed.start(INBOUND, [current])
     assert isinstance(charge, Charge)
     turn = Turn(INBOUND, [], None, step=1, charge=charge)
-    assert await loop._queued(turn, "s", 2, current) == Queued(2)
+    assert await loop._model._queued(turn, "s", 2, current) == Queued(2)
+
+
+@pytest.mark.usefixtures("at_once")
+@pytest.mark.parametrize("why", ["no_offers", "error"])
+async def test_queue_goes_on_when_there_is_nothing_to_switch_to(
+    db_sessions: Sessions, billing: Billing, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """沒有別家可以換、或讀不到點數：只是沒有選單，照樣排到回答為止。"""
+    current = vendor(choice("nova", Line(2, 0), 1), "aither")
+    flash = vendor(choice("flash", Fake(), 1), "deepseek")
+    if why == "error":
+        monkeypatch.setattr(TurnBilling, "offers", AsyncMock(side_effect=RuntimeError("讀不到")))
+    every = [current, flash] if why == "error" else [current]
+    events = await play(agent(db_sessions, billing, [current], every), None)
+    assert events[:2] == [Queued(2), Queued(0)]
+    assert isinstance(events[-1], TurnCompleted) and events[-1].text == "排到了"
+
+
+@pytest.mark.usefixtures("at_once")
+async def test_cannot_switch_after_stopping_in_the_queue(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    current = vendor(choice("nova", Line(2, 1, 0), 1), "aither")
+    flash = vendor(choice("flash", Fake(), 1), "deepseek")
+    loop = agent(db_sessions, billing, [current], [current, flash])
+    events = []
+    async for e in loop.run_turn(INBOUND, session_id="s"):
+        events.append(e)
+        if isinstance(e, Queued):
+            assert e.options
+            await loop.cancel("s")
+    assert events[-1] == TurnFailed("已停止")
+    assert not await loop.switch_model("s", "flash")
 
 
 def test_switched_model_survives_a_pause() -> None:

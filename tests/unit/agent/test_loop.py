@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
-from shield_ai.agent import loop as loop_module
+from shield_ai.agent import model_call
 from shield_ai.agent.delegate import AgentSpec, load_agents
 from shield_ai.agent.events import (
     AgentEvent,
@@ -1410,6 +1410,22 @@ async def test_fallback_model_is_shown_and_priced(usage_repo: UsageRepo) -> None
     assert backup.requests[0].model == "b"
     # 用備援模型的價格（2 USD / 百萬 input token），不是 recorder 的預設價格
     assert await usage_repo.cost_since(datetime(2000, 1, 1, tzinfo=UTC)) == pytest.approx(2.0)
+
+
+async def test_footer_shows_the_model_that_wrote_the_answer() -> None:
+    """用工具之後主要模型才壞掉：寫的是最後真正回答的那個。"""
+    main = FakeProvider(
+        calls(("c1", "echo", {"value": "x"})), ProviderError("x", status=503, retryable=True)
+    )
+
+    async def source(user_id: int) -> tuple[Choice, ...]:
+        backup = FakeProvider(text("好了"))
+        return (Choice("1", "p", "主要", main), Choice("2", "b", "備援", backup))
+
+    loop = AgentLoop(Router(source), tools=[make_tool("echo")], system_prompt="你是輝盾")
+    done = [e async for e in loop.run_turn(INBOUND, session_id="s")][-1]
+    assert isinstance(done, TurnCompleted)
+    assert (done.model, done.fallback_from) == ("備援", "主要")
 
 
 # ── 輸出審查（#84）──
@@ -3066,7 +3082,7 @@ class Queueing:
 
 
 async def test_queue_position_is_shown_until_its_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(loop_module, "QUEUE_NOTICE_S", 0)
+    monkeypatch.setattr(model_call, "QUEUE_NOTICE_S", 0)
     loop = AgentLoop(
         Router.fixed(Queueing(3, 3, 1, 0), "m", "m"), tools=[], system_prompt="你是輝盾"
     )
