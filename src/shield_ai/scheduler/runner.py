@@ -21,7 +21,7 @@ from shield_ai.control.access import AccessGate
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import DAILY_RUNS, NO_LIMIT
 from shield_ai.scheduler.rule import Rule, zone
-from shield_ai.storage.scheduled_tasks import ScheduledTask, ScheduledTaskRepo
+from shield_ai.storage.scheduled_tasks import PAUSED, ScheduledTask, ScheduledTaskRepo
 
 log = structlog.get_logger(__name__)
 
@@ -142,8 +142,9 @@ class Scheduler:
             except Exception as exc:
                 log.error("task_renewal_error", task=task.id, error=type(exc).__name__)
 
-    async def renew(self, user_id: int, task_id: int) -> datetime | None:
-        """續 30 天，回傳新的期限；不是本人的或已經刪除時是 None。到期暫停的同時恢復執行。"""
+    async def renew(self, user_id: int, task_id: int) -> tuple[datetime, bool] | None:
+        """續 30 天，回傳新的期限、續完是不是還暫停著；不是本人的或已經刪除時是 None。
+        到期暫停的同時恢復執行，其他原因暫停的不動。"""
         now = self._clock()
         task = next((t for t in await self._repo.owned(user_id) if t.id == task_id), None)
         if task is None or not await self._repo.renew(user_id, task_id, now + RENEW_EVERY):
@@ -151,7 +152,10 @@ class Scheduler:
         upcoming = Rule.model_validate(task.rule).next_after(now, zone(task.timezone))
         if upcoming is not None:
             await self._repo.resume(task_id, EXPIRED, upcoming)
-        return now + RENEW_EVERY
+        paused = any(
+            t.id == task_id and t.status == PAUSED for t in await self._repo.owned(user_id)
+        )
+        return now + RENEW_EVERY, paused
 
     async def _run(self, task: ScheduledTask) -> None:
         if not await self._allowed(task.user_id):

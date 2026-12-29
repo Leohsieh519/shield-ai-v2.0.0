@@ -49,7 +49,7 @@ async def test_not_renewed_is_paused_and_can_be_resumed(world: World) -> None:
     assert await state(world) == ("paused", EXPIRED)
     # 過幾天才按：恢復，下一次從現在算，不補做
     world.now = DUE + timedelta(days=5)
-    assert await world.scheduler.renew(1, task_id) == world.now + RENEW_EVERY
+    assert await world.scheduler.renew(1, task_id) == (world.now + RENEW_EVERY, False)
     [row] = await world.rows()
     assert (row.status, row.renew_asked_at) == ("active", None)
     assert row.next_run_at is not None and row.next_run_at > world.now
@@ -59,7 +59,7 @@ async def test_not_renewed_is_paused_and_can_be_resumed(world: World) -> None:
 async def test_renewed_in_time_is_asked_again_next_period(world: World) -> None:
     task_id = await add(world)
     await world.tick(ASK_AT, RUN)
-    assert await world.scheduler.renew(1, task_id) == ASK_AT + RENEW_EVERY
+    assert await world.scheduler.renew(1, task_id) == (ASK_AT + RENEW_EVERY, False)
     await world.tick(DUE, RUN)
     assert await state(world) == ("active", None) and len(world.asked) == 1
     await world.tick(ASK_AT + RENEW_EVERY - ASK_BEFORE, RUN)
@@ -102,7 +102,7 @@ async def test_only_owner_can_renew(world: World) -> None:
 async def test_renew_does_not_resume_other_pauses(world: World) -> None:
     task_id = await add(world)
     await world.repo.pause(task_id, ERROR)
-    assert await world.scheduler.renew(1, task_id) is not None
+    assert await world.scheduler.renew(1, task_id) == (world.now + RENEW_EVERY, True)
     assert await state(world) == ("paused", ERROR)
 
 
