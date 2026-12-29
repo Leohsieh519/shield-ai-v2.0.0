@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 import aiohttp
 import structlog
+from yarl import URL
 
 log = structlog.get_logger(__name__)
 
@@ -49,6 +50,17 @@ class SearchError(Exception):
 
 SearchSource = Callable[[str, int], Awaitable[list[Hit]]]
 """`(關鍵字, 最多幾筆) -> 結果`；失敗時丟出 `SearchError`。"""
+
+
+def _readable(url: object) -> bool:
+    """網頁的網址，而且格式正確：`https://a:b/` 這種會讓後面讀網域時出錯。"""
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return False
+    try:
+        URL(url)
+    except ValueError:
+        return False
+    return True
 
 
 def searxng_source(
@@ -125,7 +137,7 @@ async def _ask_searxng(
             str(result.get("publishedDate") or "")[:10],
         )
         for result in data.get("results") or []
-        if str(result.get("url")).startswith(("http://", "https://"))
+        if _readable(result.get("url"))
     ]
     refused = data.get("unresponsive_engines")
     if not hits and refused:
@@ -170,7 +182,7 @@ def _exa_hits(results: list[dict[str, object]]) -> list[Hit]:
     hits: list[Hit] = []
     for result in results:
         url = result.get("url")
-        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        if not isinstance(url, str) or not _readable(url):
             continue
         date, text, highlights = (result.get(k) for k in ("publishedDate", "text", "highlights"))
         parts = highlights if isinstance(highlights, list) else []
