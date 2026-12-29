@@ -11,7 +11,8 @@ from pydantic import BaseModel
 
 from shield_ai.agent.events import AgentEvent, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.agent.loop import UNATTENDED, AgentLoop
+from shield_ai.agent.loop import AgentLoop
+from shield_ai.agent.prompts import UNATTENDED
 from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.providers.base import ChatChunk, ChatRequest, ToolCallDelta, Usage

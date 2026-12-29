@@ -43,8 +43,8 @@ from scoring import Call, Sample, grade, parse
 
 from shield_ai.agent.ask_user import ASK_RULES, ask_user_tool
 from shield_ai.agent.delegate import delegate_tool, load_agents
-from shield_ai.agent.loop import UNTRUSTED_NOTICE, today_block
 from shield_ai.agent.planner import Planner
+from shield_ai.agent.prompts import UNTRUSTED_NOTICE, today_block
 from shield_ai.agent.tool_search import (
     TOOL_SEARCH,
     deferred_of,

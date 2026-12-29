@@ -4,14 +4,9 @@ import asyncio
 from collections.abc import AsyncIterator, Sequence
 
 from shield_ai.agent.events import TurnCompleted
+from shield_ai.agent.images import DESCRIBE_FAILED, DESCRIBE_PROMPT, IMAGES_ATTACHED, NO_VISION
 from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
-from shield_ai.agent.loop import (
-    DESCRIBE_FAILED,
-    DESCRIBE_PROMPT,
-    IMAGES_ATTACHED,
-    NO_VISION,
-    AgentLoop,
-)
+from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.providers.base import (
     ChatChunk,

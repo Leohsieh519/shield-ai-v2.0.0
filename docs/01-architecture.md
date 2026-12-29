@@ -107,6 +107,8 @@ shield-ai/
 │   │       └── cogs/           # chat.py / admin.py / settings.py / help.py
 │   ├── agent/
 │   │   ├── loop.py             # AgentLoop：主迴圈
+│   │   ├── prompts.py          # 主迴圈附加給模型的固定文字：日期、收尾與重問的提醒
+│   │   ├── images.py           # 使用者的圖片：直接交給模型，或先轉成文字描述
 │   │   ├── review.py           # 回合裡的內容審查：輸入、模型寫的文字、檔案、被擋的圖片
 │   │   ├── approvals.py        # 工具核准：要不要問、一次問哪一個、稽核紀錄
 │   │   ├── model_call.py       # 呼叫一次模型：排隊與換模型、收完整份回覆、記用量
