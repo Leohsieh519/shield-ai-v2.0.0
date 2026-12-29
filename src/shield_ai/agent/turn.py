@@ -26,6 +26,9 @@ from shield_ai.memory.session import LoadedConversation
 from shield_ai.providers.base import ImagePart, Message, ProviderMeta, ToolCall, Usage
 from shield_ai.skills import Skill
 
+NO_ANSWER = "這次沒有整理出答案。可以把問題拆小一點再問一次。"
+"""步數用完或模型一直回空白時給使用者的訊息。"""
+
 VERSION = 1
 """格式版本：之後改格式時，讀到舊版可以回覆「已過期」而不是讀錯。"""
 
