@@ -36,7 +36,7 @@
       },
       {
         "type": 10,
-        "content": "### 除錯模式\n- <@501>：到 12-11 13:00（台灣時間）｜xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n- <@500>：到 12-11 15:00（台灣時間）｜使用者回報回答亂碼\n-# 開啟後最長 24 小時（預設 1 小時），Developer 能在時效內查看這位使用者最近的對話（只有使用者與 bot 的訊息）；每次查看都寫稽核，不通知對方，不寫進日誌。只看得到還在保留期限內的對話，已刪除與 `/無痕` 的本來就沒有。\n-# 重新載入 YAML（P3）、Trace 查詢（P4）還沒做。"
+        "content": "### 除錯模式\n- <@501>：到 12-11 13:00（台灣時間）｜xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…\n- <@500>：到 12-11 15:00（台灣時間）｜使用者回報回答亂碼\n-# 開啟後最長 24 小時（預設 1 小時），Developer 能在時效內查看這位使用者最近的對話（只有使用者與 bot 的訊息）；每次查看都寫稽核，不通知對方，不寫進日誌。只看得到還在保留期限內的對話，已刪除與 `/無痕` 的本來就沒有。\n### 查詢一次回答\n貼上回答卡的訊息連結，看那次用了哪些模型與工具、token、費用和點數。只有用量，沒有提問與回答的內容。\n-# 重新載入 YAML（P3）還沒做。"
       },
       {
         "type": 1,
@@ -87,6 +87,13 @@
             "disabled": true,
             "label": "⏹ 關閉除錯模式",
             "custom_id": "sa:1:panel:admin:system.debug_off"
+          },
+          {
+            "type": 2,
+            "style": 2,
+            "disabled": false,
+            "label": "🧾 查詢一次回答…",
+            "custom_id": "sa:1:panel:admin:system.turn"
           }
         ]
       },
