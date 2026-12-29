@@ -385,7 +385,7 @@ def test_parse_prices(text: str, expected: tuple[float, float, float]) -> None:
     assert parse_prices(text) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("text", ["1", "1/2/3/4", "a/b", "-1/2"])
+@pytest.mark.parametrize("text", ["1", "1/2/3/4", "a/b", "-1/2", "nan/1", "1/inf"])
 def test_parse_prices_rejects(text: str) -> None:
     with pytest.raises(ValueError):
         parse_prices(text)
