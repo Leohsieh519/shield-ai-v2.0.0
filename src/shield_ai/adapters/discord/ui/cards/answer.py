@@ -17,7 +17,11 @@ from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.adapters.discord.ui.cards.approval import render_approval
 from shield_ai.adapters.discord.ui.cards.question import render_questions
 from shield_ai.adapters.discord.ui.cards.queue import Queueing, switch_items
-from shield_ai.adapters.discord.ui.cards.task_controls import paused_controls, running_controls
+from shield_ai.adapters.discord.ui.cards.task_controls import (
+    paused_controls,
+    running_controls,
+    stop_button,
+)
 from shield_ai.adapters.discord.ui.cards.welcome import render_welcome
 from shield_ai.agent.events import ApprovalRequested, FileProduced, PlanItem, QuestionAsked
 
@@ -347,13 +351,7 @@ def render_answer(
         elif streaming and state.plan and state.task_id is not None and state.stop_id:
             items.append(running_controls(state.task_id, state.stop_id))
         elif streaming and state.stop_id is not None:
-            stop = ui.Button[ui.LayoutView](
-                style=discord.ButtonStyle.secondary,
-                label=theme.STOP_LABEL,
-                emoji=theme.STOP_EMOJI,
-                custom_id=state.stop_id,
-            )
-            items.append(ui.ActionRow(stop))
+            items.append(ui.ActionRow(stop_button(state.stop_id)))
         elif state.done and state.error is None:
             buttons = []
             if state.follow_id is not None:

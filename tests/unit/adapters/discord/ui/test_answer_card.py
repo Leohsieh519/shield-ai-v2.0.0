@@ -23,7 +23,8 @@ from shield_ai.adapters.discord.ui.cards.answer import (
     render_sources,
     tool_status,
 )
-from shield_ai.agent.events import PlanItem
+from shield_ai.adapters.discord.ui.cards.queue import Queueing
+from shield_ai.agent.events import ModelOption, PlanItem, Queued
 
 SNAPSHOTS = Path(__file__).parent / "snapshots"
 PLAN = (
@@ -210,6 +211,40 @@ def _has_button(state: AnswerState, **kwargs: Any) -> bool:
 )
 def test_stop_button_only_while_running(state: AnswerState, shown: bool) -> None:
     assert _has_button(state) is shown
+
+
+def _pressable(state: AnswerState, part: str = "") -> dict[str, int | None]:
+    """卡片上可以按的元件：名稱 → 元件 id。"""
+    view = render_answer(state, part)
+    ids = [item.id for item in view.walk_children() if item.id is not None]
+    assert len(ids) == len(set(ids))  # 同一則訊息重複的話 Discord 會拒絕
+    return {
+        str(getattr(item, "label", None) or getattr(item, "placeholder", None)): item.id
+        for item in view.walk_children()
+        if item.is_dispatchable()
+    }
+
+
+def test_pressable_ids_stay_the_same_while_the_card_changes() -> None:
+    """執行中的卡片會自己更新：元件數量變了，按下的那顆不能換編號（#689）。"""
+    running = AnswerState(stop_id="sa:1:stop:s:7", task_id="s")
+    options = (ModelOption("3", "deepseek/DeepSeek Flash", "這次扣 2 點"),)
+    task = replace(running, plan=PLAN)
+    cards = [
+        _pressable(running),
+        _pressable(replace(running, queue=Queueing(Queued(2, "x", options), "s", 7))),
+        _pressable(replace(task, queue=Queueing(Queued(2, "x", options), "s", 7))),
+        _pressable(replace(task, status="💭 整理結果中…")),
+        _pressable(replace(task, status=None, tool_calls=1, activity=("🔎",)), "先查一下"),
+        _pressable(replace(task, paused=True)),
+    ]
+    seen: dict[str, set[int | None]] = {}
+    for card in cards:
+        for name, number in card.items():
+            seen.setdefault(name, set()).add(number)
+    assert len(seen) == 5  # 停止、暫停、補充指示、繼續、換模型
+    assert all(len(numbers) == 1 and None not in numbers for numbers in seen.values())
+    assert len(set.union(*seen.values())) == len(seen)
 
 
 def test_stop_button_only_on_last_part() -> None:

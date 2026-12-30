@@ -32,6 +32,7 @@
             "type": 2,
             "style": 2,
             "disabled": false,
+            "id": 103,
             "label": "暫停",
             "custom_id": "sa:1:task:abc123:pause",
             "emoji": {
@@ -43,6 +44,7 @@
             "type": 2,
             "style": 2,
             "disabled": false,
+            "id": 104,
             "label": "停止",
             "custom_id": "sa:1:stop:abc123:7",
             "emoji": {
@@ -54,6 +56,7 @@
             "type": 2,
             "style": 2,
             "disabled": false,
+            "id": 105,
             "label": "補充指示",
             "custom_id": "sa:1:task:abc123:instruct",
             "emoji": {

@@ -10,6 +10,8 @@ from shield_ai.agent.events import Queued
 
 SWITCH = "switch"
 MAX_OPTIONS = 25
+SWITCH_ID = 106
+"""選單的元件 id；固定的理由同 `task_controls` 的按鈕（#689）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,5 +41,6 @@ def switch_items(queue: Queueing) -> list[ui.Item[ui.LayoutView]]:
             for o in queue.event.options[:MAX_OPTIONS]
         ],
         custom_id=switch_custom_id(queue.session_id, queue.owner_id),
+        id=SWITCH_ID,
     )
     return [ui.TextDisplay(f"-# {queue.event.note}"), ui.ActionRow(select)]
