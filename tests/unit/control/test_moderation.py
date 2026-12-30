@@ -132,6 +132,7 @@ def strike(
         (strike(target="link"), False),  # 連結的內容不是他寫的（#691）
         (strike(target="link", categories=("minors",)), False),
         (strike(target="link", status="confirmed"), True),
+        (strike(target="image"), True),
         (strike(target="image_prompt"), False),  # 生圖提示詞被擋：等 Developer 確認
         (strike(target="response", status="confirmed"), True),  # Developer 確認才算
         (strike(verdict="warn", status="confirmed"), True),
@@ -175,6 +176,7 @@ RULES = StrikeRules()
         ),
         # 只看剛寫入的那一筆是不是兒少相關：之前的已經處置過了
         ([strike(1, categories=("minors",), ago=30 * HOUR), strike(2)], None),
+        ([strike(1, target="image", categories=("minors",))], None),  # 圖片由人決定（#691）
     ],
 )
 def test_grade(strikes: list[Strike], expected: Cooldown | None) -> None:
@@ -305,6 +307,27 @@ async def test_only_fully_reviewed_input_passes(
     assert not await rec.cleared(1, "字" * 1000)
     assert await rec.cleared(1, "字" * 999)
     assert not await rec.cleared(1, "回答") and not await rec.cleared(1, "提示詞")
+
+
+async def test_minors_image_is_left_to_people(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """#691：照樣算一次，但不一次就冷卻；圖片沒有保存，不用看過就能標成誤判，也不放行。"""
+    rec = recorder(db_sessions)
+    blocked = event(Action.BLOCK, "a1b2", categories=MINORS, target="image", prompt="看圖")
+    assert await rec.record(blocked) is None and await blacklist(db_sessions) == []
+    (row,) = await rows(db_sessions)
+    assert row.excerpt is not None
+    assert unseal(KEY, row.excerpt) == "（圖片的內容沒有保存）\n\n【一起送出的文字】\n看圖"
+    [queued] = (await ModerationRepo(db_sessions, master_key=KEY).events(statuses=None, limit=9))[0]
+    assert not await rec.needs_view(queued, 9)
+    # 三次照樣冷卻
+    assert await rec.record(event(Action.BLOCK, "c3", categories=MINORS, target="image")) is None
+    third = event(Action.BLOCK, "d4", categories=MINORS, target="image")
+    assert await rec.record(third) == Penalty(NOW + HOUR)
+    cleared = await clear(db_sessions, 1)
+    assert cleared is not None and cleared.lifted
+    assert not await rec.cleared(1, "a1b2")
 
 
 async def test_link_content_waits_for_review_without_cooldown(

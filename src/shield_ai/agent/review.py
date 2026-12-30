@@ -9,6 +9,7 @@ import structlog
 
 from shield_ai.agent.events import FileProduced, TurnFailed
 from shield_ai.agent.inbound import InboundMessage
+from shield_ai.inputs.files import LISTING
 from shield_ai.memory.session import place_id
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
@@ -30,7 +31,7 @@ class Review:
         self,
         moderator: Moderator | None,
         violations: ViolationLog | None,
-        blocked_images: Callable[[str], Sequence[tuple[int, Verdict]]] | None,
+        blocked_images: Callable[[str], Sequence[tuple[str, Verdict]]] | None,
     ) -> None:
         self._moderator = moderator
         self._violations = violations
@@ -94,17 +95,19 @@ class Review:
 
     async def images(self, inbound: InboundMessage, session_id: str) -> Penalty | None:
         """被擋下的圖片寫入審查事件（#127）；圖片本身已經不交給模型。
-        `content` 不放圖片內容。觸發自動冷卻時回傳 `Penalty`，這回合改成告知暫停。"""
+        `content` 是圖片的 SHA-256。觸發自動冷卻時回傳 `Penalty`，這回合改成告知暫停。"""
+        said = inbound.text.partition(LISTING)[0].strip()
         penalty = None
-        for index, verdict in self._blocked_images(session_id) if self._blocked_images else ():
+        for digest, verdict in self._blocked_images(session_id) if self._blocked_images else ():
             event = ModerationEvent(
                 user_id=inbound.user.id,
                 guild_id=inbound.scope.guild_id,
                 channel_id=place_id(inbound.scope),
                 session_id=session_id,
-                target="input",
+                target="image",
                 verdict=verdict,
-                content=f"附件 {index}（圖片）",
+                content=digest,
+                prompt=said or None,
             )
             penalty = await report(self._violations, event) or penalty
         return penalty

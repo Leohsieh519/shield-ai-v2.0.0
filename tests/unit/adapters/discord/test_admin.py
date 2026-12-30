@@ -2116,6 +2116,11 @@ async def test_false_positive_tells_the_user_with_his_words(
         ({"excerpt": None}, "可以再試一次", "原文"),
         ({"excerpt": "長" * 1000}, "只附前 1000 字", "7 天內"),
         ({"target": "link", "excerpt": "網頁寫的"}, "連結的內容：\n```\n網頁寫的", "提問"),
+        (
+            {"target": "image", "excerpt": "（圖片的內容沒有保存）"},
+            "圖片每次都會重新審查",
+            "沒有保存",
+        ),
         ({"excerpt": "附件 1（圖片）"}, "圖片每次都會重新審查", "7 天內"),
     ],
 )
