@@ -16,6 +16,7 @@
             "type": 2,
             "style": 2,
             "disabled": false,
+            "id": 104,
             "label": "停止",
             "custom_id": "sa:1:stop:abc123:7",
             "emoji": {
