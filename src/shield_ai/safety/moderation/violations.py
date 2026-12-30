@@ -15,9 +15,10 @@ log = structlog.get_logger(__name__)
 
 TAIPEI = timezone(timedelta(hours=8))
 
-Target = Literal["input", "link", "response", "image_prompt"]
+Target = Literal["input", "link", "image", "response", "image_prompt"]
 """`input`：使用者輸入、提問的自由輸入回答、附件的內容、`/設定` 的自訂指令；
 `link`：連結的內容，不是貼的人寫的，所以不自動算違規（#691）；
+`image`：使用者上傳的圖片，`content` 是圖片的 SHA-256；
 `response`：bot 的回答、計畫項目、提問卡題目、產生的檔案；`image_prompt`：生圖 / 修圖提示詞。"""
 
 
@@ -34,7 +35,8 @@ class ModerationEvent:
     content: str
     """被審查的內容；只有 `block` 會加密存片段，其餘只存雜湊。"""
     prompt: str | None = None
-    """`target=response` 時的提問：判斷是不是使用者誘導出來的回答。"""
+    """`target=response` 時的提問：判斷是不是使用者誘導出來的回答。
+    `target=image` 時是和圖片一起送出的文字，審核的人用來判斷情況。"""
 
 
 @dataclass(frozen=True, slots=True)

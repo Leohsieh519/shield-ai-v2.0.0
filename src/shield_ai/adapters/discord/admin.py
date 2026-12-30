@@ -233,6 +233,7 @@ CATEGORY_LABELS = {
 TARGET_LABELS = {
     "input": "輸入",
     "link": "連結內容",
+    "image": "圖片",
     "response": "回答",
     "image_prompt": "生圖提示詞",
 }
@@ -264,7 +265,7 @@ NEEDS_VIEW = "兒少分類的事件要先按「👁 顯示原文」看過，才�
 NO_SANCTION_DEVELOPER = "⛔ 不能處置 Developer，要先取消指派。"
 BUILTIN_DEVELOPER = "是主機設定 `OWNER_IDS` 裡的 Developer，不能在這裡取消"
 IMAGE_EXCERPT = re.compile(r"附件 \d+（圖片）")
-"""圖片的審查事件存的片段（`agent.review`）：不是使用者寫的字，也不會放行相同的圖片。"""
+"""以前圖片的審查事件存的片段：不是使用者寫的字，也不會放行相同的圖片。"""
 EXCERPT_GONE = "原文片段已經清空（超過 30 天，或使用者刪除了自己的資料），只剩分類與時間。"
 FLAG_LAYERS: dict[FlagLayer, str] = {"global": "全域", "guild": "這個伺服器", "channel": "指定頻道"}
 FLAG_CLOSER: dict[FlagLayer, str] = {"global": "全域", "guild": "這個伺服器", "channel": "這個頻道"}
@@ -3221,7 +3222,8 @@ def cleared_text(event: QueuedEvent, cleared: Cleared) -> str:
     被擋的回答與生圖提示詞不附，只附他當時的提問。"""
     lines = [f"✅ 你 {stamp(event)} 在{place(event)}的內容被誤判擋下，已經更正，不會計入違規。"]
     words = own_words(event.target, cleared.excerpt)
-    if words is not None and IMAGE_EXCERPT.fullmatch(words):
+    # 2026-12-30 之前的圖片事件是 `target=input`、片段只有附件編號
+    if event.target == "image" or (words is not None and IMAGE_EXCERPT.fullmatch(words)):
         lines.append(CLEARED_IMAGE)
         words = None
     sent = event.target in ("input", "link")

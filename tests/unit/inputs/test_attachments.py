@@ -185,8 +185,9 @@ async def test_blocked_or_unchecked_image_is_withheld(
         assert inputs.unprocessed("s1") == (f"附件 1 未處理：{note}",)
         # 只有判定 block 的交給 Agent 寫審查事件；審查失敗不是違規
         rejected = inputs.take_blocked("s1")
-        assert [(i, v.action) for i, v in rejected] == (
-            [(1, Action.BLOCK)] if kind == "unsupported" else []
+        digest = hashlib.sha256(FILES["/p.png"]).hexdigest()
+        assert [(d, v.action) for d, v in rejected] == (
+            [(digest, Action.BLOCK)] if kind == "unsupported" else []
         )
         assert inputs.take_blocked("s1") == ()
 

@@ -11,7 +11,11 @@ import structlog
 
 from shield_ai.inputs import mail, notebook
 from shield_ai.inputs.hyperlinks import MAX_URL_CHARS
-from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE
+from shield_ai.safety.moderation.moderator import (
+    IMAGE_BLOCKED,
+    IMAGE_NOT_CONFIGURED,
+    IMAGE_UNAVAILABLE,
+)
 
 if TYPE_CHECKING:
     from pypdf import PageObject
@@ -42,6 +46,10 @@ PDF_NO_TEXT = "PDF 沒有文字層（可能是掃描檔），目前還不支援�
 IMAGE_PENDING = "還沒經過圖片審查"
 IMAGE_READY = "圖片不用 read_attachment 讀取"
 """通過圖片審查、這回合會交給模型看（或轉成文字描述）的圖片（#127）。"""
+_BLOCKED_HINT = "。直接告訴使用者就好，重新上傳也一樣，不是檔案格式或傳輸的問題"
+"""只寫給模型看（#691）：不然它會猜是檔案壞掉，請使用者再傳一次。"""
+LISTING = "使用者這次附上的檔案（內容用 read_attachment 讀取）："
+"""附件清單的第一行；前面是使用者自己寫的文字。"""
 _WITHHELD = (IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE)
 """沒有審查到、所以沒交給模型的圖片：頁尾列為未處理，`image_edit` 也不能用（#691）。"""
 OFFICE = "這種 Office 格式不支援，只讀得了 .docx、.xlsx、.pptx"
@@ -125,6 +133,8 @@ class InputFile:
             detail = "未處理"
         if self.note:
             detail += f"；{self.note}"
+        if self.note == IMAGE_BLOCKED:
+            detail += _BLOCKED_HINT
         return f"[附件 {self.index}] {name}（{detail}）"
 
 
@@ -453,4 +463,4 @@ def unprocessed(files: tuple[InputFile, ...], *, max_lines: int = 3) -> tuple[st
 def listing(files: tuple[InputFile, ...]) -> str:
     """交給 Agent 的附件清單（12 §2）：只列出檔案，內容要用 `read_attachment` 讀。"""
     lines = "\n".join(f.describe() for f in files)
-    return f"使用者這次附上的檔案（內容用 read_attachment 讀取）：\n{lines}"
+    return f"{LISTING}\n{lines}"

@@ -38,6 +38,7 @@ from shield_ai.inputs.files import (
     to_input_file,
     unprocessed,
 )
+from shield_ai.safety.moderation.moderator import IMAGE_BLOCKED
 
 
 def _zip(name: str) -> bytes:
@@ -179,6 +180,13 @@ def test_listing() -> None:
         f"[附件 2] a.zip（未處理；{ARCHIVE}）",
         f"[附件 3] b.png（圖片，3.0 MB；{IMAGE_PENDING}）",
     ]
+
+
+def test_blocked_image_tells_the_model_not_to_ask_again() -> None:
+    """#691：頁尾給使用者看的只有原因，提示只寫給模型。"""
+    file = InputFile(1, "a.png", "unsupported", 1, note=IMAGE_BLOCKED)
+    assert "重新上傳也一樣" in file.describe()
+    assert unprocessed((file,)) == (f"附件 1 未處理：{IMAGE_BLOCKED}",)
 
 
 def test_csv_by_name_and_label() -> None:

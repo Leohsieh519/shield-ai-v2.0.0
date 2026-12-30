@@ -94,7 +94,7 @@ class Inputs:
         self._moderator = moderator
         self._files: OrderedDict[str, tuple[InputFile, ...]] = OrderedDict()
         self._images: dict[str, tuple[tuple[int, ImagePart], ...]] = {}
-        self._rejected: dict[str, tuple[tuple[int, Verdict], ...]] = {}
+        self._rejected: dict[str, tuple[tuple[str, Verdict], ...]] = {}
         self._blocked: OrderedDict[str, set[int | str]] = OrderedDict()
 
     async def _link(self, index: int, url: str) -> InputFile:
@@ -145,7 +145,7 @@ class Inputs:
             else:
                 files.append(await _load(self._session, index, source))
         images: list[tuple[int, ImagePart]] = []
-        rejected: list[tuple[int, Verdict]] = []
+        rejected: list[tuple[str, Verdict]] = []
         for position, file in enumerate(files):
             if file.kind == "image":
                 files[position] = await self._check_image(file, images, rejected)
@@ -168,7 +168,7 @@ class Inputs:
         self,
         file: InputFile,
         images: list[tuple[int, ImagePart]],
-        rejected: list[tuple[int, Verdict]],
+        rejected: list[tuple[str, Verdict]],
     ) -> InputFile:
         """審查通過的放進 `images`、被擋下的判定放進 `rejected`；
         回傳不帶原圖、註明處理結果的 `InputFile`。"""
@@ -177,12 +177,12 @@ class Inputs:
         if self._moderator is None:
             return dataclasses.replace(file, note=IMAGE_NOT_CONFIGURED)
         check = await self._moderator.check_image(image.media_type, image.data)
+        digest = hashlib.sha256(image.data).hexdigest()
         if check.allowed:
             images.append((file.index, image))
-            digest = hashlib.sha256(image.data).hexdigest()
             return dataclasses.replace(file, note=IMAGE_READY, digest=digest)
         if check.verdict is not None:
-            rejected.append((file.index, check.verdict))
+            rejected.append((digest, check.verdict))
             # 被擋下的圖片 image_edit 也不能用
             return dataclasses.replace(file, kind="unsupported", note=check.reason or "")
         return dataclasses.replace(file, note=check.reason or "")
@@ -191,8 +191,8 @@ class Inputs:
         """這回合審查通過的圖片（附件編號, 圖片）；取走後就不再留在這裡。"""
         return self._images.pop(session_id, ())
 
-    def take_blocked(self, session_id: str) -> tuple[tuple[int, Verdict], ...]:
-        """這回合被審查擋下的圖片（附件編號, 判定），Agent 用來寫審查事件；取走後就清掉。
+    def take_blocked(self, session_id: str) -> tuple[tuple[str, Verdict], ...]:
+        """這回合被審查擋下的圖片（SHA-256, 判定），Agent 用來寫審查事件；取走後就清掉。
         沒有審查到（沒設定、審查失敗）的不是違規，不在這裡。"""
         return self._rejected.pop(session_id, ())
 
