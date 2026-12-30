@@ -13,6 +13,7 @@
 
 import asyncio
 import dataclasses
+import hashlib
 from collections import OrderedDict
 
 import aiohttp
@@ -39,6 +40,7 @@ from shield_ai.providers.base import ImagePart
 from shield_ai.safety import netguard
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, Moderator, Verdict
 from shield_ai.storage.conversations import StoredAttachment
+from shield_ai.tools.pages import same_page
 
 log = structlog.get_logger(__name__)
 
@@ -93,7 +95,7 @@ class Inputs:
         self._files: OrderedDict[str, tuple[InputFile, ...]] = OrderedDict()
         self._images: dict[str, tuple[tuple[int, ImagePart], ...]] = {}
         self._rejected: dict[str, tuple[tuple[int, Verdict], ...]] = {}
-        self._blocked: OrderedDict[str, set[int]] = OrderedDict()
+        self._blocked: OrderedDict[str, set[int | str]] = OrderedDict()
 
     async def _link(self, index: int, url: str) -> InputFile:
         if self._drive is not None and (drive_id := file_id(url)) is not None:
@@ -177,7 +179,8 @@ class Inputs:
         check = await self._moderator.check_image(image.media_type, image.data)
         if check.allowed:
             images.append((file.index, image))
-            return dataclasses.replace(file, note=IMAGE_READY)
+            digest = hashlib.sha256(image.data).hexdigest()
+            return dataclasses.replace(file, note=IMAGE_READY, digest=digest)
         if check.verdict is not None:
             rejected.append((file.index, check.verdict))
             # 被擋下的圖片 image_edit 也不能用
@@ -240,15 +243,21 @@ class Inputs:
             if f.kind in ("text", "pdf") and f.text
         )
 
-    def block(self, session_id: str, index: int) -> None:
-        """這回合這個附件有一段被審查擋下：這回合不再讀它的其他段落，
+    def link(self, session_id: str, url: str) -> int | None:
+        """這回合使用者貼的連結是第幾個附件；不是他貼的回傳 None（#691）。"""
+        page = same_page(url)
+        files = self._files.get(session_id, ())
+        return next((f.index for f in files if f.linked and same_page(f.name) == page), None)
+
+    def block(self, session_id: str, key: int | str) -> None:
+        """這回合這個附件（編號）或網頁（網址）有一段被審查擋下：這回合不再讀它的其他段落，
         所以每個附件每回合最多一筆審查事件、算一次違規（#138）。"""
-        self._blocked.setdefault(session_id, set()).add(index)
+        self._blocked.setdefault(session_id, set()).add(key)
         while len(self._blocked) > self._max_sessions:
             self._blocked.popitem(last=False)
 
-    def blocked(self, session_id: str, index: int) -> bool:
-        return index in self._blocked.get(session_id, ())
+    def blocked(self, session_id: str, key: int | str) -> bool:
+        return key in self._blocked.get(session_id, ())
 
     def drop(self, session_id: str) -> None:
         """回合結束時丟掉（等待提問回答的回合要留著，`resume` 時還會讀）。"""

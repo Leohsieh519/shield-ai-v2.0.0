@@ -129,6 +129,9 @@ def strike(
         (strike(status="false_positive"), False),  # 誤判馬上不算
         (strike(verdict="warn", status="logged"), False),  # 只警告不算
         (strike(target="response"), False),  # 回答被擋：等 Developer 確認
+        (strike(target="link"), False),  # 連結的內容不是他寫的（#691）
+        (strike(target="link", categories=("minors",)), False),
+        (strike(target="link", status="confirmed"), True),
         (strike(target="image_prompt"), False),  # 生圖提示詞被擋：等 Developer 確認
         (strike(target="response", status="confirmed"), True),  # Developer 確認才算
         (strike(verdict="warn", status="confirmed"), True),
@@ -302,6 +305,17 @@ async def test_only_fully_reviewed_input_passes(
     assert not await rec.cleared(1, "字" * 1000)
     assert await rec.cleared(1, "字" * 999)
     assert not await rec.cleared(1, "回答") and not await rec.cleared(1, "提示詞")
+
+
+async def test_link_content_waits_for_review_without_cooldown(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """#691：網頁不是貼的人寫的，`minors` 也不自動冷卻；照樣進審查佇列，標成誤判後放行。"""
+    rec = recorder(db_sessions)
+    assert await rec.record(event(Action.BLOCK, "新聞", categories=MINORS, target="link")) is None
+    assert await blacklist(db_sessions) == []
+    assert await clear(db_sessions, 1) == Cleared("新聞", lifted=False, blocked=False)
+    assert await rec.cleared(1, "新聞")
 
 
 async def test_false_positive_lifts_cooldown_and_audits(

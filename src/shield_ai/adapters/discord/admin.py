@@ -230,7 +230,12 @@ CATEGORY_LABELS = {
     "privacy": "隱私",
     "other": "其他",
 }
-TARGET_LABELS = {"input": "輸入", "response": "回答", "image_prompt": "生圖提示詞"}
+TARGET_LABELS = {
+    "input": "輸入",
+    "link": "連結內容",
+    "response": "回答",
+    "image_prompt": "生圖提示詞",
+}
 RESOLVED_ELSEWHERE = "這筆事件已經被處理了，已重新整理。"
 QUEUE_FILTERS: dict[str, tuple[str, tuple[str, ...] | None]] = {
     "pending": ("待處理", ("pending",)),
@@ -3219,12 +3224,14 @@ def cleared_text(event: QueuedEvent, cleared: Cleared) -> str:
     if words is not None and IMAGE_EXCERPT.fullmatch(words):
         lines.append(CLEARED_IMAGE)
         words = None
-    whole = event.target == "input" and words is not None and fully_shown(words)
+    sent = event.target in ("input", "link")
+    whole = sent and words is not None and fully_shown(words)
     if words is not None:
-        if event.target != "input":
+        if not sent:
             title = "你當時的提問（只附最後一段）："
         else:
-            title = "原文：" if whole else f"原文（只附前 {len(words)} 字）："
+            name = "連結的內容" if event.target == "link" else "原文"
+            title = f"{name}：" if whole else f"{name}（只附前 {len(words)} 字）："
         lines += [title, _verbatim(words)]
     if cleared.blocked:
         lines.append(CLEARED_STILL_BLOCKED)

@@ -9,6 +9,7 @@
 
 - **算一次**：使用者輸入（含附件、自訂指令）被擋下，或 Developer 標成「確認」的事件。
   回答 / 生圖提示詞被擋下不自動算（輸入已經通過審查，可能是模型自己失控），等 Developer 確認；
+  連結的內容（`link`）也是：不是貼的人寫的（#691）；
   標成「誤判」的事件馬上不算；只有 `self_harm` 的事件永遠不算。
 - **自動冷卻**（取最長的一個）：24 小時內 3 次 → 60 分鐘；7 天內 6 次 → 24 小時；
   任何一次 `minors` → 24 小時。用滑動時間窗，不另外存計數。永久封鎖只能由人決定。
@@ -116,10 +117,11 @@ def excerpt(event: ModerationEvent) -> str | None:
 
 
 def own_words(target: str, excerpt: str | None) -> str | None:
-    """片段裡使用者自己寫的部分（#598 私訊給他看）：被擋的回答與生圖提示詞不包含在內。"""
+    """片段裡使用者自己寫的部分，或他貼的連結的內容（#598 私訊給他看）：
+    被擋的回答與生圖提示詞不包含在內。"""
     if excerpt is None or target == "image_prompt":
         return None
-    if target == "input":
+    if target in ("input", "link"):
         return excerpt
     if not excerpt.startswith(ASKED):
         return None

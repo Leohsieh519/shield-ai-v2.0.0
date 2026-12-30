@@ -1,5 +1,7 @@
 """image_gen / image_edit（#125）：提示詞審查（fail-closed）、備援、網址交給 Discord、修圖。"""
 
+import dataclasses
+import hashlib
 from typing import Any
 
 import pytest
@@ -107,7 +109,15 @@ def _inputs(*files: InputFile) -> Inputs:
     return inputs
 
 
-IMAGE = InputFile(1, "a.png", "image", 12, media_type="image/png", url="https://cdn.discord/a.png")
+IMAGE = InputFile(
+    1,
+    "a.png",
+    "image",
+    12,
+    media_type="image/png",
+    url="https://cdn.discord/a.png",
+    digest=hashlib.sha256(PNG).hexdigest(),
+)
 
 
 async def _edit(
@@ -131,6 +141,22 @@ async def test_edit_sends_source_as_data_uri(monkeypatch: pytest.MonkeyPatch) ->
     assert fetched == ["https://cdn.discord/a.png"]
     (prompt, image) = painter.calls[0]
     assert prompt == "換成夜景" and image == "data:image/png;base64,iVBORw0KGgpmYWtl"
+
+
+async def test_edit_only_uses_the_reviewed_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#691：審查之後被換掉的圖片、沒審查到的圖片都不能修。"""
+
+    async def fetch(session: Any, url: str, **kwargs: Any) -> netguard.FetchResult:
+        return netguard.FetchResult(url, 200, "image/png", PNG + b"swapped")
+
+    monkeypatch.setattr(netguard, "fetch", fetch)
+    painter = Painter()
+    swapped = await _edit(_inputs(IMAGE), painter, id=1, prompt="x")
+    assert swapped.is_error and "和審查時不一樣" in swapped.content
+    unchecked = dataclasses.replace(IMAGE, digest="")
+    withheld = await _edit(_inputs(unchecked), painter, id=1, prompt="x")
+    assert withheld.is_error and "沒有經過圖片審查" in withheld.content
+    assert painter.calls == []
 
 
 async def test_edit_errors(monkeypatch: pytest.MonkeyPatch) -> None:

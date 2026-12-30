@@ -97,11 +97,13 @@ class _Reader:
         pages: PageCache,
         session_id: str,
         opening: asyncio.Semaphore,
+        pasted: Callable[[str, str], bool],
     ) -> None:
         self._web = web
         self._pages = pages
         self._session_id = session_id
         self._opening = opening
+        self._pasted = pasted
         self._deadline = asyncio.get_running_loop().time() + READ_TIMEOUT_S
         self.tried: dict[str, Page | None] = {}
         """試過的網址 → 內容；打不開的是 None。"""
@@ -116,7 +118,7 @@ class _Reader:
     def keep(self, hits: list[Hit]) -> None:
         """先留著搜尋服務給的全文；剛才打不開的，有全文就再試一次。"""
         for hit in hits:
-            if not hit.text:
+            if not hit.text or self._pasted(self._session_id, hit.url):
                 continue
             known = self._pages.get(self._session_id, hit.url)
             if known is None or not known.fetched:
@@ -127,7 +129,14 @@ class _Reader:
 
     async def read(self, hits: list[Hit], limit: int = READ_PAGES) -> None:
         """讀到 `limit` 頁為止；可以換一批結果接著讀。和別的結果是同一篇的從 `hits` 拿掉。"""
-        waiting = iter([hit for hit in _candidates(hits) if hit.url not in self.tried])
+        # 使用者貼的連結要審查，留給 `fetch_url` 打開（#691）
+        waiting = iter(
+            [
+                hit
+                for hit in _candidates(hits)
+                if hit.url not in self.tried and not self._pasted(self._session_id, hit.url)
+            ]
+        )
         copies: set[str] = set()
         missing = limit - self.found()
         await asyncio.gather(*(self._one(waiting, copies) for _ in range(missing)))
@@ -216,10 +225,12 @@ def make_web_search(
     backup: SearchSource | None = None,
     backup_first: Callable[[], Awaitable[bool]] | None = None,
     site_order: SiteOrderSource = no_order,
+    pasted: Callable[[str, str], bool] = lambda session_id, url: False,
 ) -> ToolSpec:
     """`web` 必須來自 `netguard.create_session()`：網頁的網址是搜尋結果給的。
 
     `backup_first`：每次搜尋前問，要不要把主力和備用對調。`site_order`：網站的順序，也是每次問。
+    `pasted(session_id, url)`：是不是使用者這一回合貼的連結。
     """
     opening = asyncio.Semaphore(MAX_OPENING)
 
@@ -265,7 +276,7 @@ def make_web_search(
             return ToolResult(
                 f"沒有找到「{args.query}」的相關結果{why}，可以換個關鍵字或換一種語言再試。"
             )
-        reader = _Reader(web, pages, ctx.session_id, opening)
+        reader = _Reader(web, pages, ctx.session_id, opening, pasted)
         reader.keep(hits)
         await read_preferred(reader, hits, order)
         tried = reader.tried
@@ -283,6 +294,7 @@ def make_web_search(
                 await read_preferred(reader, hits, order)
         if reader.found() < MIN_PAGES and not reader.late():
             await reader.read(hits, MIN_PAGES)  # 其他來源不夠，才讀排在最後的
+        pages.add_searched(ctx.session_id, [hit.url for hit in hits])
         read = tuple(hit.url for hit in hits if tried.get(hit.url) is not None)
         log.info(
             "web_search_read",
@@ -323,6 +335,9 @@ def make_web_search(
 
 
 def build(deps: "ToolDeps") -> ToolSpec | None:
+    def pasted(session_id: str, url: str) -> bool:
+        return deps.inputs.link(session_id, url) is not None
+
     # 搜尋來源的位址來自設定，用一般 session；web 是給任意網址用的 netguard session
     exa = exa_source(deps.http, deps.exa_key) if deps.exa_key is not None else None
     if deps.searxng_url is not None:
@@ -334,8 +349,9 @@ def build(deps: "ToolDeps") -> ToolSpec | None:
             backup=exa,
             backup_first=deps.exa_first,
             site_order=deps.site_order,
+            pasted=pasted,
         )
     if exa is None:
         log.warning("未設定 SEARXNG_URL 或 EXA_API_KEY，不提供 web_search")
         return None
-    return make_web_search(exa, deps.web, deps.pages, site_order=deps.site_order)
+    return make_web_search(exa, deps.web, deps.pages, site_order=deps.site_order, pasted=pasted)

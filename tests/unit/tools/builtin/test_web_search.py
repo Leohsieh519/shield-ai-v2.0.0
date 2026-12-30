@@ -1,6 +1,7 @@
 """web_search 測試：假的搜尋來源，網頁用本機測試伺服器，不打外部網路。"""
 
 import asyncio
+import dataclasses
 from collections.abc import AsyncIterator
 
 import aiohttp
@@ -122,6 +123,21 @@ async def test_reads_the_first_pages_and_gives_relevant_passages(
     others = result.content.split("其他結果")[1]
     assert f"- 標題 ok/5：{hits[5].url}\n  摘要 ok/5" in others and "打不開" not in others
     assert len(result.content) < RESULT_CHARS + 1000
+
+
+async def test_leaves_pasted_links_to_fetch_url(session: aiohttp.ClientSession, site: Site) -> None:
+    """#691：使用者貼的連結要審查，搜尋找到時不打開，也不留搜尋服務給的全文。"""
+    hits = [site.hit(f"ok/{n}") for n in range(3)]
+    hits[0] = dataclasses.replace(hits[0], text="全文" * 500)
+    pages = PageCache()
+    spec = make_web_search(
+        source(*hits), session, pages, pasted=lambda s, url: (s, url) == ("s1", hits[0].url)
+    )
+    result = await spec.func(WebSearchArgs(query="柯基犬"), CTX)
+    assert result.sources == (hits[1].url, hits[2].url) and "全文全文" not in result.content
+    assert hits[0].url in result.content.split("其他結果")[1]
+    assert sorted(site.hits) == ["/ok/1", "/ok/2"] and pages.get("s1", hits[0].url) is None
+    assert pages.searched("s1", hits[1].url) and not pages.searched("s2", hits[1].url)
 
 
 async def test_replaces_pages_that_cannot_be_read(

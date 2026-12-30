@@ -111,6 +111,7 @@ from shield_ai.storage.skills import SkillRepo
 from shield_ai.storage.sources import SourceRepo
 from shield_ai.storage.tiers import TierRepo
 from shield_ai.storage.usage import UsageRepo
+from shield_ai.tools.pages import PageCache
 from shield_ai.tools.registry import SKILL_TOOL_NAMES, ToolDeps, build_tools
 from shield_ai.tools.watching import SourceReader
 
@@ -593,7 +594,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             directory = Directory()
             scheduled_tasks = ScheduledTaskRepo(sessions)
             booking = Booking(scheduled_tasks, access, incognito, profiles, quota.task_limit)
-            sources = SourceReader(flags)
+            pages = PageCache()
+            sources = SourceReader(flags, pages)
             # 工具的順序在 `tools.registry.BUILDERS`，新工具接在最後面（05 §7）。
             # 讀過外部內容的回合不能寫入記憶（記憶投毒防護，#137），registry 統一套用
             exa_key, searxng_url = _secret(settings.exa_api_key), _secret(settings.searxng_url)
@@ -624,6 +626,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 cwa_key=_secret(settings.cwa_api_key),
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
                 episodes=episodes,
+                pages=pages,
             )
             episode_writer = EpisodeWriter(episodes, extraction, moderator)
             learner = AutoLearner(

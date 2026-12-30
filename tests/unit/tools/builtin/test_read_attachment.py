@@ -155,6 +155,14 @@ async def test_blocked_page_is_recorded_as_input() -> None:
     assert not read.is_error and len(log.events) == 1
 
 
+async def test_blocked_link_is_not_what_he_wrote() -> None:
+    inputs = _inputs(InputFile(1, "Https://a.tw/x", "text", 10, text="壞東西"))
+    log = Violations()
+    blocked = await _read(inputs, Guard("壞東西"), violations=log, id=1)
+    assert [e.target for e in log.events] == ["link"]
+    assert blocked.is_error and "沒有通過審查" in blocked.content
+
+
 async def test_blocked_attachment_stops_for_this_turn() -> None:
     """同一回合某個附件有一頁被擋下後不再讀它：每個附件每回合最多一筆事件、算一次（#138）。"""
     text = "壞" * PAGE_CHARS * 3

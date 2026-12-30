@@ -7,6 +7,7 @@ import pytest
 from shield_ai.scheduler.source import Source, SourceError
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.builtin.fetch_url import FetchUrlArgs
+from shield_ai.tools.pages import PageCache
 from shield_ai.tools.taiwan.ncdr_alerts import NcdrAlertsArgs
 from shield_ai.tools.watching import NEEDS_SCRIPT, PARTIAL, UNAVAILABLE, SourceReader
 
@@ -28,7 +29,8 @@ class World:
         self.result = ToolResult("")
         self.args: list[Any] = []
         self.sessions: list[str] = []
-        self.reader = SourceReader(self.flags)  # type: ignore[arg-type]
+        self.pages = PageCache()
+        self.reader = SourceReader(self.flags, self.pages)  # type: ignore[arg-type]
         self.reader.tools = {
             name: ToolSpec(name, "", model, self.run, Risk.READ_EXTERNAL, flag=f"tools.{name}")
             for name, model in (("ncdr_alerts", NcdrAlertsArgs), ("fetch_url", FetchUrlArgs))
@@ -58,6 +60,7 @@ async def test_query_time_is_not_a_change(world: World) -> None:
 async def test_page_uses_the_url(world: World) -> None:
     world.result = ToolResult.untrusted("內容", source=PAGE.target)
     assert await world.reader.read(1, PAGE) == "內容"
+    assert world.pages.searched(world.sessions[0], PAGE.target)  # 不逐次送審（#691）
     assert world.args[0].url == PAGE.target
 
 

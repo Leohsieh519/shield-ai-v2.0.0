@@ -142,7 +142,7 @@ class ModerationRepo:
                 .where(
                     ModerationEvent.user_id == user_id,
                     ModerationEvent.content_hash == content_hash,
-                    ModerationEvent.target == "input",
+                    ModerationEvent.target.in_(("input", "link")),
                     ModerationEvent.status == "false_positive",
                     ModerationEvent.resolved_at > since,
                 )
