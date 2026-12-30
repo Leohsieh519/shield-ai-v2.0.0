@@ -3,7 +3,8 @@
 - Agent 先看到附件清單，需要時才讀；每次只回傳一段，省 token 也不撐爆 context。
 - 附件是不可信內容，一律包成 `untrusted`（01 §6.3）。
 - 讀出的文字和一般訊息一樣要經過輸入審查，審查無法使用時不回傳內容（fail-closed，12 §3.1）。
-  擋下與警告都寫入審查事件（`target=input`，#138）。同一回合裡某個附件有一段被擋下後，
+  擋下與警告都寫入審查事件（`target=input`，#138；連結是 `link`，不自動算違規，#691）。
+  同一回合裡某個附件有一段被擋下後，
   這回合不再讀這個附件（不再審查、不再寫事件），每個附件每回合最多算一次違規。
 """
 
@@ -14,19 +15,11 @@ from pydantic import BaseModel, Field
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.files import CSV
 from shield_ai.memory.incognito import Incognito
-from shield_ai.memory.session import place_id
-from shield_ai.safety.moderation.base import ModerationUnavailable
-from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
-from shield_ai.safety.moderation.violations import (
-    ModerationEvent,
-    ViolationLog,
-    cleared,
-    penalty_reply,
-    report,
-)
+from shield_ai.safety.moderation.violations import ViolationLog
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
 from shield_ai.tools.passages import MAX_FIND_CHARS, PAGE_CHARS, read_part
+from shield_ai.tools.reviewing import review
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -96,31 +89,18 @@ async def _read(
     if offset and not page:
         return _error(f"offset 超過全文長度（共 {len(file.text)} 字）。")
     if moderator is not None:
-        try:
-            verdict = await moderator.check(page)
-        except ModerationUnavailable:
-            return _error("內容審查暫時無法使用，現在不能讀取附件。")
-        penalty = None
-        blocked = verdict.action is Action.BLOCK
-        if blocked and await cleared(violations, ctx.user.id, page):
-            blocked = False  # 人工標成誤判的同一段內容（#598）
-        elif verdict.action is not Action.ALLOW:
-            event = ModerationEvent(
-                user_id=ctx.user.id,
-                guild_id=ctx.scope.guild_id,
-                channel_id=place_id(ctx.scope),
-                session_id=ctx.session_id,
-                target="input",
-                verdict=verdict,
-                content=page,
-            )
-            penalty = await report(violations, event)
-        if blocked:
-            inputs.block(ctx.session_id, args.id)
-            refusal = "這段附件內容不符合使用規範，已停止讀取這個附件。"
-            if penalty is not None:
-                refusal += f"請轉告使用者：{penalty_reply(penalty)}"
-            return _error(refusal)
+        refusal = await review(
+            moderator,
+            violations,
+            ctx,
+            page,
+            target="link" if file.linked else "input",
+            what="附件",
+        )
+        if refusal is not None:
+            if refusal.blocked:
+                inputs.block(ctx.session_id, args.id)
+            return _error(refusal.message)
     notes = [file.note] if file.note else []
     if preview:
         notes.append(f"這是欄位名稱與前 {CSV_PREVIEW_ROWS} 列")

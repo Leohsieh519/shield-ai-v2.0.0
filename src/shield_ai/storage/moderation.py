@@ -12,15 +12,20 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+import structlog
 from sqlalchemy import ColumnElement, Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 
 from shield_ai.storage.access import Block
 from shield_ai.storage.audit import Change, add_audit
+from shield_ai.storage.blocked_images import BlockedImages
 from shield_ai.storage.models import AuditLog, Blacklist, ModerationEvent
 from shield_ai.storage.types import seal, unseal
 
+log = structlog.get_logger(__name__)
+
+VIEW_IMAGE = "moderation.view_image"
 SYSTEM_ACTOR = 0
 """系統自動處置的稽核 `actor_id`（#138 的決定）。"""
 
@@ -40,6 +45,8 @@ class NewModerationEvent:
     """原文片段（明文）；寫入時加密。"""
     status: str
     created_at: datetime
+    image: tuple[str, bytes] | None = None
+    """要保存給審核的人看的圖片 `(MIME, 內容)`（#691）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +87,8 @@ class Cleared:
     """一起解除了系統自動加的冷卻。"""
     blocked: bool
     """這個人現在還在黑名單上（人工處置，或扣掉這筆仍然達到門檻）。"""
+    released: bool = False
+    """同一張圖片會放行：有人看過圖片內容（#691）。"""
 
 
 def _queued() -> Select[ModerationEvent]:
@@ -105,9 +114,17 @@ def _event(row: ModerationEvent) -> QueuedEvent:
 
 
 class ModerationRepo:
-    def __init__(self, sessions: async_sessionmaker[AsyncSession], *, master_key: bytes) -> None:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        *,
+        master_key: bytes,
+        images: BlockedImages | None = None,
+    ) -> None:
+        """`images` 是 None 時不保存被擋的圖片（測試用）。"""
         self._sessions = sessions
         self._key = master_key
+        self._images = images
 
     async def add(self, event: NewModerationEvent) -> int:
         excerpt = None if event.excerpt is None else seal(self._key, event.excerpt)
@@ -127,6 +144,11 @@ class ModerationRepo:
         )
         async with self._sessions.begin() as session:
             session.add(row)
+        if event.image is not None and self._images is not None:
+            try:
+                await self._images.save(row.id, event.user_id, *event.image)
+            except OSError as exc:  # 磁碟滿了等：事件照樣進佇列，只是看不到圖
+                log.error("moderation_image_save_failed", error=type(exc).__name__)
         return row.id
 
     async def recent(self, user_id: int, *, since: datetime) -> list[Strike]:
@@ -136,27 +158,53 @@ class ModerationRepo:
 
     async def cleared(self, user_id: int, content_hash: str, *, since: datetime) -> bool:
         """這個人的這段輸入，`since` 之後有沒有被標成誤判（#598）；只比雜湊，不解密。"""
+        same = _cleared(user_id, content_hash, since)
         async with self._sessions() as session:
             found = await session.scalar(
-                select(ModerationEvent.id)
-                .where(
-                    ModerationEvent.user_id == user_id,
-                    ModerationEvent.content_hash == content_hash,
-                    ModerationEvent.target == "input",
-                    ModerationEvent.status == "false_positive",
-                    ModerationEvent.resolved_at > since,
-                )
-                .limit(1)
+                same.where(ModerationEvent.target.in_(("input", "link"))).limit(1)
             )
         return found is not None
 
-    async def viewed(self, event_id: int, actor_id: int) -> bool:
-        """`actor_id` 有沒有看過這筆的原文（看 `moderation.view` 稽核）。"""
+    async def image_cleared(self, user_id: int, content_hash: str, *, since: datetime) -> bool:
+        """同一張圖片有沒有被看過內容的人標成誤判（#691）；沒有人看過的不放行。"""
+        same = _cleared(user_id, content_hash, since)
+        async with self._sessions() as session:
+            events = await session.scalars(same.where(ModerationEvent.target == "image"))
+            for event_id in events.all():
+                if await _image_seen(session, event_id):
+                    return True
+        return False
+
+    def has_image(self, event_id: int) -> bool:
+        return self._images is not None and self._images.has(event_id)
+
+    async def view_image(
+        self, event_id: int, *, change: Change, now: datetime
+    ) -> tuple[str, bytes] | None:
+        """解密被擋的圖片給 Developer 看；寫不進稽核就不給看。沒有保存或已經刪除時回傳 None。"""
+        image = None if self._images is None else await self._images.load(event_id)
+        if image is not None:
+            async with self._sessions.begin() as session:
+                add_audit(session, change, None, None, now)
+        return image
+
+    def purge_images(self) -> None:
+        if self._images is not None:
+            self._images.purge()
+
+    def _drop_image(self, event_id: int) -> None:
+        """事件處理完就不用再看圖片了。"""
+        if self._images is not None:
+            self._images.delete(event_id)
+
+    async def viewed(self, event_id: int, actor_id: int, *, image: bool = False) -> bool:
+        """`actor_id` 有沒有看過這筆的原文（看 `moderation.view` 稽核）；
+        `image` 是有沒有看過圖片（`moderation.view_image`）。"""
         async with self._sessions() as session:
             found = await session.scalar(
                 select(AuditLog.id)
                 .where(
-                    AuditLog.action == "moderation.view",
+                    AuditLog.action == (VIEW_IMAGE if image else "moderation.view"),
                     AuditLog.target == f"moderation_event:{event_id}",
                     AuditLog.actor_id == actor_id,
                 )
@@ -232,7 +280,10 @@ class ModerationRepo:
         兩個人同時處理同一筆時，只有第一個會更新到；回傳 `False` 代表已經被處理了。
         """
         async with self._sessions.begin() as session:
-            return await _set_status(session, event_id, expected, status, change, now) is not None
+            done = await _set_status(session, event_id, expected, status, change, now) is not None
+        if done:
+            self._drop_image(event_id)
+        return done
 
     async def false_positive(
         self,
@@ -256,6 +307,7 @@ class ModerationRepo:
             blob = await session.scalar(
                 select(ModerationEvent.excerpt).where(ModerationEvent.id == event_id)
             )
+            released = await _image_seen(session, event_id)
             row = await session.get(Blacklist, ("user", user_id))
             blocked = row is not None and (row.until is None or row.until > now)
             lifted = False
@@ -268,7 +320,8 @@ class ModerationRepo:
                     add_audit(session, removed, old, None, now)
                     await session.delete(row)
         excerpt = None if blob is None else unseal(self._key, blob)
-        return Cleared(excerpt, lifted, blocked and not lifted)
+        self._drop_image(event_id)
+        return Cleared(excerpt, lifted, blocked and not lifted, released)
 
     async def warn(
         self, event_id: int, *, expected: str, delivered: bool, actor_id: int, now: datetime
@@ -283,6 +336,7 @@ class ModerationRepo:
                 return False
             warned = Change(actor_id, "moderation.warn", f"user:{user_id}", None)
             add_audit(session, warned, None, {"event": event_id, "delivered": delivered}, now)
+        self._drop_image(event_id)
         return True
 
     async def sanction(
@@ -321,6 +375,7 @@ class ModerationRepo:
             )
             added = Change(actor_id, "blacklist.add", f"user:{user_id}", listed)
             add_audit(session, added, old, Block("user", user_id, listed, until).as_json(), now)
+        self._drop_image(event_id)
         return True
 
     async def view_excerpt(self, event_id: int, *, change: Change, now: datetime) -> str | None:
@@ -367,7 +422,10 @@ class ModerationRepo:
         return await self._clear(ModerationEvent.created_at < before)
 
     async def forget_user(self, user_id: int) -> int:
-        """「刪除我的所有資料」（#135 呼叫）：只清這個人的原文片段，事件與黑名單保留。"""
+        """「刪除我的所有資料」（#135 呼叫）：只清這個人的原文片段與被擋的圖片，
+        事件與黑名單保留。"""
+        if self._images is not None:
+            self._images.forget_user(user_id)
         return await self._clear(ModerationEvent.user_id == user_id)
 
     async def export_user(self, user_id: int) -> list[dict[str, Any]]:
@@ -396,6 +454,24 @@ class ModerationRepo:
                 .values(excerpt=None)
             )
         return int(result.rowcount)  # type: ignore[attr-defined]
+
+
+def _cleared(user_id: int, content_hash: str, since: datetime) -> Select[int]:
+    return select(ModerationEvent.id).where(
+        ModerationEvent.user_id == user_id,
+        ModerationEvent.content_hash == content_hash,
+        ModerationEvent.status == "false_positive",
+        ModerationEvent.resolved_at > since,
+    )
+
+
+async def _image_seen(session: AsyncSession, event_id: int) -> bool:
+    found = await session.scalar(
+        select(AuditLog.id)
+        .where(AuditLog.action == VIEW_IMAGE, AuditLog.target == f"moderation_event:{event_id}")
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _strikes(session: AsyncSession, user_id: int, since: datetime) -> list[Strike]:

@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -48,6 +49,7 @@ from shield_ai.agent.prompts import (
 from shield_ai.agent.tool_runner import NEXT_STEP
 from shield_ai.agent.turn import NO_ANSWER, load
 from shield_ai.control.quotas import TrialQuota
+from shield_ai.inputs.files import InputFile, listing
 from shield_ai.memory.episodes import Finished
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import Profile, ProfileStore
@@ -69,7 +71,7 @@ from shield_ai.providers.base import (
 from shield_ai.providers.router import Choice, Router
 from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action, Category
-from shield_ai.safety.moderation.moderator import Moderator, Verdict
+from shield_ai.safety.moderation.moderator import IMAGE_BLOCKED, Moderator, Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, penalty_reply
 from shield_ai.skills import Skill
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
@@ -1746,15 +1748,33 @@ async def test_penalty_replaces_blocked_reply() -> None:
     )
 
 
-async def test_blocked_image_is_recorded_as_input() -> None:
-    """被擋下的圖片寫一筆 `target=input` 的事件，內容不放圖片（#127）。"""
+async def test_blocked_image_is_recorded() -> None:
+    """被擋下的圖片寫一筆 `target=image` 的事件：雜湊與一起送出的文字，沒有附件清單（#691）。"""
     log = Violations()
     verdict = Verdict(Action.BLOCK, frozenset({Category.MINORS}), "guard")
-    events = await run(
-        FakeProvider(text("晴")), blocked_images=lambda s: ((3, verdict),), violations=log
-    )
+
+    def images(session_id: str) -> tuple[tuple[ImagePart, Verdict], ...]:
+        return ((ImagePart("image/png", b"x"), verdict),)
+
+    events = await run(FakeProvider(text("晴")), blocked_images=images, violations=log)
     assert isinstance(events[-1], TurnCompleted)
-    assert summary(log) == [(1, 2, "s1", "input", Action.BLOCK, "附件 3（圖片）", None)]
+    digest = hashlib.sha256(b"x").hexdigest()
+    assert summary(log) == [(1, 2, "s1", "image", Action.BLOCK, digest, INBOUND.text)]
+    assert log.events[0].image == ("image/png", b"x")
+    file = InputFile(1, "a.png", "unsupported", 1, note=IMAGE_BLOCKED)
+    for said in ("看圖", ""):
+        inbound = dataclasses.replace(INBOUND, text=f"{said}\n\n{listing((file,))}".strip())
+        agent = AgentLoop(
+            FakeProvider(text("晴")),
+            model="m",
+            model_name="Fake",
+            tools=[],
+            system_prompt="你是輝盾",
+            blocked_images=images,
+            violations=log,
+        )
+        await collect(agent.run_turn(inbound, session_id="s1"))
+        assert log.events[-1].prompt == (said or None)
 
 
 async def test_blocked_image_penalty_ends_the_turn() -> None:
@@ -1762,7 +1782,7 @@ async def test_blocked_image_penalty_ends_the_turn() -> None:
     verdict = Verdict(Action.BLOCK, frozenset({Category.MINORS}), "guard")
     events = await run(
         FakeProvider(),
-        blocked_images=lambda s: ((1, verdict),),
+        blocked_images=lambda s: ((ImagePart("image/png", b"x"), verdict),),
         violations=Violations(penalty=penalty),
     )
     assert events == [TurnFailed(penalty_reply(penalty))]

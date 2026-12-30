@@ -55,6 +55,7 @@ from shield_ai.agent.tool_search import (
 from shield_ai.agent.use_skill import use_skill_tool
 from shield_ai.app.container import SYSTEM_PROMPT
 from shield_ai.app.settings import CONFIG_DIR
+from shield_ai.inputs.attachments import Inputs
 from shield_ai.memory.profile import Profile, profile_block
 from shield_ai.memory.retrieval import context_block
 from shield_ai.memory.store import StoredMemory
@@ -86,8 +87,9 @@ X: Any = None
 def tool_deps() -> ToolDeps:
     """全部工具都設定好的情況，工具清單才會和正式環境相同。"""
     return ToolDeps(
-        **dict.fromkeys(("http", "web", "inputs", "moderator", "incognito", "violations"), X),
+        **dict.fromkeys(("http", "web", "moderator", "incognito", "violations"), X),
         **dict.fromkeys(("memory", "profiles", "lookup", "tasks", "booking"), X),
+        inputs=Inputs(X),  # 沒有附件；`web_search` 會問網址是不是使用者貼的
         writes=TurnWrites(),  # 讀外部內容的工具執行前會標記這回合（`answers/` 真的會執行）
         read_source=X,
         images=lambda: [],

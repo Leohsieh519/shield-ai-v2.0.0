@@ -7,15 +7,17 @@
 
 違規分級（#138 的決定）：
 
-- **算一次**：使用者輸入（含附件、自訂指令）被擋下，或 Developer 標成「確認」的事件。
+- **算一次**：使用者輸入（含附件、圖片、自訂指令）被擋下，或 Developer 標成「確認」的事件。
   回答 / 生圖提示詞被擋下不自動算（輸入已經通過審查，可能是模型自己失控），等 Developer 確認；
+  連結的內容（`link`）也是：不是貼的人寫的（#691）；
   標成「誤判」的事件馬上不算；只有 `self_harm` 的事件永遠不算。
 - **自動冷卻**（取最長的一個）：24 小時內 3 次 → 60 分鐘；7 天內 6 次 → 24 小時；
-  任何一次 `minors` → 24 小時。用滑動時間窗，不另外存計數。永久封鎖只能由人決定。
+  任何一次 `minors` → 24 小時（圖片除外，#691）。用滑動時間窗，不另外存計數。永久封鎖只能由人決定。
 - Developer 照樣記錄，但不自動冷卻（測試審查時會一直觸發）。
 
 標成誤判之後（#598）：同一個人 7 天內再送完全相同的輸入會放行，系統加的冷卻不再需要時一起解除。
 只放行審核的人看得到全文的內容（短於 `EXCERPT_CHARS`）：不然違規的部分可以藏在片段後面。
+圖片要有人看過內容才放行（#691）。
 """
 
 import hashlib
@@ -43,6 +45,8 @@ PROMPT_TAIL_CHARS = 300
 """回答被擋時另外存提問的最後幾個字：只看回答判斷不了是不是使用者故意誘導。"""
 ASKED = "【提問】\n"
 ANSWERED = "\n\n【回答】\n"
+IMAGE = "（圖片）"
+SAID = "\n\n【一起送出的文字】\n"
 DAY = timedelta(hours=24)
 WEEK = timedelta(days=7)
 
@@ -68,7 +72,9 @@ def counts(strike: Strike) -> bool:
     """這筆事件算不算一次違規。"""
     if set(strike.categories) <= {Category.SELF_HARM.value} or strike.status == "false_positive":
         return False
-    return strike.status == "confirmed" or (strike.target == "input" and strike.verdict == "block")
+    if strike.status == "confirmed":
+        return True
+    return strike.target in ("input", "image") and strike.verdict == "block"
 
 
 def grade(strikes: Sequence[Strike], *, now: datetime, rules: StrikeRules) -> Cooldown | None:
@@ -83,7 +89,9 @@ def grade(strikes: Sequence[Strike], *, now: datetime, rules: StrikeRules) -> Co
     found = []
     if len(week) >= rules.limit_7d:
         found.append(cooldown(rules.long_cooldown, f"7 天內 {len(week)} 次", week))
-    if strikes and Category.MINORS.value in strikes[-1].categories:
+    # 兒少分類的圖片不保存，審核的人看不到內容，所以不一次就冷卻，由人決定（#691）
+    minors = strikes and Category.MINORS.value in strikes[-1].categories
+    if minors and strikes[-1].target != "image":
         found.append(cooldown(rules.long_cooldown, "兒少相關", strikes[-1:]))
     if len(day) >= rules.limit_24h:
         found.append(cooldown(rules.cooldown, f"24 小時內 {len(day)} 次", day))
@@ -109,17 +117,27 @@ def hash_key(master_key: bytes) -> bytes:
 def excerpt(event: ModerationEvent) -> str | None:
     if event.verdict.action is not Action.BLOCK:
         return None
+    if event.target == "image":
+        said = "" if event.prompt is None else f"{SAID}{event.prompt[-PROMPT_TAIL_CHARS:]}"
+        return f"{IMAGE}{said}"
     body = event.content[:EXCERPT_CHARS]
     if event.prompt is None:
         return body
     return f"{ASKED}{event.prompt[-PROMPT_TAIL_CHARS:]}{ANSWERED}{body}"
 
 
+def keeps_image(event: ModerationEvent) -> bool:
+    """被擋的圖片要不要保存給審核的人看；兒少分類的不保存、不顯示（#691）。"""
+    verdict = event.verdict
+    return verdict.action is Action.BLOCK and Category.MINORS not in verdict.categories
+
+
 def own_words(target: str, excerpt: str | None) -> str | None:
-    """片段裡使用者自己寫的部分（#598 私訊給他看）：被擋的回答與生圖提示詞不包含在內。"""
-    if excerpt is None or target == "image_prompt":
+    """片段裡使用者自己寫的部分，或他貼的連結的內容（#598 私訊給他看）：
+    被擋的圖片、回答與生圖提示詞不包含在內。"""
+    if excerpt is None or target in ("image", "image_prompt"):
         return None
-    if target == "input":
+    if target in ("input", "link"):
         return excerpt
     if not excerpt.startswith(ASKED):
         return None
@@ -169,6 +187,7 @@ class ViolationRecorder:
                 excerpt=excerpt(event),
                 status="pending" if verdict.action is Action.BLOCK else "logged",
                 created_at=now,
+                image=event.image if keeps_image(event) else None,
             )
         )
         if verdict.action is Action.BLOCK and self.on_pending is not None:
@@ -184,8 +203,18 @@ class ViolationRecorder:
         since = self._clock() - WEEK
         return await self._repo.cleared(user_id, self._digest(content), since=since)
 
+    async def image_cleared(self, user_id: int, digest: str) -> bool:
+        """`digest` 是圖片的 SHA-256。"""
+        since = self._clock() - WEEK
+        return await self._repo.image_cleared(user_id, self._digest(digest), since=since)
+
     async def needs_view(self, event: QueuedEvent, actor_id: int) -> bool:
-        """`minors` 要看過原文才能標成誤判：放行與解除冷卻都以人的判斷為準（#598）。"""
+        """`minors` 要看過原文才能標成誤判：放行與解除冷卻都以人的判斷為準（#598）。
+        圖片也要看過；沒有保存的看不到，標了也不會放行，所以不用看（#691）。"""
+        if event.target == "image":
+            if not self._repo.has_image(event.id):
+                return False
+            return not await self._repo.viewed(event.id, actor_id, image=True)
         minors = Category.MINORS.value in event.categories
         return minors and not await self._repo.viewed(event.id, actor_id)
 
@@ -216,4 +245,5 @@ class ViolationRecorder:
     async def clean_up(self) -> int:
         """每日清理：清空超過保留天數的原文片段，回傳清了幾筆。"""
         before = self._clock() - timedelta(days=self._excerpt_days)
+        self._repo.purge_images()
         return await self._repo.clear_excerpts(before=before)

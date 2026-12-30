@@ -1,9 +1,11 @@
 """`ViolationRecorder`（#138）：block 進佇列並存片段、warn 只記錄、HMAC 雜湊、每日清理、
 違規分級與自動冷卻。"""
 
+import dataclasses
 import hashlib
 import os
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select, update
@@ -22,6 +24,7 @@ from shield_ai.safety.moderation.categories import Action, Category
 from shield_ai.safety.moderation.moderator import Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent, Penalty, Target
 from shield_ai.storage.audit import Change
+from shield_ai.storage.blocked_images import BlockedImages
 from shield_ai.storage.models import AuditLog, Blacklist
 from shield_ai.storage.models import ModerationEvent as Row
 from shield_ai.storage.moderation import Cleared, ModerationRepo, Strike
@@ -41,6 +44,10 @@ def event(
 ) -> ModerationEvent:
     verdict = Verdict(action, categories, "stub")
     return ModerationEvent(1, 3, 2, "s1", target, verdict, content, prompt)
+
+
+async def user_role(user_id: int) -> Role:
+    return Role.USER
 
 
 def recorder(
@@ -129,6 +136,10 @@ def strike(
         (strike(status="false_positive"), False),  # 誤判馬上不算
         (strike(verdict="warn", status="logged"), False),  # 只警告不算
         (strike(target="response"), False),  # 回答被擋：等 Developer 確認
+        (strike(target="link"), False),  # 連結的內容不是他寫的（#691）
+        (strike(target="link", categories=("minors",)), False),
+        (strike(target="link", status="confirmed"), True),
+        (strike(target="image"), True),
         (strike(target="image_prompt"), False),  # 生圖提示詞被擋：等 Developer 確認
         (strike(target="response", status="confirmed"), True),  # Developer 確認才算
         (strike(verdict="warn", status="confirmed"), True),
@@ -172,6 +183,7 @@ RULES = StrikeRules()
         ),
         # 只看剛寫入的那一筆是不是兒少相關：之前的已經處置過了
         ([strike(1, categories=("minors",), ago=30 * HOUR), strike(2)], None),
+        ([strike(1, target="image", categories=("minors",))], None),  # 圖片由人決定（#691）
     ],
 )
 def test_grade(strikes: list[Strike], expected: Cooldown | None) -> None:
@@ -302,6 +314,93 @@ async def test_only_fully_reviewed_input_passes(
     assert not await rec.cleared(1, "字" * 1000)
     assert await rec.cleared(1, "字" * 999)
     assert not await rec.cleared(1, "回答") and not await rec.cleared(1, "提示詞")
+
+
+async def test_minors_image_is_left_to_people(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """#691：照樣算一次，但不一次就冷卻；不保存圖片，不用看過就能標成誤判，也不放行。"""
+    rec = recorder(db_sessions)
+    blocked = event(Action.BLOCK, "a1b2", categories=MINORS, target="image", prompt="看圖")
+    assert await rec.record(blocked) is None and await blacklist(db_sessions) == []
+    (row,) = await rows(db_sessions)
+    assert row.excerpt is not None
+    assert unseal(KEY, row.excerpt) == "（圖片）\n\n【一起送出的文字】\n看圖"
+    [queued] = (await ModerationRepo(db_sessions, master_key=KEY).events(statuses=None, limit=9))[0]
+    assert not await rec.needs_view(queued, 9)
+    # 三次照樣冷卻
+    assert await rec.record(event(Action.BLOCK, "c3", categories=MINORS, target="image")) is None
+    third = event(Action.BLOCK, "d4", categories=MINORS, target="image")
+    assert await rec.record(third) == Penalty(NOW + HOUR)
+    cleared = await clear(db_sessions, 1)
+    assert cleared is not None and cleared.lifted
+    assert not await rec.cleared(1, "a1b2")
+
+
+async def test_image_is_released_only_after_someone_saw_it(
+    db_sessions: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    """#691：圖片保存給審核的人看；看過才能標誤判，標了之後刪掉圖片、放行同一張。"""
+    images = BlockedImages(tmp_path / "blocked", master_key=KEY, clock=lambda: NOW)
+    repo = ModerationRepo(db_sessions, master_key=KEY, images=images)
+
+    def at(now: datetime) -> ViolationRecorder:
+        return ViolationRecorder(repo, hash_key=hash_key(KEY), role=user_role, clock=lambda: now)
+
+    rec, png = at(NOW), ("image/png", b"png")
+    seen = dataclasses.replace(event(Action.BLOCK, "a1", target="image"), image=png)
+    kept_out = dataclasses.replace(
+        event(Action.BLOCK, "b2", target="image", categories=MINORS), image=png
+    )
+    for blocked in (seen, kept_out, dataclasses.replace(seen, content="c3")):
+        await rec.record(blocked)
+    assert [repo.has_image(n) for n in (1, 2, 3)] == [True, False, True]
+    first = await repo.get(1)
+    assert first is not None and await rec.needs_view(first, 9)
+    view = Change(9, "moderation.view_image", "moderation_event:1", None)
+    assert await repo.view_image(1, change=view, now=NOW) == png
+    assert not await rec.needs_view(first, 9) and await rec.needs_view(first, 8)
+
+    cleared = await rec.false_positive(1, actor_id=9)
+    assert cleared is not None and cleared.released and not repo.has_image(1)
+    assert await rec.image_cleared(1, "a1") and not await rec.cleared(1, "a1")
+    assert not await rec.image_cleared(2, "a1")  # 別人
+    assert not await at(NOW + timedelta(days=7)).image_cleared(1, "a1")
+    # 沒有人看過內容的（兒少、圖片已經刪除）：可以標誤判，但不放行
+    images.delete(3)
+    for event_id, digest in ((2, "b2"), (3, "c3")):
+        unseen = await rec.false_positive(event_id, actor_id=9)
+        assert unseen is not None and not unseen.released
+        assert not await rec.image_cleared(1, digest)
+
+
+async def test_image_is_deleted_when_handled_or_forgotten(
+    db_sessions: async_sessionmaker[AsyncSession], tmp_path: Path
+) -> None:
+    images = BlockedImages(tmp_path / "blocked", master_key=KEY, clock=lambda: NOW)
+    repo = ModerationRepo(db_sessions, master_key=KEY, images=images)
+    rec = ViolationRecorder(repo, hash_key=hash_key(KEY), role=user_role, clock=lambda: NOW)
+    for n in range(4):
+        blocked = event(Action.BLOCK, str(n), target="image")
+        await rec.record(dataclasses.replace(blocked, image=("image/png", b"x")))
+    change = Change(9, "moderation.resolve", "moderation_event:1", None)
+    assert await repo.resolve(1, expected="pending", status="confirmed", change=change, now=NOW)
+    assert await repo.warn(2, expected="pending", delivered=True, actor_id=9, now=NOW)
+    assert await repo.sanction(3, expected="pending", until=None, reason="x", actor_id=9, now=NOW)
+    assert [repo.has_image(n) for n in (1, 2, 3, 4)] == [False, False, False, True]
+    await repo.forget_user(1)
+    assert not repo.has_image(4)
+
+
+async def test_link_content_waits_for_review_without_cooldown(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """#691：網頁不是貼的人寫的，`minors` 也不自動冷卻；照樣進審查佇列，標成誤判後放行。"""
+    rec = recorder(db_sessions)
+    assert await rec.record(event(Action.BLOCK, "新聞", categories=MINORS, target="link")) is None
+    assert await blacklist(db_sessions) == []
+    assert await clear(db_sessions, 1) == Cleared("新聞", lifted=False, blocked=False)
+    assert await rec.cleared(1, "新聞")
 
 
 async def test_false_positive_lifts_cooldown_and_audits(

@@ -4,16 +4,18 @@ import asyncio
 import os
 import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
+from discord import ui
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
-from shield_ai.adapters.discord.admin import NEEDS_VIEW, RESOLVED_ELSEWHERE
+from shield_ai.adapters.discord.admin import IMAGE_GONE, NEEDS_VIEW, RESOLVED_ELSEWHERE
 from shield_ai.adapters.discord.moderation_alert import (
     ALL_DONE,
     DENIED,
@@ -30,6 +32,7 @@ from shield_ai.safety.moderation.moderator import Verdict
 from shield_ai.safety.moderation.violations import ModerationEvent
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.blocked_images import BlockedImages
 from shield_ai.storage.moderation import ModerationRepo
 
 CREATOR, OTHER_DEV, USER = 7, 8, 3
@@ -95,6 +98,7 @@ class World:
         interaction.user.id, interaction.message.id = user, on
         interaction.response = MagicMock(send_message=AsyncMock(), defer=AsyncMock())
         interaction.edit_original_response = AsyncMock()
+        interaction.followup.send = AsyncMock()
         interaction.client.is_owner = AsyncMock(return_value=False)
         self.told = AsyncMock()
         interaction.client.fetch_user = AsyncMock(return_value=MagicMock(send=self.told))
@@ -173,6 +177,43 @@ async def test_view_is_audited_and_only_shown_to_the_presser(world: World) -> No
     event = await world.repo.get(1)
     assert event is not None and event.status == "false_positive"
     assert await world.access.blocks() == []  # 兒少的自動冷卻一起解除
+
+
+async def test_blocked_image_is_shown_behind_a_spoiler(world: World, tmp_path: Path) -> None:
+    """#691：圖片只給按的人看、蓋上防雷；看過才能標誤判，並告訴本人可以再傳同一個檔案。"""
+    world.repo._images = BlockedImages(tmp_path, master_key=KEY, clock=lambda: world.now)
+
+    async def block(category: Category) -> None:
+        verdict = Verdict(Action.BLOCK, frozenset({category}), "stub")
+        await world.recorder.record(
+            ModerationEvent(
+                USER, 10, 20, "s1", "image", verdict, "a1", "看圖", ("image/png", b"png")
+            )
+        )
+
+    await block(Category.THREAT)
+    refused = await world.press(1, "false")
+    refused.response.send_message.assert_awaited_once_with(NEEDS_VIEW, ephemeral=True)
+    viewed = await world.press(1, "view")
+    viewed.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+    shown = viewed.followup.send.await_args.kwargs
+    assert shown["ephemeral"] is True and "看圖" in text_of(shown["view"])
+    [file] = shown["files"]
+    assert file.fp.read() == b"png" and file.filename == "blocked.png"
+    [gallery] = [i for i in shown["view"].walk_children() if isinstance(i, ui.MediaGallery)]
+    assert [(i.media.url, i.spoiler) for i in gallery.items] == [("attachment://blocked.png", True)]
+    actions = [entry.action for entry in await world.audit.recent(2)]
+    assert sorted(actions) == ["moderation.view", "moderation.view_image"]
+    await world.press(1, "false")
+    assert "同一個檔案在 7 天內不會再被擋下" in text_of(world.told.await_args.kwargs["view"])
+
+    # 兒少分類：沒有保存，看不到圖片，但可以標誤判
+    await block(Category.MINORS)
+    viewed = await world.press(2, "view")
+    shown = viewed.followup.send.await_args.kwargs
+    assert shown["files"] == [] and IMAGE_GONE in text_of(shown["view"])
+    await world.press(2, "false")
+    assert "仍然可能被擋下" in text_of(world.told.await_args.kwargs["view"])
 
 
 @pytest.mark.parametrize("action", ["view", "false", "confirm"])

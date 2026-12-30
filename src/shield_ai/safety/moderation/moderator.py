@@ -42,7 +42,7 @@ FAIL_OPEN_PROVIDER = "fail_open"
 
 IMAGE_NOT_CONFIGURED = "沒有設定圖片審查模型"
 IMAGE_UNAVAILABLE = "圖片審查暫時無法使用"
-IMAGE_BLOCKED = "圖片未通過內容審查"
+IMAGE_BLOCKED = "圖片沒有通過內容審查"
 
 
 @dataclass(frozen=True, slots=True)

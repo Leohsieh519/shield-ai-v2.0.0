@@ -1,5 +1,6 @@
 """收到訊息時下載附件：用本機測試伺服器代替 Discord CDN，不打外部網路。"""
 
+import hashlib
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
@@ -161,6 +162,8 @@ async def test_allowed_image_is_kept_for_this_turn(
     inbound = await inputs.prepare("s1", _inbound("看圖", _ref(f"{base}/p.png")))
     assert f"；{IMAGE_READY}）" in inbound.text and inputs.unprocessed("s1") == ()
     assert inputs.take_images("s1") == ((1, ImagePart("image/png", FILES["/p.png"])),)
+    file = inputs.get("s1", 1)
+    assert file is not None and file.digest == hashlib.sha256(FILES["/p.png"]).hexdigest()
     # 取走後就不在了（不留到之後的回合）
     assert inputs.take_images("s1") == ()
 
@@ -177,14 +180,46 @@ async def test_blocked_or_unchecked_image_is_withheld(
         await inputs.prepare("s1", _inbound("", _ref(f"{base}/p.png")))
         file = inputs.get("s1", 1)
         assert file is not None and (file.kind, file.note) == (kind, note)
+        assert file.digest == ""  # 沒審過的 `image_edit` 不能用（#691）
         assert inputs.take_images("s1") == ()
         assert inputs.unprocessed("s1") == (f"附件 1 未處理：{note}",)
         # 只有判定 block 的交給 Agent 寫審查事件；審查失敗不是違規
         rejected = inputs.take_blocked("s1")
+        image = ImagePart("image/png", FILES["/p.png"])
         assert [(i, v.action) for i, v in rejected] == (
-            [(1, Action.BLOCK)] if kind == "unsupported" else []
+            [(image, Action.BLOCK)] if kind == "unsupported" else []
         )
         assert inputs.take_blocked("s1") == ()
+
+
+async def test_image_marked_false_positive_passes(
+    base: str, session: aiohttp.ClientSession
+) -> None:
+    """#691：人工標成誤判的同一張圖放行；這次判成兒少、查不到紀錄時照樣擋下。"""
+    asked: list[tuple[int, str]] = []
+
+    async def released(user_id: int, digest: str) -> bool:
+        asked.append((user_id, digest))
+        return True
+
+    async def broken(user_id: int, digest: str) -> bool:
+        raise RuntimeError
+
+    for category, check, passes in (
+        (Category.THREAT, released, True),
+        (Category.MINORS, released, False),
+        (Category.THREAT, broken, False),
+    ):
+        guard = ImageGuard((CategoryScore(category, 1.0),))
+        moderator = Moderator([guard], [guard])
+        inputs = Inputs(session, moderator=moderator, image_cleared=check)
+        await inputs.prepare("s1", _inbound("看圖", _ref(f"{base}/p.png")))
+        assert bool(inputs.take_images("s1")) is passes
+        assert bool(inputs.take_blocked("s1")) is not passes
+        file = inputs.get("s1", 1)
+        assert file is not None and bool(file.digest) is passes  # 放行的也能修圖
+    digest = hashlib.sha256(FILES["/p.png"]).hexdigest()
+    assert asked == [(_inbound("").user.id, digest)]
 
 
 async def test_fail_open_keeps_image_only_when_image_moderation_is_down(

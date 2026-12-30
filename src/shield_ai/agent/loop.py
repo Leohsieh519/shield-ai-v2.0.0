@@ -292,7 +292,7 @@ class AgentLoop:
         memory: ConversationMemory | None = None,
         attachments: Callable[[str], Sequence[StoredAttachment]] | None = None,
         images: Callable[[str], Sequence[tuple[int, ImagePart]]] | None = None,
-        blocked_images: Callable[[str], Sequence[tuple[int, Verdict]]] | None = None,
+        blocked_images: Callable[[str], Sequence[tuple[ImagePart, Verdict]]] | None = None,
         vision: Router | None = None,
         long_term: MemoryRetriever | None = None,
         profiles: ProfileStore | None = None,
@@ -322,7 +322,7 @@ class AgentLoop:
         `attachments(session_id)` 是這回合讀得到文字的附件，和問答一起保存（12 §3.1）。
         `images(session_id)` 取走這回合審查通過的圖片；`vision` 是 `vision` 角色的 Router，
         把圖片轉成文字描述用（None 時當成沒有設定）。
-        `blocked_images(session_id)` 取走這回合被審查擋下的圖片，寫成 `target=input` 的審查事件。
+        `blocked_images(session_id)` 取走這回合被審查擋下的圖片，寫成 `target=image` 的審查事件。
         `profiles` 有值時帶入使用者的 `/設定`（10 §3）；設定不是記憶，無痕時照樣套用。
         `/設定` 關掉記憶（或公開頻道不使用記憶）時不帶長期記憶；對話保留選「不保存」時
         不讀也不寫對話歷史（和無痕一樣）。

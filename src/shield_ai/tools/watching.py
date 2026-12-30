@@ -9,6 +9,7 @@ from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.control.flags import Flags
 from shield_ai.scheduler.source import ALERTS, FORECAST, PAGE, Source, SourceError
 from shield_ai.tools.base import ToolContext, ToolSpec
+from shield_ai.tools.pages import PageCache
 
 TOOLS = {ALERTS: "ncdr_alerts", FORECAST: "cwa_forecast", PAGE: "fetch_url"}
 UNAVAILABLE = "目前沒有開放讀取這種來源。"
@@ -24,8 +25,9 @@ _VOLATILE = re.compile(r"（查詢時間：[^）\n]*）|^（全文共[^\n]*）$"
 class SourceReader:
     """`tools` 在所有工具建立之後才填：建立監看的工具自己也在那份清單裡。"""
 
-    def __init__(self, flags: Flags) -> None:
+    def __init__(self, flags: Flags, pages: PageCache) -> None:
         self._flags = flags
+        self._pages = pages
         self.tools: Mapping[str, ToolSpec] = {}
 
     async def read(self, user_id: int, source: Source) -> str:
@@ -41,6 +43,9 @@ class SourceReader:
         args = spec.args_model.model_validate({field: source.target or None})
         # 每次都是新的編號，才不會讀到 `PageCache` 裡上一次的內容（#623）
         context = ToolContext(uuid.uuid4().hex, UserRef(user_id, ""), Scope(0, bot_dm=True))
+        if source.kind == PAGE:
+            # 沒變化時不呼叫任何模型，也不送審；有變化時審查的是要私訊的摘要（`scheduler/watch.py`）
+            self._pages.add_searched(context.session_id, [source.target])
         try:
             async with asyncio.timeout(spec.timeout_s):
                 result = await spec.func(args, context)
