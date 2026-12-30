@@ -17,6 +17,7 @@
 
 標成誤判之後（#598）：同一個人 7 天內再送完全相同的輸入會放行，系統加的冷卻不再需要時一起解除。
 只放行審核的人看得到全文的內容（短於 `EXCERPT_CHARS`）：不然違規的部分可以藏在片段後面。
+圖片要有人看過內容才放行（#691）。
 """
 
 import hashlib
@@ -44,7 +45,7 @@ PROMPT_TAIL_CHARS = 300
 """回答被擋時另外存提問的最後幾個字：只看回答判斷不了是不是使用者故意誘導。"""
 ASKED = "【提問】\n"
 ANSWERED = "\n\n【回答】\n"
-IMAGE_NOT_KEPT = "（圖片的內容沒有保存）"
+IMAGE = "（圖片）"
 SAID = "\n\n【一起送出的文字】\n"
 DAY = timedelta(hours=24)
 WEEK = timedelta(days=7)
@@ -88,7 +89,7 @@ def grade(strikes: Sequence[Strike], *, now: datetime, rules: StrikeRules) -> Co
     found = []
     if len(week) >= rules.limit_7d:
         found.append(cooldown(rules.long_cooldown, f"7 天內 {len(week)} 次", week))
-    # 圖片不保存，審核的人看不到內容，所以不一次就冷卻，由人決定（#691）
+    # 兒少分類的圖片不保存，審核的人看不到內容，所以不一次就冷卻，由人決定（#691）
     minors = strikes and Category.MINORS.value in strikes[-1].categories
     if minors and strikes[-1].target != "image":
         found.append(cooldown(rules.long_cooldown, "兒少相關", strikes[-1:]))
@@ -118,11 +119,17 @@ def excerpt(event: ModerationEvent) -> str | None:
         return None
     if event.target == "image":
         said = "" if event.prompt is None else f"{SAID}{event.prompt[-PROMPT_TAIL_CHARS:]}"
-        return f"{IMAGE_NOT_KEPT}{said}"
+        return f"{IMAGE}{said}"
     body = event.content[:EXCERPT_CHARS]
     if event.prompt is None:
         return body
     return f"{ASKED}{event.prompt[-PROMPT_TAIL_CHARS:]}{ANSWERED}{body}"
+
+
+def keeps_image(event: ModerationEvent) -> bool:
+    """被擋的圖片要不要保存給審核的人看；兒少分類的不保存、不顯示（#691）。"""
+    verdict = event.verdict
+    return verdict.action is Action.BLOCK and Category.MINORS not in verdict.categories
 
 
 def own_words(target: str, excerpt: str | None) -> str | None:
@@ -180,6 +187,7 @@ class ViolationRecorder:
                 excerpt=excerpt(event),
                 status="pending" if verdict.action is Action.BLOCK else "logged",
                 created_at=now,
+                image=event.image if keeps_image(event) else None,
             )
         )
         if verdict.action is Action.BLOCK and self.on_pending is not None:
@@ -195,10 +203,19 @@ class ViolationRecorder:
         since = self._clock() - WEEK
         return await self._repo.cleared(user_id, self._digest(content), since=since)
 
+    async def image_cleared(self, user_id: int, digest: str) -> bool:
+        """`digest` 是圖片的 SHA-256。"""
+        since = self._clock() - WEEK
+        return await self._repo.image_cleared(user_id, self._digest(digest), since=since)
+
     async def needs_view(self, event: QueuedEvent, actor_id: int) -> bool:
         """`minors` 要看過原文才能標成誤判：放行與解除冷卻都以人的判斷為準（#598）。
-        圖片沒有保存、也不會放行，所以不用看（#691）。"""
-        minors = Category.MINORS.value in event.categories and event.target != "image"
+        圖片也要看過；沒有保存的看不到，標了也不會放行，所以不用看（#691）。"""
+        if event.target == "image":
+            if not self._repo.has_image(event.id):
+                return False
+            return not await self._repo.viewed(event.id, actor_id, image=True)
+        minors = Category.MINORS.value in event.categories
         return minors and not await self._repo.viewed(event.id, actor_id)
 
     async def false_positive(self, event_id: int, *, actor_id: int) -> Cleared | None:
@@ -228,4 +245,5 @@ class ViolationRecorder:
     async def clean_up(self) -> int:
         """每日清理：清空超過保留天數的原文片段，回傳清了幾筆。"""
         before = self._clock() - timedelta(days=self._excerpt_days)
+        self._repo.purge_images()
         return await self._repo.clear_excerpts(before=before)

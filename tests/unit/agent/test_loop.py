@@ -2,6 +2,7 @@
 
 import asyncio
 import dataclasses
+import hashlib
 import json
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -1752,12 +1753,14 @@ async def test_blocked_image_is_recorded() -> None:
     log = Violations()
     verdict = Verdict(Action.BLOCK, frozenset({Category.MINORS}), "guard")
 
-    def images(session_id: str) -> tuple[tuple[str, Verdict], ...]:
-        return (("a1b2", verdict),)
+    def images(session_id: str) -> tuple[tuple[ImagePart, Verdict], ...]:
+        return ((ImagePart("image/png", b"x"), verdict),)
 
     events = await run(FakeProvider(text("晴")), blocked_images=images, violations=log)
     assert isinstance(events[-1], TurnCompleted)
-    assert summary(log) == [(1, 2, "s1", "image", Action.BLOCK, "a1b2", INBOUND.text)]
+    digest = hashlib.sha256(b"x").hexdigest()
+    assert summary(log) == [(1, 2, "s1", "image", Action.BLOCK, digest, INBOUND.text)]
+    assert log.events[0].image == ("image/png", b"x")
     file = InputFile(1, "a.png", "unsupported", 1, note=IMAGE_BLOCKED)
     for said in ("看圖", ""):
         inbound = dataclasses.replace(INBOUND, text=f"{said}\n\n{listing((file,))}".strip())
@@ -1779,7 +1782,7 @@ async def test_blocked_image_penalty_ends_the_turn() -> None:
     verdict = Verdict(Action.BLOCK, frozenset({Category.MINORS}), "guard")
     events = await run(
         FakeProvider(),
-        blocked_images=lambda s: (("a1b2", verdict),),
+        blocked_images=lambda s: ((ImagePart("image/png", b"x"), verdict),),
         violations=Violations(penalty=penalty),
     )
     assert events == [TurnFailed(penalty_reply(penalty))]

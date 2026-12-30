@@ -292,7 +292,7 @@ class AgentLoop:
         memory: ConversationMemory | None = None,
         attachments: Callable[[str], Sequence[StoredAttachment]] | None = None,
         images: Callable[[str], Sequence[tuple[int, ImagePart]]] | None = None,
-        blocked_images: Callable[[str], Sequence[tuple[str, Verdict]]] | None = None,
+        blocked_images: Callable[[str], Sequence[tuple[ImagePart, Verdict]]] | None = None,
         vision: Router | None = None,
         long_term: MemoryRetriever | None = None,
         profiles: ProfileStore | None = None,
