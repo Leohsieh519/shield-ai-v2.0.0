@@ -43,7 +43,7 @@ IMAGE_PENDING = "還沒經過圖片審查"
 IMAGE_READY = "圖片不用 read_attachment 讀取"
 """通過圖片審查、這回合會交給模型看（或轉成文字描述）的圖片（#127）。"""
 _WITHHELD = (IMAGE_NOT_CONFIGURED, IMAGE_UNAVAILABLE)
-"""沒有審查到、所以沒交給模型的圖片：頁尾列為未處理，但 `image_edit` 照常用得到。"""
+"""沒有審查到、所以沒交給模型的圖片：頁尾列為未處理，`image_edit` 也不能用（#691）。"""
 OFFICE = "這種 Office 格式不支援，只讀得了 .docx、.xlsx、.pptx"
 OFFICE_LEGACY = (
     "舊版 Office 格式（.doc、.xls、.ppt）或有密碼保護的 Office 檔案讀不到，"
@@ -103,6 +103,13 @@ class InputFile:
     """PDF 每頁、每張投影片、每個工作表在 `text` 裡的開始位置，`read_attachment` 依頁讀取用。"""
     data: bytes = field(default=b"", repr=False)
     """圖片的原始內容：只在 `Inputs.prepare` 裡短暫存在，審查後交給這回合的模型（#127）。"""
+    digest: str = ""
+    """審查通過的圖片的 SHA-256：`image_edit` 重新下載後要是同一份（#691）；沒審查到的是空的。"""
+
+    @property
+    def linked(self) -> bool:
+        """訊息裡的連結，名稱就是網址；Discord 的檔名不會有斜線。"""
+        return self.name.lower().startswith(("http://", "https://"))
 
     def describe(self) -> str:
         """附件清單的一行，例如 `[附件 1] 報告.txt（文字，1,234 字，12 KB）`。"""

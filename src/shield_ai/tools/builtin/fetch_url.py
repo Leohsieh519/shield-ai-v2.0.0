@@ -7,6 +7,7 @@
 - PDF、Office 檔案和使用者附上的檔案用同一套讀法。
 - 只回傳一段文字，後面的內容用 `offset` 讀，或用 `find` 挑出有關的段落（#626）。
 - 同一回合裡讀過的放在 `PageCache`，不用重抓；網站擋掉自動讀取時，用搜尋順便拿到的全文（#623）。
+- 不是這一回合搜尋找到的網址要審查內容，擋下或審查無法使用時不交給模型（#691）。
 - 結果是外部內容，一律包成 `untrusted`（01 §6.3）。錯誤都變成工具結果，讓模型自己決定下一步。
 """
 
@@ -29,6 +30,7 @@ from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, Too
 from shield_ai.tools.builtin.mathml import MathReader
 from shield_ai.tools.pages import Page, PageCache
 from shield_ai.tools.passages import MAX_FIND_CHARS, PAGE_CHARS, read_part, scores
+from shield_ai.tools.reviewing import TELL_USER, LinkReview
 from shield_ai.tools.sites import BLOCKED_NOTE, SiteOrderSource, no_order
 
 if TYPE_CHECKING:
@@ -663,21 +665,27 @@ async def _fetch_url(
     session: aiohttp.ClientSession,
     pages: PageCache,
     site_order: SiteOrderSource,
+    review: LinkReview | None,
     args: FetchUrlArgs,
     ctx: ToolContext,
 ) -> ToolResult:
+    if review is not None and review.stopped(ctx, args.url):
+        return _error(f"這個網頁的內容不符合使用規範，已停止讀取。{TELL_USER}")
     known = await open_page(session, pages, ctx.session_id, args.url)
     if isinstance(known, str):
         return _error(known)
     if args.links:
         if not known.links:
             return _error("這一頁沒有讀得到的連結。")
-        return ToolResult.untrusted(
-            _list_links(known.links, args.find), source=known.url, sources=(known.url,)
-        )
+        listed = _list_links(known.links, args.find)
+        if review is not None and (refused := await review.check(ctx, args.url, listed)):
+            return _error(refused)
+        return ToolResult.untrusted(listed, source=known.url, sources=(known.url,))
     page, note = await read_part(known.text, args.offset, args.find, links=known.link_lines)
     if args.offset and not page:
         return _error(f"offset 超過全文長度（共 {len(known.text)} 字）。")
+    if page and review is not None and (refused := await review.check(ctx, args.url, page)):
+        return _error(refused)
     notes = [known.note] if known.note else []
     if note:
         notes.append(f"{note}。")
@@ -689,12 +697,18 @@ async def _fetch_url(
 
 
 def make_fetch_url(
-    session: aiohttp.ClientSession, pages: PageCache, site_order: SiteOrderSource = no_order
+    session: aiohttp.ClientSession,
+    pages: PageCache,
+    site_order: SiteOrderSource = no_order,
+    review: LinkReview | None = None,
 ) -> ToolSpec:
-    """`session` 必須來自 `netguard.create_session()`，由呼叫端建立並負責關閉。"""
+    """`session` 必須來自 `netguard.create_session()`，由呼叫端建立並負責關閉。
+
+    `review` 是 None 時不審查（只限本機開發，和 `read_attachment` 一致）。
+    """
 
     async def run(args: FetchUrlArgs, ctx: ToolContext) -> ToolResult:
-        return await _fetch_url(session, pages, site_order, args, ctx)
+        return await _fetch_url(session, pages, site_order, review, args, ctx)
 
     return ToolSpec(
         name="fetch_url",
@@ -721,4 +735,7 @@ def make_fetch_url(
 
 
 def build(deps: "ToolDeps") -> ToolSpec:
-    return make_fetch_url(deps.web, deps.pages, deps.site_order)
+    review = None
+    if deps.moderator is not None:
+        review = LinkReview(deps.moderator, deps.violations, deps.inputs, deps.pages)
+    return make_fetch_url(deps.web, deps.pages, deps.site_order, review)

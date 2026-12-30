@@ -4,6 +4,7 @@
 """
 
 import base64
+import hashlib
 from typing import TYPE_CHECKING
 
 import aiohttp
@@ -38,8 +39,8 @@ class ImageEditArgs(BaseModel):
     )
 
 
-async def _source(web: aiohttp.ClientSession, url: str, media_type: str) -> str | None:
-    """重新下載原圖，轉成 `data:` URI；下載失敗時是 None。"""
+async def _source(web: aiohttp.ClientSession, url: str) -> bytes | None:
+    """重新下載原圖；下載失敗時是 None。"""
     try:
         result = await netguard.fetch(
             web, url, max_bytes=MAX_IMAGE_BYTES, timeout_s=DOWNLOAD_TIMEOUT_S
@@ -50,7 +51,7 @@ async def _source(web: aiohttp.ClientSession, url: str, media_type: str) -> str 
     if result.status >= 400:
         log.warning("image_source_download_failed", status=result.status)
         return None
-    return f"data:{media_type};base64,{base64.b64encode(result.body).decode()}"
+    return result.body
 
 
 def make_image_edit(
@@ -70,12 +71,19 @@ def make_image_edit(
             )
         if file.kind != "image":
             return error(f"附件 {args.id} 不是可以修改的圖片（png、jpg、webp、gif）。")
+        if not file.digest:
+            return error(f"附件 {args.id} 沒有經過圖片審查，現在不能修改，請使用者稍後再試。")
         if blocked := await check_prompt(moderator, violations, args.prompt, ctx):
             return blocked
-        image = await _source(web, file.url, file.media_type)
+        image = await _source(web, file.url)
         if image is None:
             return error(f"附件 {args.id} 下載失敗，請使用者重新上傳。")
-        return await generate(chain, args.prompt, image)
+        # 連結的主人可能在審查之後換了圖（#691）
+        if hashlib.sha256(image).hexdigest() != file.digest:
+            log.warning("image_source_changed")
+            return error(f"附件 {args.id} 的圖片和審查時不一樣，不能修改。請使用者直接上傳圖片。")
+        source = f"data:{file.media_type};base64,{base64.b64encode(image).decode()}"
+        return await generate(chain, args.prompt, source)
 
     return ToolSpec(
         name="image_edit",
