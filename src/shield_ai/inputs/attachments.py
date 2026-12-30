@@ -15,6 +15,7 @@ import asyncio
 import dataclasses
 import hashlib
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 
 import aiohttp
 import structlog
@@ -38,6 +39,7 @@ from shield_ai.inputs.links import find_links, load_link
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.providers.base import ImagePart
 from shield_ai.safety import netguard
+from shield_ai.safety.moderation.categories import Category
 from shield_ai.safety.moderation.moderator import IMAGE_NOT_CONFIGURED, Moderator, Verdict
 from shield_ai.storage.conversations import StoredAttachment
 from shield_ai.tools.pages import same_page
@@ -78,11 +80,13 @@ class Inputs:
         drive: Drive | None = None,
         memory: ConversationMemory | None = None,
         moderator: Moderator | None = None,
+        image_cleared: Callable[[int, str], Awaitable[bool]] | None = None,
         max_sessions: int = 16,
     ) -> None:
         """`session` 必須來自 `netguard.create_session()`，由呼叫端建立並負責關閉。
 
         `moderator` 是 None（本機開發沒有審查）時圖片一律不交給模型（fail-closed）。
+        `image_cleared(user_id, digest)`：這張圖片是不是人工標成誤判、可以放行（#691）。
 
         `drive` 是 None（沒有設定 `GOOGLE_API_KEY`）時，Google 雲端連結當成一般連結抓。
         `memory` 是 None 時附件每回合從 1 編號，也讀不到之前回合的附件。
@@ -92,9 +96,10 @@ class Inputs:
         self._memory = memory
         self._max_sessions = max_sessions
         self._moderator = moderator
+        self._image_cleared = image_cleared
         self._files: OrderedDict[str, tuple[InputFile, ...]] = OrderedDict()
         self._images: dict[str, tuple[tuple[int, ImagePart], ...]] = {}
-        self._rejected: dict[str, tuple[tuple[str, Verdict], ...]] = {}
+        self._rejected: dict[str, tuple[tuple[ImagePart, Verdict], ...]] = {}
         self._blocked: OrderedDict[str, set[int | str]] = OrderedDict()
 
     async def _link(self, index: int, url: str) -> InputFile:
@@ -145,10 +150,10 @@ class Inputs:
             else:
                 files.append(await _load(self._session, index, source))
         images: list[tuple[int, ImagePart]] = []
-        rejected: list[tuple[str, Verdict]] = []
+        rejected: list[tuple[ImagePart, Verdict]] = []
         for position, file in enumerate(files):
             if file.kind == "image":
-                files[position] = await self._check_image(file, images, rejected)
+                files[position] = await self._check_image(file, images, rejected, inbound.user.id)
         log.info("attachments_loaded", kinds=[f.kind for f in files])
         self._files[session_id] = (*earlier, *files)
         if images:
@@ -168,7 +173,8 @@ class Inputs:
         self,
         file: InputFile,
         images: list[tuple[int, ImagePart]],
-        rejected: list[tuple[str, Verdict]],
+        rejected: list[tuple[ImagePart, Verdict]],
+        user_id: int,
     ) -> InputFile:
         """審查通過的放進 `images`、被擋下的判定放進 `rejected`；
         回傳不帶原圖、註明處理結果的 `InputFile`。"""
@@ -178,21 +184,35 @@ class Inputs:
             return dataclasses.replace(file, note=IMAGE_NOT_CONFIGURED)
         check = await self._moderator.check_image(image.media_type, image.data)
         digest = hashlib.sha256(image.data).hexdigest()
-        if check.allowed:
+        if check.allowed or await self._released(user_id, digest, check.verdict):
             images.append((file.index, image))
             return dataclasses.replace(file, note=IMAGE_READY, digest=digest)
         if check.verdict is not None:
-            rejected.append((digest, check.verdict))
+            rejected.append((image, check.verdict))
             # 被擋下的圖片 image_edit 也不能用
             return dataclasses.replace(file, kind="unsupported", note=check.reason or "")
         return dataclasses.replace(file, note=check.reason or "")
+
+    async def _released(self, user_id: int, digest: str, verdict: Verdict | None) -> bool:
+        """被擋下的是不是人工標成誤判的同一張圖。這次判成 `minors` 的不放行；
+        查不到就照審查結果擋下（fail-closed）。"""
+        if verdict is None or Category.MINORS in verdict.categories or self._image_cleared is None:
+            return False
+        try:
+            found = await self._image_cleared(user_id, digest)
+        except Exception as exc:
+            log.error("moderation_cleared_check_failed", error=type(exc).__name__)
+            return False
+        if found:
+            log.info("moderation_image_cleared", user_id=user_id)
+        return found
 
     def take_images(self, session_id: str) -> tuple[tuple[int, ImagePart], ...]:
         """這回合審查通過的圖片（附件編號, 圖片）；取走後就不再留在這裡。"""
         return self._images.pop(session_id, ())
 
-    def take_blocked(self, session_id: str) -> tuple[tuple[str, Verdict], ...]:
-        """這回合被審查擋下的圖片（SHA-256, 判定），Agent 用來寫審查事件；取走後就清掉。
+    def take_blocked(self, session_id: str) -> tuple[tuple[ImagePart, Verdict], ...]:
+        """這回合被審查擋下的圖片（圖片, 判定），Agent 用來寫審查事件；取走後就清掉。
         沒有審查到（沒設定、審查失敗）的不是違規，不在這裡。"""
         return self._rejected.pop(session_id, ())
 

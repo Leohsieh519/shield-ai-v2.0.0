@@ -42,6 +42,7 @@
 
 import asyncio
 import functools
+import io
 import math
 import re
 import time
@@ -154,7 +155,7 @@ from shield_ai.storage.catalog import (
 )
 from shield_ai.storage.debug import DebugPage, DebugSession
 from shield_ai.storage.flags import FlagRepo
-from shield_ai.storage.moderation import Cleared, ModerationRepo, QueuedEvent
+from shield_ai.storage.moderation import VIEW_IMAGE, Cleared, ModerationRepo, QueuedEvent
 from shield_ai.storage.quotas import QuotaRepo
 from shield_ai.storage.tiers import TierInfo
 from shield_ai.tools.sites import SiteOrder, Tier
@@ -259,9 +260,13 @@ WARNING_DM = (
 """📨 警告私訊的固定文字：不含原文與分類。"""
 CLEARED_AGAIN = "可以再試一次；完全相同的文字在 7 天內不會再被擋下。"
 CLEARED_RETRY = "可以再試一次。"
+CLEARED_IMAGE_AGAIN = "被擋的是你上傳的圖片。同一個檔案在 7 天內不會再被擋下，可以再傳一次。"
 CLEARED_IMAGE = "被擋的是你上傳的圖片。圖片每次都會重新審查，再傳一次仍然可能被擋下。"
 CLEARED_STILL_BLOCKED = "不過你目前還在暫停使用期間，恢復之後可以再試一次。"
-NEEDS_VIEW = "兒少分類的事件要先按「👁 顯示原文」看過，才能標成誤判；原文已經清空的不能標。"
+NEEDS_VIEW = (
+    "兒少分類的內容與圖片要先按「👁 顯示原文」看過，才能標成誤判；文字的原文已經清空的不能標。"
+)
+IMAGE_GONE = "-# 圖片沒有保存：兒少分類的不保存，其他的處理完、超過 7 天或空間不夠時會刪除。"
 NO_SANCTION_DEVELOPER = "⛔ 不能處置 Developer，要先取消指派。"
 BUILTIN_DEVELOPER = "是主機設定 `OWNER_IDS` 裡的 Developer，不能在這裡取消"
 IMAGE_EXCERPT = re.compile(r"附件 \d+（圖片）")
@@ -3162,6 +3167,10 @@ async def send_warning(interaction: discord.Interaction, user_id: int) -> bool:
 
 async def show_excerpt(interaction: discord.Interaction, home: Home, event_id: int) -> None:
     """顯示原文片段，只有按的人看得到；解密和稽核在同一個交易裡。"""
+    event = await home.moderation.get(event_id)
+    if event is not None and event.target == "image":
+        await _show_image(interaction, home, event_id)
+        return
     change = Change(interaction.user.id, "moderation.view", f"moderation_event:{event_id}", None)
     text = await home.moderation.view_excerpt(event_id, change=change, now=home.access.now())
     if text is None:
@@ -3172,6 +3181,33 @@ async def show_excerpt(interaction: discord.Interaction, home: Home, event_id: i
     shown = f"### 👁 #{event_id} 原文\n{_verbatim(text)}\n{tail}"
     await interaction.response.send_message(
         view=notice(shown), ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+    )
+
+
+async def _show_image(interaction: discord.Interaction, home: Home, event_id: int) -> None:
+    """被擋的圖片（蓋上防雷）與一起送出的文字；圖片要上傳，先回應 interaction（#691）。"""
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    actor, target, now = interaction.user.id, f"moderation_event:{event_id}", home.access.now()
+    text = await home.moderation.view_excerpt(
+        event_id, change=Change(actor, "moderation.view", target, None), now=now
+    )
+    image = await home.moderation.view_image(
+        event_id, change=Change(actor, VIEW_IMAGE, target, None), now=now
+    )
+    _audit(interaction, "moderation_view", moderation_event=event_id, image=image is not None)
+    view = notice(f"### 👁 #{event_id} 原文\n{_verbatim(text) if text else EXCERPT_GONE}")
+    files = []
+    if image is None:
+        view.add_item(ui.TextDisplay(IMAGE_GONE))
+    else:
+        media_type, data = image
+        name = f"blocked.{media_type.removeprefix('image/')}"
+        files.append(discord.File(io.BytesIO(data), name))
+        shown = discord.MediaGalleryItem(f"attachment://{name}", spoiler=True)
+        view.add_item(ui.MediaGallery(shown))
+    view.add_item(ui.TextDisplay("-# 使用者的內容（不可信），已寫進稽核日誌。"))
+    await interaction.followup.send(
+        view=view, files=files, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
     )
 
 
@@ -3224,7 +3260,7 @@ def cleared_text(event: QueuedEvent, cleared: Cleared) -> str:
     words = own_words(event.target, cleared.excerpt)
     # 2026-12-30 之前的圖片事件是 `target=input`、片段只有附件編號
     if event.target == "image" or (words is not None and IMAGE_EXCERPT.fullmatch(words)):
-        lines.append(CLEARED_IMAGE)
+        lines.append(CLEARED_IMAGE_AGAIN if cleared.released else CLEARED_IMAGE)
         words = None
     sent = event.target in ("input", "link")
     whole = sent and words is not None and fully_shown(words)
@@ -3238,7 +3274,8 @@ def cleared_text(event: QueuedEvent, cleared: Cleared) -> str:
     if cleared.blocked:
         lines.append(CLEARED_STILL_BLOCKED)
     else:
-        lines.append(CLEARED_AGAIN if whole else CLEARED_RETRY)
+        if not cleared.released:
+            lines.append(CLEARED_AGAIN if whole else CLEARED_RETRY)
     return "\n".join(lines)
 
 

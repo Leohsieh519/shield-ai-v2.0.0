@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from pathlib import Path
 
 import aiohttp
 import structlog
@@ -94,6 +95,7 @@ from shield_ai.scheduler.watch import Read
 from shield_ai.skills import BUILTIN_DIR, Skill, UserSkills, load_skills
 from shield_ai.storage.access import AccessRepo
 from shield_ai.storage.audit import AuditRepo
+from shield_ai.storage.blocked_images import BlockedImages
 from shield_ai.storage.campaigns import CampaignRepo
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
 from shield_ai.storage.conversations import ConversationRepo
@@ -117,6 +119,8 @@ from shield_ai.tools.watching import SourceReader
 
 log = structlog.get_logger(__name__)
 
+BLOCKED_IMAGES = Path("data/blocked_images")
+"""被審查擋下的圖片（加密，最多 7 天、30 MB，#691）；不在每日備份裡。"""
 TOOL_GUIDE = (
     "Tool use:\n"
     "- How much to look up depends on what the user asks for, not on the topic. Read the intent "
@@ -569,14 +573,17 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 catalog, http, fail_open.active, required=settings.app_env == "production"
             )
             review_limits: dict[int, asyncio.Semaphore] = {}
-            inputs = Inputs(web, drive=drive, memory=memory, moderator=moderator)
             master_key = decode_key(settings.master_key)
             access = AccessControl(
                 access_repo,
                 owner_ids=settings.owner_ids,
                 beta_reply=beta_reply(settings.beta_invite_url, settings.creator_name),
             )
-            moderation_repo = ModerationRepo(sessions, master_key=master_key)
+            moderation_repo = ModerationRepo(
+                sessions,
+                master_key=master_key,
+                images=BlockedImages(BLOCKED_IMAGES, master_key=master_key),
+            )
             violations = ViolationRecorder(
                 moderation_repo,
                 hash_key=hash_key(master_key),
@@ -588,6 +595,13 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     long_cooldown=timedelta(hours=settings.moderation_long_cooldown_hours),
                 ),
                 excerpt_days=settings.moderation_excerpt_days,
+            )
+            inputs = Inputs(
+                web,
+                drive=drive,
+                memory=memory,
+                moderator=moderator,
+                image_cleared=violations.image_cleared,
             )
             flag_repo = FlagRepo(sessions)
             flags = LayeredFlags(flag_repo, defaults=settings.flags)

@@ -3,7 +3,7 @@
 `agent` 與工具只認得這個 Protocol；實作在 `control/moderation.py`（寫進 `moderation_events`）。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Protocol
 
@@ -37,6 +37,8 @@ class ModerationEvent:
     prompt: str | None = None
     """`target=response` 時的提問：判斷是不是使用者誘導出來的回答。
     `target=image` 時是和圖片一起送出的文字，審核的人用來判斷情況。"""
+    image: tuple[str, bytes] | None = field(default=None, repr=False)
+    """被擋的圖片 `(MIME, 內容)`，只有 `target=image` 才有。"""
 
 
 @dataclass(frozen=True, slots=True)

@@ -3,6 +3,7 @@
 審查事件與自動冷卻也在這裡寫；要不要結束回合由 `AgentLoop` 決定。
 """
 
+import hashlib
 from collections.abc import Callable, Sequence
 
 import structlog
@@ -11,6 +12,7 @@ from shield_ai.agent.events import FileProduced, TurnFailed
 from shield_ai.agent.inbound import InboundMessage
 from shield_ai.inputs.files import LISTING
 from shield_ai.memory.session import place_id
+from shield_ai.providers.base import ImagePart
 from shield_ai.safety.moderation.base import ModerationUnavailable
 from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator, Verdict
@@ -31,7 +33,7 @@ class Review:
         self,
         moderator: Moderator | None,
         violations: ViolationLog | None,
-        blocked_images: Callable[[str], Sequence[tuple[str, Verdict]]] | None,
+        blocked_images: Callable[[str], Sequence[tuple[ImagePart, Verdict]]] | None,
     ) -> None:
         self._moderator = moderator
         self._violations = violations
@@ -98,7 +100,7 @@ class Review:
         `content` 是圖片的 SHA-256。觸發自動冷卻時回傳 `Penalty`，這回合改成告知暫停。"""
         said = inbound.text.partition(LISTING)[0].strip()
         penalty = None
-        for digest, verdict in self._blocked_images(session_id) if self._blocked_images else ():
+        for image, verdict in self._blocked_images(session_id) if self._blocked_images else ():
             event = ModerationEvent(
                 user_id=inbound.user.id,
                 guild_id=inbound.scope.guild_id,
@@ -106,8 +108,9 @@ class Review:
                 session_id=session_id,
                 target="image",
                 verdict=verdict,
-                content=digest,
+                content=hashlib.sha256(image.data).hexdigest(),
                 prompt=said or None,
+                image=(image.media_type, image.data),
             )
             penalty = await report(self._violations, event) or penalty
         return penalty

@@ -185,11 +185,41 @@ async def test_blocked_or_unchecked_image_is_withheld(
         assert inputs.unprocessed("s1") == (f"附件 1 未處理：{note}",)
         # 只有判定 block 的交給 Agent 寫審查事件；審查失敗不是違規
         rejected = inputs.take_blocked("s1")
-        digest = hashlib.sha256(FILES["/p.png"]).hexdigest()
-        assert [(d, v.action) for d, v in rejected] == (
-            [(digest, Action.BLOCK)] if kind == "unsupported" else []
+        image = ImagePart("image/png", FILES["/p.png"])
+        assert [(i, v.action) for i, v in rejected] == (
+            [(image, Action.BLOCK)] if kind == "unsupported" else []
         )
         assert inputs.take_blocked("s1") == ()
+
+
+async def test_image_marked_false_positive_passes(
+    base: str, session: aiohttp.ClientSession
+) -> None:
+    """#691：人工標成誤判的同一張圖放行；這次判成兒少、查不到紀錄時照樣擋下。"""
+    asked: list[tuple[int, str]] = []
+
+    async def released(user_id: int, digest: str) -> bool:
+        asked.append((user_id, digest))
+        return True
+
+    async def broken(user_id: int, digest: str) -> bool:
+        raise RuntimeError
+
+    for category, check, passes in (
+        (Category.THREAT, released, True),
+        (Category.MINORS, released, False),
+        (Category.THREAT, broken, False),
+    ):
+        guard = ImageGuard((CategoryScore(category, 1.0),))
+        moderator = Moderator([guard], [guard])
+        inputs = Inputs(session, moderator=moderator, image_cleared=check)
+        await inputs.prepare("s1", _inbound("看圖", _ref(f"{base}/p.png")))
+        assert bool(inputs.take_images("s1")) is passes
+        assert bool(inputs.take_blocked("s1")) is not passes
+        file = inputs.get("s1", 1)
+        assert file is not None and bool(file.digest) is passes  # 放行的也能修圖
+    digest = hashlib.sha256(FILES["/p.png"]).hexdigest()
+    assert asked == [(_inbound("").user.id, digest)]
 
 
 async def test_fail_open_keeps_image_only_when_image_moderation_is_down(
