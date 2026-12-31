@@ -9,7 +9,8 @@ from xml.etree import ElementTree
 import pytest
 
 from shield_ai.inputs.office import extract
-from shield_ai.tools.slides import MAX_SLIDES, PALETTES, Palette, to_pptx
+from shield_ai.tools.deck import PALETTES, Palette
+from shield_ai.tools.slides import MAX_SLIDES, to_pptx
 
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -18,7 +19,7 @@ TABLE = "| 分級 | 風速 |\n|---|---:|\n| 輕度 | 17.2 |\n| 中度 | 32.7 |"
 
 
 def parts(markdown: str) -> dict[str, ElementTree.Element]:
-    with zipfile.ZipFile(io.BytesIO(to_pptx(markdown))) as file:
+    with zipfile.ZipFile(io.BytesIO(to_pptx(markdown).data)) as file:
         return {name: ElementTree.fromstring(file.read(name)) for name in file.namelist()}
 
 
@@ -29,7 +30,7 @@ def slides(markdown: str) -> list[ElementTree.Element]:
 
 
 def text(markdown: str) -> list[str]:
-    return [chunk.strip() for chunk in extract("pptx", to_pptx(markdown), 1_000_000).chunks]
+    return [chunk.strip() for chunk in extract("pptx", to_pptx(markdown).data, 1_000_000).chunks]
 
 
 def sizes(slide: ElementTree.Element) -> set[int]:
@@ -228,3 +229,86 @@ def test_a_large_deck_is_quick() -> None:
     to_pptx("# 封面\n" + page * (MAX_SLIDES - 1))
 
     assert time.perf_counter() - started < 3
+
+
+POINTS = [
+    "- **溫暖的海水**：提供水氣",
+    "- 地轉偏向力：讓空氣旋轉",
+    "- **高空風穩定：** 結構不會散",
+]
+
+
+def shapes(slide: ElementTree.Element) -> list[str]:
+    return [shape.get("prst", "") for shape in slide.iter(f"{A}prstGeom")]
+
+
+@pytest.mark.parametrize(
+    ("body", "geometry", "count"),
+    [
+        ("\n".join(POINTS), "roundRect", 3),
+        ("1. 生成：水氣上升\n2. 發展：旋轉變快", "ellipse", 2),
+        ("- 3 天：食物份量\n- 26.5°C：海水溫度", "roundRect", 2),
+    ],
+)
+def test_layout_follows_the_content(body: str, geometry: str, count: int) -> None:
+    """模型沒有標版面時，由內容判斷；`{bullets}` 可以指定用條列。"""
+    assert shapes(slides(f"## 標題\n{body}")[0]).count(geometry) == count
+    assert geometry not in shapes(slides(f"## 標題 {{bullets}}\n{body}")[0])
+    assert text(f"## 標題 {{bullets}}\n{body}")[0].startswith("〔投影片 1〕\n標題：標題\n")
+
+
+def test_plain_lists_stay_bullets() -> None:
+    for body in ("- 蘋果\n- 香蕉", "- 只有一項：說明", "1. 第一\n2. 第二", "文字\n- a：b\n- c：d"):
+        assert set(shapes(slides(f"## 標題\n{body}")[0])) == {"rect"}
+
+
+def test_layouts_keep_all_the_text() -> None:
+    cards = text("## 條件\n" + "\n".join(POINTS) + "\n  - 補充\n\n資料來源：[氣象署](https://a.tw)")
+    numbers = text("## 數字 {stats}\n- 3 天：食物\n- 5 公升：水")
+    compare = text("## 不同 {compare}\n### 之前\n- 清水溝\n### 當天\n- 待在室內\n- 看警報")
+
+    assert cards == [
+        "〔投影片 1〕\n標題：條件\n溫暖的海水\n提供水氣\n地轉偏向力\n讓空氣旋轉\n"
+        "高空風穩定\n結構不會散\n補充\n資料來源：氣象署"
+    ]
+    assert numbers == ["〔投影片 1〕\n標題：數字\n3 天\n食物\n5 公升\n水"]
+    assert compare == ["〔投影片 1〕\n標題：不同\n之前\n清水溝\n當天\n待在室內\n看警報"]
+
+
+@pytest.mark.parametrize("name", ["cards", "steps", "stats", "compare"])
+@pytest.mark.parametrize("count", range(1, 8))
+@pytest.mark.parametrize("length", [2, 30, 90, 400])
+def test_layouts_never_go_past_the_page(name: str, count: int, length: int) -> None:
+    item = "### {0}\n- {1}" if name == "compare" else "- {0} 個：{1}"
+    body = "\n".join(item.format(at, "說明" * (length // 2)) for at in range(1, count + 1))
+
+    for page in slides(f"## 標題 {{{name}}}\n{body}\n\n資料來源：某處"):
+        for top, height, right in _frames(page):
+            assert top >= 112 and top + height <= 492.01 and right <= 900.01
+
+
+@pytest.mark.parametrize(
+    ("markdown", "reason"),
+    [
+        ("## 階段 {steps}\n" + "- 一：二\n" * 7, "第 1 張用不了 {steps}，改成條列：要 2 到 5 項"),
+        ("## 表 {cards}\n" + TABLE, "不能有表格"),
+        ("## 數字 {stats}\n- 這是一段很長很長而且沒有數字的說明文字：對", "很短的數字"),
+        ("## 比較 {compare}\n- 一\n- 二", "###"),
+        ("## 流程 {timeline}\n- 一", "沒有 {timeline} 版面，可以用 cards"),
+        ("## 名單\n" + "- 名字\n" * 40, "放不下，分成"),
+        ("## 一\n- a\n" * 5, "第 1 到 5 張都是 bullets 版面"),
+        ("# 封面\n" + "## 一\n1. a：b\n2. c：d\n" * 4 + "# 完", "第 2 到 5 張都是 steps 版面"),
+    ],
+)
+def test_advice_for_the_model(markdown: str, reason: str) -> None:
+    """檔案照樣做得出來，但告訴模型哪一張可以更好。"""
+    deck = to_pptx(markdown)
+
+    assert len(deck.advice) == 1 and reason in deck.advice[0]
+    assert "{" not in extract("pptx", deck.data, 1000).chunks[0]
+
+
+def test_good_decks_get_no_advice() -> None:
+    markdown = f"# 封面 {{warm}}\n## 一\n{TABLE}\n## 二\n" + "\n".join(POINTS) + "\n# 謝謝 {{end}}"
+
+    assert to_pptx(markdown).advice == ()

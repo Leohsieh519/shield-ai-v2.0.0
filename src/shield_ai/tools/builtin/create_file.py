@@ -20,8 +20,9 @@ from pydantic import BaseModel, Field
 
 from shield_ai.agent.events import FileProduced
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.deck import PALETTES
 from shield_ai.tools.excel import to_xlsx
-from shield_ai.tools.slides import PALETTES, to_pptx
+from shield_ai.tools.slides import to_pptx
 from shield_ai.tools.word import to_docx
 
 if TYPE_CHECKING:
@@ -91,7 +92,10 @@ class CreateFileArgs(BaseModel):
             "may only use + - * / ( ), cells of the same sheet, and SUM, AVERAGE, COUNT, MIN, MAX, "
             "ROUND; write plain values for anything else. For .pptx: # is the cover (and later "
             "section pages), each ## is one slide with a few short bullets or one table; end the "
-            f"cover heading with a colour set, one of {', '.join(PALETTES)}: # Title {{ocean}}."
+            f"cover heading with a colour set, one of {', '.join(PALETTES)}: # Title {{ocean}}. "
+            "End a ## heading with a layout to choose one: {steps} for '1. name：detail' lists, "
+            "{cards} for '- name：detail', {stats} for '- 95%：meaning', {compare} for two ### "
+            "groups, {bullets} for a plain list. Use several different layouts."
         ),
         max_length=MAX_CONTENT_CHARS,
     )
@@ -156,13 +160,15 @@ def make_create_file() -> ToolSpec:
                 note = "\n公式算好的結果（回答裡提到時要用同樣的數字）：" + "；".join(results)
         elif args.filename.endswith(".pptx"):
             try:
-                data = await asyncio.to_thread(to_pptx, content)
+                data, advice = await asyncio.to_thread(to_pptx, content)
             except ValueError as exc:
                 return ToolResult(
                     f"還沒有產生 {args.filename}：{exc}。內容已經留著，用 replace 只改那一段就好。",
                     is_error=True,
                 )
             file = FileProduced(args.filename, data=data, source=content)
+            if advice:
+                note = "\n可以用 replace 改得更好的地方：" + "；".join(advice)
         else:
             # 沒有 BOM 時，中文版 Excel 會用 Big5 開 CSV，中文變亂碼
             excel = args.filename.endswith((".csv", ".tsv"))
