@@ -101,6 +101,17 @@ def to_xlsx(markdown: str) -> Workbook:
     return made._replace(advice=advice + made.advice)
 
 
+def chart_data(kind: Kind, columns: list[str], rows: list[list[str]]) -> tuple[Chart, str, bytes]:
+    """簡報的圖表：要畫的資料、工作表名稱、內嵌的 Excel 檔。
+
+    在 PowerPoint 按「編輯資料」打開的就是內嵌的檔案。
+    """
+    header = [plain(cell) for cell in rows[0]]
+    sheet = _Sheet("資料", [[*header], *([_cell(cell) for cell in row] for row in rows[1:])])
+    chart = _picked(kind, columns, sheet, _calculate(sheet, []))
+    return chart, sheet.name, _save([sheet], PALETTES["ocean"]).data
+
+
 def _save(sheets: list[_Sheet], palette: Palette) -> Workbook:
     styles = _Styles(palette)
     results: list[str] = []

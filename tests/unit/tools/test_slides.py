@@ -6,6 +6,7 @@ import time
 import zipfile
 from xml.etree import ElementTree
 
+import openpyxl
 import pytest
 
 from shield_ai.inputs.office import extract
@@ -291,3 +292,45 @@ def test_good_decks_get_no_advice() -> None:
     markdown = f"# 封面 {{warm}}\n## 一\n{TABLE}\n## 二\n" + "\n".join(POINTS) + "\n# 謝謝 {{end}}"
 
     assert to_pptx(markdown).advice == ()
+
+
+QUARTERS = "| 季度 | 今年 |\n|---|---|\n| Q1 | 150 |\n| Q2 | 160 |"
+
+
+def test_chart_on_a_slide() -> None:
+    deck = to_pptx(f"# 封面\n## 今年成長 {{bar}}\n{QUARTERS}\n\n- 每季都進步\n\n資料來源：財報")
+
+    assert deck.advice == ()
+    with zipfile.ZipFile(io.BytesIO(deck.data)) as file:
+        names = file.namelist()
+        chart = ElementTree.fromstring(file.read("ppt/charts/chart1.xml"))
+        assert b'Extension="xlsx"' in file.read("[Content_Types].xml")
+        assert b"../charts/chart1.xml" in file.read("ppt/slides/_rels/slide2.xml.rels")
+        # 在 PowerPoint 按「編輯資料」會打開內嵌的 Excel 檔
+        workbook = file.read("ppt/embeddings/data1.xlsx")
+    assert "ppt/charts/_rels/chart1.xml.rels" in names
+    assert any(one.tag.endswith("}externalData") for one in chart)
+    sheet = openpyxl.load_workbook(io.BytesIO(workbook))["資料"]
+    assert [[cell.value for cell in row] for row in sheet.iter_rows()] == [
+        ["季度", "今年"],
+        ["Q1", 150],
+        ["Q2", 160],
+    ]
+    text = extract("pptx", deck.data, 1000).chunks[1]
+    assert "標題：今年成長" in text and "每季都進步" in text and "資料來源" in text
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        ("- 沒有表格", "要有一個表格"),
+        (f"{QUARTERS}\n\n文字\n\n{QUARTERS}", "只能有一個"),
+        (f"### 小標題\n{QUARTERS}", "不能有小標題"),
+        (f"{QUARTERS}\n" + "- 這一點寫得非常非常長，右邊的空間根本放不下\n" * 9, "重點太多"),
+        (f"{QUARTERS}\n\n" + "這一段文字很長，圖表會被擠得很小。\n\n" * 12, "文字太多"),
+    ],
+)
+def test_chart_that_does_not_fit(content: str, reason: str) -> None:
+    deck = to_pptx(f"# 封面\n## 標題 {{line}}\n{content}")
+
+    assert reason in deck.advice[0] and "畫不了 {line}，改用一般的排法" in deck.advice[0]

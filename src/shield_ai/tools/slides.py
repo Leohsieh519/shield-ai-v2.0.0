@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from itertools import groupby
 from typing import NamedTuple
 
+from shield_ai.tools.charts import KINDS, chart_tag
 from shield_ai.tools.deck import (
     BOTTOM,
     TOP,
@@ -28,7 +29,7 @@ from shield_ai.tools.deck import (
 )
 from shield_ai.tools.office import DIVIDER, INVALID, Unfit, plain, table_cells
 from shield_ai.tools.palette import PALETTES, choose
-from shield_ai.tools.slide_layouts import LAYOUTS, guess, layout
+from shield_ai.tools.slide_layouts import LAYOUTS, draw, guess, layout
 
 _SIZES = (24, 22, 20, 18)
 MAX_SLIDES = 200
@@ -93,7 +94,7 @@ def _repeated(looks: list[tuple[str, int]]) -> list[str]:
             return [
                 f"第 {first} 到 {same[-1][1][1]} 張都是 {name} 版面，看起來會很單調："
                 "有順序的用 {steps}、重點加說明用 {cards}、關鍵數字用 {stats}、"
-                "兩邊對照用 {compare}，或改成表格"
+                "兩邊對照用 {compare}、數字比較用 {bar} 加表格"
             ]
     return []
 
@@ -136,11 +137,22 @@ def _slides(section: _Section, number: int, advice: list[str]) -> tuple[list[Sli
             return [_cover(title, lines, first=first)], "cover"
         # 說明太長，封面放不下：標題自己一張，內容接在後面
         return [_cover(title, [], first=first), *_pages(title, blocks)], "cover"
+    title, kind, columns = chart_tag(title)
+    if kind:
+        slide = _titled(title)
+        try:
+            draw(kind, columns, blocks, slide)
+        except Unfit as reason:
+            advice.append(f"第 {number} 張畫不了 {{{kind}}}，改用一般的排法：{reason}")
+        else:
+            return [slide], kind
     asked = ""
     if found := _TAG.search(title):
         title, asked = title[: found.start()], found[1]
         if asked not in LAYOUTS:
-            advice.append(f"第 {number} 張：沒有 {{{asked}}} 版面，可以用 {'、'.join(LAYOUTS)}")
+            advice.append(
+                f"第 {number} 張：沒有 {{{asked}}} 版面，可以用 {'、'.join(LAYOUTS + KINDS)}"
+            )
             asked = ""
     name = asked or guess(blocks)
     if name and name != "bullets":

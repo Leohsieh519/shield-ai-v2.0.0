@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 from xml.sax.saxutils import escape, quoteattr
 
+from shield_ai.tools.charts import chart_frame
 from shield_ai.tools.office import INLINE, OFFICE, PACKAGE, link_target, package, plain
 from shield_ai.tools.palette import Palette
 
@@ -62,6 +63,15 @@ class Body(NamedTuple):
     anchor: str = "t"
 
 
+class Drawn(NamedTuple):
+    """一張圖表。"""
+
+    xml: str
+    workbook: bytes
+    description: str
+    """替代文字，螢幕閱讀器會唸。"""
+
+
 def plain_text(lines: list[Line], size: float, color: str = "tx1") -> list[Paragraph]:
     """一般的內文；小標題用主色粗體。"""
     return [
@@ -108,12 +118,12 @@ def _table_size(size: float) -> float:
     return size - 4
 
 
-def total_height(blocks: list[Block], size: float) -> float:
+def total_height(blocks: list[Block], size: float, width: float = WIDTH) -> float:
     """這些內容排在同一頁的高度；接續的表格要再放一次欄名。"""
     total = 0.0
     before: Block | None = None
     for block in blocks:
-        total += height_of(block, size)
+        total += height_of(block, size, width)
         if before is None or not together(before, block):
             total += GAP if before else 0
             if isinstance(block, Row) and block.cells is not block.header:
@@ -130,6 +140,8 @@ class Slide:
     dark: bool = False
     shapes: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
+    charts: list[tuple[str, bytes]] = field(default_factory=list)
+    """圖表的 XML 與內嵌的 Excel 檔。"""
 
     def title(self, text: str, size: int) -> None:
         body = self._paragraph(Line(text), size, "bg1" if self.dark else "accent1", bold=True)
@@ -159,6 +171,15 @@ class Slide:
     def bar(self, x: float, y: float, width: float, height: float) -> None:
         """強調色的色條。"""
         self.shapes.append(_shape(self.new_id(), x, y, width, height, "accent2"))
+
+    def chart(self, x: float, y: float, width: float, height: float, made: "Drawn") -> None:
+        self.charts.append((made.xml, made.workbook))
+        self.shapes.append(
+            f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{self.new_id()}" name="圖表" '
+            f"descr={quoteattr(made.description)}/><p:cNvGraphicFramePr/><p:nvPr/>"
+            f"</p:nvGraphicFramePr>{_place(x, y, width, height, 'p')}"
+            f"{chart_frame(f'chart{len(self.charts)}')}</p:graphicFrame>"
+        )
 
     def flow(self, blocks: list[Block], size: float) -> None:
         """由上往下排：相鄰的文字放同一個文字方塊，同一個表格的列放同一個表格。"""
@@ -362,8 +383,10 @@ _SHAPES = {
 
 def save(slides: list[Slide], name: str, palette: Palette) -> bytes:
     numbered = range(1, len(slides) + 1)
-    parts = {
-        "[Content_Types].xml": _content_types(len(slides)),
+    parts: dict[str, str | bytes] = {
+        "[Content_Types].xml": _content_types(
+            len(slides), sum(len(slide.charts) for slide in slides)
+        ),
         "_rels/.rels": _relations([("deck", "officeDocument", "ppt/presentation.xml")]),
         "ppt/presentation.xml": f"<p:presentation {_NAMESPACES}><p:sldMasterIdLst>"
         '<p:sldMasterId id="2147483648" r:id="master"/></p:sldMasterIdLst><p:sldIdLst>'
@@ -391,14 +414,22 @@ def save(slides: list[Slide], name: str, palette: Palette) -> bytes:
         parts[f"ppt/slideLayouts/_rels/slideLayout{at}.xml.rels"] = _relations(
             [("master", "slideMaster", "../slideMasters/slideMaster1.xml")]
         )
+    charts = 0
     for at, slide in enumerate(slides, 1):
         if not slide.dark:
             slide.shapes.append(_page_number(slide.new_id(), str(at)))
         layout = f"../slideLayouts/slideLayout{1 if slide.dark else 2}.xml"
         parts[f"ppt/slides/slide{at}.xml"] = slide.xml()
-        parts[f"ppt/slides/_rels/slide{at}.xml.rels"] = _relations(
-            [("layout", "slideLayout", layout)], slide.links
-        )
+        related = [("layout", "slideLayout", layout)]
+        for n, (xml, workbook) in enumerate(slide.charts, 1):
+            charts += 1
+            related.append((f"chart{n}", "chart", f"../charts/chart{charts}.xml"))
+            parts[f"ppt/charts/chart{charts}.xml"] = xml
+            parts[f"ppt/charts/_rels/chart{charts}.xml.rels"] = _relations(
+                [("book", "package", f"../embeddings/data{charts}.xlsx")]
+            )
+            parts[f"ppt/embeddings/data{charts}.xlsx"] = workbook
+        parts[f"ppt/slides/_rels/slide{at}.xml.rels"] = _relations(related, slide.links)
     return package(parts)
 
 
@@ -517,7 +548,7 @@ def _relations(items: list[tuple[str, str, str]], urls: list[str] | None = None)
     return f'<Relationships xmlns="{PACKAGE}/relationships">{links}</Relationships>'
 
 
-def _content_types(slides: int) -> str:
+def _content_types(slides: int, charts: int) -> str:
     kinds = [
         ("presentation.xml", "presentationml.presentation.main"),
         ("theme/theme1.xml", "theme"),
@@ -526,10 +557,12 @@ def _content_types(slides: int) -> str:
         ("slideLayouts/slideLayout2.xml", "presentationml.slideLayout"),
     ]
     kinds += [(f"slides/slide{at}.xml", "presentationml.slide") for at in range(1, slides + 1)]
+    kinds += [(f"charts/chart{at}.xml", "drawingml.chart") for at in range(1, charts + 1)]
     return (
         f'<Types xmlns="{PACKAGE}/content-types"><Default Extension="rels" '
         'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/><Default Extension="xlsx" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>'
         + "".join(
             f'<Override PartName="/ppt/{name}" ContentType="application/vnd.'
             f'openxmlformats-officedocument.{kind}+xml"/>'
