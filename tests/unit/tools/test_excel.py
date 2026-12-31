@@ -3,6 +3,8 @@
 import datetime as dt
 import io
 import time
+import zipfile
+from xml.etree import ElementTree
 
 import openpyxl
 import pytest
@@ -180,3 +182,43 @@ def test_colours_can_be_chosen() -> None:
     assert "太淺" in to_xlsx(f"# 支出 {{#FFD400}}\n{table}").advice[0]
     with pytest.raises(ValueError, match="沒有「pink」這套配色"):
         to_xlsx(f"# 支出 {{pink}}\n{table}")
+
+
+CHART = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+
+
+@pytest.mark.parametrize("kind", ["bar", "line", "pie"])
+def test_chart_follows_the_cells(kind: str) -> None:
+    made = to_xlsx(
+        f"# 旅費 {{{kind}}} {{forest}}\n| 項目 | 單價 | 晚 | 小計 |\n|---|---|---|---|\n"
+        "| 住宿 | $2,400 | 3 | =B2*C2 |\n| 交通 | $1,490 | 2 | =B3*C3 |\n| 合計 | | | =SUM(D2:D3) |"
+    )
+
+    assert made.advice == ()
+    with zipfile.ZipFile(io.BytesIO(made.data)) as file:
+        chart = ElementTree.fromstring(file.read("xl/charts/chart1.xml"))
+        assert b"<drawing " in file.read("xl/worksheets/sheet1.xml")
+        assert b"/xl/charts/chart1.xml" in file.read("[Content_Types].xml")
+    assert chart.find(f".//{CHART}{kind}Chart") is not None
+    assert [one.text for one in chart.iter(f"{CHART}f")] == [
+        "'旅費'!$D$1",
+        "'旅費'!$A$2:$A$3",
+        "'旅費'!$D$2:$D$3",
+    ]
+    # 公式的結果也要存進圖表，手機預覽才畫得出來
+    assert [one.text for one in chart.findall(f".//{CHART}val//{CHART}v")] == ["7200.0", "2980.0"]
+    sheet = openpyxl.load_workbook(io.BytesIO(made.data)).active
+    assert sheet is not None and sheet.title == "旅費"
+
+
+def test_chart_that_cannot_be_drawn_keeps_the_table() -> None:
+    made = to_xlsx("# 名單 {pie}\n| 姓名 | 備註 |\n|---|---|\n| 甲 | 無 |")
+
+    assert made.advice == ("工作表「名單」沒有畫圖表：圖表要有一欄名稱和至少一欄數字",)
+    assert sheets("# 名單 {pie}\n| 姓名 | 備註 |\n|---|---|\n| 甲 | 無 |")[0]["A2"].value == "甲"
+
+
+def test_filter_button_does_not_cover_the_column_name() -> None:
+    sheet = sheets("| 項目 | 數量 |\n|---|---|\n| a | 1 |")[0]
+
+    assert sheet["B1"].alignment.indent == 2

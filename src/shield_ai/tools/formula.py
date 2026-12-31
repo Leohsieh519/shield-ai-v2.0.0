@@ -5,6 +5,7 @@
 - 結果要一起存進檔案：只有公式時，手機預覽與「受保護的檢視」會是空白。
 """
 
+import datetime as dt
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,6 +23,10 @@ _TOKEN = re.compile(
     r"|(?P<sign>[-+*/(),:]))"
 )
 _CELL = re.compile(r"\$?([A-Z]+)\$?(\d+)")
+
+
+DAY_ZERO = dt.date(1899, 12, 30)
+"""Excel 的日期是從這天起的天數。"""
 
 
 class Format(NamedTuple):
@@ -67,6 +72,30 @@ def column_name(index: int) -> str:
         index, rest = divmod(index - 1, 26)
         name = chr(65 + rest) + name
     return name
+
+
+def display(number: Number) -> str:
+    """使用者在 Excel 看到的樣子，用來算欄寬與告訴模型結果。"""
+    shown = number.format
+    if shown is None:
+        return format(number.value, ".15g")
+    if shown.date:
+        return (DAY_ZERO + dt.timedelta(days=int(number.value))).isoformat()
+    value = number.value * (100 if shown.percent else 1)
+    text = f"{abs(value):{',' if shown.comma else ''}.{shown.decimals}f}"
+    return f"{'-' if value < 0 else ''}{shown.prefix}{text}{shown.suffix}"
+
+
+def format_code(shown: Format | None) -> str:
+    """Excel 的數字格式代碼。"""
+    if shown is None or shown == Format():
+        return "General"
+    if shown.date:
+        return shown.date
+    code = "#,##0" if shown.comma else "0"
+    code += f".{'0' * shown.decimals}" if shown.decimals else ""
+    prefix = f'"{shown.prefix}"' if shown.prefix else ""
+    return prefix + code + (shown.suffix if shown.suffix in ("", "%") else f'"{shown.suffix}"')
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:

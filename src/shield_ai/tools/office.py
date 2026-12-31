@@ -35,6 +35,10 @@ DIVIDER = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 _CELL = re.compile(r"(?<!\\)\|")
 
 
+class Unfit(Exception):
+    """這個版面或圖表放不進這些內容；訊息說明原因，給模型看。"""
+
+
 def link_target(url: str) -> str | None:
     """寫得進檔案的網址；格式錯誤的網址會讓 Office 說整個檔案損毀，所以只留文字。"""
     try:
@@ -68,10 +72,12 @@ def plain(text: str) -> str:
     return INLINE.sub(shown, text)
 
 
-def package(parts: Mapping[str, str]) -> bytes:
-    """檔案裡的路徑 → XML，打包成 Office 檔。"""
+def package(parts: Mapping[str, str | bytes]) -> bytes:
+    """檔案裡的路徑 → XML（或內嵌的檔案），打包成 Office 檔。"""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as file:
-        for name, xml in parts.items():
-            file.writestr(name, f'<?xml version="1.0" encoding="UTF-8"?>\n{xml}')
+        for name, part in parts.items():
+            if isinstance(part, str):
+                part = f'<?xml version="1.0" encoding="UTF-8"?>\n{part}'
+            file.writestr(name, part)
     return buffer.getvalue()
