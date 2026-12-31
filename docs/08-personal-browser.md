@@ -168,7 +168,7 @@ Agent 遇到登入頁 → browser_login("shop.example.com")
 ### 待驗證
 
 - [x] Obscura 有繪製功能的 Linux x86_64 版本，解壓後的大小：**150 MB**（兩個執行檔，glibc ≥ 2.35；2026-12-04 實測，見 09 文件 §4）。放得進，加上 agent-browser（23 MB）後 DB 還有約 165 MB
-- [ ] 一個 session 開常用台灣網站時的記憶體峰值；決定同時 session 數
+- [ ] 一個 session 開常用台灣網站時的記憶體峰值；決定同時 session 數。用 `scripts/measure_browser.py` 在測試主機上量（用法寫在檔案開頭，#707）
 - [x] agent-browser 的執行需求：Rust 原生執行檔（linux-x64 23 MB），**不需要 Node.js**，直接從 GitHub Release 下載即可；每個 `--session` 會各自開一個 daemon（2026-12-04 查 README）
 - [ ] agent-browser 的 `--engine obscura` 實際可用程度（snapshot、截圖、state 匯出匯入）；daemon 本身的記憶體要算進 120 MB 上限
 - [ ] Pterodactyl 的 Python 3.12 映像 glibc 版本 ≥ 2.35（Obscura 需要）：`main.py` 啟動時印出 `platform.libc_ver()`
