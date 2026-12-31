@@ -1,8 +1,9 @@
-"""`/任務` 的「🗓 提醒與排程」頁：暫停、繼續、刪除自己的（01 §5.10、#586）。
+"""`/任務` 的「🗓 提醒與排程」頁：編輯、暫停、繼續、刪除自己的（01 §5.10、#586、#703）。
 
 - 清單每頁 10 個；從選單選一個才看得到完整內容與按鈕，刪除不會一按就誤刪。
 - 內容和私訊裡的任務一樣，在和 bot 的私訊以外不顯示（10 §6.1）。
 - 「📰 每日簡報」是現成的排程範本：填好的內容可以改，送出就建立（本人自己填的，等於已經確認）。
+- 「✏️ 編輯」改內容與時間；改過的內容審查通過才存。不在私訊時表單只有時間。
 - 每次操作都由 `TaskManager` 在伺服器端確認本人。
 """
 
@@ -13,11 +14,14 @@ from typing import Any
 import discord
 from discord import ui
 
+from shield_ai.adapters.discord.settings import Screen
 from shield_ai.adapters.discord.ui import panel, theme
 from shield_ai.scheduler import RUN, Resumed, Rule, TaskManager
 from shield_ai.scheduler.booking import NAMES
+from shield_ai.scheduler.rule import MIN_EVERY, TAIPEI
 from shield_ai.scheduler.source import Source
 from shield_ai.storage.scheduled_tasks import PAUSED, TaskInfo
+from shield_ai.tools.builtin.schedule_task import MAX_MINUTES
 from shield_ai.tools.builtin.tasks import ICONS, MAX_TEXT, when
 
 PAGE = "schedule"
@@ -37,6 +41,10 @@ PAST = "這個只執行一次，時間已經過了。需要的話請刪除後重
 GONE = "這個任務已經結束或刪除了。"
 CREATED = "✅ 已建立，時間到會私訊你。扣點和一般提問相同；不需要時按「刪除」。"
 BAD_TIME = "看不懂這個時間，請用 24 小時制，例如 `08:00`。"
+BAD_DATE = "看不懂這個日期，請用像 `2027-01-05` 這樣的寫法。"
+BAD_EVERY = f"間隔要填 {MIN_EVERY} 到 {MAX_MINUTES} 的分鐘數，例如 `60`。"
+EDITED = "✅ 已儲存。"
+WEEKDAYS = "一二三四五六日"
 EVERY_DAY, WORKDAYS = "daily", "workdays"
 
 
@@ -92,6 +100,13 @@ def _detail(task: TaskInfo, *, dm: bool) -> str:
     return "\n".join(lines)
 
 
+def _time(text: str) -> dt.time | None:
+    try:
+        return dt.datetime.strptime(text.strip(), "%H:%M").time()
+    except ValueError:
+        return None
+
+
 class BriefModal(ui.Modal, title="每日簡報"):
     def __init__(self, view: "SchedulePanel", city: str | None) -> None:
         super().__init__()
@@ -116,21 +131,99 @@ class BriefModal(ui.Modal, title="每日簡報"):
         self.add_item(self.text)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        try:
-            time = dt.datetime.strptime(self.time.value.strip(), "%H:%M").time()
-        except ValueError:
+        time = _time(self.time.value)
+        if time is None:
             await interaction.response.send_message(BAD_TIME, ephemeral=True)
             return
         weekdays = (0, 1, 2, 3, 4) if self.days.values == [WORKDAYS] else ()
         await self._view.book(interaction, self.text.value, Rule(time=time, weekdays=weekdays))
 
 
+class EditModal(ui.Modal):
+    """改一個任務；欄位依時間規則的種類，不在私訊時沒有內容那一欄。"""
+
+    def __init__(self, view: "SchedulePanel", task: TaskInfo, *, dm: bool) -> None:
+        super().__init__(title=f"編輯{NAMES[task.kind]} #{task.id}")
+        self._view, self._task, self._dm = view, task, dm
+        self._rule = rule = Rule.model_validate(task.rule)
+        self.text: ui.TextInput[EditModal] = ui.TextInput(
+            label="想知道什麼變化" if rule.every else "內容",
+            style=discord.TextStyle.paragraph,
+            default=task.prompt,
+            max_length=MAX_TEXT,
+        )
+        self.every: ui.TextInput[EditModal] = ui.TextInput(
+            label="每幾分鐘檢查一次", default=str(rule.every or ""), max_length=5
+        )
+        self.date: ui.TextInput[EditModal] = ui.TextInput(
+            label="日期（年-月-日）", default=str(rule.date or ""), max_length=10
+        )
+        place = "24 小時制" if task.timezone == TAIPEI else task.timezone
+        self.time: ui.TextInput[EditModal] = ui.TextInput(
+            label=f"時間（{place}）",
+            default=f"{rule.time:%H:%M}" if rule.time else "",
+            max_length=5,
+        )
+        self.days: ui.Select[EditModal] = ui.Select(
+            options=[
+                discord.SelectOption(
+                    label=f"星期{name}", value=str(n), default=n in (rule.weekdays or range(7))
+                )
+                for n, name in enumerate(WEEKDAYS)
+            ],
+            max_values=7,
+        )
+        if dm:
+            self.add_item(self.text)
+        if rule.every is not None:
+            self.add_item(self.every)
+            return
+        if rule.date is not None:
+            self.add_item(self.date)
+        self.add_item(self.time)
+        if rule.date is None:
+            self.add_item(ui.Label(text="哪幾天（全選 = 每天）", component=self.days))
+
+    def _parsed(self) -> Rule | str:
+        """填好的時間規則；看不懂時回傳說明。"""
+        old = self._rule
+        if old.every is not None:
+            text = self.every.value.strip()
+            minutes = int(text) if text.isdecimal() else 0
+            return Rule(every=minutes) if MIN_EVERY <= minutes <= MAX_MINUTES else BAD_EVERY
+        time = _time(self.time.value)
+        if time is None or old.time is None:
+            return BAD_TIME
+        if time == old.time.replace(second=0):
+            time = old.time  # 「幾分鐘後」建立的有秒數，表單上看不到
+        if old.date is None:
+            days = tuple(sorted(int(v) for v in self.days.values))
+            return Rule(time=time, weekdays=() if len(days) == 7 else days)
+        try:
+            date = dt.datetime.strptime(self.date.value.strip(), "%Y-%m-%d").date()
+        except ValueError:
+            return BAD_DATE
+        return Rule(time=time, date=date)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        rule = self._parsed()
+        if isinstance(rule, str):
+            await interaction.response.send_message(rule, ephemeral=True)
+            return
+        text = self.text.value.strip() if self._dm else ""
+        changed = text if text and text != self._task.prompt else None
+        await self._view.edit(interaction, self._task.id, changed, rule)
+
+
 class SchedulePanel(ui.LayoutView):
     """按的人自己的提醒與排程。"""
 
-    def __init__(self, tasks: TaskManager, user_id: int, dm: bool, back: Back) -> None:
-        """`back` 回到「進行中的任務」。"""
+    def __init__(
+        self, tasks: TaskManager, screen: Screen, user_id: int, dm: bool, back: Back
+    ) -> None:
+        """`screen` 審查編輯後的內容；`back` 回到「進行中的任務」。"""
         super().__init__(timeout=panel.TIMEOUT_S)
+        self._screen = screen
         self._tasks, self._user_id, self._dm, self._back = tasks, user_id, dm, back
         self._page = 0
         self._selected: int | None = None
@@ -160,7 +253,7 @@ class SchedulePanel(ui.LayoutView):
             items.append(ui.TextDisplay(f"-# {HIDDEN}"))
         if shown:
             select = ui.Select[SchedulePanel](
-                placeholder="選一個來暫停、繼續或刪除…",
+                placeholder="選一個來編輯、暫停或刪除…",
                 custom_id=panel.encode("tasks", PAGE, "pick"),
                 options=[
                     discord.SelectOption(
@@ -187,14 +280,15 @@ class SchedulePanel(ui.LayoutView):
         return items
 
     def _one(self, task: TaskInfo) -> list[ui.Item[Any]]:
+        running = task.status != PAUSED and task.next_run_at is None
         if task.status == PAUSED:
             switch = self._button("resume", "繼續", "▶️", self._resume(task.id), style="success")
         else:
-            running = task.next_run_at is None
             switch = self._button("pause", "暫停", "⏸️", self._pause(task.id), disabled=running)
         return [
             ui.TextDisplay(_detail(task, dm=self._dm)),
             ui.ActionRow(
+                self._button("edit", "編輯", "✏️", self._edit(task), disabled=running),
                 switch,
                 self._button("delete", "刪除", "🗑", self._delete(task.id), style="danger"),
                 self._button("list", "回清單", "↩️", self._unpick),
@@ -254,6 +348,23 @@ class SchedulePanel(ui.LayoutView):
             return
         self._selected = booked.id
         await self._update(interaction, CREATED)
+
+    def _edit(self, task: TaskInfo) -> Callback:
+        async def edit(interaction: discord.Interaction) -> None:
+            await interaction.response.send_modal(EditModal(self, task, dm=self._dm))
+
+        return edit
+
+    async def edit(
+        self, interaction: discord.Interaction, task_id: int, text: str | None, rule: Rule
+    ) -> None:
+        """`text` 是 None 時內容沒改，不用再審查。"""
+        await interaction.response.defer()  # 審查可能超過 Discord 的 3 秒回應期限
+        reason = await self._screen(interaction, text) if text else None
+        if reason is None:
+            reason = await self._tasks.booking.edit(self._user_id, task_id, text, rule)
+        self._notice = reason or EDITED
+        await interaction.edit_original_response(view=await self.render())
 
     def _turn(self, step: int) -> Callback:
         async def turn(interaction: discord.Interaction) -> None:

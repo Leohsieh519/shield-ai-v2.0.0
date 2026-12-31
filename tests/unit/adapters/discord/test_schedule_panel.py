@@ -10,9 +10,12 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.adapters.discord.schedule_panel import (
+    BAD_DATE,
+    BAD_EVERY,
     BAD_TIME,
     CREATED,
     DELETED,
+    EDITED,
     EMPTY,
     GONE,
     HIDDEN,
@@ -20,12 +23,14 @@ from shield_ai.adapters.discord.schedule_panel import (
     PAST,
     RESUMED,
     BriefModal,
+    EditModal,
     SchedulePanel,
 )
 from shield_ai.adapters.discord.tasks_panel import TasksPanel
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.control.access import Decision
 from shield_ai.control.flags import LayeredFlags
+from shield_ai.control.quotas import WATCH_MINUTES
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.scheduler import (
@@ -38,6 +43,8 @@ from shield_ai.scheduler import (
     TaskManager,
     zone,
 )
+from shield_ai.scheduler.booking import CHANGED
+from shield_ai.scheduler.booking import PAST as PAST_TIME
 from shield_ai.scheduler.manager import BY_USER
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.scheduled_tasks import ScheduledTaskRepo
@@ -58,12 +65,21 @@ class World:
         booking = Booking(
             self.repo, self, Incognito(), self.profiles, self.limit, clock=lambda: self.now
         )
+        self.shortest = 30
+        self.refused: str | None = None
+        self.screened: list[str] = []
         self.manager = TaskManager(self.repo, self.flags, booking, clock=lambda: self.now)
 
     async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> Decision:
         return Decision(True)
 
+    async def screen(self, interaction: Any, text: str) -> str | None:
+        self.screened.append(text)
+        return self.refused
+
     async def limit(self, user_id: int, key: str) -> int:
+        if key == WATCH_MINUTES:
+            return self.shortest
         return self.max
 
     async def add(
@@ -82,7 +98,7 @@ class World:
 
     async def panel(self, *, dm: bool = True) -> SchedulePanel:
         back = AsyncMock(return_value="進行中")
-        return await SchedulePanel(self.manager, 1, dm, back).render()
+        return await SchedulePanel(self.manager, self.screen, 1, dm, back).render()
 
 
 @pytest.fixture
@@ -221,7 +237,9 @@ async def test_entry_button_in_tasks_panel(world: World) -> None:
         return False
 
     async def opened() -> str:
-        return dumped(await TasksPanel(lister, stopper, 1, True, world.manager).render())
+        return dumped(
+            await TasksPanel(lister, stopper, 1, True, world.manager, world.screen).render()
+        )
 
     assert "提醒與排程（0）" in await opened()
     # 功能關閉、也沒有任務：不顯示；有任務時還是要能刪除
@@ -230,7 +248,7 @@ async def test_entry_button_in_tasks_panel(world: World) -> None:
     await world.add()
     assert "提醒與排程（1）" in await opened()
 
-    main = await TasksPanel(lister, stopper, 1, True, world.manager).render()
+    main = await TasksPanel(lister, stopper, 1, True, world.manager, world.screen).render()
     edit = AsyncMock()
     [button] = [
         c for c in main.walk_children() if getattr(c, "custom_id", "").endswith("list.schedule")
@@ -308,3 +326,142 @@ async def test_watch_shows_its_source_only_in_dm(world: World) -> None:
     assert "👀" in shown and "每 1 小時檢查一次" in shown and "example.com" in shown
     hidden = dumped(await press(await world.panel(dm=False), "pick", str(task_id)))
     assert "example.com" not in hidden and "有缺額" not in hidden
+
+
+async def open_edit(world: World, task_id: int, *, dm: bool = True) -> EditModal:
+    view = await press(await world.panel(dm=dm), "pick", str(task_id))
+    send = AsyncMock()
+    await find(view, "edit").callback(SimpleNamespace(response=SimpleNamespace(send_modal=send)))
+    assert send.await_args is not None
+    modal = send.await_args.args[0]
+    assert isinstance(modal, EditModal)
+    for field in (modal.text, modal.every, modal.date, modal.time):
+        field._value = str(field.default)
+    modal.days._values = [o.value for o in modal.days.options if o.default]
+    return modal
+
+
+async def save(modal: EditModal) -> tuple[AsyncMock, str]:
+    """送出；回傳 interaction 與更新後的面板文字（沒更新是空的）。"""
+    interaction = AsyncMock()
+    await modal.on_submit(interaction)
+    shown = interaction.edit_original_response.await_args
+    return interaction, dumped(shown.kwargs["view"]) if shown else ""
+
+
+async def test_edit_repeating_task(world: World) -> None:
+    task_id = await world.add(renew_by=NOW + RENEW_EVERY)
+    modal = await open_edit(world, task_id)
+    assert (modal.text.default, modal.time.default) == ("吃藥", "10:00")
+    assert len(modal.days._values) == 7  # 每天 = 全選
+    modal.text._value, modal.time._value, modal.days._values = "喝水", " 8:30 ", ["4", "0"]
+    interaction, text = await save(modal)
+    interaction.response.defer.assert_awaited_once()
+    assert EDITED in text and "喝水" in text and "每週一、五 08:30" in text
+    [task] = await world.repo.owned(1)
+    # 12/24 是星期四：下一次是星期五 08:30
+    assert task.next_run_at == datetime(2026, 12, 25, 0, 30, tzinfo=UTC)
+    assert world.screened == ["喝水"] and task.renew_by == NOW + RENEW_EVERY
+
+
+async def test_edit_one_time_task(world: World) -> None:
+    # 「幾分鐘後」建立的有秒數：只改內容時，時間要完全一樣
+    task_id = await world.add(Rule(date=ONCE.date, time=time(10, 0, 40)))
+    [before] = await world.repo.owned(1)
+    modal = await open_edit(world, task_id)
+    modal.text._value = "喝水"
+    assert EDITED in (await save(modal))[1]
+    [task] = await world.repo.owned(1)
+    assert (task.prompt, task.rule, task.next_run_at) == ("喝水", before.rule, before.next_run_at)
+
+    modal = await open_edit(world, task_id)
+    modal.date._value = "2026-12-30"
+    await save(modal)
+    [task] = await world.repo.owned(1)
+    assert task.next_run_at == datetime(2026, 12, 30, 2, 0, 40, tzinfo=UTC)
+    modal.date._value = "2026-12-01"
+    assert PAST_TIME in (await save(modal))[1]
+    assert (await world.repo.owned(1))[0].next_run_at == task.next_run_at
+    assert world.screened == ["喝水"]  # 內容沒改就不用再審查
+
+
+async def test_edit_watch_interval(world: World) -> None:
+    task_id = await world.add(Rule(every=60), kind=WATCH, text="有缺額就通知")
+    modal = await open_edit(world, task_id)
+    world.now = NOW + timedelta(minutes=50)
+    modal.text._value = "有新缺額就通知"
+    await save(modal)
+    [task] = await world.repo.owned(1)
+    assert task.next_run_at == NOW + timedelta(minutes=60)  # 只改內容不會延後檢查
+    modal.every._value = "15"
+    assert "最短每 30 分鐘一次" in (await save(modal))[1]
+    world.shortest = 15
+    assert "每 15 分鐘檢查一次" in (await save(modal))[1]
+    [task] = await world.repo.owned(1)
+    assert task.next_run_at == world.now + timedelta(minutes=15)
+
+
+@pytest.mark.parametrize(
+    ("rule", "field", "value", "message"),
+    [
+        (DAILY, "time", "25:00", BAD_TIME),
+        (ONCE, "date", "12/30", BAD_DATE),
+        (Rule(every=60), "every", "9", BAD_EVERY),
+        (Rule(every=60), "every", "99999", BAD_EVERY),
+        (Rule(every=60), "every", "一小時", BAD_EVERY),
+    ],
+)
+async def test_edit_bad_input_saves_nothing(
+    world: World, rule: Rule, field: str, value: str, message: str
+) -> None:
+    modal = await open_edit(world, await world.add(rule))
+    getattr(modal, field)._value = value
+    interaction, _ = await save(modal)
+    interaction.response.send_message.assert_awaited_once_with(message, ephemeral=True)
+    assert (await world.repo.owned(1))[0].rule == rule.model_dump(mode="json")
+
+
+async def test_edit_refused_text_is_not_saved(world: World) -> None:
+    modal = await open_edit(world, await world.add())
+    modal.text._value, modal.time._value = "違規內容", "08:00"
+    world.refused = "不符合使用規範"
+    _, text = await save(modal)
+    [task] = await world.repo.owned(1)
+    assert "不符合使用規範" in text and "違規內容" not in text
+    assert (task.prompt, task.rule) == ("吃藥", DAILY.model_dump(mode="json"))
+
+
+async def test_edit_keeps_paused_and_respects_state(world: World) -> None:
+    task_id = await world.add()
+    await world.manager.pause(1, task_id)
+    modal = await open_edit(world, task_id)
+    modal.time._value = "08:00"
+    await save(modal)
+    [task] = await world.repo.owned(1)
+    assert (task.status, task.rule["time"]) == ("paused", "08:00:00")
+    # 不是本人的、已經刪除的都改不到
+    assert await world.manager.booking.edit(2, task_id, "x", DAILY) == CHANGED
+    await world.repo.delete(1, task_id)
+    assert CHANGED in (await save(modal))[1]
+
+
+async def test_running_one_time_task_cannot_be_edited(world: World) -> None:
+    task_id = await world.add(ONCE)
+    modal = await open_edit(world, task_id)
+    [before] = await world.repo.owned(1)
+    [due] = await world.repo.due(REMIND, NOW + timedelta(hours=1))
+    assert await world.repo.claim(due, None)
+    assert find(await press(await world.panel(), "pick", str(task_id)), "edit").disabled
+    assert CHANGED in (await save(modal))[1]
+    # 檢查之後才開始執行的，寫入時也會擋下
+    assert before.next_run_at is not None
+    assert not await world.repo.edit_owned(1, before, "x", before.rule, before.next_run_at)
+
+
+async def test_edit_outside_dm_has_no_content(world: World) -> None:
+    modal = await open_edit(world, await world.add(text="私人的事"), dm=False)
+    assert "私人的事" not in json.dumps(modal.to_dict(), ensure_ascii=False)
+    modal.time._value = "08:00"
+    await save(modal)
+    [task] = await world.repo.owned(1)
+    assert (task.prompt, task.rule["time"]) == ("私人的事", "08:00:00")

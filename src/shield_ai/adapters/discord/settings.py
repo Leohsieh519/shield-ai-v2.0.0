@@ -86,7 +86,7 @@ SettingsOpener = Callable[[discord.Interaction], Awaitable[None]]
 Opener = Callable[[discord.Interaction], Awaitable[None]]
 """從面板開另一個 ephemeral 面板（`/模型`、`/記憶`）。"""
 Screen = Callable[[discord.Interaction, str], Awaitable[str | None]]
-"""自訂提示詞的內容審查：不能存時回傳原因。"""
+"""要長期保存的文字的內容審查：不能存時回傳原因。"""
 
 OPEN_PROMPT = "⚙️ 設定面板只有你看得到，按下面的按鈕開啟。"
 UNSET = "預設"
@@ -94,8 +94,8 @@ DEFAULT = "default"
 """選單裡「預設」的值：存成沒設定（None）。"""
 BAD_TIMEZONE = "看不懂這個時區，請用像 `Asia/Taipei` 這樣的寫法。"
 SAVED = "✅ 已儲存，下一次回答就會套用。其他設定（風格、長度…）可以用 `/設定` 調整。"
-CUSTOM_BLOCKED = "⚠️ 自訂提示詞不符合使用規範，沒有儲存。"
-CUSTOM_UNAVAILABLE = "內容審查暫時無法使用，自訂提示詞沒有儲存，請稍後再試。"
+TEXT_BLOCKED = "⚠️ {what}不符合使用規範，沒有儲存。"
+TEXT_UNAVAILABLE = "內容審查暫時無法使用，{what}沒有儲存，請稍後再試。"
 GUILD_MARK = "（這個伺服器）"
 GUILD_NOTE = (
     "-# 🏠 正在設定只套用在這個伺服器的稱呼與回答風格，沒設定的沿用全部地方；"
@@ -202,17 +202,21 @@ class BasicModal(ui.Modal, title="基本設定"):
         await interaction.response.edit_message(view=self._view.render())
 
 
-def make_screen(moderator: Moderator | None, violations: ViolationLog | None = None) -> Screen:
-    """沒有審查器（只限本機開發）時不審查，和回答的審查一致。"""
+def make_screen(
+    moderator: Moderator | None,
+    violations: ViolationLog | None = None,
+    what: str = "自訂提示詞",
+) -> Screen:
+    """`what` 是給使用者看的名稱。沒有審查器（只限本機開發）時不審查，和回答的審查一致。"""
 
     async def screen(interaction: discord.Interaction, text: str) -> str | None:
         if moderator is None or not text.strip():
             return None
         try:
-            # 自訂提示詞存下來之後每回合都會帶入：fail-open 期間也不放行（02 §4.3）
+            # 存下來之後會一直用到（自訂提示詞每回合都帶入）：fail-open 期間也不放行（02 §4.3）
             verdict = await moderator.check(text, allow_fail_open=False)
         except ModerationUnavailable:
-            return CUSTOM_UNAVAILABLE
+            return TEXT_UNAVAILABLE.format(what=what)
         if verdict.action is Action.ALLOW:
             return None
         if verdict.action is Action.BLOCK and await cleared(violations, interaction.user.id, text):
@@ -230,7 +234,7 @@ def make_screen(moderator: Moderator | None, violations: ViolationLog | None = N
         penalty = await report(violations, event)
         if verdict.action is not Action.BLOCK:
             return None
-        return CUSTOM_BLOCKED if penalty is None else penalty_reply(penalty)
+        return TEXT_BLOCKED.format(what=what) if penalty is None else penalty_reply(penalty)
 
     return screen
 
