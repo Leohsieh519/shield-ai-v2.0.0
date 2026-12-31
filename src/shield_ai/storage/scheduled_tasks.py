@@ -132,8 +132,8 @@ class ScheduledTaskRepo:
         )
 
     async def ran_since(self, user_id: int, kind: str, since: datetime) -> int:
-        """`since` 之後執行過的任務數。每個任務一天最多一次，所以就是次數；做完刪掉的一次性任務
-        不算（每個都是本人按過確認的）。"""
+        """`since` 之後執行過的任務數。每個任務一天最多一次，所以就是次數；做完刪掉的一次性任務，
+        和本人改了時間、同一天又做一次的不算（每次都是本人自己按的）。"""
         async with self._sessions() as session:
             found = await session.scalar(
                 select(func.count())
@@ -269,6 +269,21 @@ class ScheduledTaskRepo:
                 renew_by=renew_by,
                 renew_asked_at=None,
             )
+        )
+
+    async def edit_owned(
+        self, user_id: int, task: TaskInfo, prompt: str, rule: dict[str, Any], next_run_at: datetime
+    ) -> bool:
+        """改內容與時間，狀態不變；讀出 `task` 之後剛好開始執行、暫停或刪除時回傳 False。"""
+        return await self._update(
+            update(ScheduledTaskRow)
+            .where(
+                ScheduledTaskRow.id == task.id,
+                ScheduledTaskRow.user_id == user_id,
+                ScheduledTaskRow.status == task.status,
+                ScheduledTaskRow.next_run_at.is_not_distinct_from(task.next_run_at),
+            )
+            .values(prompt=prompt, rule_json=rule, next_run_at=next_run_at)
         )
 
     async def pause_interrupted(self, kind: str, reason: str) -> int:

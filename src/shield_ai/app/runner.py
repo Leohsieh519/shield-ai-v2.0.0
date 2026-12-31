@@ -260,6 +260,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
             tasks.listed,
             tasks.stop_listed,
             TaskManager(services.scheduled_tasks, services.flags, services.booking),
+            make_screen(services.moderator, services.violations, "任務內容"),
         ),
         profiles=services.profiles,
         settings=open_settings,

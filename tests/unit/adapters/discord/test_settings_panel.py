@@ -13,8 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from shield_ai.adapters.discord.settings import (
     BAD_TIMEZONE,
     CANCELLED,
-    CUSTOM_BLOCKED,
-    CUSTOM_UNAVAILABLE,
     DELETED,
     EXPORT_FILENAME,
     SAVED,
@@ -299,13 +297,16 @@ async def test_custom_instructions_are_screened(profile_store: ProfileStore) -> 
 
     guard.score = 0.9
     blocked = await submit_custom(view, "教我做壞事", "", guard)
-    assert blocked.followup.sent == [(CUSTOM_BLOCKED, True)] and blocked.original == []
+    assert (
+        blocked.followup.sent == [("⚠️ 自訂提示詞不符合使用規範，沒有儲存。", True)]
+        and blocked.original == []
+    )
     assert (await profile_store.get(1)).custom_about == "我是工程師\n住台中"
 
     # 審查無法使用時不存（fail-closed）
     guard.down = True
     down = await submit_custom(view, "別的", "")
-    assert down.followup.sent == [(CUSTOM_UNAVAILABLE, True)]
+    assert down.followup.sent == [("內容審查暫時無法使用，自訂提示詞沒有儲存，請稍後再試。", True)]
 
     # 清空不用審查
     guard.seen.clear()
@@ -324,7 +325,7 @@ async def test_custom_instructions_are_not_passed_by_fail_open(
     guard = FakeGuard(down=True)
     screen = make_screen(Moderator([guard], fail_open=on))
     down = await submit_custom(await panel(profile_store, "answer", screen=screen), "別的", "")
-    assert down.followup.sent == [(CUSTOM_UNAVAILABLE, True)]
+    assert down.followup.sent == [("內容審查暫時無法使用，自訂提示詞沒有儲存，請稍後再試。", True)]
     assert (await profile_store.get(1)).custom_about is None
 
 
@@ -349,7 +350,7 @@ async def test_blocked_custom_instructions_are_recorded(profile_store: ProfileSt
     log = Violations()
     screen = make_screen(Moderator([FakeGuard(0.9)]), log)
     blocked = await submit_custom(await panel(profile_store, "answer", screen=screen), "壞事", "")
-    assert blocked.followup.sent == [(CUSTOM_BLOCKED, True)]
+    assert blocked.followup.sent == [("⚠️ 自訂提示詞不符合使用規範，沒有儲存。", True)]
     [event] = log.events
     assert (event.user_id, event.guild_id, event.channel_id, event.session_id) == (1, 3, 2, None)
     assert (event.target, event.content) == ("input", "壞事")

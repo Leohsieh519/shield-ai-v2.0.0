@@ -19,6 +19,7 @@ from discord import app_commands, ui
 from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.schedule_panel import SchedulePanel
+from shield_ai.adapters.discord.settings import Screen
 from shield_ai.adapters.discord.ui import ids, panel, theme
 from shield_ai.scheduler import TaskManager
 from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING
@@ -91,11 +92,12 @@ class TasksPanel(ui.LayoutView):
         user_id: int,
         dm: bool,
         scheduled: TaskManager | None = None,
+        screen: Screen | None = None,
     ) -> None:
         super().__init__(timeout=panel.TIMEOUT_S)
         self._lister, self._stopper = lister, stopper
         self._user_id, self._dm = user_id, dm
-        self._scheduled = scheduled
+        self._scheduled, self._screen = scheduled, screen
         self._notice: str | None = None
         self._stopping: set[str] = set()
         """這個面板上按過停止的執行中任務：做完目前這一步前 DB 還有紀錄，不要再列出來。"""
@@ -129,8 +131,8 @@ class TasksPanel(ui.LayoutView):
 
     async def _schedule_row(self) -> list[ui.Item[Any]]:
         """到「提醒與排程」頁的按鈕；功能關閉而且沒有任何任務時不顯示。"""
-        manager = self._scheduled
-        if manager is None:
+        manager, screen = self._scheduled, self._screen
+        if manager is None or screen is None:
             return []
         count = len(await manager.listed(self._user_id))
         if not count and not await manager.enabled(self._user_id):
@@ -143,7 +145,7 @@ class TasksPanel(ui.LayoutView):
 
         async def show(interaction: discord.Interaction) -> None:
             self._notice = None
-            view = SchedulePanel(manager, self._user_id, self._dm, self.render)
+            view = SchedulePanel(manager, screen, self._user_id, self._dm, self.render)
             await interaction.response.edit_message(view=await view.render())
 
         button.callback = show  # type: ignore[method-assign]
@@ -165,11 +167,14 @@ class TasksPanel(ui.LayoutView):
 
 
 def make_panel_opener(
-    lister: TaskLister, stopper: TaskStopper, scheduled: TaskManager | None = None
+    lister: TaskLister,
+    stopper: TaskStopper,
+    scheduled: TaskManager | None = None,
+    screen: Screen | None = None,
 ) -> PanelOpener:
     async def open_panel(interaction: discord.Interaction) -> None:
         dm = interaction.context.dm_channel
-        view = TasksPanel(lister, stopper, interaction.user.id, dm, scheduled)
+        view = TasksPanel(lister, stopper, interaction.user.id, dm, scheduled, screen)
         await interaction.response.send_message(view=await view.render(), ephemeral=True)
 
     return open_panel
