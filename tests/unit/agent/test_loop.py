@@ -1639,6 +1639,28 @@ async def test_tool_files_are_moderated() -> None:
     assert len(provider.requests) == 1
 
 
+async def test_converted_files_are_moderated_by_their_source() -> None:
+    """Word 檔直接讀是亂碼，審查要看轉換前的文字（#698）。"""
+    guard = GuardStub("壞內容")
+    provider = FakeProvider(calls(("c1", "make", {"value": "x"})), text("不該被呼叫"))
+    tool = file_tool(FileProduced("a.docx", data=b"PK\xff\xfe", source="壞內容"))
+    events = await run(provider, [tool], moderator=Moderator([guard]))
+    assert events[-1] == REMOVED
+    assert not any(isinstance(e, FileProduced) for e in events)
+
+
+async def test_files_that_cannot_be_reviewed_are_not_sent() -> None:
+    provider = FakeProvider(calls(("c1", "make", {"value": "x"})), text("不該被呼叫"))
+    tool = file_tool(FileProduced("a.docx", data=b"PK\xff\xfe"))
+    moderator = Moderator([GuardStub()])
+    loop = AgentLoop(provider, model="m", tools=[tool], system_prompt="s", moderator=moderator)
+    events = []
+    with pytest.raises(UnicodeDecodeError):
+        async for e in loop.run_turn(INBOUND, session_id="s1"):
+            events.append(e)
+    assert not any(isinstance(e, FileProduced) for e in events)
+
+
 async def test_tool_files_moderation_unavailable_fails_closed() -> None:
     guard = GuardStub()
     provider = FakeProvider(calls(("c1", "make", {"value": "x"})), text("不該被呼叫"))

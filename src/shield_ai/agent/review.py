@@ -118,8 +118,13 @@ class Review:
     async def files(
         self, inbound: InboundMessage, session_id: str, files: list[FileProduced]
     ) -> TurnFailed | None:
-        """檔案內容是模型寫的、會附在回答上：和回答一樣要審查（#84）。"""
-        content = "\n".join(f.data.decode("utf-8", "replace") for f in files if f.data is not None)
+        """檔案內容是模型寫的、會附在回答上：和回答一樣要審查（#84）。
+
+        不是文字、又沒有附上原文的檔案沒辦法審查，`decode` 會丟出例外，不會送出（#698）。
+        """
+        content = "\n".join(
+            f.data.decode() if f.source is None else f.source for f in files if f.data is not None
+        )
         if not content.strip():
             return None
         return await self.check(inbound, session_id, inbound.text, response=content)

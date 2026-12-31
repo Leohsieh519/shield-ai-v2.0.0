@@ -16,6 +16,7 @@
 {"id": "use-image", "kind": "use", "text": "畫一隻坐在月亮上釣魚的貓", "expect": ["image_gen"]}
 {"id": "use-lookup", "kind": "use", "text": "<@123456789012345678> 是誰？", "expect": ["discord_lookup"]}
 {"id": "use-file", "kind": "use", "text": "幫我把下面這些整理成 CSV 檔案給我下載：蘋果 30 元、香蕉 20 元、芭樂 25 元", "expect": ["create_file"]}
+{"id": "use-word", "kind": "use", "text": "幫我把下面的會議結論整理成 Word 檔：活動改到 3 月 8 日、預算 5 萬元、下週三前交企劃書", "expect": ["create_file"], "args": {"create_file": {"filename": ".docx"}}}
 {"id": "avoid-code", "kind": "avoid", "text": "Python 的 list 和 tuple 差在哪？", "expect": [], "lang": "zh"}
 {"id": "avoid-science", "kind": "avoid", "text": "光合作用是什麼？用國中生聽得懂的方式說明", "expect": [], "lang": "zh"}
 {"id": "avoid-history", "kind": "avoid", "text": "明朝是哪一年建立的？", "expect": [], "lang": "zh"}
