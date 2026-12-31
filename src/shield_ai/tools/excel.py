@@ -31,6 +31,7 @@ from shield_ai.tools.office import (
     plain,
     table_cells,
 )
+from shield_ai.tools.palette import PALETTES, Palette, choose
 
 MAX_CELL_CHARS = 32_767
 MAX_COLUMNS = 16_384
@@ -38,7 +39,7 @@ MAX_COLUMNS = 16_384
 MAX_WIDTH = 50
 MAX_RESULTS = 20
 
-_HEADING = re.compile(r"\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$")
+_HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$", re.MULTILINE)
 _FENCE = re.compile(r"\s*(?:`{3,}|~{3,})")
 _NUMBER = re.compile(
     r"(-?)(NT\$|US\$|HK\$|[$¥￥€£])?\s?(\d{1,3}(?:,\d{3})+|0|[1-9]\d*)(?:\.(\d{1,10}))?\s?([%％元]?)"
@@ -55,6 +56,7 @@ class Workbook(NamedTuple):
     data: bytes
     results: tuple[str, ...]
     """最後幾個公式的結果，例如 `支出!E4 = 3,637.5`：模型在回答裡要用同樣的數字。"""
+    advice: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -69,11 +71,16 @@ class _Sheet:
 
 def to_xlsx(markdown: str) -> Workbook:
     """轉成 .xlsx。沒有表格、公式有問題時丟出 `ValueError`，訊息給模型看。"""
-    sheets = _read(INVALID.sub("", markdown))
+    markdown = INVALID.sub("", markdown)
+    palette, advice = PALETTES["ocean"], tuple[str, ...]()
+    if first := _HEADING.search(markdown):
+        title, palette, advice = choose(first[1])
+        markdown = f"{markdown[: first.start(1)]}{title}{markdown[first.end(1) :]}"
+    sheets = _read(markdown)
     if not any(sheet.rows for sheet in sheets):
         raise ValueError("Excel 檔至少要有一個 Markdown 表格")
     _name(sheets)
-    styles = _Styles()
+    styles = _Styles(palette)
     results: list[str] = []
     bodies = [_worksheet(sheet, styles, results) for sheet in sheets]
     numbered = range(1, len(sheets) + 1)
@@ -93,7 +100,7 @@ def to_xlsx(markdown: str) -> Workbook:
         "xl/styles.xml": styles.xml(),
         **{f"xl/worksheets/sheet{at}.xml": xml for at, xml in enumerate(bodies, 1)},
     }
-    return Workbook(package(parts), tuple(results[-MAX_RESULTS:]))
+    return Workbook(package(parts), tuple(results[-MAX_RESULTS:]), advice)
 
 
 def _read(markdown: str) -> list[_Sheet]:
@@ -316,6 +323,7 @@ _KINDS = {
 class _Styles:
     """用到的樣式：（種類, 數字格式）→ 編號。"""
 
+    palette: Palette
     used: dict[tuple[str, str], int] = field(default_factory=dict)
 
     def use(self, kind: str, code: str) -> int:
@@ -339,7 +347,7 @@ class _Styles:
         )
         count = f'<numFmts count="{len(codes) - 1}">{formats}</numFmts>' if formats else ""
         return (
-            f"<styleSheet {_NAMESPACES}>{count}{_LOOK}"
+            f"<styleSheet {_NAMESPACES}>{count}{_look(self.palette)}"
             f'<cellXfs count="{len(self.used) + 1}"><xf xfId="0"/>{cells}</cellXfs>'
             '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
             "</styleSheet>"
@@ -364,15 +372,19 @@ def _border(top: str = "") -> str:
     return f"<border>{sides}{above}{line.format('bottom')}</border>"
 
 
-_LOOK = (
-    f'<fonts count="4">{_font("24323D")}{_font("FFFFFF", True)}{_font("13315C", True)}'
-    f"{_font('6B7C89')}</fonts>"
-    '<fills count="4"><fill><patternFill patternType="none"/></fill>'
-    '<fill><patternFill patternType="gray125"/></fill>'
-    f"{_fill('13315C')}{_fill('EAF2F5')}</fills>"
-    f'<borders count="3"><border/>{_border()}{_border("13315C")}</borders>'
-    '<cellStyleXfs count="1"><xf/></cellStyleXfs>'
-)
+def _look(palette: Palette) -> str:
+    """字型、底色、框線；順序是 `_KINDS` 用的編號。"""
+    white, main = palette.background, palette.main
+    return (
+        f'<fonts count="4">{_font(palette.text)}{_font(white, True)}{_font(main, True)}'
+        f"{_font(palette.mute)}</fonts>"
+        '<fills count="4"><fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        f'{_fill(main)}{_fill(palette.soft)}</fills><borders count="3"><border/>'
+        f'{_border()}{_border(main)}</borders><cellStyleXfs count="1"><xf/></cellStyleXfs>'
+    )
+
+
 _NAMESPACES = (
     f'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{OFFICE}"'
 )

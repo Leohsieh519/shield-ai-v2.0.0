@@ -11,25 +11,7 @@ from typing import NamedTuple
 from xml.sax.saxutils import escape, quoteattr
 
 from shield_ai.tools.office import INLINE, OFFICE, PACKAGE, link_target, package, plain
-
-
-class Palette(NamedTuple):
-    text: str
-    background: str
-    dark: str
-    """封面與章節頁的底色。"""
-    soft: str
-    main: str
-    accent: str
-    mute: str
-
-
-PALETTES = {
-    "ocean": Palette("24323D", "FFFFFF", "0B2545", "EAF2F5", "13315C", "14807F", "5F707D"),
-    "forest": Palette("26332D", "FFFFFF", "17352B", "EBF2EC", "1F4D3D", "A8761A", "5F7067"),
-    "warm": Palette("3B2A25", "FFFBF5", "4A1D1F", "F8EBDD", "7A2E2E", "C2601A", "7D665D"),
-    "grape": Palette("2E2838", "FFFFFF", "2A1A4A", "F1EDF8", "4B2E83", "C2407A", "6E6680"),
-}
+from shield_ai.tools.palette import Palette
 
 LEFT, WIDTH = 60, 840
 TOP, BOTTOM = 112, 492
@@ -263,7 +245,7 @@ class Slide:
             # 不用自動編號：手機預覽不理會從幾開始，分到下一張時會從 1 重來
             hanging = _emu(size * 1.6)
             marker += f'<a:tabLst><a:tab pos="{indent}" algn="l"/></a:tabLst>'
-            number = _run(f"{line.kind}.\t", style._replace(color="accent2", bold=True))
+            number = _run(f"{line.kind}.\t", style._replace(color="accent1", bold=True))
         return (
             f'<a:p><a:pPr marL="{indent}" indent="{-hanging}" algn="{align}">'
             f'<a:lnSpc><a:spcPts val="{round(size * LINE * 100)}"/></a:lnSpc>'
@@ -500,10 +482,10 @@ def _theme(palette: Palette) -> str:
         "accent1": palette.main,
         "accent2": palette.accent,
         "accent3": palette.mute,
-        "accent4": palette.dark,
+        "accent4": palette.on_accent,
         "accent5": palette.text,
         "accent6": palette.soft,
-        "hlink": palette.accent,
+        "hlink": palette.main,
         "folHlink": palette.mute,
     }
     scheme = "".join(f'<a:{k}><a:srgbClr val="{v}"/></a:{k}>' for k, v in colors.items())
