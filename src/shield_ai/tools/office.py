@@ -7,6 +7,7 @@ import io
 import re
 import zipfile
 from collections.abc import Mapping
+from urllib.parse import quote, urlsplit
 
 OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PACKAGE = "http://schemas.openxmlformats.org/package/2006"
@@ -32,6 +33,17 @@ INLINE = re.compile(
 DIVIDER = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
 """表格欄名下面的分隔線。"""
 _CELL = re.compile(r"(?<!\\)\|")
+
+
+def link_target(url: str) -> str | None:
+    """寫得進檔案的網址；格式錯誤的網址會讓 Office 說整個檔案損毀，所以只留文字。"""
+    try:
+        parts = urlsplit(url)
+        if not parts.hostname or parts.port == 0:
+            return None
+    except ValueError:
+        return None
+    return re.sub(r'[<>"{}|\\^`]', lambda found: quote(found[0]), url)
 
 
 def table_cells(line: str) -> list[str]:
