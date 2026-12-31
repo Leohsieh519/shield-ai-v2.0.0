@@ -25,7 +25,7 @@ from shield_ai.tools.deck import (
     plain_text,
     text_width,
 )
-from shield_ai.tools.office import plain
+from shield_ai.tools.office import Unfit, plain
 
 _BETWEEN = 20
 """方塊之間的距離。"""
@@ -36,10 +36,6 @@ _SIZES = ((24, 20), (22, 18), (20, 16))
 _BOLD_HEAD = re.compile(r"\*\*(.{1,60}?)\*\*\s*(?:[：:]|[-–—]+\s)?\s*(.*)", re.DOTALL)
 _PLAIN_HEAD = re.compile(r"([^：。，]{1,24})(?:：|:\s)\s*(.+)", re.DOTALL)
 _FIGURE = re.compile(r"[^\d]{0,4}\d[\d,.]*.{0,6}")
-
-
-class Unfit(Exception):
-    """這個版面放不進這些內容；訊息說明原因。"""
 
 
 class _Item(NamedTuple):

@@ -11,7 +11,19 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 from xml.sax.saxutils import escape, quoteattr
 
+from shield_ai.tools.charts import (
+    CHART_TAG,
+    TOTAL,
+    Chart,
+    Kind,
+    Look,
+    chart_frame,
+    chart_tag,
+    chart_xml,
+    pick,
+)
 from shield_ai.tools.formula import (
+    DAY_ZERO,
     FUNCTIONS,
     Calculator,
     Cell,
@@ -20,6 +32,8 @@ from shield_ai.tools.formula import (
     FormulaError,
     Number,
     column_name,
+    display,
+    format_code,
     normalized,
 )
 from shield_ai.tools.office import (
@@ -27,6 +41,7 @@ from shield_ai.tools.office import (
     INVALID,
     OFFICE,
     PACKAGE,
+    Unfit,
     package,
     plain,
     table_cells,
@@ -47,8 +62,6 @@ _NUMBER = re.compile(
 _DATE = re.compile(r"(\d{4})([-/])(\d{1,2})\2(\d{1,2})")
 _FIRST_DAY = dt.date(1900, 3, 1)
 """更早的日期 Excel 會差一天（它以為 1900 年是閏年），所以留成文字。"""
-_DAY_ZERO = dt.date(1899, 12, 30)
-_TOTAL = re.compile(r"(?:合計|總計|總和|小計|平均|total|sum|average)\s*[:：]?", re.IGNORECASE)
 _RATIO = re.compile(r"[%％]|[佔占]比|比例|比率|百分比|率$")
 
 
@@ -65,6 +78,9 @@ class _Sheet:
     rows: list[list[Cell]] = field(default_factory=list)
     """第一列是欄名；沒有表格時是空的。"""
     notes: list[str] = field(default_factory=list)
+    chart: Kind | None = None
+    columns: list[str] = field(default_factory=list)
+    """圖表要用的欄名；空的就自己判斷。"""
     open: bool = False
     """後面的表格列還接在這個表格下面；中間有其他文字就不接。"""
 
@@ -74,18 +90,37 @@ def to_xlsx(markdown: str) -> Workbook:
     markdown = INVALID.sub("", markdown)
     palette, advice = PALETTES["ocean"], tuple[str, ...]()
     if first := _HEADING.search(markdown):
-        title, palette, advice = choose(first[1])
-        markdown = f"{markdown[: first.start(1)]}{title}{markdown[first.end(1) :]}"
+        chart = "".join(one[0] for one in CHART_TAG.finditer(first[1]))
+        title, palette, advice = choose(CHART_TAG.sub("", first[1]))
+        markdown = f"{markdown[: first.start(1)]}{title}{chart}{markdown[first.end(1) :]}"
     sheets = _read(markdown)
     if not any(sheet.rows for sheet in sheets):
         raise ValueError("Excel 檔至少要有一個 Markdown 表格")
     _name(sheets)
+    made = _save(sheets, palette)
+    return made._replace(advice=advice + made.advice)
+
+
+def _save(sheets: list[_Sheet], palette: Palette) -> Workbook:
     styles = _Styles(palette)
     results: list[str] = []
-    bodies = [_worksheet(sheet, styles, results) for sheet in sheets]
+    notes: list[str] = []
+    drawings: dict[int, str] = {}
+    colours = (palette.main, palette.accent, palette.mute)
+    look = Look(colours, palette.text, palette.soft, "FFFFFF", 11)
+    bodies: list[str] = []
+    for at, sheet in enumerate(sheets, 1):
+        calculated = _calculate(sheet, results)
+        if sheet.chart:
+            try:
+                chart = _picked(sheet.chart, sheet.columns, sheet, calculated)
+                drawings[at] = chart_xml(chart, sheet.name, look)
+            except Unfit as reason:
+                notes.append(f"工作表「{sheet.name}」沒有畫圖表：{reason}")
+        bodies.append(_worksheet(sheet, calculated, styles, drawn=at in drawings))
     numbered = range(1, len(sheets) + 1)
     parts = {
-        "[Content_Types].xml": _content_types(len(sheets)),
+        "[Content_Types].xml": _content_types(len(sheets), list(drawings)),
         "_rels/.rels": _relations([("workbook", "officeDocument", "xl/workbook.xml")]),
         "xl/workbook.xml": f"<workbook {_NAMESPACES}><sheets>"
         + "".join(
@@ -100,7 +135,16 @@ def to_xlsx(markdown: str) -> Workbook:
         "xl/styles.xml": styles.xml(),
         **{f"xl/worksheets/sheet{at}.xml": xml for at, xml in enumerate(bodies, 1)},
     }
-    return Workbook(package(parts), tuple(results[-MAX_RESULTS:]), advice)
+    for at, xml in drawings.items():
+        parts[f"xl/worksheets/_rels/sheet{at}.xml.rels"] = _relations(
+            [("drawing", "drawing", f"../drawings/drawing{at}.xml")]
+        )
+        parts[f"xl/drawings/drawing{at}.xml"] = _drawing(sheets[at - 1])
+        parts[f"xl/drawings/_rels/drawing{at}.xml.rels"] = _relations(
+            [("chart", "chart", f"../charts/chart{at}.xml")]
+        )
+        parts[f"xl/charts/chart{at}.xml"] = xml
+    return Workbook(package(parts), tuple(results[-MAX_RESULTS:]), tuple(notes))
 
 
 def _read(markdown: str) -> list[_Sheet]:
@@ -115,7 +159,8 @@ def _read(markdown: str) -> list[_Sheet]:
         if not line.strip() or _FENCE.match(line):
             continue
         if heading := _HEADING.match(line):
-            sheets.append(_Sheet(plain(heading[1])))
+            title, chart, columns = chart_tag(heading[1])
+            sheets.append(_Sheet(plain(title), chart=chart, columns=columns))
         elif "|" in line and DIVIDER.match(following):
             if sheet.rows:  # 同一個標題下的第二個表格
                 sheet = _Sheet(sheet.name)
@@ -173,21 +218,50 @@ def _cell(raw: str) -> Cell:
             return text
         if date >= _FIRST_DAY:
             code = f"yyyy{mark}{'m' * len(month)}{mark}{'d' * len(day)}"
-            return Number((date - _DAY_ZERO).days, Format(date=code))
+            return Number((date - DAY_ZERO).days, Format(date=code))
     return text
 
 
-def _worksheet(sheet: _Sheet, styles: "_Styles", results: list[str]) -> str:
+def _picked(
+    kind: Kind, columns: list[str], sheet: _Sheet, calculated: dict[tuple[int, int], Number]
+) -> Chart:
+    header = [str(cell) for cell in sheet.rows[0]] if sheet.rows else []
+    rows = [
+        [calculated.get((y, x)) or cell for x, cell in enumerate(row)]
+        for y, row in enumerate(sheet.rows[1:], 1)
+    ]
+    values = [[cell for cell in row if not isinstance(cell, Formula)] for row in rows]
+    return pick(kind, header, values, columns)
+
+
+def _drawing(sheet: _Sheet) -> str:
+    """圖表放在表格右邊，隔一欄、從第 2 列開始（第 1 列是凍結的）；表格往下加資料時不會蓋到。"""
+    column = max(len(row) for row in sheet.rows) + 1
+    return (
+        '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:oneCellAnchor>'
+        f"<xdr:from><xdr:col>{column}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row>"
+        '<xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="6096000" cy="3429000"/>'
+        '<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="圖表"/>'
+        '<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/>'
+        '<a:ext cx="0" cy="0"/></xdr:xfrm>'
+        f"{chart_frame('chart')}</xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>"
+        "</xdr:wsDr>"
+    )
+
+
+def _worksheet(
+    sheet: _Sheet, calculated: dict[tuple[int, int], Number], styles: "_Styles", *, drawn: bool
+) -> str:
     columns = max((len(row) for row in sheet.rows), default=1)
     if columns > MAX_COLUMNS:
         raise ValueError(f"工作表「{sheet.name}」的欄數太多")
-    calculated = _calculate(sheet, results)
     widths = [8.0] * columns
     lines: list[str] = []
     data_end = len(sheet.rows)
     for y, row in enumerate(sheet.rows):
         label = row[0] if isinstance(row[0], str) else ""
-        kind = "header" if y == 0 else "total" if _TOTAL.fullmatch(label) else "body"
+        kind = "header" if y == 0 else "total" if TOTAL.fullmatch(label) else "body"
         if kind == "total" and data_end == len(sheet.rows):
             data_end = y
         cells: list[str] = []
@@ -200,7 +274,8 @@ def _worksheet(sheet: _Sheet, styles: "_Styles", results: list[str]) -> str:
             assert not isinstance(value, Formula)
             shown = display(value) if isinstance(value, Number) else value
             longest = max((_width(part) for part in shown.split("\n")), default=0)
-            widths[x] = max(widths[x], min(longest + 4, MAX_WIDTH))
+            spare = 7 if y == 0 else 4  # 欄名旁邊要放篩選按鈕
+            widths[x] = max(widths[x], min(longest + spare, MAX_WIDTH))
             formula = row[x] if (y, x) in calculated else None
             cells.append(_cell_xml(f"{column_name(x)}{y + 1}", value, formula, looks, styles))
         lines.append(f'<row r="{y + 1}">{"".join(cells)}</row>')
@@ -218,7 +293,8 @@ def _worksheet(sheet: _Sheet, styles: "_Styles", results: list[str]) -> str:
     )
     return (
         f"<worksheet {_NAMESPACES}>{frozen if sheet.rows else ''}<cols>{sizes}</cols>"
-        f"<sheetData>{''.join(lines)}</sheetData>{filtered if data_end > 1 else ''}</worksheet>"
+        f"<sheetData>{''.join(lines)}</sheetData>{filtered if data_end > 1 else ''}"
+        f"{'<drawing r:id="drawing"/>' if drawn else ''}</worksheet>"
     )
 
 
@@ -265,18 +341,6 @@ def _places(value: float, shown: Format) -> int:
     return next((at for at in steps if abs(value - round(value, at)) < 1e-9), most)
 
 
-def display(number: Number) -> str:
-    """使用者在 Excel 看到的樣子，用來算欄寬與告訴模型結果。"""
-    shown = number.format
-    if shown is None:
-        return format(number.value, ".15g")
-    if shown.date:
-        return (_DAY_ZERO + dt.timedelta(days=int(number.value))).isoformat()
-    value = number.value * (100 if shown.percent else 1)
-    text = f"{abs(value):{',' if shown.comma else ''}.{shown.decimals}f}"
-    return f"{'-' if value < 0 else ''}{shown.prefix}{text}{shown.suffix}"
-
-
 def _width(text: str) -> int:
     return sum(2 if ord(letter) > 0x2E7F else 1 for letter in text)
 
@@ -285,7 +349,7 @@ def _cell_xml(
     at: str, value: Number | str, formula: Cell | None, kind: str, styles: "_Styles"
 ) -> str:
     shown = value.format if isinstance(value, Number) else None
-    style = styles.use(kind, _code(shown))
+    style = styles.use(kind, format_code(shown))
     if isinstance(value, Number):
         written = f"<f>{escape(normalized(formula))}</f>" if isinstance(formula, Formula) else ""
         return f'<c r="{at}" s="{style}">{written}<v>{value.value!r}</v></c>'
@@ -297,22 +361,11 @@ def _cell_xml(
     return f'<c r="{at}" s="{style}" t="inlineStr"><is>{text}</is></c>'
 
 
-def _code(shown: Format | None) -> str:
-    """Excel 的數字格式代碼。"""
-    if shown is None or shown == Format():
-        return "General"
-    if shown.date:
-        return shown.date
-    code = "#,##0" if shown.comma else "0"
-    code += f".{'0' * shown.decimals}" if shown.decimals else ""
-    prefix = f'"{shown.prefix}"' if shown.prefix else ""
-    return prefix + code + (shown.suffix if shown.suffix in ("", "%") else f'"{shown.suffix}"')
-
-
 _KINDS = {
     # 字型、底色、框線、對齊
     "header": (1, 2, 1, 'vertical="center" wrapText="1"'),
-    "header-number": (1, 2, 1, 'horizontal="right" vertical="center" wrapText="1"'),
+    # 往左縮排：格子右邊有篩選按鈕，會蓋住靠右的欄名
+    "header-number": (1, 2, 1, 'horizontal="right" indent="2" vertical="center" wrapText="1"'),
     "body": (0, 0, 1, 'vertical="center" wrapText="1"'),
     "total": (2, 3, 2, 'vertical="center" wrapText="1"'),
     "note": (3, 0, 0, 'vertical="center"'),
@@ -398,16 +451,18 @@ def _relations(items: list[tuple[str, str, str]]) -> str:
     return f'<Relationships xmlns="{PACKAGE}/relationships">{links}</Relationships>'
 
 
-def _content_types(sheets: int) -> str:
-    kinds = [("workbook", "sheet.main"), ("styles", "styles")]
-    kinds += [(f"worksheets/sheet{at}", "worksheet") for at in range(1, sheets + 1)]
+def _content_types(sheets: int, drawings: list[int]) -> str:
+    kinds = [("workbook", "spreadsheetml.sheet.main"), ("styles", "spreadsheetml.styles")]
+    kinds += [(f"worksheets/sheet{at}", "spreadsheetml.worksheet") for at in range(1, sheets + 1)]
+    kinds += [(f"drawings/drawing{at}", "drawing") for at in drawings]
+    kinds += [(f"charts/chart{at}", "drawingml.chart") for at in drawings]
     return (
         f'<Types xmlns="{PACKAGE}/content-types"><Default Extension="rels" '
         'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
         + "".join(
             f'<Override PartName="/xl/{name}.xml" ContentType="application/vnd.'
-            f'openxmlformats-officedocument.spreadsheetml.{kind}+xml"/>'
+            f'openxmlformats-officedocument.{kind}+xml"/>'
             for name, kind in kinds
         )
         + "</Types>"

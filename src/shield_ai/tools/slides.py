@@ -26,9 +26,9 @@ from shield_ai.tools.deck import (
     text_width,
     total_height,
 )
-from shield_ai.tools.office import DIVIDER, INVALID, plain, table_cells
+from shield_ai.tools.office import DIVIDER, INVALID, Unfit, plain, table_cells
 from shield_ai.tools.palette import PALETTES, choose
-from shield_ai.tools.slide_layouts import LAYOUTS, Unfit, guess, layout
+from shield_ai.tools.slide_layouts import LAYOUTS, guess, layout
 
 _SIZES = (24, 22, 20, 18)
 MAX_SLIDES = 200
