@@ -210,6 +210,9 @@ async def test_slides_are_reviewed_as_markdown_and_can_be_fixed() -> None:
     assert file.source == "# 颱風 {ocean}\n## 三個條件\n- 溫暖的海水"
     assert "溫暖的海水" in extract("pptx", file.data, 1000).chunks[1]
 
+    worse = await write("## 三個條件 {steps}", replace="## 三個條件")
+    assert worse.files and "用不了 {steps}" in worse.content
+
 
 async def test_text_files_have_no_separate_source() -> None:
     result = await make_create_file().func(CreateFileArgs(filename="r.md", content="# 標題"), CTX)
