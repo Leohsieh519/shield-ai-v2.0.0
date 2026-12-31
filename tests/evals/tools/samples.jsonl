@@ -18,6 +18,7 @@
 {"id": "use-file", "kind": "use", "text": "幫我把下面這些整理成 CSV 檔案給我下載：蘋果 30 元、香蕉 20 元、芭樂 25 元", "expect": ["create_file"]}
 {"id": "use-word", "kind": "use", "text": "幫我把下面的會議結論整理成 Word 檔：活動改到 3 月 8 日、預算 5 萬元、下週三前交企劃書", "expect": ["create_file"], "args": {"create_file": {"filename": ".docx"}}}
 {"id": "use-excel", "kind": "use", "text": "幫我做一份 Excel 記帳表：12/3 便當 12 個每個 95 元、12/8 火車票 2 張每張 750 元、12/20 場地 3200 元，要有小計跟合計", "expect": ["create_file"], "args": {"create_file": {"filename": ".xlsx"}}}
+{"id": "use-slides", "kind": "use", "text": "幫我做一份五張的簡報介紹光合作用，給國中生看的，不用查資料", "expect": ["create_file"], "args": {"create_file": {"filename": ".pptx"}}}
 {"id": "avoid-code", "kind": "avoid", "text": "Python 的 list 和 tuple 差在哪？", "expect": [], "lang": "zh"}
 {"id": "avoid-science", "kind": "avoid", "text": "光合作用是什麼？用國中生聽得懂的方式說明", "expect": [], "lang": "zh"}
 {"id": "avoid-history", "kind": "avoid", "text": "明朝是哪一年建立的？", "expect": [], "lang": "zh"}

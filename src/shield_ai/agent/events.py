@@ -49,7 +49,7 @@ class FileProduced:
     data: bytes | None = None
     url: str | None = None
     source: str | None = None
-    """二進位檔（Word、Excel）轉換前的文字：審查看這一份，`data` 直接讀是亂碼（#698）。"""
+    """Office 檔轉換前的文字：審查看這一份，`data` 直接讀是亂碼（#698）。"""
 
 
 @dataclass(frozen=True, slots=True)
