@@ -1,4 +1,4 @@
-"""`create_file`：產生文字類檔案，附在回答上（docs/06-skills-extensions-tools.md §2.1）。
+"""`create_file`：產生文字類檔案與 Word 檔，附在回答上（docs/06-skills-extensions-tools.md §2.1）。
 
 檔案直接附在 Discord 訊息上，不在主機長期保存（09 §2）。內容和回答一樣要經過輸出審查，
 由 Agent 主迴圈處理（`ToolResult.files`）。
@@ -6,8 +6,12 @@
 寫好的檔案可以只改其中一段（`replace`），不用整份重寫：重寫很慢，也可能漏掉內容（#617）。
 長的檔案可以分段寫（`append`）：每一段都交出目前為止的整份檔案，同名的後面取代前面，
 所以寫到一半步數用完或輸出被切掉時，使用者還是拿得到前面的部分（#597）。
+
+Word 檔（#698）：模型一樣寫 Markdown，暫存的也是 Markdown，交出檔案時才由 `tools/word.py` 轉換。
+審查看的是 Markdown（`FileProduced.source`），因為 `.docx` 是壓縮檔，直接讀是亂碼。
 """
 
+import asyncio
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
@@ -15,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from shield_ai.agent.events import FileProduced
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
+from shield_ai.tools.word import to_docx
 
 if TYPE_CHECKING:
     from shield_ai.tools.registry import ToolDeps
@@ -50,8 +55,9 @@ EXTENSIONS = (
     "swift",
     "toml",
     "ini",
+    "docx",
 )
-"""文字與程式的原始碼。雙擊就會執行的 script（sh、bat、ps1…）不允許。"""
+"""文字、程式的原始碼與 Word 檔。雙擊就會執行的 script（sh、bat、ps1…）不允許。"""
 MAX_CONTENT_CHARS = 100_000
 """內容上限：模型一次輸出本來就寫不了更長，也避免審查送出過大的內容。"""
 
@@ -65,12 +71,16 @@ class CreateFileArgs(BaseModel):
     filename: str = Field(
         description=(
             "File name: letters, digits, underscore, hyphen and dot only, e.g. report.md, "
-            f"data.csv. Allowed extensions: {', '.join(EXTENSIONS)}"
+            f"data.csv. Allowed extensions: {', '.join(EXTENSIONS)}. Use .docx only when the user "
+            "asks for a Word file; otherwise use .md for documents."
         ),
         pattern=_NAME_PATTERN,
     )
     content: str = Field(
-        description="File content (UTF-8 text); with append, only the new part",
+        description=(
+            "File content (UTF-8 text); with append, only the new part. For .docx write Markdown "
+            "(headings, lists, tables, bold, links); it is converted to a Word document."
+        ),
         max_length=MAX_CONTENT_CHARS,
     )
     append: bool = Field(
@@ -116,10 +126,14 @@ def make_create_file() -> ToolSpec:
         drafts.move_to_end(key)
         if len(drafts) > MAX_DRAFTS:
             drafts.popitem(last=False)
-        # 沒有 BOM 時，中文版 Excel 會用 Big5 開 CSV，中文變亂碼
-        excel = args.filename.endswith((".csv", ".tsv"))
-        data = content.encode("utf-8-sig" if excel else "utf-8")
-        file = FileProduced(args.filename, data=data)
+        if args.filename.endswith(".docx"):
+            data = await asyncio.to_thread(to_docx, content)
+            file = FileProduced(args.filename, data=data, source=content)
+        else:
+            # 沒有 BOM 時，中文版 Excel 會用 Big5 開 CSV，中文變亂碼
+            excel = args.filename.endswith((".csv", ".tsv"))
+            data = content.encode("utf-8-sig" if excel else "utf-8")
+            file = FileProduced(args.filename, data=data)
         return ToolResult(
             f"{args.filename} 目前有 {len(data):,} 位元組，會附在回答上。"
             "還有內容就用 append 接著寫，要改其中一段用 replace。"
@@ -136,6 +150,8 @@ def make_create_file() -> ToolSpec:
             "匯出",
             "CSV",
             "Excel",
+            "Word",
+            "docx",
             "表格",
             "文件",
             "程式碼",
@@ -144,7 +160,7 @@ def make_create_file() -> ToolSpec:
             "download",
         ),
         loading="deferred",
-        description="Attach a text file (code, report, table...) to the answer.",
+        description="Attach a file (code, report, table, Word document...) to the answer.",
         when_to_use="the user wants a file to download, or the content is long code or data.",
         args_model=CreateFileArgs,
         func=run,

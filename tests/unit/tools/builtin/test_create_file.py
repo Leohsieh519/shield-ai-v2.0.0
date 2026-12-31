@@ -1,8 +1,10 @@
 """create_file 測試：檔名、內容上限、產生的附件。"""
 
+import io
 import re
 from typing import Any
 
+import docx
 import pytest
 from pydantic import ValidationError
 
@@ -142,3 +144,25 @@ async def test_replace_changes_only_one_passage() -> None:
     assert (await write("結尾", append=True)).files[0].data == (
         "# 標題\n在位最久的是乙。\n重複。重複。\n結尾".encode()
     )
+
+
+async def test_word_files_are_converted_but_reviewed_as_markdown() -> None:
+    """`.docx` 是壓縮檔，審查看的是轉換前的 Markdown；接著寫與修改也是改 Markdown（#698）。"""
+    spec = make_create_file()
+
+    async def write(content: str, **kw: Any) -> Any:
+        return await spec.func(CreateFileArgs(filename="r.docx", content=content, **kw), CTX)
+
+    await write("# 標題\n\n第一段")
+    await write("- **重點**", append=True)
+    result = await write("改過的一段", replace="第一段")
+
+    (file,) = result.files
+    assert file.source == "# 標題\n\n改過的一段\n- **重點**"
+    paragraphs = docx.Document(io.BytesIO(file.data)).paragraphs
+    assert [p.text for p in paragraphs] == ["標題", "改過的一段", "重點"]
+
+
+async def test_text_files_have_no_separate_source() -> None:
+    result = await make_create_file().func(CreateFileArgs(filename="r.md", content="# 標題"), CTX)
+    assert result.files[0].source is None

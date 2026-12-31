@@ -48,6 +48,8 @@ class FileProduced:
     """附件的檔名，同一個回答裡不重複（重複時後面的取代前面的）。"""
     data: bytes | None = None
     url: str | None = None
+    source: str | None = None
+    """二進位檔（Word）轉換前的文字：審查看這一份，`data` 直接讀是亂碼（#698）。"""
 
 
 @dataclass(frozen=True, slots=True)

@@ -148,8 +148,8 @@ async def respond(chat: ChatProvider, model: str, deps: ToolDeps, sample: Sample
                 answer.error = f"回答失敗：{event.message}"
             case QuestionAsked():
                 answer.error = "反問使用者，沒有直接做"
-            case FileProduced(name=name, data=data) if data is not None:
-                answer.files[name] = data.decode("utf-8", "replace")
+            case FileProduced(name=name, data=data, source=source) if data is not None:
+                answer.files[name] = data.decode() if source is None else source
     answer.seconds = time.monotonic() - start
     return answer
 
