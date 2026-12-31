@@ -130,6 +130,7 @@ from shield_ai.control.quotas import (
     MONTHLY_BUDGET,
     RATE_KEYS,
     SEARCH_POINTS,
+    WATCH_MINUTES,
     TrialQuota,
 )
 from shield_ai.control.search_default import SearchDefault
@@ -179,6 +180,7 @@ QUOTA_DEFAULTS = {
     MAX_REMINDERS: 20.0,
     MAX_SCHEDULES: 5.0,
     DAILY_RUNS: 10.0,
+    WATCH_MINUTES: 30.0,
 }
 ENV = {"DS_KEYS": "sk-secret-1,sk-secret-2"}
 MOD_KEY = os.urandom(32)
@@ -232,7 +234,7 @@ def home(
         monthly_budget_usd=100.0,
         rate_per_minute={"user": 0, "channel": 0, "guild": 0},
         tool_points={SEARCH_POINTS: 0.1, IMAGE_POINTS: 1.0},
-        task_limits={MAX_REMINDERS: 20, MAX_SCHEDULES: 5, DAILY_RUNS: 10},
+        task_limits={MAX_REMINDERS: 20, MAX_SCHEDULES: 5, DAILY_RUNS: 10, WATCH_MINUTES: 30},
         clock=lambda: NOW,
     )
     board = StatusBoard(
@@ -3681,6 +3683,7 @@ def test_quota_choices_follow_what_quotas_py_reads() -> None:
             "proactive_max_reminders",
             "proactive_max_schedules",
             "proactive_daily_runs",
+            "proactive_watch_minutes",
         ],
         "guild": [
             "daily_budget_usd",
@@ -3958,6 +3961,10 @@ def test_parse_quota_value() -> None:
     assert parse_quota_value(_item(RATE_KEYS["user"]), " 5 ") == 5.0
     assert parse_quota_value(_item(DAILY_BUDGET), "$0.25") == 0.25
     assert parse_quota_value(_item(DAILY_BUDGET), "") is None
+    assert parse_quota_value(_item(WATCH_MINUTES), "15") == 15.0
+    for bad in ("0", "9", "1441", "15.5"):  # 監看的間隔沒有「不限制」
+        with pytest.raises(ValueError, match="10 到 1440"):
+            parse_quota_value(_item(WATCH_MINUTES), bad)
 
 
 def test_quota_text_truncates_overrides() -> None:
@@ -3981,7 +3988,7 @@ async def test_plans_page_worst_case_within_limits(catalog: Catalog, home: Home)
     panel.quota_note = "✅ " + "字" * 200
     panel.render()
     assert within_limits(panel), panel.content_length()
-    assert "還有 12 筆沒有列出" in _text(panel)
+    assert "還有 15 筆沒有列出" in _text(panel)
     confirm = QuotaConfirm(panel, PendingQuota("guild", big, _item(DAILY_BUDGET), 0.0, "字" * 200))
     assert within_limits(confirm)
     modal = QuotaModal(panel)

@@ -35,6 +35,8 @@ tool_points_image: 1.0
 proactive_max_reminders: 20
 proactive_max_schedules: 5
 proactive_daily_runs: 10
+# 監看最短幾分鐘一次，不能小於 10
+proactive_watch_minutes: 30
 
 # ── 功能旗標 ──
 # 功能旗標與工具開關的預設（02 §2 最上層）；沒列出的 key 預設開啟。

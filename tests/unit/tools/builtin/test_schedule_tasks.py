@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.agent.inbound import Scope, UserRef
 from shield_ai.control.access import Decision
+from shield_ai.control.quotas import WATCH_MINUTES
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.writes import TurnWrites
@@ -54,6 +55,7 @@ class World:
         self.allowed = True
         self.limits = {True: 3, False: 2}
         """提醒、排程各最多幾個。"""
+        self.shortest = 30
         self.now = NOW
         self.spec = make_schedule_task(
             Booking(
@@ -76,6 +78,8 @@ class World:
         return self.content
 
     async def limit(self, user_id: int, key: str) -> int:
+        if key == WATCH_MINUTES:
+            return self.shortest
         return self.limits[booking.LIMIT_KEYS[REMIND] == key]
 
     async def check(self, user_id: int, guild_id: int | None, channel_id: int) -> Decision:
@@ -287,6 +291,21 @@ async def test_watch_shows_the_source_and_starts_from_the_current_content(
     assert "臺中市" not in (await spec.func(ListTasksArgs(), CHANNEL)).content
 
 
+async def test_too_short_interval_is_raised_and_said_on_the_card(world: World) -> None:
+    wanted = WATCHING | {"every_minutes": 15}
+    note = "監看目前最短每 30 分鐘一次，不能設成 15 分鐘。"
+    card = (await world.confirm(wanted)).content
+    assert "每 30 分鐘檢查一次" in card and f"⚠️ {note}" in card
+    assert note in (await world.create(wanted)).content
+    [task] = await world.repo.owned(1)
+    assert task.next_run_at == NOW + timedelta(minutes=30)
+
+    world.shortest = 15  # `/admin` 改了就生效
+    card = (await world.confirm(wanted)).content
+    assert "每 15 分鐘檢查一次" in card and "⚠️" not in card
+    assert "最短" not in (await world.create(wanted)).content
+
+
 async def test_unreadable_source_never_reaches_the_card(world: World) -> None:
     world.content = None
     page = WATCHING | {"source": "page", "target": "https://example.com/a"}
@@ -307,7 +326,7 @@ async def test_watches_and_schedules_share_a_limit(world: World) -> None:
 @pytest.mark.parametrize(
     "bad",
     [
-        {"every_minutes": 10},
+        {"every_minutes": 0},
         {"every_minutes": None},
         {"repeat": "daily", "time": "08:00"},
         {"time": "08:00"},
