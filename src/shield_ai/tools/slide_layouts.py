@@ -259,8 +259,8 @@ def _compare(blocks: list[Block], slide: Slide) -> None:
     height = max(tallest + 2 * _WIDE_INSET, 150)
     for at, (head, lines) in enumerate(groups):
         x = LEFT + at * (width + _BETWEEN)
-        title = Paragraph(Line(head), 20, "bg1", True, "ctr", tight=True)
-        color = ("accent1", "accent2", "tx2")[at]
+        color, front = (("accent1", "bg1"), ("accent2", "accent4"), ("tx2", "bg1"))[at]
+        title = Paragraph(Line(head), 20, front, True, "ctr", tight=True)
         slide.text(x, TOP, width, 48, Body([title], color, anchor="ctr"))
         body = plain_text(lines or [Line("")], size)
         slide.text(x, TOP + 48, width, height, Body(body, "bg2", inset=_WIDE_INSET))

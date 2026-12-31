@@ -20,8 +20,8 @@ from pydantic import BaseModel, Field
 
 from shield_ai.agent.events import FileProduced
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
-from shield_ai.tools.deck import PALETTES
 from shield_ai.tools.excel import to_xlsx
+from shield_ai.tools.palette import PALETTES
 from shield_ai.tools.slides import to_pptx
 from shield_ai.tools.word import to_docx
 
@@ -92,10 +92,13 @@ class CreateFileArgs(BaseModel):
             "may only use + - * / ( ), cells of the same sheet, and SUM, AVERAGE, COUNT, MIN, MAX, "
             "ROUND; write plain values for anything else. For .pptx: # is the cover (and later "
             "section pages), each ## is one slide with a few short bullets or one table; end the "
-            f"cover heading with a colour set, one of {', '.join(PALETTES)}: # Title {{ocean}}. "
-            "End a ## heading with a layout to choose one: {steps} for '1. name：detail' lists, "
+            "cover heading with a colour set. End a ## heading with a layout to choose one: "
+            "{steps} for '1. name：detail' lists, "
             "{cards} for '- name：detail', {stats} for '- 95%：meaning', {compare} for two ### "
-            "groups, {bullets} for a plain list. Use several different layouts."
+            "groups, {bullets} for a plain list. Use several different layouts. Colour sets go at "
+            f"the end of the first heading of a .pptx or .xlsx: one of {', '.join(PALETTES)} "
+            "(# Title {ocean}), or the main and accent colours the user asked for "
+            "(# Title {#0B2545 #1D9A9A})."
         ),
         max_length=MAX_CONTENT_CHARS,
     )
@@ -148,7 +151,7 @@ def make_create_file() -> ToolSpec:
             file = FileProduced(args.filename, data=data, source=content)
         elif args.filename.endswith(".xlsx"):
             try:
-                data, results = await asyncio.to_thread(to_xlsx, content)
+                data, results, advice = await asyncio.to_thread(to_xlsx, content)
             except ValueError as exc:
                 # 內容留著：列數多時整份重寫很慢，也可能漏掉
                 return ToolResult(
@@ -158,6 +161,8 @@ def make_create_file() -> ToolSpec:
             file = FileProduced(args.filename, data=data, source=content)
             if results:
                 note = "\n公式算好的結果（回答裡提到時要用同樣的數字）：" + "；".join(results)
+            if advice:
+                note += "\n" + "；".join(advice)
         elif args.filename.endswith(".pptx"):
             try:
                 data, advice = await asyncio.to_thread(to_pptx, content)

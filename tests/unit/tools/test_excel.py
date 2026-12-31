@@ -162,3 +162,21 @@ def test_a_full_size_file_is_quick() -> None:
     to_xlsx(f"| 縣市 | 數量 | 單價 | 小計 |\n|---|---|---|---|\n{rows}")
 
     assert time.perf_counter() - started < 3
+
+
+def test_colours_can_be_chosen() -> None:
+    table = "| a |\n|---|\n| 1 |"
+
+    default, forest, custom = (
+        sheets(f"# 支出{tag}\n{table}")[0] for tag in ("", " {forest}", " {#7A2E2E}")
+    )
+
+    assert [one.title for one in (default, forest, custom)] == ["支出"] * 3
+    assert [one["A1"].fill.fgColor.rgb for one in (default, forest, custom)] == [
+        "FF13315C",
+        "FF1F4D3D",
+        "FF7A2E2E",
+    ]
+    assert "太淺" in to_xlsx(f"# 支出 {{#FFD400}}\n{table}").advice[0]
+    with pytest.raises(ValueError, match="沒有「pink」這套配色"):
+        to_xlsx(f"# 支出 {{pink}}\n{table}")

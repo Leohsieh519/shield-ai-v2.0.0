@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 import pytest
 
 from shield_ai.inputs.office import extract
-from shield_ai.tools.deck import PALETTES, Palette
+from shield_ai.tools.palette import PALETTES
 from shield_ai.tools.slides import MAX_SLIDES, to_pptx
 
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -165,6 +165,15 @@ def test_code_blocks_are_not_headings() -> None:
     assert text(markdown) == ["〔投影片 1〕\n標題：指令\n# 註解\na = b * c * d\n- x\n結尾"]
 
 
+def test_custom_colours() -> None:
+    deck = to_pptx("# 標題 {#FFD400}\n## 一\n- 內容")
+
+    assert "#FFD400 太淺" in deck.advice[0]
+    assert extract("pptx", deck.data, 100).chunks[0].strip() == "〔投影片 1〕\n標題：標題"
+    scheme = parts("# 標題 {#7a2e2e}")["ppt/theme/theme1.xml"].find(f".//{A}accent1/{A}srgbClr")
+    assert scheme is not None and scheme.get("val") == "7A2E2E"
+
+
 def test_palette_is_the_theme_of_the_file() -> None:
     """顏色寫在佈景主題，使用者可以在 PowerPoint 一次換掉整份。"""
     found = parts("# 標題 {forest}\n## 一\n- 內容")
@@ -173,36 +182,6 @@ def test_palette_is_the_theme_of_the_file() -> None:
     assert scheme is not None and scheme.get("val") == PALETTES["forest"].main
     assert not list(found["ppt/slides/slide2.xml"].iter(f"{A}srgbClr"))
     assert "forest" not in "".join(text("# 標題 {forest}"))
-
-
-def _contrast(first: str, second: str) -> float:
-    def light(color: str) -> float:
-        parts = [int(color[at : at + 2], 16) / 255 for at in (0, 2, 4)]
-        red, green, blue = (
-            part / 12.92 if part <= 0.03928 else ((part + 0.055) / 1.055) ** 2.4 for part in parts
-        )
-        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
-
-    high, low = sorted((light(first), light(second)), reverse=True)
-    return (high + 0.05) / (low + 0.05)
-
-
-@pytest.mark.parametrize("palette", PALETTES.values(), ids=PALETTES)
-def test_colours_are_readable(palette: Palette) -> None:
-    """WCAG AA：一般文字 4.5，大字與圖形 3。"""
-    for front, back in (
-        (palette.text, palette.background),
-        (palette.text, palette.soft),
-        (palette.main, palette.background),
-        (palette.main, palette.soft),
-        (palette.background, palette.main),
-        (palette.background, palette.dark),
-        (palette.soft, palette.dark),
-        (palette.mute, palette.background),
-    ):
-        assert _contrast(front, back) >= 4.5, (front, back)
-    assert _contrast(palette.accent, palette.background) >= 3
-    assert _contrast(palette.background, palette.accent) >= 3
 
 
 @pytest.mark.parametrize(

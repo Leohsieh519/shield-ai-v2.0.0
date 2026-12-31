@@ -12,7 +12,6 @@ from typing import NamedTuple
 
 from shield_ai.tools.deck import (
     BOTTOM,
-    PALETTES,
     TOP,
     WIDTH,
     Block,
@@ -28,6 +27,7 @@ from shield_ai.tools.deck import (
     total_height,
 )
 from shield_ai.tools.office import DIVIDER, INVALID, plain, table_cells
+from shield_ai.tools.palette import PALETTES, choose
 from shield_ai.tools.slide_layouts import LAYOUTS, Unfit, guess, layout
 
 _SIZES = (24, 22, 20, 18)
@@ -41,7 +41,7 @@ MAX_TITLE = 60
 
 _HEADING = re.compile(r"\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 _TAG = re.compile(r"\s*\{([a-z_]+)\}$")
-"""標題最後的配色或版面，例如 `{ocean}`、`{steps}`。"""
+"""標題最後的版面，例如 `{steps}`。封面寫的是配色，見 `palette.py`。"""
 _FENCE = re.compile(r"\s*(?:`{3,}|~{3,})")
 _RULE = re.compile(r"\s*([-*_])(?:\s*\1){2,}\s*$")
 _ITEM = re.compile(r"(\s*)(?:([-*+])|(\d{1,3})[.)])\s+(.*)")
@@ -64,16 +64,13 @@ class Deck(NamedTuple):
 def to_pptx(markdown: str) -> Deck:
     """轉成 .pptx。沒有標題、太長時丟出 `ValueError`，訊息給模型看。"""
     sections = _sections(INVALID.sub("", markdown))
-    palette = PALETTES["ocean"]
-    if sections and sections[0].level == 1 and (found := _TAG.search(sections[0].title)):
-        if found[1] not in PALETTES:
-            raise ValueError(f"沒有「{found[1]}」這套配色，可以用 {'、'.join(PALETTES)}")
-        palette = PALETTES[found[1]]
-        sections[0].title = sections[0].title[: found.start()]
+    palette, advice = PALETTES["ocean"], list[str]()
+    if sections and sections[0].level == 1:
+        sections[0].title, palette, colours = choose(sections[0].title)
+        advice += colours
     if not any(section.title for section in sections):
         raise ValueError("簡報至少要有一個標題：# 是封面，每個 ## 是一張投影片")
     slides: list[Slide] = []
-    advice: list[str] = []
     looks: list[tuple[str, int]] = []
     for section in sections:
         if text_width(plain(section.title)) > MAX_TITLE:
