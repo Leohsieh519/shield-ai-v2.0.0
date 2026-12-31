@@ -765,7 +765,8 @@ def _shape_lines(shapes: Iterable[Element], *, body_only: bool = False) -> list[
 
 
 def _slide_lines(root: Element) -> list[str]:
-    shapes = _shapes_of(root)
+    # 頁碼不是內容，〔投影片 N〕已經有了
+    shapes = [s for s in _shapes_of(root) if _placeholder(s) != "sldNum"]
     title = next((s for s in shapes if _placeholder(s) in ("title", "ctrTitle")), None)
     if title is None:
         return _shape_lines(shapes)

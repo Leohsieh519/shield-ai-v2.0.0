@@ -7,36 +7,26 @@
 重新編號時，有些軟體不會照做。
 """
 
-import io
 import re
-import zipfile
 from dataclasses import dataclass, field
-from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape, quoteattr
+
+from shield_ai.tools.office import (
+    DIVIDER,
+    INLINE,
+    INVALID,
+    OFFICE,
+    PACKAGE,
+    link_target,
+    package,
+    table_cells,
+)
 
 MAX_LEVEL = 5
 """清單最多縮排幾層（從 0 算），更深的都算這一層。"""
 PAGE_WIDTH = 9026
 """A4 扣掉左右邊界的寬度（1/20 點）。"""
 
-_INVALID = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
-"""XML 1.0 不允許的字元，留著 Word 會打不開。"""
-_URL = r"https?://(?:[^\s()<>]|\([^\s()<>]*\)){1,2000}"
-# 長度都有上限：沒有配對的符號很多時，才不會每個都往後找到底
-_INLINE = re.compile(
-    r"\\(?P<escaped>[\\`*_{}\[\]()#+\-.!|~<>])"
-    r"|`(?P<code>[^`]{1,1000})`"
-    r"|\*\*\*(?P<both>(?!\s).{1,1000}?)\*\*\*"
-    r"|\*\*(?P<bold>(?!\s).{1,1000}?)\*\*"
-    r"|(?<!\w)__(?P<bold2>(?!\s).{1,1000}?)__(?!\w)"
-    r"|\*(?P<italic>(?![\s*]).{1,1000}?)(?<!\s)\*"
-    r"|(?<!\w)_(?P<italic2>(?![\s_]).{1,1000}?)(?<!\s)_(?!\w)"
-    r"|~~(?P<strike>(?!\s).{1,1000}?)~~"
-    rf"|\[(?P<label>[^\[\]]{{1,500}})\]\(<?(?P<target>{_URL})>?\)"
-    r"|(?P<url>https?://[^\s()<>\"'（）「」『』【】，。、；：！？|]{1,2000})"
-    r"|(?P<br><br\s*/?>)",
-    re.IGNORECASE,
-)
 _MARKS = {
     "both": {"b", "i"},
     "bold": {"b"},
@@ -58,24 +48,11 @@ _FENCE = re.compile(r"\s*(`{3,}|~{3,})")
 _HEADING = re.compile(r"\s{0,3}(#{1,6})\s+(.*?)(?:\s+#+)?\s*$")
 _ITEM = re.compile(r"(\s*)(?:[-*+]|(\d{1,9})[.)])\s+(.*)")
 _RULE = re.compile(r"\s*([-*_])(?:\s*\1){2,}\s*$")
-_DIVIDER = re.compile(r"\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
-_CELL = re.compile(r"(?<!\\)\|")
 
 
 def to_docx(markdown: str) -> bytes:
     """轉成 .docx 的內容。認不得的語法照原樣當成文字，不會失敗。"""
-    return _Writer().write(_INVALID.sub("", markdown))
-
-
-def _link_target(url: str) -> str | None:
-    """寫得進檔案的網址；格式錯誤的網址會讓 Word 說整個檔案損毀，所以只留文字。"""
-    try:
-        parts = urlsplit(url)
-        if not parts.hostname or parts.port == 0:
-            return None
-    except ValueError:
-        return None
-    return re.sub(r'[<>"{}|\\^`]', lambda found: quote(found[0]), url)
+    return _Writer().write(INVALID.sub("", markdown))
 
 
 def _run(text: str, marks: frozenset[str]) -> str:
@@ -86,13 +63,6 @@ def _run(text: str, marks: frozenset[str]) -> str:
 def _paragraph(body: str, style: str = "", properties: str = "") -> str:
     styled = f'<w:pStyle w:val="{style}"/>' if style else ""
     return f"<w:p><w:pPr>{styled}{properties}</w:pPr>{body}</w:p>"
-
-
-def _cells(line: str) -> list[str]:
-    row = line.strip().removeprefix("|")
-    if row.endswith("|") and not row.endswith("\\|"):
-        row = row[:-1]
-    return [cell.strip() for cell in _CELL.split(row)]
 
 
 @dataclass(slots=True)
@@ -116,11 +86,7 @@ class _Writer:
             "word/styles.xml": _STYLES,
             "word/numbering.xml": self._numbering(),
         }
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as file:
-            for name, xml in parts.items():
-                file.writestr(name, f'<?xml version="1.0" encoding="UTF-8"?>\n{xml}')
-        return buffer.getvalue()
+        return package(parts)
 
     def _blocks(self, lines: list[str]) -> list[str]:
         blocks: list[str] = []
@@ -147,7 +113,9 @@ class _Writer:
                 end = index + 1
                 while end < len(lines) and "|" in lines[end]:
                     end += 1
-                blocks.append(self._table([_cells(row) for row in (line, *lines[index + 1 : end])]))
+                blocks.append(
+                    self._table([table_cells(row) for row in (line, *lines[index + 1 : end])])
+                )
                 index = end
             elif item := _ITEM.match(line):
                 blocks.append(self._item(len(item[1]), item[2], item[3]))
@@ -159,7 +127,7 @@ class _Writer:
 
     @staticmethod
     def _is_table(head: str, divider: str) -> bool:
-        return bool(_DIVIDER.match(divider)) and len(_cells(head)) == len(_cells(divider))
+        return bool(DIVIDER.match(divider)) and len(table_cells(head)) == len(table_cells(divider))
 
     def _item(self, indent: int, number: str | None, text: str) -> str:
         while self.indents and indent < self.indents[-1]:
@@ -199,7 +167,7 @@ class _Writer:
     def _inline(self, text: str, marks: frozenset[str] = frozenset()) -> str:
         runs: list[str] = []
         start = 0
-        for found in _INLINE.finditer(text):
+        for found in INLINE.finditer(text):
             if before := text[start : found.start()]:
                 runs.append(_run(before, marks))
             start = found.end()
@@ -220,7 +188,7 @@ class _Writer:
 
     def _link(self, found: re.Match[str], marks: frozenset[str]) -> str:
         url = found["target"] or found["url"]
-        target = _link_target(url)
+        target = link_target(url)
         if target is None:
             return _run(found[0], marks)
         self.links.append(target)
@@ -229,14 +197,14 @@ class _Writer:
 
     def _relations(self) -> str:
         links = "".join(
-            f'<Relationship Id="link{at}" Type="{_OFFICE}/hyperlink" Target={quoteattr(url)} '
+            f'<Relationship Id="link{at}" Type="{OFFICE}/hyperlink" Target={quoteattr(url)} '
             'TargetMode="External"/>'
             for at, url in enumerate(self.links, 1)
         )
         return (
-            f'<Relationships xmlns="{_PACKAGE}/relationships">'
-            f'<Relationship Id="styles" Type="{_OFFICE}/styles" Target="styles.xml"/>'
-            f'<Relationship Id="numbering" Type="{_OFFICE}/numbering" Target="numbering.xml"/>'
+            f'<Relationships xmlns="{PACKAGE}/relationships">'
+            f'<Relationship Id="styles" Type="{OFFICE}/styles" Target="styles.xml"/>'
+            f'<Relationship Id="numbering" Type="{OFFICE}/numbering" Target="numbering.xml"/>'
             f"{links}</Relationships>"
         )
 
@@ -258,14 +226,12 @@ class _Writer:
         return f"<w:numbering {_NAMESPACES}>{shapes}{used}</w:numbering>"
 
 
-_OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-_PACKAGE = "http://schemas.openxmlformats.org/package/2006"
 _NAMESPACES = (
-    f'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="{_OFFICE}"'
+    f'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="{OFFICE}"'
 )
 _TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml"
 _CONTENT_TYPES = (
-    f'<Types xmlns="{_PACKAGE}/content-types">'
+    f'<Types xmlns="{PACKAGE}/content-types">'
     '<Default Extension="rels" '
     'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
     '<Default Extension="xml" ContentType="application/xml"/>'
@@ -275,8 +241,8 @@ _CONTENT_TYPES = (
     "</Types>"
 )
 _ROOT_RELATIONS = (
-    f'<Relationships xmlns="{_PACKAGE}/relationships"><Relationship Id="document" '
-    f'Type="{_OFFICE}/officeDocument" Target="word/document.xml"/></Relationships>'
+    f'<Relationships xmlns="{PACKAGE}/relationships"><Relationship Id="document" '
+    f'Type="{OFFICE}/officeDocument" Target="word/document.xml"/></Relationships>'
 )
 _PAGE = (
     '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" '

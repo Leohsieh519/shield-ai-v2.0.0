@@ -34,7 +34,7 @@
 | | `read_attachment`（讀附件、連結、Google 雲端檔案，可分頁，見 12 文件） | READ_EXTERNAL | P2 |
 | **台灣在地** | `cwa_forecast`、`cwa_observation`、`ncdr_alerts` | READ_EXTERNAL | P2（從 v1 移植；`ncdr_suspensions` 無限期延後，見 03 Phase 2） |
 | **創作** | `image_gen`、`image_edit`（`image` 角色的模型；提示詞先審查，圖片網址直接交給 Discord） | WRITE | P2 |
-| | `create_file`（產出檔案附件：md / csv / py / html…，使用者要求時也能給 Word，見 12 文件 §4.1；長檔案用 `append` 分段接著寫，用 `replace` 只改其中一段） | WRITE | P2 |
+| | `create_file`（產出檔案附件：md / csv / py / html…，使用者要求時也能給 Word、Excel、PowerPoint，見 12 文件 §4.1–§4.3；長檔案用 `append` 分段接著寫，用 `replace` 只改其中一段） | WRITE | P2 |
 | | `chart`（資料 → 圖表 PNG；在 Colab 執行環境中繪製，主機不裝 matplotlib） | WRITE | P4 |
 | **Discord** | `discord_lookup`（用 ID 查使用者 / 伺服器 / 頻道的公開資訊；伺服器與頻道只限目前伺服器裡、提問者看得到的，#215） | READ_EXTERNAL | P2 |
 | | `discord_read_history`（讀目前頻道近期訊息做摘要） | READ_EXTERNAL | P3 |
@@ -207,7 +207,7 @@ Skill **不能擴權**：載入 Skill 時，它宣告的 `tools` 裡**目前看�
 | `translate` | 翻譯並保留格式 |
 | `image-studio` | 生圖提示詞優化 + 生成 + 修圖流程 |
 | `event-planner` | 建立 Discord 活動、投票、提醒 |
-| `pdf` / `docx` / `xlsx` / `pptx` | 閱讀文件：分頁、表格、大綱、找特定段落（12 文件 §4） |
+| `pdf` / `docx` / `xlsx` / `pptx` | 閱讀文件：分頁、表格、大綱、找特定段落（12 文件 §4）；`xlsx`、`pptx` 也教怎麼做 Excel 檔與簡報（§4.2、§4.3） |
 | `video-maker` | 用程式產生影片：寫分鏡 → 準備素材 → `render_video`（12 文件 §5） |
 
 > 內建 Skill 只能透過 PR 加入。`pdf`、`docx`、`xlsx`、`pptx` 沒有附帶腳本，只教 Agent 怎麼用 `read_attachment` 讀；`video-maker` 會附帶腳本。
