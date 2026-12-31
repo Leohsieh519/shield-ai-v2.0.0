@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 import docx
+import openpyxl
 import pytest
 from pydantic import ValidationError
 
@@ -78,7 +79,7 @@ def test_builtin_skill_examples_are_accepted() -> None:
     names = [
         n
         for skill in load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES)
-        for n in re.findall(r"`([^`\s]+\.md)`", skill.body)
+        for n in re.findall(r"`([^`\s]+\.(?:md|docx|xlsx))`", skill.body)
     ]
     assert names
     for name in names:
@@ -161,6 +162,37 @@ async def test_word_files_are_converted_but_reviewed_as_markdown() -> None:
     assert file.source == "# 標題\n\n改過的一段\n- **重點**"
     paragraphs = docx.Document(io.BytesIO(file.data)).paragraphs
     assert [p.text for p in paragraphs] == ["標題", "改過的一段", "重點"]
+
+
+async def test_excel_files_report_the_results_and_are_reviewed_as_markdown() -> None:
+    """模型在回答裡要用檔案裡的數字，不能自己心算（#711）。"""
+    spec = make_create_file()
+
+    async def write(content: str, **kw: Any) -> Any:
+        return await spec.func(CreateFileArgs(filename="r.xlsx", content=content, **kw), CTX)
+
+    await write("# 支出\n| 項目 | 金額 |\n|---|---|\n| 便當 | NT$95 |")
+    result = await write("| 車票 | NT$750 |\n| 合計 | =SUM(B2:B3) |", append=True)
+
+    assert "支出!B4 = NT$845" in result.content
+    (file,) = result.files
+    assert file.source.endswith("| 合計 | =SUM(B2:B3) |")
+    book = openpyxl.load_workbook(io.BytesIO(file.data), data_only=True)
+    assert book["支出"]["B4"].value == 845
+
+
+async def test_a_bad_excel_formula_can_be_fixed_without_rewriting() -> None:
+    spec = make_create_file()
+
+    async def write(content: str, **kw: Any) -> Any:
+        return await spec.func(CreateFileArgs(filename="r.xlsx", content=content, **kw), CTX)
+
+    failed = await write("# 表\n| a |\n|---|\n| 2 |\n| =VLOOKUP(A2,B:C,1) |")
+    assert failed.is_error and not failed.files
+    assert "表!A3" in failed.content and "replace" in failed.content
+
+    fixed = await write("=A2*3", replace="=VLOOKUP(A2,B:C,1)")
+    assert not fixed.is_error and "表!A3 = 6" in fixed.content
 
 
 async def test_text_files_have_no_separate_source() -> None:
