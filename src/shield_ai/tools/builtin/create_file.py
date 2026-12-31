@@ -99,8 +99,9 @@ class CreateFileArgs(BaseModel):
             f"the end of the first heading of a .pptx or .xlsx: one of {', '.join(PALETTES)} "
             "(# Title {ocean}), or the main and accent colours the user asked for "
             "(# Title {#0B2545 #1D9A9A}). A chart is drawn "
-            "from the table under a heading in .xlsx that ends with {bar}, "
-            "{line} or {pie}; name the columns when there are several: {bar：季度、去年、今年}."
+            "from the table under a heading (## in .pptx, any sheet in .xlsx) that ends with "
+            "{bar}, {line} or {pie}; name the columns when there are several: "
+            "{bar：季度、去年、今年}."
         ),
         max_length=MAX_CONTENT_CHARS,
     )

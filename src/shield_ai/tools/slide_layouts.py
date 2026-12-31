@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable
 from typing import NamedTuple
 
+from shield_ai.tools.charts import Kind, Look, chart_xml
 from shield_ai.tools.deck import (
     BOTTOM,
     GAP,
@@ -17,14 +18,18 @@ from shield_ai.tools.deck import (
     WIDTH,
     Block,
     Body,
+    Drawn,
     Line,
     Paragraph,
+    Row,
     Slide,
     height_of,
     line_count,
     plain_text,
     text_width,
+    total_height,
 )
+from shield_ai.tools.excel import chart_data
 from shield_ai.tools.office import Unfit, plain
 
 _BETWEEN = 20
@@ -58,10 +63,47 @@ def layout(name: str, blocks: list[Block], slide: Slide) -> None:
     parts = _parts(blocks)
     room = BOTTOM - TOP - _notes_height(parts.notes)
     _DRAW[name](parts.items, slide, room)
-    if parts.notes:
-        height = _notes_height(parts.notes) - GAP
-        body = Body([Paragraph(line, _NOTE, "accent3") for line in parts.notes])
+    _write_notes(parts.notes, slide)
+
+
+def _write_notes(notes: list[Line], slide: Slide) -> None:
+    if notes:
+        height = _notes_height(notes) - GAP
+        body = Body([Paragraph(line, _NOTE, "accent3") for line in notes])
         slide.text(LEFT, BOTTOM - height, WIDTH, height, body)
+
+
+def draw(kind: Kind, columns: list[str], blocks: list[Block], slide: Slide) -> None:
+    """把表格畫成圖表；清單放在右邊當重點，其他文字（資料來源）放在最下面。"""
+    rows = [block for block in blocks if isinstance(block, Row)]
+    lines = [block for block in blocks if isinstance(block, Line)]
+    if not rows or any(row.table != rows[0].table for row in rows):
+        raise Unfit("要有一個表格，而且只能有一個")
+    if any(line.kind == "heading" for line in lines):
+        raise Unfit("不能有小標題")
+    points = [line for line in lines if line.kind != "text"]
+    notes = [line for line in lines if line.kind == "text"]
+    room = BOTTOM - TOP - _notes_height(notes)
+    if room < _LOWEST:
+        raise Unfit("表格以外的文字太多")
+    size = next((s for s in (20, 18, 16) if total_height([*points], s, _ASIDE) <= room), 0)
+    if not size:
+        raise Unfit("右邊的重點太多，請縮短或拆成兩張")
+    chart, sheet, workbook = chart_data(kind, columns, [row.cells for row in rows])
+    xml = chart_xml(chart, sheet, _LOOK, book="book")
+    names = "、".join(series.name for series in chart.series)
+    drawn = Drawn(xml, workbook, f"{names}（{'、'.join(chart.labels[:12])}）")
+    slide.chart(LEFT, TOP, WIDTH - (_ASIDE + _BETWEEN if points else 0), room, drawn)
+    if points:
+        body = Body(plain_text(points, size), anchor="ctr")
+        slide.text(LEFT + WIDTH - _ASIDE, TOP, _ASIDE, room, body)
+    _write_notes(notes, slide)
+
+
+_ASIDE = 270
+_LOWEST = 200
+"""圖表至少要這麼高才看得清楚。"""
+_LOOK = Look(("accent1", "accent2", "accent3"), "tx1", "bg2", "bg1", 14)
 
 
 def guess(blocks: list[Block]) -> str:
