@@ -74,8 +74,8 @@
 
 - [ ] **Extensions**：manifest、載入器、權限強制、Hooks 匯流排
 - [ ] **Connectors**：MCP client、`/admin`「連接器與擴充」頁、使用者 OAuth `/連接`
-- [ ] **主動型功能**（#586，程式已完成、旗標 `proactive` 預設關閉，等真的 Discord 驗收）：`scheduler/`、提醒、排程任務、監看任務、背景長任務、每日簡報、`/設定` 的「🔔 通知」
-- [ ] **產生 Word 檔**（#698，`create_file` 寫 Markdown 再轉成 `.docx`，12 文件 §4.1）：程式已完成，等真的 Discord 驗收
+- [x] **主動型功能**（#586、#701、#703，2026-12-31 驗收；旗標 `proactive` 預設關閉）：`scheduler/`、提醒、排程任務、監看任務、背景長任務、每日簡報、`/設定` 的「🔔 通知」
+- [x] **產生 Word 檔**（#698，`create_file` 寫 Markdown 再轉成 `.docx`，12 文件 §4.1）：2026-12-31 驗收
 - [ ] 記憶進階：偏好學習、有時效的記憶、群組記憶、助理記憶、Jev 重排（自動擷取已在 P2，見 10 文件 §11）
 - [ ] **自訂助理**（多助理設定檔、卡片顯示助理身分、任務內協作、工作流程 → Skill 建議）
 - [ ] Jev（TypeSafe）`JudgmentProvider`：先接請求分流與 Skill 預篩，與 LLM 版本做 A/B 比較
