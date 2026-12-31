@@ -16,6 +16,7 @@ VIRTUAL_MS = 8000
 """計時器最多快轉到第幾毫秒。"""
 
 ENGINE, DOM, HEAP_MB, SECONDS = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+sys.path += sys.argv[6:]  # 主機上引擎解壓縮在哪裡（-I 會忽略 PYTHONPATH）
 
 
 class NativeQuickJS:
@@ -206,6 +207,10 @@ def main() -> None:
         engine.eval(Path(sys.argv[5]).read_text("utf-8"))
     engine.eval((HERE / "env.js").read_text("utf-8"))
     engine.eval(LOADER)
+    if ENGINE == "quickjs":
+        # 需要的檔案都載入了：從這裡開始不能再開檔案或網路連線，也不能寫檔（降了就升不回來）
+        resource.setrlimit(resource.RLIMIT_NOFILE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     ready = resource.getrusage(resource.RUSAGE_SELF)
 
     def ask(message: dict) -> dict:
@@ -251,7 +256,9 @@ def main() -> None:
                 body, known[one] = rewrite(text or "", one)
                 sources[one] = ""
                 args = "__req,__exp,__all,__m"
-                if not attempt(f"__define({json.dumps(one)},async({args})=>{{'use strict';{body}\n}})", one):
+                if not attempt(
+                    f"__define({json.dumps(one)},async({args})=>{{'use strict';{body}\n}})", one
+                ):
                     attempt(f"__define({json.dumps(one)},async()=>{{}})", one)
                 found += known[one]
             level = [u for u in dict.fromkeys(found) if u not in known]
@@ -271,7 +278,9 @@ def main() -> None:
         return ok
 
     try:
-        engine.call("__host_boot", page["html"], page["url"], page["agent"], json.dumps(page["cookies"]))
+        engine.call(
+            "__host_boot", page["html"], page["url"], page["agent"], json.dumps(page["cookies"])
+        )
         inline = 0
         best, best_size, looked = "", 0, time.monotonic()
         while time.monotonic() < deadline:
@@ -304,7 +313,9 @@ def main() -> None:
                     inline += 1
                     name = f"{page['url']}#inline{inline}"
                 engine.eval(f"__host.begin({s['id']});0")
-                ok = code is not None and (run_module(name, code) if s["module"] else attempt(code, name))
+                ok = code is not None and (
+                    run_module(name, code) if s["module"] else attempt(code, name)
+                )
                 engine.eval(f"__host.end({s['id']},{json.dumps(code is None)});0")
                 if not s["module"]:
                     sources[s["url"]] = sources.get(s["url"]) and None

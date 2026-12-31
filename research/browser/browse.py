@@ -10,6 +10,7 @@ import json
 import os
 import platform
 import re
+import resource
 import signal
 import sys
 import time
@@ -64,7 +65,15 @@ class Net:
 
     async def _get(self, item: dict) -> dict:
         current, method, body = URL(item["url"]), item.get("method", "GET"), item.get("body")
-        banned = {"host", "cookie", "user-agent", "content-length", "connection", "origin", "referer"}
+        banned = {
+            "host",
+            "cookie",
+            "user-agent",
+            "content-length",
+            "connection",
+            "origin",
+            "referer",
+        }
         headers = {k: v for k, v in item.get("headers", {}).items() if k.lower() not in banned}
         if self.page:
             headers["Referer"] = self.page
@@ -104,7 +113,22 @@ async def _rss_mb(pid: int) -> float:
     return int((await ps.communicate())[0] or 0) / 1024
 
 
-async def browse(python: str, url: str, engine: str, dom: str) -> dict:
+def _own_mb(pid: int) -> float:
+    """自己配置、收不回來的記憶體；只有 Linux 看得到。"""
+    if platform.system() != "Linux":
+        return 0.0
+    text = Path(f"/proc/{pid}/status").read_text()
+    return int(re.search(r"RssAnon:\s+(\d+)", text)[1]) / 1024
+
+
+async def browse(
+    python: str,
+    url: str,
+    engine: str = "quickjs",
+    dom: str = "own",
+    heap: int = HEAP_MB,
+    libs: str = "",
+) -> dict:
     guarded = netguard.create_session()
     session = aiohttp.ClientSession(
         connector=guarded.connector, connector_owner=False, headers=guarded.headers
@@ -112,7 +136,8 @@ async def browse(python: str, url: str, engine: str, dom: str) -> dict:
     net = Net(session)
     started = time.monotonic()
     command = [python, "-I", "-B", str(HERE / "engine.py"), engine]
-    command += ["own" if dom == "own" else "file", str(HEAP_MB), str(PAGE_BUDGET_S), dom]
+    command += ["own" if dom == "own" else "file", str(heap), str(PAGE_BUDGET_S), dom]
+    command += [libs] if libs else []
     if platform.system() == "Darwin":
         command = ["/usr/bin/sandbox-exec", "-p", SANDBOX, *command]
     child = await asyncio.create_subprocess_exec(
@@ -129,6 +154,7 @@ async def browse(python: str, url: str, engine: str, dom: str) -> dict:
     async def watch() -> None:
         while child.returncode is None:
             result["peak"] = max(result["peak"], await _rss_mb(child.pid))
+            result["own"] = max(result.get("own", 0.0), _own_mb(child.pid))
             if result["peak"] > KILL_MB:
                 result["failures"].append(f"超過 {KILL_MB} MB，中止")
                 child.kill()
@@ -220,24 +246,27 @@ async def main() -> None:
     parser.add_argument("pages", nargs="*")
     parser.add_argument("--engine", default="quickjs")
     parser.add_argument("--dom", default="own")
+    parser.add_argument("--heap", type=int, default=HEAP_MB)
     parser.add_argument("--save", type=Path)
     args = parser.parse_args()
     for key in args.pages or SITES:
         name, url = SITES.get(key, (key, key))
         key = re.sub(r"\W+", "-", key)
-        r = await browse(args.python, url, args.engine, args.dom)
+        r = await browse(args.python, url, args.engine, args.dom, args.heap)
         net, info = r["net"], r.get("report", {})
         print(
             f"{name}｜{r['before']} → {len(r['text'])} 字｜{r['seconds']:.1f} 秒｜CPU {r.get('cpu', 0):.1f}"
             f"｜峰值 {r['peak']:.0f} MB（空的 {r.get('idle_mb', 0):.0f}）｜請求 {net.count}、"
-            f"{net.total // 1024} KB｜程式錯誤 {len(info.get('errors', [])) + len(r['failures'])}",
+            f"{net.total // 1024} KB｜外面 {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * UNIT / 1024 / 1024:.0f} MB｜程式錯誤 {len(info.get('errors', [])) + len(r['failures'])}",
             flush=True,
         )
         if args.save:
             args.save.mkdir(parents=True, exist_ok=True)
             (args.save / f"{key}.txt").write_text(r["text"], "utf-8")
             (args.save / f"{key}.html").write_text(r["html"], "utf-8")
-            notes = {k: r.get(k) for k in ("failures", "report", "api", "heap_mb", "boot_cpu", "last")}
+            notes = {
+                k: r.get(k) for k in ("failures", "report", "api", "heap_mb", "boot_cpu", "last")
+            }
             notes["refused"] = net.refused
             (args.save / f"{key}.json").write_text(
                 json.dumps(notes, ensure_ascii=False, indent=1), "utf-8"

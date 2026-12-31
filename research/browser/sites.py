@@ -23,7 +23,10 @@ SITES = {
 UNSEEN = {
     "lottery": ("台灣彩券", "https://www.taiwanlottery.com/"),
     "airtw": ("環境部空氣品質", "https://airtw.moenv.gov.tw/"),
-    "taipower": ("台電今日電力資訊", "https://www.taipower.com.tw/d006/loadGraph/loadGraph/load_briefing3.html"),
+    "taipower": (
+        "台電今日電力資訊",
+        "https://www.taipower.com.tw/d006/loadGraph/loadGraph/load_briefing3.html",
+    ),
     "cpc": ("中油首頁", "https://www.cpc.com.tw/"),
     "591": ("591 租屋列表", "https://rent.591.com.tw/list?region=1"),
     "accupass": ("Accupass 活動", "https://www.accupass.com/"),
