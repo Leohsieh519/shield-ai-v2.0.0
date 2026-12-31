@@ -9,10 +9,18 @@
 
 import re
 from dataclasses import dataclass, field
-from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape, quoteattr
 
-from shield_ai.tools.office import DIVIDER, INLINE, INVALID, OFFICE, PACKAGE, package, table_cells
+from shield_ai.tools.office import (
+    DIVIDER,
+    INLINE,
+    INVALID,
+    OFFICE,
+    PACKAGE,
+    link_target,
+    package,
+    table_cells,
+)
 
 MAX_LEVEL = 5
 """清單最多縮排幾層（從 0 算），更深的都算這一層。"""
@@ -45,17 +53,6 @@ _RULE = re.compile(r"\s*([-*_])(?:\s*\1){2,}\s*$")
 def to_docx(markdown: str) -> bytes:
     """轉成 .docx 的內容。認不得的語法照原樣當成文字，不會失敗。"""
     return _Writer().write(INVALID.sub("", markdown))
-
-
-def _link_target(url: str) -> str | None:
-    """寫得進檔案的網址；格式錯誤的網址會讓 Word 說整個檔案損毀，所以只留文字。"""
-    try:
-        parts = urlsplit(url)
-        if not parts.hostname or parts.port == 0:
-            return None
-    except ValueError:
-        return None
-    return re.sub(r'[<>"{}|\\^`]', lambda found: quote(found[0]), url)
 
 
 def _run(text: str, marks: frozenset[str]) -> str:
@@ -191,7 +188,7 @@ class _Writer:
 
     def _link(self, found: re.Match[str], marks: frozenset[str]) -> str:
         url = found["target"] or found["url"]
-        target = _link_target(url)
+        target = link_target(url)
         if target is None:
             return _run(found[0], marks)
         self.links.append(target)
