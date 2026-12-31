@@ -7,8 +7,8 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 TAIPEI = "Asia/Taipei"
-MIN_EVERY = 30
-"""監看最短幾分鐘一次（F15）。"""
+MIN_EVERY = 10
+"""監看的最短間隔最低能設到幾分鐘；實際的最短間隔是配額 `WATCH_MINUTES`（F15）。"""
 _TAIWAN = dt.timezone(dt.timedelta(hours=8), TAIPEI)
 
 

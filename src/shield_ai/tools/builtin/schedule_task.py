@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from shield_ai.scheduler import FLAG, REMIND, RUN, WATCH, Booking, Rule, zone
 from shield_ai.scheduler.booking import NAMES, PAST, renews
-from shield_ai.scheduler.rule import MIN_EVERY, TAIPEI
+from shield_ai.scheduler.rule import TAIPEI
 from shield_ai.scheduler.source import ALERTS, PAGE, Source, SourceError
 from shield_ai.scheduler.watch import Read
 from shield_ai.tools.base import Risk, ToolContext, ToolExample, ToolResult, ToolSpec
@@ -69,9 +69,10 @@ class ScheduleTaskArgs(BaseModel):
     )
     every_minutes: int | None = Field(
         default=None,
-        ge=MIN_EVERY,
+        ge=1,
         le=MAX_MINUTES,
-        description="Only for watch: minutes between checks. If the user did not say: "
+        description="Only for watch: minutes between checks, exactly as the user asked. If that is "
+        "too short, the card tells them and uses the shortest allowed. If the user did not say: "
         "30 for alerts, 60 for the others",
     )
     source: Literal["alerts", "forecast", "page"] | None = Field(
@@ -132,6 +133,13 @@ class _Plan:
     at: dt.datetime
 
 
+def raised(args: ScheduleTaskArgs, rule: Rule) -> str:
+    """要求的間隔太短、調成最短間隔時的說明；沒有調整是空字串。"""
+    if rule.every == args.every_minutes:
+        return ""
+    return f"監看目前最短每 {rule.every} 分鐘一次，不能設成 {args.every_minutes} 分鐘。"
+
+
 def make_schedule_task(booking: Booking, read: Read) -> ToolSpec:
     async def current(args: ScheduleTaskArgs, ctx: ToolContext) -> tuple[Source, str] | None:
         """監看的來源與目前的內容；不是監看時是 None，讀不到時丟 `SourceError`。"""
@@ -148,7 +156,7 @@ def make_schedule_task(booking: Booking, read: Read) -> ToolSpec:
         tz = zone(timezone)
         now = booking.clock()
         if args.every_minutes is not None:
-            rule = Rule(every=args.every_minutes)
+            rule = Rule(every=max(args.every_minutes, await booking.shortest(ctx.user.id)))
         elif args.after_minutes is not None:
             local = (now + dt.timedelta(minutes=args.after_minutes)).astimezone(tz)
             rule = Rule(date=local.date(), time=local.time().replace(microsecond=0))
@@ -175,6 +183,8 @@ def make_schedule_task(booking: Booking, read: Read) -> ToolSpec:
             time = f"按下確認後 {args.after_minutes} 分鐘，只有一次"
         else:
             time = f"{when(planned.rule, planned.at, planned.timezone)}\n**下一次**：<t:{stamp}:R>"
+            if note := raised(args, planned.rule):
+                time = f"{time}\n⚠️ {note}"
         renewal = RENEWAL if renews(args.kind, planned.rule) else ""
         return ToolResult(
             f"### {ICONS[args.kind]} 建立這個{NAMES[args.kind]}嗎？\n{quoted}\n"
@@ -197,7 +207,10 @@ def make_schedule_task(booking: Booking, read: Read) -> ToolSpec:
             return ToolResult(booked, is_error=True)
         text = when(planned.rule, booked.at, planned.timezone)
         then = "有符合的變化" if source else "時間到"
-        return ToolResult(f"已建立{NAMES[args.kind]} [#{booked.id}]：{text}。{then}會私訊使用者。")
+        return ToolResult(
+            f"已建立{NAMES[args.kind]} [#{booked.id}]：{text}。{then}會私訊使用者。"
+            f"{raised(args, planned.rule)}"
+        )
 
     return ToolSpec(
         name="schedule_task",

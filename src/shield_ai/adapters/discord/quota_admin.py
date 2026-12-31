@@ -7,7 +7,7 @@
 - 預設值來自 `config/default.yaml`（`Home.quota_defaults`）；覆寫在 `quotas` 資料表：
   `global` 那一列改所有人的預設，`user` / `channel` / `guild` 那一列只改那一個對象。
 - 次數類的上限 0 = 不限制；預算 0 = 停止服務（`control/quotas.py` 的 `NO_LIMIT`）；
-  工具扣的點數 0 = 不扣，只有全域（#584）。
+  工具扣的點數 0 = 不扣，只有全域（#584）；監看的最短間隔沒有 0。
 """
 
 import re
@@ -25,12 +25,16 @@ from shield_ai.control.quotas import (
     NO_LIMIT,
     RATE_KEYS,
     SEARCH_POINTS,
+    WATCH_MINUTES,
     Period,
     QuotaScope,
 )
+from shield_ai.scheduler.rule import MIN_EVERY
 
 MAX_COUNT = 1_000_000
 """次數類上限的最大值。"""
+MAX_WATCH = 60 * 24
+"""監看的最短間隔最長設到幾分鐘（一天）。"""
 MAX_POINTS = 100.0
 """工具每次扣的點數的最大值（和模型的倍率相同）。"""
 MAX_BUDGET = 100_000.0
@@ -52,7 +56,7 @@ _BUDGET_PERIOD: dict[str, Period] = {DAILY_BUDGET: "daily", MONTHLY_BUDGET: "mon
 class QuotaKey:
     key: str
     label: str
-    kind: Literal["count", "budget", "points"]
+    kind: Literal["count", "budget", "points", "minutes"]
     scope: QuotaScope
     """全域以外，這個 key 還能針對哪一種對象覆寫（`control/quotas.py` 的讀法）。"""
 
@@ -68,6 +72,7 @@ QUOTA_KEYS = (
     QuotaKey(MAX_REMINDERS, "每人最多幾個提醒", "count", "user"),
     QuotaKey(MAX_SCHEDULES, "每人最多幾個排程加監看", "count", "user"),
     QuotaKey(DAILY_RUNS, "每人每天自動執行幾次排程", "count", "user"),
+    QuotaKey(WATCH_MINUTES, "監看最短幾分鐘一次", "minutes", "user"),
 )
 _BY_KEY = {k.key: k for k in QUOTA_KEYS}
 
@@ -95,6 +100,10 @@ def parse_quota_value(item: QuotaKey, text: str) -> float | None:
         if not _COUNT.fullmatch(text) or int(text) > MAX_COUNT:
             raise ValueError(f"「{item.label}」要填 0 到 {MAX_COUNT} 的整數（0 = 不限制）")
         return float(int(text))
+    if item.kind == "minutes":
+        if not _COUNT.fullmatch(text) or not MIN_EVERY <= int(text) <= MAX_WATCH:
+            raise ValueError(f"「{item.label}」要填 {MIN_EVERY} 到 {MAX_WATCH} 的整數")
+        return float(int(text))
     if item.kind == "points":
         if not _POINTS.fullmatch(text) or float(text) > MAX_POINTS:
             raise ValueError(
@@ -118,6 +127,8 @@ def format_value(item: QuotaKey, value: float) -> str:
         return "$0（停止服務）" if value <= 0 else f"${value:g}"
     if item.kind == "points":
         return f"{value:g} 點" if value else "不扣點"
+    if item.kind == "minutes":
+        return f"{int(value)} 分鐘"
     return "不限制" if value == NO_LIMIT else f"{int(value)}"
 
 

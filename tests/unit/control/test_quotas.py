@@ -15,6 +15,7 @@ from shield_ai.control.quotas import (
     MONTHLY_BUDGET,
     RATE_KEYS,
     SEARCH_POINTS,
+    WATCH_MINUTES,
     BudgetAlert,
     TrialQuota,
 )
@@ -59,7 +60,7 @@ def make(usage_repo: UsageRepo, quota_repo: QuotaRepo) -> MakeQuota:
             "monthly_budget_usd": 5.0,
             "rate_per_minute": {"user": 100, "channel": 100, "guild": 100},
             "tool_points": {SEARCH_POINTS: 0.1, IMAGE_POINTS: 1.0},
-            "task_limits": {MAX_REMINDERS: 20, MAX_SCHEDULES: 5, DAILY_RUNS: 10},
+            "task_limits": {MAX_REMINDERS: 20, MAX_SCHEDULES: 5, DAILY_RUNS: 10, WATCH_MINUTES: 30},
         }
         limits.update(kwargs)
         return TrialQuota(
@@ -345,3 +346,6 @@ async def test_task_limits_default_global_and_user(make: MakeQuota) -> None:
     await quota.set("global", 0, DAILY_RUNS, 3, actor_id=DEV, reason=None)
     await quota.set("user", 1, DAILY_RUNS, 0, actor_id=DEV, reason=None)
     assert (await quota.task_limit(1, DAILY_RUNS), await quota.task_limit(2, DAILY_RUNS)) == (0, 3)
+    assert await quota.task_limit(1, WATCH_MINUTES) == 30
+    await quota.set("global", 0, WATCH_MINUTES, 15, actor_id=DEV, reason=None)
+    assert await quota.task_limit(1, WATCH_MINUTES) == 15

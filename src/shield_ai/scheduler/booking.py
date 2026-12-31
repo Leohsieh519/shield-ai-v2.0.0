@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from shield_ai.control.access import AccessGate
-from shield_ai.control.quotas import MAX_REMINDERS, MAX_SCHEDULES, NO_LIMIT
+from shield_ai.control.quotas import MAX_REMINDERS, MAX_SCHEDULES, NO_LIMIT, WATCH_MINUTES
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.scheduler.rule import TAIPEI, Rule, zone
@@ -27,7 +27,7 @@ NO_ACCESS = "目前不能在私訊使用 bot，結果送不到，所以不能建
 PAST = "那個時間已經過了。請確認日期與時間。"
 
 TaskLimit = Callable[[int, str], Awaitable[int]]
-"""`(user_id, 配額 key)` → 上限，0 = 不限制（`TrialQuota.task_limit`）。"""
+"""`(user_id, 配額 key)` → 上限，0 = 不限制；監看是最短幾分鐘（`TrialQuota.task_limit`）。"""
 
 
 def full(kind: str, limit: int) -> str:
@@ -62,6 +62,10 @@ class Booking:
 
     async def profile(self, user_id: int) -> Profile:
         return await self._profiles.get(user_id)
+
+    async def shortest(self, user_id: int) -> int:
+        """監看最短幾分鐘一次。"""
+        return await self._limit(user_id, WATCH_MINUTES)
 
     async def refusal(self, user_id: int, kind: str) -> str | None:
         """現在不能建立的原因；可以建立時是 None。"""

@@ -12,7 +12,14 @@ import binascii
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import PositiveInt, SecretStr, ValidationError, field_validator, model_validator
+from pydantic import (
+    Field,
+    PositiveInt,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import (
     BaseSettings,
     NoDecode,
@@ -119,6 +126,7 @@ class Settings(BaseSettings):
     proactive_max_reminders: int = 20
     proactive_max_schedules: int = 5
     proactive_daily_runs: int = 10
+    proactive_watch_minutes: int = Field(default=30, ge=10)  # 監看最短幾分鐘一次
     # 功能旗標與工具開關的預設（02 §2 最上層）：`tools.image_gen: false` 這種格式；
     # 沒列出的 key 預設開啟。執行期的全域 / 伺服器 / 頻道 / 使用者設定存在 DB 的 `flags`
     flags: dict[str, bool] = {}

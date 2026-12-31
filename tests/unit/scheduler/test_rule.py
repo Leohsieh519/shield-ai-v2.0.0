@@ -67,6 +67,6 @@ def test_round_trips_through_json() -> None:
 
 def test_every_counts_from_now_and_has_a_minimum() -> None:
     assert Rule(every=90).next_after(NOW, TAIPEI) == NOW + timedelta(minutes=90)
-    for bad in ({"every": 29}, {"every": 30, "time": time(8)}, {"every": 30, "weekdays": (1,)}, {}):
+    for bad in ({"every": 9}, {"every": 30, "time": time(8)}, {"every": 30, "weekdays": (1,)}, {}):
         with pytest.raises(ValidationError):
             Rule.model_validate(bad)

@@ -38,6 +38,7 @@ from shield_ai.control.quotas import (
     MONTHLY_BUDGET,
     RATE_KEYS,
     SEARCH_POINTS,
+    WATCH_MINUTES,
     TrialQuota,
 )
 from shield_ai.control.search_default import SearchDefault
@@ -334,6 +335,7 @@ def task_limits(settings: Settings) -> dict[str, float]:
         MAX_REMINDERS: settings.proactive_max_reminders,
         MAX_SCHEDULES: settings.proactive_max_schedules,
         DAILY_RUNS: settings.proactive_daily_runs,
+        WATCH_MINUTES: settings.proactive_watch_minutes,
     }
 
 
