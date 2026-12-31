@@ -211,3 +211,11 @@ Object.setPrototypeOf(G, (G.Window = class Window extends EventTarget {}).protot
 })();
 globalThis.__host_boot = (html, url, agent, cookies) => { __host.boot(html, url, agent, JSON.parse(cookies)); return 0; };
 globalThis.__host_reply = (id, a) => { __host.reply(id, JSON.parse(a)); return 0; };
+// 老式的 RegExp.$1：小引擎沒有，網頁的程式有用到時才裝（會讓正規表示式變慢）
+globalThis.__legacy_regexp = () => {
+  if ('$1' in RegExp) return 0;
+  let last = []; const exec = RegExp.prototype.exec;
+  RegExp.prototype.exec = function (s) { const m = exec.call(this, s); if (m) last = m; return m; };
+  for (let i = 1; i < 10; i++) Object.defineProperty(RegExp, '$' + i, { configurable: true, get: () => last[i] ?? '' });
+  return 0;
+};

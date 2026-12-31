@@ -337,7 +337,13 @@ class Element extends Node {
   hasAttributeNS(_, n) { return this.hasAttribute(n); } removeAttributeNS(_, n) { this.removeAttribute(n); }
   getAttributeNode(n) { return this.hasAttribute(n) ? { name: n, nodeName: n, localName: n, value: this.getAttribute(n), nodeValue: this.getAttribute(n), specified: true, ownerElement: this } : null; }
   setAttributeNode(a) { this.setAttribute(a.name, a.value); } removeAttributeNode(a) { this.removeAttribute(a.name); return a; }
-  get attributes() { const l = new NamedNodeMap(); for (const n of this.getAttributeNames()) l.push(this.getAttributeNode(n)); l.getNamedItem = (n) => this.getAttributeNode(n); l.setNamedItem = (a) => this.setAttributeNode(a); l.removeNamedItem = (n) => this.removeAttribute(n); l.item = (i) => l[i] ?? null; for (const a of l) if (!(a.name in l)) l[a.name] = a; return l; }
+  // 清單要跟著變：React 會一直刪第一個屬性，直到長度變 0
+  get attributes() {
+    let at = -1, now; const el = this;
+    const fresh = () => { if (at !== version) { now = new NamedNodeMap(); for (const n of el.getAttributeNames()) now.push(el.getAttributeNode(n)); at = version; } return now; };
+    const extra = { getNamedItem: (n) => el.getAttributeNode(n), setNamedItem: (a) => el.setAttributeNode(a), removeNamedItem: (n) => el.removeAttribute(n), item: (i) => fresh()[i] ?? null };
+    return new Proxy(new NamedNodeMap(), { get(_, k) { const l = fresh(); if (k in extra) return extra[k]; const v = l[k]; return typeof v === 'function' ? v.bind(l) : v === undefined && typeof k === 'string' ? el.getAttributeNode(k) ?? undefined : v; }, has: (_, k) => k in fresh(), ownKeys: () => Reflect.ownKeys(fresh()), getOwnPropertyDescriptor(_, k) { const d = Object.getOwnPropertyDescriptor(fresh(), k); if (d && k !== 'length') d.configurable = true; return d; } });
+  }
   get id() { return this.getAttribute('id') || ''; } set id(v) { this.setAttribute('id', v); }
   get className() { return this._ns ? { baseVal: this.getAttribute('class') || '' } : this.getAttribute('class') || ''; } set className(v) { this.setAttribute('class', v); }
   get classList() { return new DOMTokenList(this); } set classList(v) { this.setAttribute('class', v); }

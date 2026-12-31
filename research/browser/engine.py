@@ -3,7 +3,6 @@
 標準輸入輸出用一行一個 JSON 和外面溝通。用法由 browse.py 決定，不要直接執行。
 """
 
-import asyncio
 import json
 import re
 import resource
@@ -78,6 +77,8 @@ class WasmQuickJS:
         return self.ctx.eval(f"{name}({','.join(json.dumps(a) for a in args)})")
 
     def jobs(self) -> None:
+        import asyncio
+
         async def drain() -> None:
             await self.ctx.eval_async("0")
 
@@ -221,6 +222,8 @@ def main() -> None:
 
     def attempt(code: str, name: str) -> bool:
         try:
+            if "RegExp.$" in code:
+                engine.eval("__legacy_regexp()")
             engine.eval(code)
             return True
         except Exception as exc:
