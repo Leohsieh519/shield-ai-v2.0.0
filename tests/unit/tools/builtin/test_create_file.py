@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from shield_ai.agent.events import FileProduced
 from shield_ai.agent.inbound import Scope, UserRef
+from shield_ai.inputs.office import extract
 from shield_ai.skills import BUILTIN_DIR, load_skills
 from shield_ai.tools.base import Risk, ToolContext, ToolSpec
 from shield_ai.tools.builtin.create_file import (
@@ -79,7 +80,7 @@ def test_builtin_skill_examples_are_accepted() -> None:
     names = [
         n
         for skill in load_skills(BUILTIN_DIR, SKILL_TOOL_NAMES)
-        for n in re.findall(r"`([^`\s]+\.(?:md|docx|xlsx))`", skill.body)
+        for n in re.findall(r"`([^`\s]+\.(?:md|docx|xlsx|pptx))`", skill.body)
     ]
     assert names
     for name in names:
@@ -193,6 +194,21 @@ async def test_a_bad_excel_formula_can_be_fixed_without_rewriting() -> None:
 
     fixed = await write("=A2*3", replace="=VLOOKUP(A2,B:C,1)")
     assert not fixed.is_error and "表!A3 = 6" in fixed.content
+
+
+async def test_slides_are_reviewed_as_markdown_and_can_be_fixed() -> None:
+    spec = make_create_file()
+
+    async def write(content: str, **kw: Any) -> Any:
+        return await spec.func(CreateFileArgs(filename="r.pptx", content=content, **kw), CTX)
+
+    failed = await write("# 颱風 {blue}\n## 三個條件\n- 溫暖的海水")
+    assert failed.is_error and not failed.files and "ocean" in failed.content
+
+    result = await write("{ocean}", replace="{blue}")
+    (file,) = result.files
+    assert file.source == "# 颱風 {ocean}\n## 三個條件\n- 溫暖的海水"
+    assert "溫暖的海水" in extract("pptx", file.data, 1000).chunks[1]
 
 
 async def test_text_files_have_no_separate_source() -> None:

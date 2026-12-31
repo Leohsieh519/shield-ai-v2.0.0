@@ -1,4 +1,4 @@
-"""`create_file`：產生文字類檔案、Word 檔與 Excel 檔，附在回答上（docs/06 §2.1）。
+"""`create_file`：產生文字類檔案與 Office 檔，附在回答上（docs/06 §2.1）。
 
 檔案直接附在 Discord 訊息上，不在主機長期保存（09 §2）。內容和回答一樣要經過輸出審查，
 由 Agent 主迴圈處理（`ToolResult.files`）。
@@ -7,9 +7,9 @@
 長的檔案可以分段寫（`append`）：每一段都交出目前為止的整份檔案，同名的後面取代前面，
 所以寫到一半步數用完或輸出被切掉時，使用者還是拿得到前面的部分（#597）。
 
-Word 檔（#698）與 Excel 檔（#711）：模型一樣寫 Markdown，暫存的也是 Markdown，交出檔案時才由
-`tools/word.py`、`tools/excel.py` 轉換。審查看的是 Markdown（`FileProduced.source`），因為這些檔案
-是壓縮檔，直接讀是亂碼。
+Office 檔（#698、#711）：模型一樣寫 Markdown，暫存的也是 Markdown，交出檔案時才由
+`tools/word.py`、`excel.py`、`slides.py` 轉換。審查看的是 Markdown（`FileProduced.source`），
+因為 Office 檔是壓縮檔，直接讀是亂碼。
 """
 
 import asyncio
@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from shield_ai.agent.events import FileProduced
 from shield_ai.tools.base import Risk, ToolContext, ToolResult, ToolSpec
 from shield_ai.tools.excel import to_xlsx
+from shield_ai.tools.slides import PALETTES, to_pptx
 from shield_ai.tools.word import to_docx
 
 if TYPE_CHECKING:
@@ -59,8 +60,9 @@ EXTENSIONS = (
     "ini",
     "docx",
     "xlsx",
+    "pptx",
 )
-"""文字、程式的原始碼、Word 檔與 Excel 檔。雙擊就會執行的 script（sh、bat、ps1…）不允許。"""
+"""文字、程式的原始碼與 Office 檔。雙擊就會執行的 script（sh、bat、ps1…）不允許。"""
 MAX_CONTENT_CHARS = 100_000
 """內容上限：模型一次輸出本來就寫不了更長，也避免審查送出過大的內容。"""
 
@@ -76,7 +78,7 @@ class CreateFileArgs(BaseModel):
             "File name: letters, digits, underscore, hyphen and dot only, e.g. report.md, "
             f"data.csv. Allowed extensions: {', '.join(EXTENSIONS)}. Use .docx only when the user "
             "asks for a Word file; otherwise use .md for documents. Use .xlsx only when the user "
-            "asks for an Excel file."
+            "asks for an Excel file, .pptx only when the user asks for slides or PowerPoint."
         ),
         pattern=_NAME_PATTERN,
     )
@@ -87,7 +89,9 @@ class CreateFileArgs(BaseModel):
             "write one Markdown heading plus one table per sheet: the column names are row 1, data "
             "starts at row 2 (=D2*E2), and a last row named 合計 is styled as the total. Formulas "
             "may only use + - * / ( ), cells of the same sheet, and SUM, AVERAGE, COUNT, MIN, MAX, "
-            "ROUND; write plain values for anything else."
+            "ROUND; write plain values for anything else. For .pptx: # is the cover (and later "
+            "section pages), each ## is one slide with a few short bullets or one table; end the "
+            f"cover heading with a colour set, one of {', '.join(PALETTES)}: # Title {{ocean}}."
         ),
         max_length=MAX_CONTENT_CHARS,
     )
@@ -150,6 +154,15 @@ def make_create_file() -> ToolSpec:
             file = FileProduced(args.filename, data=data, source=content)
             if results:
                 note = "\n公式算好的結果（回答裡提到時要用同樣的數字）：" + "；".join(results)
+        elif args.filename.endswith(".pptx"):
+            try:
+                data = await asyncio.to_thread(to_pptx, content)
+            except ValueError as exc:
+                return ToolResult(
+                    f"還沒有產生 {args.filename}：{exc}。內容已經留著，用 replace 只改那一段就好。",
+                    is_error=True,
+                )
+            file = FileProduced(args.filename, data=data, source=content)
         else:
             # 沒有 BOM 時，中文版 Excel 會用 Big5 開 CSV，中文變亂碼
             excel = args.filename.endswith((".csv", ".tsv"))
@@ -175,6 +188,10 @@ def make_create_file() -> ToolSpec:
             "docx",
             "xlsx",
             "試算表",
+            "PowerPoint",
+            "pptx",
+            "簡報",
+            "投影片",
             "表格",
             "文件",
             "程式碼",
@@ -183,7 +200,7 @@ def make_create_file() -> ToolSpec:
             "download",
         ),
         loading="deferred",
-        description="Attach a file (code, report, table, Word or Excel file...) to the answer.",
+        description="Attach a file (code, report, table, Word, Excel, slides...) to the answer.",
         when_to_use="the user wants a file to download, or the content is long code or data.",
         args_model=CreateFileArgs,
         func=run,
