@@ -68,6 +68,8 @@ class Conversation(Base):
     """超出滑動視窗的舊輪次摘要（#259）；模型寫的，送進模型時標成不可信內容。"""
     summary_upto: Mapped[int | None] = mapped_column(Integer)
     """摘要涵蓋到哪一則 `conversation_messages.id`（含）。"""
+    assistant: Mapped[str | None] = mapped_column(Text)
+    """和哪個自訂助理的對話（`AssistantChoice.assistant` 的格式，#724）；NULL 是一般的 bot。"""
 
 
 class ConversationMessage(Base):
@@ -743,3 +745,40 @@ class ScheduledTaskRow(Base):
     seen_text: Mapped[str | None] = mapped_column(Text)
     """監看上次讀到的內容，用來比對有沒有變。"""
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+# ── 自訂助理（01 §5.11、#724） ──
+
+
+class Assistant(Base):
+    """使用者自己建立的助理，只有本人看得到、用得到。"""
+
+    __tablename__ = "assistants"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "name"),
+        # 編號不重複使用：刪除後新建的助理，不會接到舊助理的對話
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(BigInteger)
+    name: Mapped[str] = mapped_column(Text)
+    icon: Mapped[str] = mapped_column(Text)
+    persona: Mapped[str] = mapped_column(Text)
+    """個性與專長：使用者寫的，放進提示詞時和自訂提示詞同一個等級，不擴權。"""
+    model_id: Mapped[int | None] = mapped_column(ForeignKey("models.id"))
+    """NULL 是用使用者平常的模型。"""
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+class AssistantChoice(Base):
+    """「在這裡都用它」：使用者在一個地方固定用哪個助理；沒有這一列就是一般的 bot。"""
+
+    __tablename__ = "assistant_choices"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    place_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    """和 `Conversation.place_id` 相同。"""
+    assistant: Mapped[str] = mapped_column(Text)
+    """`user:<assistants.id>`；內建的是 `builtin:<代號>`。"""

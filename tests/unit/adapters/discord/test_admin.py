@@ -144,6 +144,7 @@ from shield_ai.safety.moderation.base import CategoryScore, ModerationUnavailabl
 from shield_ai.safety.moderation.categories import Category
 from shield_ai.skills import SkillDraft, UserSkills
 from shield_ai.storage.access import AccessRepo, Beta, Block
+from shield_ai.storage.assistants import AssistantDraft, AssistantRepo
 from shield_ai.storage.audit import AuditRepo, Change
 from shield_ai.storage.campaigns import CampaignRepo, CampaignStats
 from shield_ai.storage.catalog import CatalogRepo, NewModel, NewProvider, ProviderRecord
@@ -3090,6 +3091,9 @@ async def test_delete_model(
     """#652：確認後才刪除；選了它的使用者改回預設；別的視窗還開著時說明已經刪除。"""
     [extra] = await add_many(catalog, 1)
     await catalog.set_user_pref(7, extra)
+    assistants = AssistantRepo(db_sessions)
+    draft = AssistantDraft("老師", "🎓", "有耐心", extra)
+    assert await assistants.save(7, None, draft, limit=10, now=datetime.now(UTC)) == "saved"
     panel = AdminPanel(catalog, no_discover, "developer", home, IDLE)
     provider = catalog.providers()[0].id
     view, stale = ManageView(panel, provider, extra), ManageView(panel, provider, extra)
@@ -3104,6 +3108,7 @@ async def test_delete_model(
     await view._ask_delete(FakeInteraction())  # type: ignore[arg-type]
     await view._delete(FakeInteraction())  # type: ignore[arg-type]
     assert catalog.model(extra) is None and await catalog.user_pref(7) is None
+    assert (await assistants.owned(7))[0].model_id is None  # 自訂助理也改回平常的模型（#724）
     assert "已刪除 **M0**" in _text(view)
     [row] = (await _runtime_audit(db_sessions))[before:]
     assert row[:3] == (OWNER, "model.delete", "model:deepseek/m0") and row[4] is None

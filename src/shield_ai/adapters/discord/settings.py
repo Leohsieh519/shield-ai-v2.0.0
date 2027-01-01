@@ -62,15 +62,10 @@ from shield_ai.memory.profile import (
     ProfileStore,
     keeps_history,
 )
-from shield_ai.safety.moderation.base import ModerationUnavailable
-from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
+from shield_ai.safety.moderation.saved_text import screen_saved_text
 from shield_ai.safety.moderation.violations import (
-    ModerationEvent,
     ViolationLog,
-    cleared,
-    penalty_reply,
-    report,
 )
 
 PANEL = "settings"
@@ -210,31 +205,19 @@ def make_screen(
     """`what` 是給使用者看的名稱。沒有審查器（只限本機開發）時不審查，和回答的審查一致。"""
 
     async def screen(interaction: discord.Interaction, text: str) -> str | None:
-        if moderator is None or not text.strip():
+        if not text.strip():
             return None
-        try:
-            # 存下來之後會一直用到（自訂提示詞每回合都帶入）：fail-open 期間也不放行（02 §4.3）
-            verdict = await moderator.check(text, allow_fail_open=False)
-        except ModerationUnavailable:
-            return TEXT_UNAVAILABLE.format(what=what)
-        if verdict.action is Action.ALLOW:
-            return None
-        if verdict.action is Action.BLOCK and await cleared(violations, interaction.user.id, text):
-            return None  # 人工標成誤判的同一段內容（#598）
-        event = ModerationEvent(
+        return await screen_saved_text(
+            moderator,
+            violations,
+            text,
             user_id=interaction.user.id,
             guild_id=interaction.guild_id,
             # 面板的 Modal 一定是從某個頻道開的；Discord 型別上可以是 None
             channel_id=interaction.channel_id or 0,
-            session_id=None,
-            target="input",
-            verdict=verdict,
-            content=text,
+            blocked=TEXT_BLOCKED.format(what=what),
+            unavailable=TEXT_UNAVAILABLE.format(what=what),
         )
-        penalty = await report(violations, event)
-        if verdict.action is not Action.BLOCK:
-            return None
-        return TEXT_BLOCKED.format(what=what) if penalty is None else penalty_reply(penalty)
 
     return screen
 
