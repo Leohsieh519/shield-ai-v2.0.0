@@ -12,6 +12,7 @@
 用法（沒設定環境變數時會用隱藏輸入問金鑰）：
     uv run python tests/evals/answers/run.py
     uv run python tests/evals/answers/run.py --tier direct --model deepseek:deepseek-flash
+    uv run python tests/evals/answers/run.py --tier assistant
     uv run python tests/evals/answers/run.py --only look-links look-long-page
 """
 
@@ -52,11 +53,12 @@ from shield_ai.agent.events import (
     TurnCompleted,
     TurnFailed,
 )
-from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.agent.inbound import InboundMessage, Persona, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app.container import SYSTEM_PROMPT
 from shield_ai.app.settings import CONFIG_DIR
+from shield_ai.assistants.builtin import BUILTIN
 from shield_ai.providers.base import (
     ChatProvider,
     ChatRequest,
@@ -122,6 +124,15 @@ def router(chat: ChatProvider, model: str) -> Router:
     return Router(source)
 
 
+def persona_of(sample: Sample) -> Persona | None:
+    if sample.persona is not None:
+        return Persona("小助手", "🤖", sample.persona)
+    if sample.assistant is None:
+        return None
+    found = next(b for b in BUILTIN if b.name == sample.assistant)
+    return Persona(found.name, found.icon, found.persona)
+
+
 async def respond(chat: ChatProvider, model: str, deps: ToolDeps, sample: Sample) -> Answer:
     """和正式環境相同的系統提示、工具、Skill 與子 Agent，跑完一個回合。"""
     answer = Answer()
@@ -136,7 +147,13 @@ async def respond(chat: ChatProvider, model: str, deps: ToolDeps, sample: Sample
         sessions=NoSessions(),  # type: ignore[arg-type]
         skills=tool_eval.SKILLS,
     )
-    inbound = InboundMessage("discord", UserRef(1, "u"), Scope(channel_id=1), sample.text)
+    inbound = InboundMessage(
+        "discord",
+        UserRef(1, "u"),
+        Scope(channel_id=1),
+        sample.text,
+        persona=persona_of(sample),
+    )
     start = time.monotonic()
     async for event in loop.run_turn(inbound, session_id=sample.id):
         match event:

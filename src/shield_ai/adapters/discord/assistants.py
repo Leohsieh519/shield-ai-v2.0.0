@@ -18,7 +18,7 @@ from shield_ai.adapters.discord.model_command import MAX_OPTIONS, Account
 from shield_ai.adapters.discord.ui import ids, open_private, panel, theme
 from shield_ai.adapters.discord.ui.open_private import PanelOpener
 from shield_ai.agent.inbound import Scope
-from shield_ai.assistants import AssistantDraft, StoredAssistant, UserAssistants
+from shield_ai.assistants import AnyAssistant, AssistantDraft, StoredAssistant, UserAssistants
 from shield_ai.assistants.custom import (
     DEFAULT_ICON,
     MAX_ICON,
@@ -35,15 +35,17 @@ OPEN = "assistants"
 OPEN_PROMPT = "🎭 你的助理只有你看得到，按下面的按鈕開啟。"
 NOT_OPEN = "自訂助理目前沒有開放。"
 PLAIN = "一般的輝盾 AI"
-EMPTY = "還沒有助理。按「建立」新增一個，例如英文老師、程式助教。"
-USAGE = "-# 只用一次：`/問` 的「助理」欄位，或 `&問 -a 名稱 內容`。每個助理各有自己的對話。"
+USAGE = (
+    "可以直接用內建的，也可以建立自己的。每個助理各有自己的對話。\n"
+    "-# 只用一次：`/問` 的「助理」欄位，或 `&問 -a 名稱 內容`"
+)
 CHECKING = "⏳ 正在檢查內容…"
 USUAL_MODEL = "跟隨平常的模型"
 USUAL = "usual"
 EMPTY_DRAFT = AssistantDraft("", DEFAULT_ICON, "")
 
 
-def _title(assistant: StoredAssistant) -> str:
+def _title(assistant: AnyAssistant) -> str:
     return f"{assistant.icon} {discord.utils.escape_markdown(assistant.name)}"
 
 
@@ -56,31 +58,34 @@ class AssistantPanel(ui.LayoutView):
         super().__init__(timeout=panel.TIMEOUT_S)
         self._assistants, self._catalog, self._account = assistants, catalog, account
         self._scope = scope
-        self._mine: list[StoredAssistant] = []
-        self._chosen: StoredAssistant | None = None
-        self._picked_id: int | None = None
+        self._listed: list[AnyAssistant] = []
+        """自己的加上內建的。"""
+        self._chosen: AnyAssistant | None = None
+        self._picked_key: str | None = None
         self._deleting = False
         """按過一次「刪除」，等第二次。"""
         self._unsaved: tuple[AssistantDraft, int | None] | None = None
         """沒有儲存的內容（與正在改的編號），「繼續編輯」時帶回表單。"""
 
     async def reload(self, user_id: int, notice: str | None = None) -> "AssistantPanel":
-        self._mine = await self._assistants.owned(user_id)
+        self._listed = await self._assistants.available(user_id)
         self._chosen = await self._assistants.chosen(user_id, self._scope)
         return self.render(notice)
 
-    def _picked(self) -> StoredAssistant | None:
-        return next((a for a in self._mine if a.id == self._picked_id), None)
+    def _picked(self) -> AnyAssistant | None:
+        return next((a for a in self._listed if a.key == self._picked_key), None)
+
+    def _full(self) -> bool:
+        return sum(isinstance(a, StoredAssistant) for a in self._listed) >= MAX_PER_USER
 
     def render(self, notice: str | None = None) -> "AssistantPanel":
         self.clear_items()
         here = _title(self._chosen) if self._chosen else PLAIN
         head = ["## 🎭 自訂助理", f"這裡目前使用：**{here}**", USAGE]
-        if not self._mine:
-            head.append(EMPTY)
-        items: list[ui.Item[Any]] = [ui.TextDisplay("\n".join(head))]
-        if self._mine:
-            items.append(ui.ActionRow(self._select()))
+        items: list[ui.Item[Any]] = [
+            ui.TextDisplay("\n".join(head)),
+            ui.ActionRow(self._select()),
+        ]
         if (picked := self._picked()) is not None:
             items += [ui.Separator(), ui.TextDisplay(self._details(picked)), self._actions(picked)]
         items.append(ui.Separator())
@@ -90,7 +95,7 @@ class AssistantPanel(ui.LayoutView):
         self.add_item(ui.Container(*items, accent_color=theme.BLUE))
         return self
 
-    def _details(self, assistant: StoredAssistant) -> str:
+    def _details(self, assistant: AnyAssistant) -> str:
         model = None if assistant.model_id is None else self._catalog.model(assistant.model_id)
         if model is None:
             name = USUAL_MODEL
@@ -107,10 +112,10 @@ class AssistantPanel(ui.LayoutView):
                 discord.SelectOption(
                     # 圖示放在文字裡：`emoji` 欄位只收 Discord 認得的，不認得時整個面板會打不開
                     label=f"{a.icon} {a.name}",
-                    value=str(a.id),
-                    default=a.id == self._picked_id,
+                    value=a.key,
+                    default=a.key == self._picked_key,
                 )
-                for a in self._mine
+                for a in self._listed
             ],
             custom_id="assistants:pick",
         )
@@ -136,11 +141,17 @@ class AssistantPanel(ui.LayoutView):
         button.callback = callback  # type: ignore[method-assign]
         return button
 
-    def _actions(self, assistant: StoredAssistant) -> ui.ActionRow["AssistantPanel"]:
-        used = self._chosen is not None and self._chosen.id == assistant.id
+    def _actions(self, assistant: AnyAssistant) -> ui.ActionRow["AssistantPanel"]:
+        used = self._chosen is not None and self._chosen.key == assistant.key
         primary, danger = discord.ButtonStyle.primary, discord.ButtonStyle.danger
+        use = self._button("在這裡都用它", "📌", "use", self._use, primary, disabled=used)
+        if not isinstance(assistant, StoredAssistant):
+            full = self._full()
+            return ui.ActionRow(
+                use, self._button("複製一份來改", "📄", "copy", self._copy, disabled=full)
+            )
         return ui.ActionRow(
-            self._button("在這裡都用它", "📌", "use", self._use, primary, disabled=used),
+            use,
             self._button("修改", "✏️", "edit", self._edit),
             self._button("確定刪除", "🗑", "delete", self._delete, danger)
             if self._deleting
@@ -148,8 +159,7 @@ class AssistantPanel(ui.LayoutView):
         )
 
     def _bottom(self) -> ui.ActionRow["AssistantPanel"]:
-        full = len(self._mine) >= MAX_PER_USER
-        row = ui.ActionRow(self._button("建立", "➕", "new", self._new, disabled=full))
+        row = ui.ActionRow(self._button("建立", "➕", "new", self._new, disabled=self._full()))
         if self._unsaved is not None:
             row.add_item(self._button("繼續編輯", "✏️", "retry", self._retry))
         if self._chosen is not None:
@@ -158,7 +168,7 @@ class AssistantPanel(ui.LayoutView):
 
     async def _pick(self, interaction: discord.Interaction) -> None:
         data: dict[str, Any] = dict(interaction.data or {})
-        self._picked_id, self._deleting = int(data["values"][0]), False
+        self._picked_key, self._deleting = str(data["values"][0]), False
         await self._show(interaction)
 
     async def _show(self, interaction: discord.Interaction, notice: str | None = None) -> None:
@@ -166,9 +176,8 @@ class AssistantPanel(ui.LayoutView):
         await interaction.response.edit_message(view=view)
 
     async def _use(self, interaction: discord.Interaction) -> None:
-        assert self._picked_id is not None  # 選了才有這顆按鈕
         self._deleting = False
-        ok = await self._assistants.choose(interaction.user.id, self._scope, self._picked_id)
+        ok = await self._assistants.choose(interaction.user.id, self._scope, self._picked_key)
         done = "📌 之後你在這裡問的都由它回答，其他人和其他地方不受影響。"
         await self._show(interaction, done if ok else MISSING)
 
@@ -177,12 +186,13 @@ class AssistantPanel(ui.LayoutView):
         await self._show(interaction, "↩️ 這裡已經改回一般的輝盾 AI。")
 
     async def _delete(self, interaction: discord.Interaction) -> None:
-        assert self._picked_id is not None  # 選了才有這顆按鈕
         self._deleting = not self._deleting
         if self._deleting:
             await self._show(interaction, "再按一次「確定刪除」才會刪除，刪除後無法復原。")
             return
-        deleted = await self._assistants.delete(interaction.user.id, self._picked_id)
+        picked = self._picked()
+        assert isinstance(picked, StoredAssistant)  # 內建的沒有這顆按鈕
+        deleted = await self._assistants.delete(interaction.user.id, picked.id)
         await self._show(interaction, "🗑 已刪除。" if deleted else MISSING)
 
     async def _new(self, interaction: discord.Interaction) -> None:
@@ -190,11 +200,17 @@ class AssistantPanel(ui.LayoutView):
 
     async def _edit(self, interaction: discord.Interaction) -> None:
         # 重新讀：面板開著的時候可能已經改過或刪除
-        self._mine = await self._assistants.owned(interaction.user.id)
-        if (current := self._picked()) is None:
+        self._listed = await self._assistants.available(interaction.user.id)
+        current = self._picked()
+        if not isinstance(current, StoredAssistant):
             await self._show(interaction, MISSING)
             return
         await self._form(interaction, current, current.id)
+
+    async def _copy(self, interaction: discord.Interaction) -> None:
+        picked = self._picked()
+        assert picked is not None  # 選了才有這顆按鈕
+        await self._form(interaction, picked, None)
 
     async def _retry(self, interaction: discord.Interaction) -> None:
         assert self._unsaved is not None  # 有才有這顆按鈕
@@ -253,7 +269,8 @@ class AssistantPanel(ui.LayoutView):
         self._unsaved = None if problem is None else (draft, assistant_id)
         if problem is None and assistant_id is None:
             # 剛建立的是編號最大的：直接選起來，接著就能按「在這裡都用它」
-            self._picked_id = max(a.id for a in await self._assistants.owned(user_id))
+            newest = max(await self._assistants.owned(user_id), key=lambda a: a.id)
+            self._picked_key = newest.key
         view = await self.reload(user_id, problem or "✅ 已儲存，只有你能用。")
         await interaction.edit_original_response(view=view)
 
