@@ -78,7 +78,7 @@
 - [x] **產生 Word 檔**（#698，`create_file` 寫 Markdown 再轉成 `.docx`，12 文件 §4.1）：2026-12-31 驗收
 - [x] **產生 Excel 與 PowerPoint 檔**（#711，12 文件 §4.2、§4.3）：含版面、配色與圖表，2027-01-01 驗收
 - [ ] 記憶進階：偏好學習、有時效的記憶、群組記憶、助理記憶、Jev 重排（自動擷取已在 P2，見 10 文件 §11）
-- [ ] **自訂助理**（多助理設定檔、卡片顯示助理身分：第一版已完成（#724），旗標 `assistants` 驗收後才預設開啟；之後是任務內協作、工作流程 → Skill 建議）
+- [ ] **自訂助理**（多助理設定檔、卡片顯示助理身分：第一版已完成並驗收（#724）；之後是任務內協作、工作流程 → Skill 建議）
 - [ ] Jev（TypeSafe）`JudgmentProvider`：先接請求分流與 Skill 預篩，與 LLM 版本做 A/B 比較
 - [ ] **InstaBox 整合**：client、InstaBoxScheduler（佇列、喚醒、activity lease、冷卻處理）、每日啟動次數統計（只給 `code_exec` 用，H8）
 - [ ] **Colab 整合**：`ComputeBackend` + Colab API client、執行環境用完即刪、運算單元統計（09 文件 §5.4）
