@@ -2,6 +2,7 @@
 
 import io
 import zipfile
+import zlib
 from collections.abc import Callable
 from typing import Any
 
@@ -12,6 +13,7 @@ from pypdf.generic import (
     DictionaryObject,
     NameObject,
     NumberObject,
+    StreamObject,
     TextStringObject,
 )
 
@@ -359,6 +361,22 @@ def test_one_broken_pdf_page_keeps_the_others(make_pdf: Callable[..., bytes]) ->
     assert PDF_PAGE_BROKEN in file.text and "第 2 頁" in file.note
     only = make_pdf("BROKEN").replace(b"(BROKEN) Tj", b"(BROKEN  Tj")
     assert to_input_file(1, "a.pdf", only).note == PDF_BROKEN
+
+
+def test_pdf_that_expands_hugely_is_refused(make_pdf: Callable[..., bytes]) -> None:
+    """展開後太大的內容要拒絕；pypdf 7.4.2 之前的 ASCII85 沒有上限（#722）。"""
+    content = StreamObject()
+    content._data = zlib.compress(b"z" * 20_000_000 + b"~>")  # ASCII85 的 z 是 4 個位元組
+    content[NameObject("/Filter")] = ArrayObject(
+        [NameObject("/FlateDecode"), NameObject("/ASCII85Decode")]
+    )
+    writer = PdfWriter(clone_from=io.BytesIO(make_pdf("Hello")))
+    writer.pages[0][NameObject("/Contents")] = writer._add_object(content)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    assert len(buffer.getvalue()) < 30_000
+    file = to_input_file(1, "a.pdf", buffer.getvalue())
+    assert (file.kind, file.note) == ("unsupported", PDF_BROKEN)
 
 
 def test_pdf_stops_at_text_limit(
