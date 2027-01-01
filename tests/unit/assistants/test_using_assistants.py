@@ -1,5 +1,6 @@
 """用自訂助理提問：選哪一個、各自的對話、提示詞與模型（01 §5.11、#724）。"""
 
+import re
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -12,12 +13,13 @@ from shield_ai.agent.inbound import InboundMessage, Persona, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.turn import assistant_of, load
 from shield_ai.assistants import AssistantDraft, UserAssistants
+from shield_ai.assistants.builtin import BUILTIN
 from shield_ai.assistants.custom import (
     ASSISTANTS_FLAG,
     CLOSED,
-    NONE_YET,
     NOT_FOUND,
     PICK_FAILED,
+    _check,
 )
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.session import ConversationMemory
@@ -93,9 +95,31 @@ async def test_unknown_name_lists_only_mine(db_sessions: Sessions) -> None:
     assistants = make(db_sessions)
     await add(assistants, "別人的", OTHER)
     asked = replace(QUESTION, assistant="別人的")
-    assert await assistants.pick(asked) == f"{NOT_FOUND}{NONE_YET}"
-    await add(assistants, "英文老師")
-    assert await assistants.pick(asked) == f"{NOT_FOUND}你可以用的有：英文老師"
+    await add(assistants, "我的助理")
+    names = "我的助理、英文老師、程式助教、文案編輯、企劃顧問"
+    assert await assistants.pick(asked) == f"{NOT_FOUND}你可以用的有：{names}"
+
+
+def test_builtin_assistants_are_valid() -> None:
+    """內建的也要符合使用者建立時的格式，複製一份才存得進去；識別放得進按鈕。"""
+    assert len({b.key for b in BUILTIN}) == len({b.name for b in BUILTIN}) == 4
+    for builtin in BUILTIN:
+        assert _check(builtin) is None and builtin.model_id is None
+        assert re.fullmatch(r"builtin\.[a-z]+", builtin.key)
+
+
+async def test_own_copy_replaces_the_builtin_one(db_sessions: Sessions) -> None:
+    assistants = make(db_sessions)
+    assert await picked(assistants, name="英文老師") == ("英文老師", "builtin.english")
+    assert await assistants.choose(ME, HERE, "builtin.english")
+    assert await picked(assistants) == ("英文老師", "builtin.english")
+
+    mine = await add(assistants, "英文老師")
+    assert await picked(assistants, name="英文老師") == ("英文老師", mine)
+    assert [a.name for a in await assistants.available(ME)].count("英文老師") == 1
+    # 刪掉自己的之後，內建的還在
+    await assistants.delete(ME, int(mine.removeprefix("user.")))
+    assert await picked(assistants, name="英文老師") == ("英文老師", "builtin.english")
 
 
 async def test_flag_off_or_unreadable(db_sessions: Sessions) -> None:

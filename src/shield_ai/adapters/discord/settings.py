@@ -421,7 +421,7 @@ def _model(view: "SettingsPanel") -> list[ui.Item[Any]]:
         ui.TextDisplay(
             "## 🤖 模型與助理\n"
             "・預設模型：按下面的按鈕選擇（和 `/模型` 相同）\n"
-            "-# 預設助理之後開放。"
+            "-# 自訂助理在 `/助理` 選擇與建立。"
         )
     ]
     if view.models is not None:

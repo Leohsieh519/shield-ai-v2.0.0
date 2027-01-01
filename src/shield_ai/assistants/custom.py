@@ -6,22 +6,25 @@
 """
 
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 
 import structlog
 
 from shield_ai.agent.inbound import InboundMessage, Persona, Scope
+from shield_ai.assistants.builtin import BUILTIN, BuiltinAssistant
 from shield_ai.control.flags import Flags
 from shield_ai.memory.profile import MAX_CUSTOM
 from shield_ai.memory.session import place_id
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.saved_text import screen_saved_text
 from shield_ai.safety.moderation.violations import ViolationLog
-from shield_ai.storage.assistants import AssistantDraft, AssistantRepo, StoredAssistant, user_key
+from shield_ai.storage.assistants import AssistantDraft, AssistantRepo, StoredAssistant
 
 log = structlog.get_logger(__name__)
+
+AnyAssistant = StoredAssistant | BuiltinAssistant
 
 ASSISTANTS_FLAG = "assistants"
 """關掉時照一般的 bot 回答；已經建立的助理留著。"""
@@ -41,7 +44,6 @@ MISSING = "找不到這個助理，可能已經刪除。"
 UNAVAILABLE = "內容審查暫時無法使用，所以沒有儲存，請稍後再試。"
 CLOSED = "自訂助理目前沒有開放，不指定助理就可以照常提問。"
 NOT_FOUND = "找不到這個助理。"
-NONE_YET = "你還沒有建立助理。"
 PICK_FAILED = "服務暫時無法使用，請稍後再試。"
 BLOCKED = "⚠️ 這個助理的內容不符合使用規範，所以沒有儲存。"
 
@@ -147,28 +149,34 @@ class UserAssistants:
             user_id=user_id,
         )
 
+    async def available(self, user_id: int) -> list[AnyAssistant]:
+        """自己的加上內建的。自己有同名的時候用自己的，所以複製一份來改時名稱可以不變。"""
+        mine = await self._repo.owned(user_id)
+        taken = {a.name.casefold() for a in mine}
+        return [*mine, *(b for b in BUILTIN if b.name.casefold() not in taken)]
+
     async def names(self, user_id: int, scope: Scope) -> list[str]:
         """這裡可以指定的助理；沒有開放時是空的。"""
         if not await self.enabled(user_id, scope):
             return []
-        return [a.name for a in await self._repo.owned(user_id)]
+        return [a.name for a in await self.available(user_id)]
 
-    async def chosen(self, user_id: int, scope: Scope) -> StoredAssistant | None:
+    async def chosen(self, user_id: int, scope: Scope) -> AnyAssistant | None:
         """「在這裡都用它」選的；None 是一般的 bot。"""
         return await self._find(user_id, await self._repo.chosen(user_id, place_id(scope)))
 
-    async def choose(self, user_id: int, scope: Scope, assistant_id: int | None) -> bool:
-        """在這裡都用自己的這一個；None 是恢復成一般的 bot。不是自己的或已經刪除時回傳 False。"""
-        key = None if assistant_id is None else user_key(assistant_id)
+    async def choose(self, user_id: int, scope: Scope, key: str | None) -> bool:
+        """在這裡都用這一個；None 是恢復成一般的 bot。不是自己的或已經刪除時回傳 False。"""
         if key is not None and await self._find(user_id, key) is None:
             return False
         await self._repo.choose(user_id, place_id(scope), key)
         return True
 
-    async def _find(self, user_id: int, key: str | None) -> StoredAssistant | None:
+    async def _find(self, user_id: int, key: str | None) -> AnyAssistant | None:
         if key is None:
             return None
-        return next((a for a in await self._repo.owned(user_id) if a.key == key), None)
+        usable: tuple[AnyAssistant, ...] = (*BUILTIN, *await self._repo.owned(user_id))
+        return next((a for a in usable if a.key == key), None)
 
     async def pick(
         self, inbound: InboundMessage, *, own_card: bool = False, card: str | None = None
@@ -192,11 +200,11 @@ class UserAssistants:
     ) -> InboundMessage | str:
         user_id = inbound.user.id
         if inbound.assistant is not None:
-            mine = await self._repo.owned(user_id)
+            usable = await self.available(user_id)
             wanted = _name(inbound.assistant).casefold()
-            found = next((a for a in mine if a.name.casefold() == wanted), None)
+            found = next((a for a in usable if a.name.casefold() == wanted), None)
             if found is None:
-                return _not_found(mine)
+                return f"{NOT_FOUND}你可以用的有：{'、'.join(a.name for a in usable)}"
         else:
             found = (
                 await self._find(user_id, card)
@@ -211,9 +219,3 @@ class UserAssistants:
             scope=replace(inbound.scope, assistant=found.key),
             persona=Persona(found.name, found.icon, found.persona, model),
         )
-
-
-def _not_found(mine: Sequence[StoredAssistant]) -> str:
-    if not mine:
-        return f"{NOT_FOUND}{NONE_YET}"
-    return f"{NOT_FOUND}你可以用的有：{'、'.join(a.name for a in mine)}"

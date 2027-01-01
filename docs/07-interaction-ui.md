@@ -322,7 +322,7 @@ src/shield_ai/adapters/discord/
 | `/新對話`、`&新對話` | 開始新對話 | Ephemeral 確認 |
 | `/無痕`、`&無痕` | 臨時模式開關 | Ephemeral 確認 |
 | `/模型` | 選模型、查看用量 | Ephemeral 選擇器 |
-| `/助理` | 自訂助理 | Ephemeral 面板 + Modal |
+| `/助理`、`&助理` | 自訂助理：選擇、建立、修改、刪除、在這裡都用它；`&助理` 先回「🔒 開啟」按鈕 | Ephemeral 面板 + Modal |
 | `/技能` | Skills | Ephemeral 面板 |
 | `/記憶` | 查看 / 刪除記憶 | Ephemeral 面板 |
 | `/設定` | 個人化設定 | Ephemeral 多頁面板 |

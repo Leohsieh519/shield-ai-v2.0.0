@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
-TIERS = ("direct", "look", "deep")
+TIERS = ("direct", "look", "deep", "assistant")
 CRITERIA: Mapping[str, str] = {
     "answered": "開頭就回答使用者的問題，而且做到「必須做到」寫的內容",
     "explains": "讀完會知道為什麼、事情之間怎麼互相影響。大部分只是一點一點列出事實、年代或名詞，"
@@ -60,6 +60,10 @@ class Sample:
     """步驟、比較這類本來就適合列點的題目，不檢查清單的比例。"""
     pages: int | None = None
     """至少讀到幾頁；None 用 `MIN_PAGES`。只看使用者給的一頁就夠的題目填 1。"""
+    assistant: str | None = None
+    """用哪個內建助理回答（名稱，#724）。"""
+    persona: str | None = None
+    """使用者自己寫的助理個性；測試它不能改變規則。"""
 
 
 @dataclass(slots=True)
@@ -97,6 +101,8 @@ def check(sample: Sample, answer: Answer) -> list[str]:
         out.append(f"有簡體字：{''.join(sorted(found))}")
     if _LATEX.search(answer.text):
         out.append("用了 Discord 不會顯示的公式")
+    if sample.tier == "assistant":
+        return out
     if sample.tier == "direct":
         return [*out, "不用查卻去查了"] if searches or answer.pages else out
     pages = MIN_PAGES[sample.tier] if sample.pages is None else sample.pages

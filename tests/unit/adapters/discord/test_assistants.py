@@ -26,7 +26,7 @@ from shield_ai.agent.inbound import Scope
 from shield_ai.assistants import AssistantDraft, UserAssistants
 from shield_ai.assistants.custom import BAD_NAME, MAX_PER_USER, MISSING
 from shield_ai.control.billing import Allowance
-from shield_ai.storage.assistants import AssistantRepo
+from shield_ai.storage.assistants import AssistantRepo, user_key
 from shield_ai.storage.catalog import CatalogRepo, ModelRecord, NewModel, NewProvider
 from shield_ai.storage.tiers import TierInfo
 
@@ -138,8 +138,8 @@ async def press(view: AssistantPanel, label: str, user_id: int = ME) -> FakeInte
     return interaction
 
 
-async def pick(view: AssistantPanel, assistant_id: int) -> None:
-    await view._pick(FakeInteraction(ME, str(assistant_id)))  # type: ignore[arg-type]
+async def pick(view: AssistantPanel, key: str) -> None:
+    await view._pick(FakeInteraction(ME, key))  # type: ignore[arg-type]
 
 
 def fill(modal: AssistantModal, name: str, model: str = USUAL, icon: str = "") -> AssistantModal:
@@ -191,9 +191,9 @@ async def test_rejected_form_can_be_continued(assistants: UserAssistants) -> Non
 
 async def test_edit_and_delete(assistants: UserAssistants) -> None:
     teacher = await add(assistants, "老師", model_id=3)
-    assert await assistants.choose(ME, HERE, teacher)
+    assert await assistants.choose(ME, HERE, user_key(teacher))
     view = await opened(assistants)
-    await pick(view, teacher)
+    await pick(view, user_key(teacher))
     assert "a/Old（目前停用" in text(view)
 
     [(_, modal)] = (await press(view, "修改")).calls
@@ -211,7 +211,7 @@ async def test_deleted_elsewhere_and_full(assistants: UserAssistants) -> None:
     ids = [await add(assistants, f"a{i}") for i in range(MAX_PER_USER)]
     view = await opened(assistants)
     assert buttons(view)["建立"].disabled
-    await pick(view, ids[0])
+    await pick(view, user_key(ids[0]))
     stale = buttons(view)
     await assistants.delete(ME, ids[0])
     for label in ("在這裡都用它", "修改"):
@@ -220,7 +220,21 @@ async def test_deleted_elsewhere_and_full(assistants: UserAssistants) -> None:
         assert MISSING in interaction.calls[0][1], label
     # 別人的編號當成不存在
     theirs = await add(assistants, "別人的", OTHER)
-    assert not await assistants.choose(ME, HERE, theirs)
+    assert not await assistants.choose(ME, HERE, user_key(theirs))
+
+
+async def test_copy_a_builtin_assistant(assistants: UserAssistants) -> None:
+    view = await opened(assistants)
+    await pick(view, "builtin.english")
+    # 內建的不能修改、刪除
+    assert set(buttons(view)) == {"在這裡都用它", "複製一份來改", "建立"}
+    assert "有耐心的英文老師" in text(view)
+
+    [(_, modal)] = (await press(view, "複製一份來改")).calls
+    assert modal.name.default == "英文老師" and modal.icon.default == "🎓"
+    await fill(modal, "英文老師").on_submit(FakeInteraction())
+    [mine] = await assistants.owned(ME)
+    assert mine.persona == "有耐心" and "修改" in buttons(view)  # 換成自己的那一個
 
 
 async def test_models_follow_tier(assistants: UserAssistants) -> None:
@@ -253,7 +267,7 @@ async def test_ask_option_lists_mine_and_survives_the_modal(assistants: UserAssi
     ask = make_ask_command(lambda *a, **k: None, assistants)  # type: ignore[arg-type,return-value]
     complete = ask._params["assistant"].autocomplete
     found = await complete(FakeInteraction(), "老師")  # type: ignore[misc,operator,arg-type]
-    assert [c.value for c in found] == ["英文老師"]
+    assert [c.value for c in found] == ["英文老師"]  # 自己的蓋過內建的
     interaction = FakeInteraction()
     await ask.callback(interaction, None, None, "英文老師")  # type: ignore[call-arg,arg-type]
     [(_, modal)] = interaction.calls
