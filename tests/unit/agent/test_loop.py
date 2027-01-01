@@ -1993,7 +1993,7 @@ async def test_new_conversation_starts_without_loaded_tools(
     provider = FakeProvider(found_air(), text("好"), text("新的"))
     loop_ = remembering(provider, ConversationMemory(conversation_repo))
     await collect(loop_.run_turn(ask("台中空氣"), session_id="s1"))
-    await conversation_repo.end_active(1, 2, datetime.now(UTC))  # /新對話
+    await conversation_repo.end_all(1, 2, datetime.now(UTC))  # /新對話
     await collect(loop_.run_turn(ask("你好"), session_id="s2"))
     assert offered(provider.requests[2]) == ["a", "tool_search"]
 

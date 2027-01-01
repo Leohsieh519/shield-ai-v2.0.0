@@ -50,17 +50,20 @@ MAX_PLACES = 2000
 """`LoadedTools` 最多記幾段對話；超過時丟掉最久沒用的。"""
 
 
+Place = tuple[int, int, str | None]
+
+
 class LoadedTools:
-    """每段進行中的對話載入過的工具（使用者, 地方）→ 工具名稱，只放記憶體（#233）。
+    """每段進行中的對話載入過的工具（使用者, 地方, 自訂助理）→ 工具名稱，只放記憶體（#233）。
 
     只有保存對話記憶的回合才用（無痕、不保存對話時每回合從頭開始）。
     """
 
     def __init__(self, limit: int = MAX_PLACES) -> None:
         self._limit = limit
-        self._names: OrderedDict[tuple[int, int], tuple[str, ...]] = OrderedDict()
+        self._names: OrderedDict[Place, tuple[str, ...]] = OrderedDict()
 
-    def get(self, key: tuple[int, int], *, new: bool) -> list[str]:
+    def get(self, key: Place, *, new: bool) -> list[str]:
         """這段對話之前載入的工具；`new` 是新對話時清掉舊的，從頭開始。"""
         if new:
             self._names.pop(key, None)
@@ -70,7 +73,7 @@ class LoadedTools:
             self._names.move_to_end(key)
         return list(names)
 
-    def keep(self, key: tuple[int, int], names: Sequence[str]) -> None:
+    def keep(self, key: Place, names: Sequence[str]) -> None:
         if not names:
             return
         self._names[key] = tuple(names)

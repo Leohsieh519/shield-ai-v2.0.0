@@ -40,13 +40,18 @@ def task_not_owner(owner_id: int) -> str:
 
 
 def render_paused(
-    session_id: str, plan: tuple[PlanItem, ...], notice: str = PAUSED_NOTICE
+    session_id: str,
+    plan: tuple[PlanItem, ...],
+    notice: str = PAUSED_NOTICE,
+    assistant: str | None = None,
 ) -> ui.LayoutView:
     """暫停的卡片：計畫（審查過才會顯示，#84）＋說明＋「▶ 繼續」「⏹ 停止」。
 
     之前的答案文字不顯示：有輸出審查時，審查通過才會顯示答案（#84 決定 A）。
     """
-    state = AnswerState(status=notice, plan=plan, task_id=session_id, paused=True)
+    state = AnswerState(
+        status=notice, plan=plan, task_id=session_id, paused=True, assistant=assistant
+    )
     return render_answer(state, "")
 
 

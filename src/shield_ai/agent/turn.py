@@ -18,6 +18,7 @@ from shield_ai.agent.inbound import (
     AttachmentRef,
     InboundMessage,
     MessageRef,
+    Persona,
     Scope,
     UserRef,
 )
@@ -84,6 +85,13 @@ class Turn:
     """圖片轉成的文字描述；備援模型沒有 vision 時用，做過一次就重複用。"""
 
 
+def assistant_of(turn: Turn | None) -> tuple[str | None, str | None]:
+    """`(助理的圖示與名稱, 助理的識別)`：接著做的卡片要和原本的一樣（#724）。"""
+    if turn is None or turn.inbound.persona is None:
+        return None, None
+    return turn.inbound.persona.title, turn.inbound.scope.assistant
+
+
 def dump(turn: Turn) -> str:
     loaded = turn.loaded
     data = {
@@ -97,6 +105,7 @@ def dump(turn: Turn) -> str:
             "place_id": loaded.place_id,
             "guild_id": loaded.guild_id,
             "conversation_id": loaded.conversation_id,
+            "assistant": loaded.assistant,
         },
         "step": turn.step,
         "answer": turn.answer,
@@ -143,6 +152,7 @@ def _charge(d: dict[str, Any]) -> Charge:
 
 def _inbound(d: dict[str, Any]) -> InboundMessage:
     reply_to = d["reply_to"]
+    persona = d.get("persona")  # #724 之前存的狀態沒有這一項
     return InboundMessage(
         platform=d["platform"],
         user=UserRef(d["user"]["id"], d["user"]["display_name"], tuple(d["user"]["role_ids"])),
@@ -153,6 +163,7 @@ def _inbound(d: dict[str, Any]) -> InboundMessage:
         command=d["command"],
         model=d["model"],
         assistant=d["assistant"],
+        persona=None if persona is None else Persona(**persona),
         skill=d.get("skill"),
         # `.get`：#586 之前存的狀態沒有這一項
         unattended=d.get("unattended", False),

@@ -27,13 +27,20 @@ class AssistantDraft:
 class StoredAssistant(AssistantDraft):
     id: int = 0
 
+    @property
+    def key(self) -> str:
+        return user_key(self.id)
+
 
 SaveResult = Literal["saved", "duplicate", "full", "missing"]
 
 
 def user_key(assistant_id: int) -> str:
-    """`conversations.assistant`、`assistant_choices.assistant` 裡的寫法。"""
-    return f"user:{assistant_id}"
+    """`conversations.assistant`、`assistant_choices.assistant` 裡的寫法。
+
+    也放進「接著問」按鈕的 `custom_id`，所以不能有 `:`。
+    """
+    return f"user.{assistant_id}"
 
 
 class AssistantRepo:

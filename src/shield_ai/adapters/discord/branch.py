@@ -38,9 +38,13 @@ CARD_ACTIONS = frozenset({FOLLOW, STOP, TASK, ASK, APPROVE})
 """回答卡（完成或進行中）才有的按鈕；提示、歡迎訊息、面板按鈕不算（#304）。"""
 
 
-def follow_custom_id(session_id: str, owner_id: int) -> str:
-    """「💬 接著問」的 `custom_id`：參數放卡片擁有者，回覆卡片時靠它判斷是不是別人的卡片。"""
-    return ids.encode(FOLLOW, session_id, str(owner_id))
+def follow_custom_id(session_id: str, owner_id: int, assistant: str | None = None) -> str:
+    """「💬 接著問」的 `custom_id`：參數放卡片擁有者，回覆卡片時靠它判斷是不是別人的卡片。
+
+    用自訂助理回答的卡片再加上 `-<助理>`，接著問時才會是同一個（#724）。
+    """
+    param = str(owner_id) if assistant is None else f"{owner_id}-{assistant}"
+    return ids.encode(FOLLOW, session_id, param)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +55,8 @@ class CardBranch:
     """卡片還在執行或等待回答，不能接續。"""
     question: str = UNKNOWN_QUESTION
     answer: str = ""
+    assistant: str | None = None
+    """回答這張卡片的自訂助理（`Scope.assistant`）；None 是一般的 bot。"""
 
 
 MAX_PARTS = 8
@@ -150,6 +156,7 @@ async def read_card(
     if card.author.id != bot_id:
         return None
     owner_id: int | None = None
+    assistant: str | None = None
     has_buttons = False
     for component in walk(card.components):
         if isinstance(component, discord.Button) and component.custom_id:
@@ -158,12 +165,13 @@ async def read_card(
                 continue
             has_buttons = True
             if parsed.action == FOLLOW:
-                owner_id = int(parsed.param)
+                owner, _, name = parsed.param.partition("-")
+                owner_id, assistant = int(owner), name or None
     if owner_id is None:
         # 有停止鈕或提問鈕：還在進行中；什麼按鈕都沒有：失敗的卡片或不是回答卡
         return CardBranch(0, running=True) if has_buttons else None
     question, answer = await _question_and_answer(card, bot_id, prefixes)
-    return CardBranch(owner_id, running=False, question=question, answer=answer)
+    return CardBranch(owner_id, False, question, answer, assistant)
 
 
 async def replied_card(

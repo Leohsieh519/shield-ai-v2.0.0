@@ -781,4 +781,4 @@ class AssistantChoice(Base):
     place_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     """和 `Conversation.place_id` 相同。"""
     assistant: Mapped[str] = mapped_column(Text)
-    """`user:<assistants.id>`；內建的是 `builtin:<代號>`。"""
+    """`user.<assistants.id>`；內建的是 `builtin.<代號>`。"""

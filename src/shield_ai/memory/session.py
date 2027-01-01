@@ -1,4 +1,5 @@
 """對話記憶：一位使用者在一個地方同時只有一段對話（11 §2.1、D11、01 §5.4）。
+用自訂助理時，每個助理各有自己的一段（`Scope.assistant`，#724）。
 
 - 閒置超過 `idle`（預設 12 小時）或 `/新對話` 之後，下一次提問開始新對話。
 - 送進模型的歷史是滑動視窗：最近 `max_turns` 輪，而且總字數（含思考內容）
@@ -72,6 +73,8 @@ class LoadedConversation:
     history: tuple[Message, ...]
     summary: str | None = None
     """掉出視窗的舊輪次摘要（#259）；模型寫的，Agent 要標成不可信內容再送進模型。"""
+    assistant: str | None = None
+    """和哪個自訂助理的對話（#724）。"""
 
     @property
     def is_new(self) -> bool:
@@ -134,12 +137,13 @@ class ConversationMemory:
     async def load(self, user_id: int, scope: Scope) -> LoadedConversation:
         place = place_id(scope)
         now = self._clock()
-        active = await self._repo.active(user_id, place)
+        who = scope.assistant
+        active = await self._repo.active(user_id, place, who)
         if active is not None and now - active.last_active_at > self._idle:
-            await self._repo.end_active(user_id, place, now)
+            await self._repo.end_active(user_id, place, who, now)
             active = None
         if active is None:
-            return LoadedConversation(user_id, place, scope.guild_id, None, ())
+            return LoadedConversation(user_id, place, scope.guild_id, None, (), assistant=who)
         stored = await self._repo.recent_messages(active.id, self._max_turns * 2)
         summary = await self._repo.summary(active.id)
         return LoadedConversation(
@@ -149,6 +153,7 @@ class ConversationMemory:
             active.id,
             _window(stored, self._max_chars),
             summary.text if summary is not None else None,
+            who,
         )
 
     async def save_turn(
@@ -165,6 +170,7 @@ class ConversationMemory:
             user_id=loaded.user_id,
             place_id=loaded.place_id,
             guild_id=loaded.guild_id,
+            assistant=loaded.assistant,
             question=question,
             answer=answer,
             reasoning=reasoning,
@@ -212,7 +218,7 @@ class ConversationMemory:
 
     async def _current(self, user_id: int, scope: Scope) -> ActiveConversation | None:
         """還沒閒置逾時的進行中對話（和 `load` 的判斷一致，但不結束它）。"""
-        active = await self._repo.active(user_id, place_id(scope))
+        active = await self._repo.active(user_id, place_id(scope), scope.assistant)
         if active is None or self._clock() - active.last_active_at > self._idle:
             return None
         return active
@@ -250,12 +256,13 @@ class ConversationMemory:
         """
         place = place_id(scope)
         now = self._clock()
-        await self._repo.end_active(user_id, place, now)
+        await self._repo.end_active(user_id, place, scope.assistant, now)
         await self._repo.add_turn(
             None,
             user_id=user_id,
             place_id=place,
             guild_id=scope.guild_id,
+            assistant=scope.assistant,
             question=question,
             answer=answer,
             reasoning=None,
@@ -267,5 +274,5 @@ class ConversationMemory:
         return not await self._repo.any_for_user(user_id)
 
     async def reset(self, user_id: int, scope: Scope) -> None:
-        """`/新對話`：結束目前的對話。"""
-        await self._repo.end_active(user_id, place_id(scope), self._clock())
+        """`/新對話`：結束在這裡的對話，和每個自訂助理的都算。"""
+        await self._repo.end_all(user_id, place_id(scope), self._clock())

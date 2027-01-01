@@ -23,7 +23,7 @@ from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.renderer import AnswerRenderer
 from shield_ai.adapters.discord.server import ServerSettings
 from shield_ai.agent.protocol import Agent, Decision
-from shield_ai.agent.turn import load
+from shield_ai.agent.turn import assistant_of, load
 from shield_ai.app.handler import (
     ButtonAccess,
     ChannelSink,
@@ -128,12 +128,14 @@ class PendingApprovals:
                 else InteractionSink(interaction, original=message, owner_id=stored.user_id)
             )
             owner_id = stored.user_id
+            title, assistant = assistant_of(turn)
             renderer = AnswerRenderer(
                 sink,
                 stop_id=stop_custom_id(session_id, owner_id),
-                follow_id=follow_custom_id(session_id, owner_id),
+                follow_id=follow_custom_id(session_id, owner_id, assistant),
                 asker=(session_id, owner_id),
                 handles=[message],
+                assistant=title,
                 answered=(CONFIRMED if turn.approval_personal else DECIDED)[decision],
             )
             if isinstance(sink, ChannelSink):

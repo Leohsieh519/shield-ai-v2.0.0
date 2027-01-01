@@ -74,8 +74,9 @@ from shield_ai.adapters.discord.ui.cards.question import Answer, summarize
 from shield_ai.agent.events import AgentEvent, Question, TurnCompleted, TurnFailed
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, MessageRef, Scope
 from shield_ai.agent.protocol import Agent
-from shield_ai.agent.turn import load
+from shield_ai.agent.turn import assistant_of, load
 from shield_ai.app.notify import Notifier
+from shield_ai.assistants import UserAssistants
 from shield_ai.control.access import AccessGate
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.links import find_links
@@ -339,6 +340,7 @@ def make_inbound_handler(
     notifier: Notifier | None = None,
     sessions: SessionRepo | None = None,
     skills: Sequence[Skill] = (),
+    assistants: UserAssistants | None = None,
 ) -> InboundHandler:
     """`channel(id)` 回傳可以發訊息的頻道；正式環境用 `bot.get_partial_messageable`。
 
@@ -357,6 +359,7 @@ def make_inbound_handler(
     `prefixes` 是伺服器可用的前綴（`&說明` 顯示用，D10）。
     `sessions` 有值時記下卡片位置，bot 重啟後把卡片改成暫停（#255）。
     `skills` 是 `&技能` 列出的可用 Skill（#280）。
+    `assistants` 決定這次用哪個自訂助理（#724）；None 時不支援。
     """
 
     async def notify(
@@ -420,6 +423,19 @@ def make_inbound_handler(
         if inbound.command != ASK:
             # 其他指令還沒實作：不要當成空白問題送進 Agent 花 token。
             return
+        if assistants is not None and not (branch is not None and branch.running):
+            # 要在讀寫對話、附件編號之前決定：每個助理各有自己的對話
+            mine = branch is not None and branch.owner_id == inbound.user.id
+            picked = await assistants.pick(
+                inbound, own_card=mine, card=branch.assistant if branch is not None else None
+            )
+            if isinstance(picked, str):
+                if sink is not None:
+                    await sink.send(notice(picked))
+                else:
+                    await notify(inbound, anchor, picked)
+                return
+            inbound = picked
         hidden = incognito is not None and inbound.user.id in incognito
         # 分支會先寫對話紀錄，所以在那之前判斷；無痕期間不寫紀錄，延到第一次非無痕的回答
         welcome = first_time is not None and not hidden and await first_time(inbound.user.id)
@@ -473,8 +489,9 @@ def make_inbound_handler(
         renderer = AnswerRenderer(
             sink or ChannelSink(channel(place), reply_to),
             stop_id=stop_custom_id(session_id, inbound.user.id),
-            follow_id=follow_custom_id(session_id, inbound.user.id),
+            follow_id=follow_custom_id(session_id, inbound.user.id, inbound.scope.assistant),
             asker=(session_id, inbound.user.id),
+            assistant=inbound.persona.title if inbound.persona is not None else None,
         )
         renderer.state.incognito = hidden
         if welcome:
@@ -652,10 +669,12 @@ class PendingQuestions:
                     **{q.id: prepared.text for q in questions if q.kind == "file"},
                 }
                 unprocessed = self._inputs.unprocessed(session_id)
+            title, assistant = assistant_of(turn)
             renderer = AnswerRenderer(
                 sink or ChannelSink(message.channel),
                 stop_id=stop_custom_id(session_id, owner_id),
-                follow_id=follow_custom_id(session_id, owner_id),
+                follow_id=follow_custom_id(session_id, owner_id, assistant),
+                assistant=title,
                 asker=(session_id, owner_id),
                 handles=[message],
                 answered=answered,
