@@ -1,22 +1,21 @@
-"""`/助理` 面板與表單（01 §5.11、#724）：建立、修改、刪除，以及「在這裡都用它」。
+"""自訂助理的面板與表單（01 §5.11、#724）：建立、修改、刪除，以及「在這裡都用它」。
 
 - 檢查、內容審查與儲存在 `assistants/custom.py`；這裡只有 Discord 的部分。
 - 面板是 ephemeral，讀寫一律用按的人自己的 id，不能操作別人的助理。
 - 表單的結果顯示在同一個面板上；沒有儲存時可以按「繼續編輯」，不用重打。
-- 前綴指令 `&助理` 開不了 ephemeral 與輸入框，先回一顆「🔒 開啟（只有你看得到）」。
+- 從 `/設定` 的「🤖 模型與助理」頁開啟（`AssistantsEntry`），沒有自己的指令。
 """
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import discord
-from discord import app_commands, ui
-from discord.app_commands import locale_str
+from discord import ui
 
 from shield_ai.adapters.discord.commands import ask_scope
 from shield_ai.adapters.discord.inbound import user_ref
 from shield_ai.adapters.discord.model_command import MAX_OPTIONS, Account
-from shield_ai.adapters.discord.ui import ids, open_private, panel, theme
-from shield_ai.adapters.discord.ui.open_private import PanelOpener
+from shield_ai.adapters.discord.ui import panel, theme
 from shield_ai.agent.inbound import Scope
 from shield_ai.assistants import AnyAssistant, AssistantDraft, StoredAssistant, UserAssistants
 from shield_ai.assistants.custom import (
@@ -26,15 +25,12 @@ from shield_ai.assistants.custom import (
     MAX_PER_USER,
     MAX_PERSONA,
     MISSING,
+    PLAIN,
 )
 from shield_ai.providers.catalog import Catalog
 
-PANEL = "assistants"
-OPEN = "assistants"
-"""`&助理` 的「🔒 開啟」按鈕的動作名稱。"""
-OPEN_PROMPT = "🎭 你的助理只有你看得到，按下面的按鈕開啟。"
+Changed = Callable[[], Awaitable[None]]
 NOT_OPEN = "自訂助理目前沒有開放。"
-PLAIN = "一般的輝盾 AI"
 USAGE = (
     "可以直接用內建的，也可以建立自己的。每個助理各有自己的對話。\n"
     "-# 只用一次：`/問` 的「助理」欄位，或 `&問 -a 名稱 內容`"
@@ -45,7 +41,9 @@ USUAL = "usual"
 EMPTY_DRAFT = AssistantDraft("", DEFAULT_ICON, "")
 
 
-def _title(assistant: AnyAssistant) -> str:
+def _title(assistant: AnyAssistant | None) -> str:
+    if assistant is None:
+        return PLAIN
     return f"{assistant.icon} {discord.utils.escape_markdown(assistant.name)}"
 
 
@@ -53,11 +51,16 @@ class AssistantPanel(ui.LayoutView):
     """`reload()` 讀資料並重畫；每次操作後都重新讀，面板開著時在別處改過也不會顯示舊的。"""
 
     def __init__(
-        self, assistants: UserAssistants, catalog: Catalog, account: Account, scope: Scope
+        self,
+        assistants: UserAssistants,
+        catalog: Catalog,
+        account: Account,
+        scope: Scope,
+        changed: Changed,
     ) -> None:
         super().__init__(timeout=panel.TIMEOUT_S)
         self._assistants, self._catalog, self._account = assistants, catalog, account
-        self._scope = scope
+        self._scope, self._changed = scope, changed
         self._listed: list[AnyAssistant] = []
         """自己的加上內建的。"""
         self._chosen: AnyAssistant | None = None
@@ -80,8 +83,7 @@ class AssistantPanel(ui.LayoutView):
 
     def render(self, notice: str | None = None) -> "AssistantPanel":
         self.clear_items()
-        here = _title(self._chosen) if self._chosen else PLAIN
-        head = ["## 🎭 自訂助理", f"這裡目前使用：**{here}**", USAGE]
+        head = ["## 🎭 自訂助理", f"這裡目前使用：**{_title(self._chosen)}**", USAGE]
         items: list[ui.Item[Any]] = [
             ui.TextDisplay("\n".join(head)),
             ui.ActionRow(self._select()),
@@ -180,10 +182,12 @@ class AssistantPanel(ui.LayoutView):
         ok = await self._assistants.choose(interaction.user.id, self._scope, self._picked_key)
         done = "📌 之後你在這裡問的都由它回答，其他人和其他地方不受影響。"
         await self._show(interaction, done if ok else MISSING)
+        await self._changed()
 
     async def _reset(self, interaction: discord.Interaction) -> None:
         await self._assistants.choose(interaction.user.id, self._scope, None)
         await self._show(interaction, "↩️ 這裡已經改回一般的輝盾 AI。")
+        await self._changed()
 
     async def _delete(self, interaction: discord.Interaction) -> None:
         self._deleting = not self._deleting
@@ -194,6 +198,7 @@ class AssistantPanel(ui.LayoutView):
         assert isinstance(picked, StoredAssistant)  # 內建的沒有這顆按鈕
         deleted = await self._assistants.delete(interaction.user.id, picked.id)
         await self._show(interaction, "🗑 已刪除。" if deleted else MISSING)
+        await self._changed()
 
     async def _new(self, interaction: discord.Interaction) -> None:
         await self._form(interaction, EMPTY_DRAFT, None)
@@ -273,6 +278,8 @@ class AssistantPanel(ui.LayoutView):
             self._picked_key = newest.key
         view = await self.reload(user_id, problem or "✅ 已儲存，只有你能用。")
         await interaction.edit_original_response(view=view)
+        if problem is None:
+            await self._changed()
 
 
 class AssistantModal(ui.Modal):
@@ -321,42 +328,26 @@ class AssistantModal(ui.Modal):
         await self._panel.submit(interaction, draft, self._id)
 
 
-def make_assistants_opener(
-    assistants: UserAssistants, catalog: Catalog, account: Account
-) -> PanelOpener:
-    async def open_panel(interaction: discord.Interaction) -> None:
+class AssistantsEntry:
+    """`/設定`「🤖 模型與助理」頁的入口：顯示這裡用的是哪個助理，並開啟面板。"""
+
+    def __init__(self, assistants: UserAssistants, catalog: Catalog, account: Account) -> None:
+        self._assistants, self._catalog, self._account = assistants, catalog, account
+
+    async def using(self, interaction: discord.Interaction) -> str | None:
+        """這裡目前用的助理（圖示與名稱）；沒有開放時是 None。"""
+        user_id, scope = interaction.user.id, ask_scope(interaction)
+        if not await self._assistants.enabled(user_id, scope):
+            return None
+        return _title(await self._assistants.chosen(user_id, scope))
+
+    async def open(self, interaction: discord.Interaction, changed: Changed) -> None:
+        """`changed` 在換了助理、修改或刪除之後呼叫，讓設定頁顯示新的名稱。"""
         scope = ask_scope(interaction)
-        if not await assistants.enabled(interaction.user.id, scope):
+        if not await self._assistants.enabled(interaction.user.id, scope):
             await interaction.response.send_message(NOT_OPEN, ephemeral=True)
             return
-        view = AssistantPanel(assistants, catalog, account, scope)
+        view = AssistantPanel(self._assistants, self._catalog, self._account, scope, changed)
         await interaction.response.send_message(
             view=await view.reload(interaction.user.id), ephemeral=True
         )
-
-    return open_panel
-
-
-def open_prompt() -> ui.LayoutView:
-    return open_private.open_prompt(open_custom_id(), OPEN_PROMPT)
-
-
-def open_custom_id() -> str:
-    return ids.encode(OPEN, PANEL)
-
-
-def make_open_button(open_panel: PanelOpener) -> type[ui.DynamicItem[ui.Button[Any]]]:
-    return open_private.make_open_button(OPEN, PANEL, open_panel)
-
-
-def make_assistants_command(open_panel: PanelOpener) -> app_commands.Command[Any, ..., None]:
-    @app_commands.command(
-        name=locale_str("assistant", zh_TW="助理"),
-        description="建立自己的助理（個性、專長、模型），選擇在這裡用哪一個",
-    )
-    @app_commands.allowed_installs(guilds=True, users=True)
-    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-    async def assistant(interaction: discord.Interaction) -> None:
-        await open_panel(interaction)
-
-    return assistant

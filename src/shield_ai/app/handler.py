@@ -30,7 +30,6 @@ import structlog
 from discord import ui
 
 from shield_ai.adapters.discord.ask import Waiting
-from shield_ai.adapters.discord.assistants import open_prompt as assistants_prompt
 from shield_ai.adapters.discord.branch import (
     BRANCH_RUNNING,
     CardBranch,
@@ -51,7 +50,6 @@ from shield_ai.adapters.discord.interactions import stop_custom_id
 from shield_ai.adapters.discord.memory import open_prompt, undo_custom_id
 from shield_ai.adapters.discord.prefix import (
     ASK,
-    ASSISTANTS,
     HELP,
     INCOGNITO,
     MEMORY,
@@ -404,9 +402,6 @@ def make_inbound_handler(
             return
         if inbound.command == TASKS:
             await notify(inbound, anchor, None, tasks_prompt())
-            return
-        if inbound.command == ASSISTANTS:
-            await notify(inbound, anchor, None, assistants_prompt())
             return
         if inbound.command == SKILLS:
             if wants_form(inbound.text):

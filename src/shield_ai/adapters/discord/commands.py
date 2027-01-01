@@ -27,6 +27,7 @@ from shield_ai.adapters.discord.renderer import MessageSink
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope
 from shield_ai.assistants import UserAssistants
+from shield_ai.assistants.custom import PLAIN
 
 
 class InboundHandler(Protocol):
@@ -204,6 +205,30 @@ async def _ask(
     await handle(inbound, anchor=confirmation.id, branch=branch, quote=quote)
 
 
+HERE = ":here"
+"""「助理」選單的預設值：照這裡的設定。助理的名稱不能有冒號，不會重複。"""
+
+
+async def _assistant_choices(
+    assistants: UserAssistants | None, interaction: discord.Interaction
+) -> list[discord.SelectOption]:
+    """`/問` 輸入框的「助理」選單（最多 15 個）；沒有開放時是空的。"""
+    if assistants is None:
+        return []
+    user_id, scope = interaction.user.id, ask_scope(interaction)
+    if not await assistants.enabled(user_id, scope):
+        return []
+    here = await assistants.chosen(user_id, scope)
+    usual = PLAIN if here is None else f"{here.icon} {here.name}"
+    return [
+        discord.SelectOption(label=f"照這裡的設定（{usual}）", value=HERE, default=True),
+        *(
+            discord.SelectOption(label=f"{a.icon} {a.name}", value=a.name)
+            for a in await assistants.available(user_id)
+        ),
+    ]
+
+
 class AskModal(ui.Modal, title="問"):
     """`/問` 沒填內容時開的多行輸入框（Slash 參數不能換行，11 §1.5）。"""
 
@@ -217,21 +242,30 @@ class AskModal(ui.Modal, title="問"):
         attachments: tuple[AttachmentRef, ...] = (),
         skill: str | None = None,
         assistant: str | None = None,
+        choices: list[discord.SelectOption] | None = None,
     ) -> None:
+        """`choices` 是「助理」選單的選項；沒有就不顯示選單。"""
         super().__init__()
         self._handle = handle
         self._attachments = attachments
         self._skill = skill
         self._assistant = assistant
+        self.assistants: ui.Select[AskModal] | None = None
+        if choices:
+            self.assistants = ui.Select(options=choices, custom_id="ask:assistant")
+            self.add_item(ui.Label(text="助理", component=self.assistants))
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
+        assistant = self._assistant
+        if self.assistants is not None and (picked := self.assistants.values[0]) != HERE:
+            assistant = picked
         await _ask(
             self._handle,
             interaction,
             self.content.value,
             self._attachments,
             skill=self._skill,
-            assistant=self._assistant,
+            assistant=assistant,
         )
 
 
@@ -252,7 +286,7 @@ async def ask_with_skill(
 def make_ask_command(
     handle: GuardedHandler, assistants: UserAssistants | None = None
 ) -> app_commands.Command[Any, ..., None]:
-    """`assistants` 是「助理」欄位的自動完成；沒有給時不列出。"""
+    """`assistants` 是「助理」欄位的自動完成與輸入框的選單；沒有給時不列出。"""
 
     @app_commands.command(
         name=locale_str("ask", zh_TW="問"), description="向輝盾 AI 提問或交辦事情"
@@ -268,7 +302,7 @@ def make_ask_command(
     @app_commands.describe(
         content="想問的內容；不填會開一個可以換行的輸入框",
         attachment="要一起交給 AI 讀的檔案（文字檔等，上限 8 MB）",
-        assistant="這一次用哪個助理回答；用 /助理 建立",
+        assistant="這一次用哪個助理回答；在 /設定 的「模型與助理」建立",
     )
     async def ask(
         interaction: discord.Interaction,
@@ -278,8 +312,10 @@ def make_ask_command(
     ) -> None:
         attachments = () if attachment is None else (attachment_ref(attachment),)
         if content is None or not content.strip():
+            # 欄位已經選了助理就不再問一次
+            choices = [] if assistant else await _assistant_choices(assistants, interaction)
             await interaction.response.send_modal(
-                AskModal(handle, attachments, assistant=assistant)
+                AskModal(handle, attachments, assistant=assistant, choices=choices)
             )
             return
         await _ask(handle, interaction, content, attachments, assistant=assistant)

@@ -14,8 +14,6 @@ from discord.ext import commands
 
 from shield_ai.adapters.discord.approval import ApproveHandler, make_approve_button
 from shield_ai.adapters.discord.ask import AskHandler, make_ask_items
-from shield_ai.adapters.discord.assistants import make_assistants_command
-from shield_ai.adapters.discord.assistants import make_open_button as make_assistants_button
 from shield_ai.adapters.discord.branch import (
     CardBranch,
     card_reply_text,
@@ -133,7 +131,6 @@ class ShieldBot(commands.Bot):
         on_sources: SourcesLookup | None = None,
         memory_panel: PanelOpener | None = None,
         tasks_panel: PanelOpener | None = None,
-        assistants_panel: PanelOpener | None = None,
         assistants: UserAssistants | None = None,
         profiles: ProfileStore | None = None,
         settings: SettingsOpener | None = None,
@@ -159,8 +156,7 @@ class ShieldBot(commands.Bot):
         `on_undo` 是回答卡「🧠 已記住」旁的「↩️ 復原」（`MemoryStore.undo`）。
         `memory_panel` 開 `/記憶` 面板（Slash 指令與 `&記憶` 的「🔒 開啟」按鈕共用）。
         `tasks_panel` 開 `/任務` 面板（Slash 指令與 `&任務` 的「🔒 開啟」按鈕共用，#290）。
-        `assistants_panel` 開 `/助理` 面板（Slash 指令與 `&助理` 的按鈕共用，#724）；
-        `assistants` 是 `/問` 的「助理」欄位列出的。
+        `assistants` 是 `/問` 的「助理」欄位與選單列出的（#724）。
         `profiles` 是 `/設定`、`&設定` 的「🔒 開啟」與引導區塊的「⚙️ 快速設定」讀寫的設定；
         `settings` 開 `/設定` 面板（沒有給的話只用 `profiles` 組一個沒有審查與外部按鈕的）。
         `banners` 是 `/說明` 顯示的試用活動公告（#318）。
@@ -203,7 +199,6 @@ class ShieldBot(commands.Bot):
         self._on_sources = on_sources
         self._memory_panel = memory_panel
         self._tasks_panel = tasks_panel
-        self._assistants_panel = assistants_panel
         self._assistants = assistants
         self._profiles = profiles
         self._settings = settings
@@ -262,9 +257,6 @@ class ShieldBot(commands.Bot):
         if self._tasks_panel is not None:
             self.tree.add_command(make_tasks_command(self._tasks_panel))
             self.add_dynamic_items(make_tasks_button(self._tasks_panel))
-        if self._assistants_panel is not None:
-            self.tree.add_command(make_assistants_command(self._assistants_panel))
-            self.add_dynamic_items(make_assistants_button(self._assistants_panel))
         if self._profiles is not None:
             open_settings = self._settings or make_settings_opener(self._profiles)
             self.tree.add_command(make_settings_command(open_settings))
