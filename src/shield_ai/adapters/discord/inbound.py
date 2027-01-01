@@ -13,7 +13,6 @@ import structlog
 from shield_ai.adapters.discord.errors import DISCORD_ERRORS, reason
 from shield_ai.adapters.discord.prefix import (
     ASK,
-    ASSISTANTS,
     HELP,
     INCOGNITO,
     MEMORY,
@@ -49,7 +48,6 @@ PREFIX_COMMANDS = {
     HELP: HELP,
     SETTINGS: SETTINGS,
     TASKS: TASKS,
-    ASSISTANTS: ASSISTANTS,
     SKILLS: SKILLS,
     "skill": SKILLS,
 }

@@ -10,7 +10,7 @@ import discord
 import structlog
 
 from shield_ai.adapters.discord.admin import Home, make_admin_command
-from shield_ai.adapters.discord.assistants import make_assistants_opener
+from shield_ai.adapters.discord.assistants import AssistantsEntry
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.features import ApprovalOverrides
 from shield_ai.adapters.discord.help import make_banners
@@ -133,6 +133,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         incognito=services.incognito,
         stop_tasks=lambda user_id: tasks.stop_running(user_id),
         reasoning=services.agent.reasoning,
+        assistants=AssistantsEntry(services.assistants, services.catalog, services.billing),
     )
     home = Home(
         services.access,
@@ -263,9 +264,6 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
             tasks.stop_listed,
             TaskManager(services.scheduled_tasks, services.flags, services.booking),
             make_screen(services.moderator, services.violations, "任務內容"),
-        ),
-        assistants_panel=make_assistants_opener(
-            services.assistants, services.catalog, services.billing
         ),
         assistants=services.assistants,
         profiles=services.profiles,

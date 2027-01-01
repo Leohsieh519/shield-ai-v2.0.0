@@ -21,7 +21,6 @@ HELP = "說明"
 SETTINGS = "設定"
 TASKS = "任務"
 SKILLS = "技能"
-ASSISTANTS = "助理"
 
 _OPTIONS = {"-m": "model", "-a": "assistant"}
 

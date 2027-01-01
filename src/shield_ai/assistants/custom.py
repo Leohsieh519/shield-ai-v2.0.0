@@ -26,6 +26,9 @@ log = structlog.get_logger(__name__)
 
 AnyAssistant = StoredAssistant | BuiltinAssistant
 
+PLAIN = "一般的輝盾 AI"
+"""沒有選助理時顯示的名稱。"""
+
 ASSISTANTS_FLAG = "assistants"
 """關掉時照一般的 bot 回答；已經建立的助理留著。"""
 MAX_NAME = 20

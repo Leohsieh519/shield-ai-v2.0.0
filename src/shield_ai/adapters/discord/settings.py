@@ -19,7 +19,7 @@ import json
 import re
 import zipfile
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
@@ -75,6 +75,21 @@ SETUP = "setup"
 """引導區塊「⚙️ 快速設定」的動作名稱（`sa:1:setup:settings:`）。"""
 SETUP_LABEL = "快速設定"
 SETUP_EMOJI = "⚙️"
+
+
+class AssistantsPage(Protocol):
+    """「🤖 模型與助理」頁的助理（`assistants.AssistantsEntry`）。"""
+
+    async def using(self, interaction: discord.Interaction) -> str | None:
+        """這裡目前用的助理；沒有開放時是 None。"""
+        ...
+
+    async def open(
+        self, interaction: discord.Interaction, changed: Callable[[], Awaitable[None]]
+    ) -> None:
+        """開助理面板；`changed` 在換了助理、修改或刪除之後呼叫。"""
+        ...
+
 
 SettingsOpener = Callable[[discord.Interaction], Awaitable[None]]
 """開啟按的人自己的 `/設定` 面板（ephemeral）。"""
@@ -420,12 +435,17 @@ def _model(view: "SettingsPanel") -> list[ui.Item[Any]]:
     items: list[ui.Item[Any]] = [
         ui.TextDisplay(
             "## 🤖 模型與助理\n"
-            "・預設模型：按下面的按鈕選擇（和 `/模型` 相同）\n"
-            "-# 自訂助理在 `/助理` 選擇與建立。"
+            "・預設模型：按下面的按鈕選擇（和 `/模型` 相同）"
+            + ("" if view.assistant is None else f"\n・這裡目前使用的助理：**{view.assistant}**")
         )
     ]
+    buttons: list[ui.Item[Any]] = []
     if view.models is not None:
-        items.append(ui.ActionRow(view.open_button("models", "選擇模型", "🧠", view.models)))
+        buttons.append(view.open_button("models", "選擇模型", "🧠", view.models))
+    if view.assistant is not None:
+        buttons.append(view.open_button("assistants", "選擇與管理助理", "🎭", view.open_assistants))
+    if buttons:
+        items.append(ui.ActionRow(*buttons))
     return items
 
 
@@ -695,14 +715,19 @@ class SettingsPanel(panel.PanelView):
         incognito: Incognito | None = None,
         stop_tasks: StopTasks | None = None,
         reasoning: str = "none",
+        assistants: AssistantsPage | None = None,
     ) -> None:
         """`flags` 是 None 時「🧰 功能」頁沒有按鈕；`place` 是 `(guild_id, channel_id)`；
-        `reasoning` 是目前模型的能力 `reasoning`，決定「💬 回答」頁有沒有思考強度。"""
+        `reasoning` 是目前模型的能力 `reasoning`，決定「💬 回答」頁有沒有思考強度；
+        `assistants` 是「🤖 模型與助理」頁的助理（#724）。"""
         super().__init__(SETTINGS_PANEL, "user")
         self._profiles, self._user_id = profiles, user_id
         self.profile = profile
         self._screen = screen or make_screen(None)
         self.models, self.memory = models, memory
+        self._assistants = assistants
+        self.assistant: str | None = None
+        """這裡目前使用的助理；沒有開放時是 None，不顯示。"""
         self._flags, self._place = flags, place
         self._overrides = overrides
         self.features: list[FeatureState] = []
@@ -739,6 +764,19 @@ class SettingsPanel(panel.PanelView):
             view=ConfirmDelete(self.data, self._user_id, self._incognito, self._stop_tasks),
             ephemeral=True,
         )
+
+    async def load_assistant(self) -> None:
+        if self._assistants is not None and self.origin is not None:
+            self.assistant = await self._assistants.using(self.origin)
+
+    async def open_assistants(self, interaction: discord.Interaction) -> None:
+        assert self._assistants is not None  # 沒有 assistants 時不會有按鈕
+
+        async def changed() -> None:
+            await self.load_assistant()
+            await self.refresh()
+
+        await self._assistants.open(interaction, changed)
 
     async def load_features(self) -> None:
         if self._flags is None:
@@ -935,11 +973,12 @@ def make_settings_opener(
     incognito: Incognito | None = None,
     stop_tasks: StopTasks | None = None,
     reasoning: Callable[[int], Awaitable[str]] | None = None,
+    assistants: AssistantsPage | None = None,
 ) -> SettingsOpener:
     """`screen` 審查自訂提示詞；`models`、`memory` 開 `/模型`、`/記憶`（沒有就不放按鈕）；
     `flags` 是「🧰 功能」頁讀寫的分層旗標；`data` 是「🔒 隱私」頁的匯出 / 刪除，
     `stop_tasks` 在刪除前停止進行中的回答；
-    `reasoning` 查使用者目前模型的能力 `reasoning`（思考強度）。"""
+    `reasoning` 查使用者目前模型的能力 `reasoning`（思考強度）；`assistants` 開助理面板。"""
 
     async def open_settings(interaction: discord.Interaction) -> None:
         user_id = interaction.user.id
@@ -958,9 +997,11 @@ def make_settings_opener(
             incognito=incognito,
             stop_tasks=stop_tasks,
             reasoning=await reasoning(user_id) if reasoning else "none",
+            assistants=assistants,
         )
         await view.load_features()
         view.origin = interaction
+        await view.load_assistant()
         await interaction.response.send_message(view=view.render(), ephemeral=True)
 
     return open_settings
