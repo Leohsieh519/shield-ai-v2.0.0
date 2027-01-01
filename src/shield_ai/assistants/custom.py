@@ -1,4 +1,4 @@
-"""使用者自己建立的助理（01 §5.11、#724）：檢查、內容審查與儲存。
+"""使用者自己建立的助理（01 §5.11、#724）：檢查、內容審查、儲存，與決定這次用哪一個。
 
 - 只有名稱、圖示、個性與專長、模型；不能指定工具或權限，所以不會擴權。
 - 存之前名稱與個性都經過內容審查；審查無法使用時不存（fail-closed）。
@@ -6,15 +6,25 @@
 """
 
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
+import structlog
+
+from shield_ai.agent.inbound import InboundMessage, Persona
+from shield_ai.control.flags import Flags
 from shield_ai.memory.profile import MAX_CUSTOM
+from shield_ai.memory.session import place_id
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.saved_text import screen_saved_text
 from shield_ai.safety.moderation.violations import ViolationLog
 from shield_ai.storage.assistants import AssistantDraft, AssistantRepo, StoredAssistant
 
+log = structlog.get_logger(__name__)
+
+ASSISTANTS_FLAG = "assistants"
+"""關掉時照一般的 bot 回答；已經建立的助理留著。"""
 MAX_NAME = 20
 MAX_ICON = 10
 """一個表情符號可能由好幾個字元組成（例如 👩🏽‍🏫）。"""
@@ -29,6 +39,10 @@ DUPLICATE = "你已經有同名的助理，請換一個名稱。"
 FULL = f"每個人最多 {MAX_PER_USER} 個助理，請先刪掉不用的。"
 MISSING = "找不到這個助理，可能已經刪除。"
 UNAVAILABLE = "內容審查暫時無法使用，所以沒有儲存，請稍後再試。"
+CLOSED = "自訂助理目前沒有開放。拿掉 `-a` 就可以照常提問。"
+NOT_FOUND = "找不到這個助理。"
+NONE_YET = "你還沒有建立助理。"
+PICK_FAILED = "服務暫時無法使用，請稍後再試。"
 BLOCKED = "⚠️ 這個助理的內容不符合使用規範，所以沒有儲存。"
 
 
@@ -45,9 +59,13 @@ def _is_emoji(icon: str) -> bool:
     )
 
 
+def _name(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).strip()
+
+
 def _normalize(draft: AssistantDraft) -> AssistantDraft:
     return AssistantDraft(
-        unicodedata.normalize("NFKC", draft.name).strip(),
+        _name(draft.name),
         draft.icon.strip() or DEFAULT_ICON,
         draft.persona.strip(),
         draft.model_id,
@@ -72,9 +90,11 @@ class UserAssistants:
         moderator: Moderator | None,
         violations: ViolationLog | None,
         *,
+        flags: Flags | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
-        """`moderator` 是 None（只限本機開發）時不審查。"""
+        """`moderator` 是 None（只限本機開發）時不審查；`flags` 是 None 時當成開著（測試用）。"""
+        self._flags = flags
         self._repo = repo
         self._moderator = moderator
         self._violations = violations
@@ -118,3 +138,59 @@ class UserAssistants:
 
     async def delete(self, user_id: int, assistant_id: int) -> bool:
         return await self._repo.delete(user_id, assistant_id)
+
+    async def enabled(self, inbound: InboundMessage) -> bool:
+        scope = inbound.scope
+        return self._flags is None or await self._flags.enabled(
+            ASSISTANTS_FLAG,
+            guild_id=scope.guild_id,
+            channel_id=scope.channel_id,
+            user_id=inbound.user.id,
+        )
+
+    async def pick(
+        self, inbound: InboundMessage, *, own_card: bool = False, card: str | None = None
+    ) -> InboundMessage | str:
+        """決定這次用哪個助理，填進 `persona` 與 `scope.assistant`；字串是不能回答的原因。
+
+        順序：指定的名稱 → 接續自己的卡片時用那張卡的（`card`，None 是一般的 bot）
+        → 「在這裡都用它」。後兩種的助理已經刪除時，照一般的 bot 回答。
+        """
+        try:
+            if not await self.enabled(inbound):
+                return inbound if inbound.assistant is None else CLOSED
+            return await self._pick(inbound, own_card, card)
+        except Exception as exc:
+            # 不能改用一般的 bot 回答：會讀寫到另一段對話
+            log.error("assistant_pick_failed", error=type(exc).__name__)
+            return PICK_FAILED
+
+    async def _pick(
+        self, inbound: InboundMessage, own_card: bool, card: str | None
+    ) -> InboundMessage | str:
+        user_id = inbound.user.id
+        if inbound.assistant is not None:
+            mine = await self._repo.owned(user_id)
+            wanted = _name(inbound.assistant).casefold()
+            found = next((a for a in mine if a.name.casefold() == wanted), None)
+            if found is None:
+                return _not_found(mine)
+        else:
+            key = card if own_card else await self._repo.chosen(user_id, place_id(inbound.scope))
+            if key is None:
+                return inbound
+            found = next((a for a in await self._repo.owned(user_id) if a.key == key), None)
+            if found is None:
+                return inbound
+        model = None if found.model_id is None else str(found.model_id)
+        return replace(
+            inbound,
+            scope=replace(inbound.scope, assistant=found.key),
+            persona=Persona(found.name, found.icon, found.persona, model),
+        )
+
+
+def _not_found(mine: Sequence[StoredAssistant]) -> str:
+    if not mine:
+        return f"{NOT_FOUND}{NONE_YET}"
+    return f"{NOT_FOUND}你可以用的有：{'、'.join(a.name for a in mine)}"

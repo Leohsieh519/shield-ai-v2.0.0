@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -56,6 +56,15 @@ class StoredAttachment:
     pages: tuple[int, ...] = ()
 
 
+def _open(user_id: int, place_id: int) -> tuple[ColumnElement[bool], ...]:
+    """這位使用者在這個地方進行中的對話。"""
+    return (
+        Conversation.user_id == user_id,
+        Conversation.place_id == place_id,
+        Conversation.ended_at.is_(None),
+    )
+
+
 class ConversationRepo:
     def __init__(
         self,
@@ -68,15 +77,13 @@ class ConversationRepo:
         self._max_user_chars = max_user_attachment_chars
         self._max_db_bytes = max_db_bytes
 
-    async def active(self, user_id: int, place_id: int) -> ActiveConversation | None:
-        """進行中（`ended_at` 是 NULL）的對話；同時有多段時取最新的。"""
+    async def active(
+        self, user_id: int, place_id: int, assistant: str | None = None
+    ) -> ActiveConversation | None:
+        """和這個助理（None 是一般的 bot）進行中的對話；同時有多段時取最新的。"""
         stmt = (
             select(Conversation.id, Conversation.last_active_at)
-            .where(
-                Conversation.user_id == user_id,
-                Conversation.place_id == place_id,
-                Conversation.ended_at.is_(None),
-            )
+            .where(*_open(user_id, place_id), Conversation.assistant == assistant)
             .order_by(Conversation.id.desc())
             .limit(1)
         )
@@ -122,18 +129,19 @@ class ConversationRepo:
             result = await session.execute(delete(Conversation).where(expired))
         return int(getattr(result, "rowcount", 0) or 0)
 
-    async def end_active(self, user_id: int, place_id: int, now: datetime) -> None:
-        stmt = (
-            update(Conversation)
-            .where(
-                Conversation.user_id == user_id,
-                Conversation.place_id == place_id,
-                Conversation.ended_at.is_(None),
-            )
-            .values(ended_at=now)
-        )
+    async def end_active(
+        self, user_id: int, place_id: int, assistant: str | None, now: datetime
+    ) -> None:
+        """結束和這個助理（None 是一般的 bot）的對話。"""
+        where = (*_open(user_id, place_id), Conversation.assistant == assistant)
         async with self._sessions.begin() as session:
-            await session.execute(stmt)
+            await session.execute(update(Conversation).where(*where).values(ended_at=now))
+
+    async def end_all(self, user_id: int, place_id: int, now: datetime) -> None:
+        """結束在這個地方的所有對話，包含和每個助理的。"""
+        where = _open(user_id, place_id)
+        async with self._sessions.begin() as session:
+            await session.execute(update(Conversation).where(*where).values(ended_at=now))
 
     async def recent_messages(self, conversation_id: int, limit: int) -> list[StoredMessage]:
         """最近 `limit` 則訊息，由舊到新。"""
@@ -194,6 +202,7 @@ class ConversationRepo:
         reasoning: str | None,
         now: datetime,
         attachments: Sequence[StoredAttachment] = (),
+        assistant: str | None = None,
     ) -> int:
         """保存一輪問答與這輪的附件文字（同一個交易）；`conversation_id` 是 None 時先建立新對話。
 
@@ -204,11 +213,7 @@ class ConversationRepo:
             if conversation_id is None:
                 conversation_id = await session.scalar(
                     select(Conversation.id)
-                    .where(
-                        Conversation.user_id == user_id,
-                        Conversation.place_id == place_id,
-                        Conversation.ended_at.is_(None),
-                    )
+                    .where(*_open(user_id, place_id), Conversation.assistant == assistant)
                     .order_by(Conversation.id.desc())
                     .limit(1)
                 )
@@ -217,6 +222,7 @@ class ConversationRepo:
                     user_id=user_id,
                     place_id=place_id,
                     guild_id=guild_id,
+                    assistant=assistant,
                     created_at=now,
                     last_active_at=now,
                 )

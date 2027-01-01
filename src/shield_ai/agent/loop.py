@@ -74,6 +74,7 @@ from shield_ai.agent.prompts import (
     UNATTENDED,
     UNTRUSTED_NOTICE,
     pages_opened,
+    persona_block,
     steps_left,
     summary_message,
     today_block,
@@ -85,6 +86,7 @@ from shield_ai.agent.subagent import SubAgents
 from shield_ai.agent.tool_runner import Prepared, ToolRunner, researching
 from shield_ai.agent.tool_search import (
     LoadedTools,
+    Place,
     ToolSearchArgs,
     deferred_of,
     offered,
@@ -199,8 +201,8 @@ def _pending_call(turn: Turn, call_id: str) -> ToolCall | None:
     return None
 
 
-def _place(loaded: LoadedConversation) -> tuple[int, int]:
-    return loaded.user_id, loaded.place_id
+def _place(loaded: LoadedConversation) -> Place:
+    return loaded.user_id, loaded.place_id, loaded.assistant
 
 
 def _schema(t: ToolSpec) -> ToolSchema:
@@ -454,9 +456,7 @@ class AgentLoop:
             charge: Charge | None = None
             if self._billing is not None:
                 try:
-                    started = await self._billing.start(
-                        inbound, await self._router.choices(inbound.user.id)
-                    )
+                    started = await self._billing.start(inbound, await self._model.wanted(inbound))
                 except Exception as exc:
                     # 讀不到等級或點數時拒絕（fail-closed，#318）
                     log.error("billing_check_failed", error=type(exc).__name__)
@@ -476,8 +476,10 @@ class AgentLoop:
             incognito = self._incognito is not None and inbound.user.id in self._incognito
             # 伺服器裡套上「只套用在這個伺服器」的設定；私訊的 guild_id 是 None，用全域設定
             profile = await self._profile(inbound.user.id, inbound.scope.guild_id)
-            block = profile_block(profile)
-            settings = Message("system", block) if block else None
+            # 助理接在設定後面：兩邊的說話方式不同時，照助理的（#724）
+            persona = inbound.persona
+            blocks = (profile_block(profile), persona_block(persona) if persona else None)
+            settings = [Message("system", b) for b in blocks if b]
             recalls = not incognito and reads_memory(profile, bot_dm=inbound.scope.bot_dm)
             remembered = await self._recall(inbound) if recalls else None
             keeps = not incognito and not inbound.unattended and keeps_history(profile)
@@ -503,7 +505,7 @@ class AgentLoop:
                 Message("system", f"{self._system}\n\n{today_block(self._clock())}"),
                 *([Message("system", UNATTENDED)] if inbound.unattended else []),
                 *([Message("system", CREATOR)] if inbound.user.id == self._creator_id else []),
-                *([settings] if settings else []),
+                *settings,
                 *([remembered] if remembered else []),
                 *([summary_message(loaded.summary)] if loaded and loaded.summary else []),
                 *([Message("system", skill_block)] if skill_block else []),

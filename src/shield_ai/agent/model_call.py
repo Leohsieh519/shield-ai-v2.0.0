@@ -11,6 +11,7 @@ import structlog
 
 from shield_ai.agent.billing import Offer, TurnBilling
 from shield_ai.agent.events import AgentEvent, ModelOption, Queued, TextDelta, TurnFailed
+from shield_ai.agent.inbound import InboundMessage
 from shield_ai.agent.turn import Turn
 from shield_ai.observability.cost import UsageRecorder
 from shield_ai.providers.base import (
@@ -98,16 +99,29 @@ class ModelCaller:
         """排隊中的回合現在可以改用的模型（`Choice.key` → 選項，#617）；輪到就清掉。"""
         self._switched: dict[str, Offer] = {}
 
+    async def wanted(self, inbound: InboundMessage) -> tuple[Choice, ...]:
+        """原本要用的模型：自訂助理有指定時排第一（#724），再來是使用者平常的。
+
+        只決定順序，等級與點數照樣由 `TurnBilling.choices` 過濾。
+        """
+        choices = await self._router.choices(inbound.user.id)
+        key = inbound.persona.model if inbound.persona is not None else None
+        return self._first(key, choices)
+
+    def _first(self, key: str | None, choices: tuple[Choice, ...]) -> tuple[Choice, ...]:
+        """`key` 排到最前面；沒有指定、或那個模型現在不能用時照原本的順序。"""
+        if key is None or self._billing is None or (picked := self._billing.find(key)) is None:
+            return choices
+        return (picked, *(c for c in choices if c.key != picked.key))
+
     async def choices(self, turn: Turn) -> tuple[Choice, ...]:
         """這一步依序要用的模型；正式計費時只留等級與點數允許的（#318）。"""
-        choices = await self._router.choices(turn.inbound.user.id)
+        choices = await self.wanted(turn.inbound)
         if self._billing is None:
             return choices
         if turn.charge is not None:
             choices = self._billing.choices(turn.charge, choices)
-        if turn.model is not None and (picked := self._billing.find(turn.model)) is not None:
-            return (picked, *(c for c in choices if c.key != picked.key))
-        return choices
+        return self._first(turn.model, choices)
 
     async def _queued(self, turn: Turn, session_id: str, position: int, current: Choice) -> Queued:
         """排隊的狀態；還沒呼叫過模型的回合附上可以改用的別家模型（#617）。"""

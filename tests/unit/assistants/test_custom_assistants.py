@@ -138,15 +138,15 @@ async def test_choice_is_per_user_and_place_and_ends_with_the_assistant(
     assert await save(assistants) is None
     [found] = await assistants.owned(ME)
     key = user_key(found.id)
-    await repo.choose(ME, 10, "builtin:x")
+    await repo.choose(ME, 10, "builtin.x")
     await repo.choose(ME, 10, key)  # 換成另一個
-    await repo.choose(ME, 11, "builtin:x")
-    await repo.choose(OTHER, 10, "builtin:x")
+    await repo.choose(ME, 11, "builtin.x")
+    await repo.choose(OTHER, 10, "builtin.x")
     assert await repo.chosen(ME, 10) == key
     await repo.choose(OTHER, 10, None)
     assert await repo.chosen(OTHER, 10) is None
     assert await assistants.delete(ME, found.id)
-    assert await repo.chosen(ME, 10) is None and await repo.chosen(ME, 11) == "builtin:x"
+    assert await repo.chosen(ME, 10) is None and await repo.chosen(ME, 11) == "builtin.x"
     # 新建的不會用到舊的編號：不會接到舊助理的對話
     assert await save(assistants) is None
     assert (await assistants.owned(ME))[0].id != found.id

@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import pytest
 from discord import ui
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.adapters.discord.ask import Waiting
 from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow_custom_id
@@ -43,12 +44,14 @@ from shield_ai.app.handler import (
     RunningAnswers,
     make_inbound_handler,
 )
+from shield_ai.assistants import AssistantDraft, UserAssistants
 from shield_ai.inputs.links import find_links
 from shield_ai.memory.extract import AutoLearner
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
+from shield_ai.storage.assistants import AssistantRepo
 from shield_ai.storage.conversations import ConversationRepo
 from shield_ai.storage.sessions import WAITING, SessionRepo
 
@@ -325,6 +328,34 @@ async def test_finished_card_carries_follow_button() -> None:
     await handle(inbound(Scope(channel_id=10)))
     last = json.dumps(views[-1].to_components(), ensure_ascii=False)
     assert follow_custom_id(agent.sessions[0], 1) in last  # 11 §2.2
+
+
+async def test_assistant_is_picked_before_answering(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """自訂助理（#724）：找不到時不回答；接著問自己的卡片會用同一個助理。"""
+    assistants = UserAssistants(AssistantRepo(db_sessions), None, None)
+    draft = AssistantDraft("英文老師", "🎓", "有耐心")
+    assert await assistants.save(1, draft, guild_id=None, channel_id=0) is None
+    [teacher] = await assistants.owned(1)
+    channel = FakeChannel()
+    agent = FakeAgent([TurnCompleted(text="Hi", model="m")])
+    handle = make_inbound_handler(
+        agent,
+        no_reset,
+        lambda _: channel,  # type: ignore[arg-type,return-value]
+        RunningAnswers(agent),
+        assistants=assistants,
+    )
+    here = inbound(Scope(channel_id=10))
+    await handle(dataclasses.replace(here, assistant="打錯字"), anchor=5)
+    assert agent.inbounds == [] and "英文老師" in channel.texts[0]
+
+    await handle(here, branch=CardBranch(1, False, "q", "a", teacher.key))
+    await handle(here, branch=CardBranch(2, False, "q", "a", teacher.key))  # 別人的卡片
+    await handle(here)
+    assert [i.scope.assistant for i in agent.inbounds] == [teacher.key, None, None]
+    assert agent.inbounds[0].persona is not None
 
 
 async def test_card_shows_memories_remembered_this_turn() -> None:

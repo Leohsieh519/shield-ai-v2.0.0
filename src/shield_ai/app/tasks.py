@@ -36,7 +36,7 @@ from shield_ai.adapters.discord.ui.cards.answer import AnswerState, render_answe
 from shield_ai.adapters.discord.ui.cards.task_controls import USER_PAUSED
 from shield_ai.agent.loop import PAUSED_TTL
 from shield_ai.agent.protocol import Agent
-from shield_ai.agent.turn import load
+from shield_ai.agent.turn import assistant_of, load
 from shield_ai.app.handler import (
     ButtonAccess,
     ChannelLookup,
@@ -95,7 +95,8 @@ class PausedTasks:
             if session.card_channel_id is None or session.card_message_id is None:
                 continue
             turn = load(session.state)
-            view = render_paused(session.session_id, turn.plan if turn is not None else ())
+            plan = turn.plan if turn is not None else ()
+            view = render_paused(session.session_id, plan, assistant=assistant_of(turn)[0])
             channel = self._channel(session.card_channel_id)
             try:
                 await channel.get_partial_message(session.card_message_id).edit(view=view)  # type: ignore[attr-defined]
@@ -140,7 +141,8 @@ class PausedTasks:
         if record.card_channel_id is None or record.card_message_id is None:
             return
         turn = load(record.state)
-        state = AnswerState(status=None, plan=turn.plan if turn else (), error=STOPPED)
+        plan = turn.plan if turn else ()
+        state = AnswerState(status=None, plan=plan, error=STOPPED, assistant=assistant_of(turn)[0])
         channel = self._channel(record.card_channel_id)
         try:
             await channel.get_partial_message(record.card_message_id).edit(  # type: ignore[attr-defined]
@@ -251,7 +253,9 @@ class PausedTasks:
                 await self._agent.cancel(session_id)
                 turn = load(session.state)
                 plan = turn.plan if turn is not None else ()
-                state = AnswerState(status=None, plan=plan, error=STOPPED)
+                state = AnswerState(
+                    status=None, plan=plan, error=STOPPED, assistant=assistant_of(turn)[0]
+                )
                 await interaction.response.edit_message(view=render_answer(state, ""))
                 return
             await interaction.response.defer()
@@ -268,12 +272,14 @@ class PausedTasks:
     ) -> None:
         owner_id = session.user_id
         turn = load(session.state)
+        title, assistant = assistant_of(turn)
         renderer = AnswerRenderer(
             ChannelSink(message.channel),
             stop_id=stop_custom_id(session_id, owner_id),
-            follow_id=follow_custom_id(session_id, owner_id),
+            follow_id=follow_custom_id(session_id, owner_id, assistant),
             asker=(session_id, owner_id),
             handles=[message],
+            assistant=title,
         )
         renderer.state.task_id = session_id
         renderer.state.plan = turn.plan if turn is not None else ()

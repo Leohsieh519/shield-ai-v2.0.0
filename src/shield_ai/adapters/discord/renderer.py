@@ -94,14 +94,18 @@ class AnswerRenderer:
         asker: tuple[str, int] | None = None,
         handles: Sequence[Any] = (),
         answered: str | None = None,
+        assistant: str | None = None,
         interval_s: float = EDIT_INTERVAL_S,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """`asker` 是 `(session_id, 提問者 id)`，Agent 提問時提問區塊的按鈕要用。
 
         `handles` 是已經發出的卡片訊息（回答提問後繼續時，原地編輯同一張卡片）。
+        `assistant` 是自訂助理的圖示與名稱。
         """
-        self.state = AnswerState(stop_id=stop_id, follow_id=follow_id, answered=answered)
+        self.state = AnswerState(
+            stop_id=stop_id, follow_id=follow_id, answered=answered, assistant=assistant
+        )
         self._asker = asker
         self.sink = sink
         self._interval_s = interval_s

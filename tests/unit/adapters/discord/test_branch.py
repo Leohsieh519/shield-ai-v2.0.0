@@ -80,6 +80,16 @@ async def test_reads_public_question_and_answer() -> None:
     assert branch == CardBranch(OWNER, False, "推薦台中的咖啡廳", "1. 星巴克\n2. 路易莎")
 
 
+async def test_card_of_an_assistant_keeps_who_answered() -> None:
+    """自訂助理的卡片（#724）：標題不算答案，接著問時知道是哪一個助理。"""
+    follow = follow_custom_id("a" * 32, 2**63, "builtin.copyeditor")  # 最長的情況也放得下
+    state = AnswerState(text="Hi", status=None, done=True, follow_id=follow, assistant="🎓 老師")
+    branch = await read_card(card(state), BOT)  # type: ignore[arg-type]
+    assert branch is not None and branch.answer == "Hi"
+    assert (branch.owner_id, branch.assistant) == (2**63, "builtin.copyeditor")
+    assert "### 🎓 老師" in str(render_answer(state, "Hi").to_components())  # type: ignore[no-untyped-call]
+
+
 async def test_dm_question_has_no_prefix() -> None:
     asked = FakeMessage(OWNER, content="推薦台中的咖啡廳", guild=None)
     message = card(DONE, reply_to=5, channel=FakeChannel({5: asked}))

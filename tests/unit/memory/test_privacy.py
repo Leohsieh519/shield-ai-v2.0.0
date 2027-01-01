@@ -96,7 +96,7 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     assistants = AssistantRepo(sessions)
     draft = AssistantDraft(f"助理{user_id}", "🎓", f"個性{user_id}")
     assert await assistants.save(user_id, None, draft, limit=10, now=NOW) == "saved"
-    await assistants.choose(user_id, 10, "builtin:x")
+    await assistants.choose(user_id, 10, "builtin.x")
     await ScheduledTaskRepo(sessions).add(
         user_id, "remind", f"提醒{user_id}", {"time": "08:00:00"}, "Asia/Taipei", NOW, NOW
     )

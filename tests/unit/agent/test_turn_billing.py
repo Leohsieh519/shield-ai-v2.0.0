@@ -26,7 +26,7 @@ from shield_ai.agent.billing import (
 )
 from shield_ai.agent.delegate import AgentSpec
 from shield_ai.agent.events import AgentEvent, ModelOption, Queued, TurnCompleted, TurnFailed
-from shield_ai.agent.inbound import InboundMessage, Scope, UserRef
+from shield_ai.agent.inbound import InboundMessage, Persona, Scope, UserRef
 from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.turn import Turn, dump, load
 from shield_ai.control.billing import Billing, BillingMode, Explanation, points_for
@@ -705,3 +705,19 @@ async def test_switching_leaves_the_real_queue(db_sessions: Sessions, billing: B
         assert isinstance(events[-1], TurnCompleted) and events[-1].model == "deepseek/flash"
         await asyncio.sleep(0.01)
         assert len(pool._lines["k"]) == 1  # 只剩測試自己佔的
+
+
+async def test_assistant_model_comes_first_but_keeps_tier_limits(
+    db_sessions: Sessions, billing: Billing
+) -> None:
+    """自訂助理指定的模型（#724）：照它扣點；等級不能用的不會因為助理就能用。"""
+    script = Fake()
+    usual, picked = choice("usual", script), choice("picked", script, 0.5)
+    locked = choice("locked", script, min_tier="plus")
+    loop = agent(db_sessions, billing, [usual], [usual, picked, locked])
+    for model in ("picked", "locked", "gone"):
+        asked = replace(INBOUND, persona=Persona("老師", "🎓", "有耐心", model))
+        events = [e async for e in loop.run_turn(asked, session_id=model)]
+        assert isinstance(events[-1], TurnCompleted)
+    assert script.models == ["picked", "usual", "usual"]
+    assert await points(db_sessions) == [5, 10, 10]

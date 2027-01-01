@@ -238,11 +238,15 @@ def home(
         task_limits={MAX_REMINDERS: 20, MAX_SCHEDULES: 5, DAILY_RUNS: 10, WATCH_MINUTES: 30},
         clock=lambda: NOW,
     )
+    # 固定大小：`tmp_path` 裡有測試資料庫，寫入的時機不同大小就不同
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    (disk / "data").write_bytes(b"x" * 1024 * 1024)
     board = StatusBoard(
         stats,
         usage_repo,
         CampaignRepo(db_sessions),
-        disk_path=tmp_path,
+        disk_path=disk,
         root=tmp_path,
         clock=lambda: NOW,
     )

@@ -119,6 +119,8 @@ class AnswerState:
     forget_id: str | None = None
     welcome_owner: int | None = None
     """第一次使用：完成的卡片最下面附上提問者的引導區塊（11 §3.1）。"""
+    assistant: str | None = None
+    """自訂助理的圖示與名稱（`Persona.title`），放在卡片最上面（#724）。"""
     deleted: bool = False
     """卡片訊息已被刪除；Renderer 停止更新，呼叫端應取消 Agent。"""
     task_id: str | None = None
@@ -310,6 +312,8 @@ def render_answer(
 ) -> ui.LayoutView:
     """`part` 是這則訊息要顯示的答案段落（Renderer 用 `split_text` 切好）。"""
     items: list[ui.Item[ui.LayoutView]] = []
+    if first and state.assistant:
+        items.append(ui.TextDisplay(f"### {state.assistant}"))
     if first and state.answered:
         items.append(ui.TextDisplay(f"-# {state.answered}"))
     halted = state.done or state.error is not None or state.waiting or state.paused

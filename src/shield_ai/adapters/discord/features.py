@@ -54,9 +54,10 @@ ADMIN_FEATURES = (*FEATURES, MEMORY_TOOLS, DISCORD_TOOLS, DELEGATE)
 """`/admin` 能管的功能：使用者的類別加上記憶工具、Discord 資訊查詢與子 Agent。"""
 USER_SKILLS = Feature("user_skills", "使用者自建技能", "🧩", ("skills.user",))
 PROACTIVE = Feature("proactive", "提醒與排程", "⏰", ("proactive",))
-FLAG_FEATURES = (*ADMIN_FEATURES, USER_SKILLS, PROACTIVE)
-"""`/admin` 功能旗標頁能開關的：再加上使用者自建的 Skill（#322）與提醒、排程（#586，關閉時已經建立的
-也不執行）。兩者沒有核准可以設：建立前一律要本人確認。"""
+ASSISTANTS = Feature("assistants", "自訂助理", "🎭", ("assistants",))
+FLAG_FEATURES = (*ADMIN_FEATURES, USER_SKILLS, PROACTIVE, ASSISTANTS)
+"""`/admin` 功能旗標頁能開關的：再加上使用者自建的 Skill（#322）、提醒與排程（#586，關閉時已經建立的
+也不執行）、自訂助理（#724）。三者沒有核准可以設：建立前一律要本人確認。"""
 
 CLOSED_GLOBAL = "目前不開放"
 CLOSED_GUILD = "此伺服器已關閉"

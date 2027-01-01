@@ -181,6 +181,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         notifier=notifier,
         sessions=services.sessions,
         skills=services.skills,
+        assistants=services.assistants,
     )
     button_access = ButtonAccess(services.access)
     tasks = PausedTasks(

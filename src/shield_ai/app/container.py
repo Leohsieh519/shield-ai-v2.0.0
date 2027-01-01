@@ -22,6 +22,7 @@ from shield_ai.agent.loop import AgentLoop
 from shield_ai.agent.planner import Planner
 from shield_ai.app import tailnet
 from shield_ai.app.settings import CONFIG_DIR, Settings, decode_key
+from shield_ai.assistants import UserAssistants
 from shield_ai.control.access import AccessControl, beta_reply
 from shield_ai.control.approval import LayeredApproval
 from shield_ai.control.billing import Billing
@@ -95,6 +96,7 @@ from shield_ai.scheduler.booking import Booking
 from shield_ai.scheduler.watch import Read
 from shield_ai.skills import BUILTIN_DIR, Skill, UserSkills, load_skills
 from shield_ai.storage.access import AccessRepo
+from shield_ai.storage.assistants import AssistantRepo
 from shield_ai.storage.audit import AuditRepo
 from shield_ai.storage.blocked_images import BlockedImages
 from shield_ai.storage.campaigns import CampaignRepo
@@ -288,6 +290,8 @@ class AgentServices:
     """回顧記憶（#281）：`/記憶` 的回顧分類。"""
     user_skills: UserSkills
     """使用者自建的 Skill（#322）：Agent 與 `/技能` 共用。"""
+    assistants: UserAssistants
+    """使用者的自訂助理（#724）。"""
     billing: Billing
     """計費模式與等級（#318）：`/模型` 顯示等級與點數。"""
     review_chain: Callable[[], Sequence[ModerationProvider]]
@@ -742,6 +746,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 DebugMode(DebugRepo(sessions, retention_days=RETENTION_DAYS)),
                 episodes,
                 user_skills,
+                UserAssistants(AssistantRepo(sessions), moderator, violations, flags=flags),
                 billing,
                 lambda: _guards(catalog, http, review_limits),
                 lambda: _guards(catalog, http, review_limits, "moderation_image"),
