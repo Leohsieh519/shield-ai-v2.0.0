@@ -6,7 +6,7 @@ Slash 指令以英文名稱註冊，`locale_str` 的 `zh_TW` 參數是繁中介�
 """
 
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, Protocol
 
 import discord
@@ -26,6 +26,7 @@ from shield_ai.adapters.discord.quote import Quote
 from shield_ai.adapters.discord.renderer import MessageSink
 from shield_ai.adapters.discord.ui import ids, theme
 from shield_ai.agent.inbound import AttachmentRef, InboundMessage, Scope
+from shield_ai.assistants import UserAssistants
 
 
 class InboundHandler(Protocol):
@@ -104,7 +105,18 @@ class ZhTwTranslator(app_commands.Translator):
         return None
 
 
-def _scope(interaction: discord.Interaction) -> Scope:
+MAX_CHOICES = 25
+"""Discord 自動完成最多幾個選項。"""
+
+
+def name_choices(names: Iterable[str], current: str) -> list[app_commands.Choice[str]]:
+    """自動完成：名稱裡有輸入的字。"""
+    found = [n for n in dict.fromkeys(names) if current.strip().casefold() in n.casefold()]
+    return [app_commands.Choice(name=n, value=n) for n in found[:MAX_CHOICES]]
+
+
+def ask_scope(interaction: discord.Interaction) -> Scope:
+    """在這裡提問時的 `Scope`；討論串和它的頻道分開算。"""
     # Slash 指令一定在某個頻道或私訊裡執行
     assert interaction.channel is not None
     # user-install 的指令也能在群組私訊、使用者之間的私訊用，那裡 guild_id 也是 None：
@@ -121,7 +133,7 @@ def make_newchat_command(reset: NewChatHandler) -> app_commands.Command[Any, ...
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def newchat(interaction: discord.Interaction) -> None:
-        await reset(interaction.user.id, _scope(interaction))
+        await reset(interaction.user.id, ask_scope(interaction))
         await interaction.response.send_message(NEW_CHAT_REPLY, ephemeral=True)
 
     return newchat
@@ -160,18 +172,21 @@ async def _ask(
     prefixes: PrefixLookup = default_prefixes,
     quote: Quote | None = None,
     skill: str | None = None,
+    assistant: str | None = None,
 ) -> None:
     """`card` 是按了「💬 接著問」的那張回答卡；先回應 interaction（3 秒內）才讀卡片。
 
-    `quote` 是右鍵「交給 Agent 處理」的那則訊息（#290）；`skill` 是 `/技能 執行` 指定的 Skill。
+    `quote` 是右鍵「交給 Agent 處理」的那則訊息（#290）；`skill` 是 `/技能 執行` 指定的 Skill，
+    `assistant` 是 `/問 助理:` 指定的自訂助理（#724）。
     """
     inbound = InboundMessage(
         platform="discord",
         user=user_ref(interaction.user),
-        scope=_scope(interaction),
+        scope=ask_scope(interaction),
         text=text,
         attachments=attachments,
         skill=skill,
+        assistant=assistant,
     )
     if (refusal := await handle.refusal(inbound)) is not None:
         await interaction.response.send_message(view=notice(refusal), ephemeral=True)
@@ -201,15 +216,22 @@ class AskModal(ui.Modal, title="問"):
         handle: GuardedHandler,
         attachments: tuple[AttachmentRef, ...] = (),
         skill: str | None = None,
+        assistant: str | None = None,
     ) -> None:
         super().__init__()
         self._handle = handle
         self._attachments = attachments
         self._skill = skill
+        self._assistant = assistant
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         await _ask(
-            self._handle, interaction, self.content.value, self._attachments, skill=self._skill
+            self._handle,
+            interaction,
+            self.content.value,
+            self._attachments,
+            skill=self._skill,
+            assistant=self._assistant,
         )
 
 
@@ -227,7 +249,11 @@ async def ask_with_skill(
     await _ask(handle, interaction, content, attachments, skill=skill)
 
 
-def make_ask_command(handle: GuardedHandler) -> app_commands.Command[Any, ..., None]:
+def make_ask_command(
+    handle: GuardedHandler, assistants: UserAssistants | None = None
+) -> app_commands.Command[Any, ..., None]:
+    """`assistants` 是「助理」欄位的自動完成；沒有給時不列出。"""
+
     @app_commands.command(
         name=locale_str("ask", zh_TW="問"), description="向輝盾 AI 提問或交辦事情"
     )
@@ -237,21 +263,35 @@ def make_ask_command(handle: GuardedHandler) -> app_commands.Command[Any, ..., N
     @app_commands.rename(
         content=locale_str("content", zh_TW="內容"),
         attachment=locale_str("attachment", zh_TW="附件"),
+        assistant=locale_str("assistant", zh_TW="助理"),
     )
     @app_commands.describe(
         content="想問的內容；不填會開一個可以換行的輸入框",
         attachment="要一起交給 AI 讀的檔案（文字檔等，上限 8 MB）",
+        assistant="這一次用哪個助理回答；用 /助理 建立",
     )
     async def ask(
         interaction: discord.Interaction,
         content: app_commands.Range[str, 1, ASK_OPTION_MAX] | None = None,
         attachment: discord.Attachment | None = None,
+        assistant: str | None = None,
     ) -> None:
         attachments = () if attachment is None else (attachment_ref(attachment),)
         if content is None or not content.strip():
-            await interaction.response.send_modal(AskModal(handle, attachments))
+            await interaction.response.send_modal(
+                AskModal(handle, attachments, assistant=assistant)
+            )
             return
-        await _ask(handle, interaction, content, attachments)
+        await _ask(handle, interaction, content, attachments, assistant=assistant)
+
+    @ask.autocomplete("assistant")
+    async def names(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if assistants is None:
+            return []
+        found = await assistants.names(interaction.user.id, ask_scope(interaction))
+        return name_choices(found, current)
 
     return ask
 

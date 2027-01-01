@@ -12,14 +12,14 @@ from datetime import UTC, datetime
 
 import structlog
 
-from shield_ai.agent.inbound import InboundMessage, Persona
+from shield_ai.agent.inbound import InboundMessage, Persona, Scope
 from shield_ai.control.flags import Flags
 from shield_ai.memory.profile import MAX_CUSTOM
 from shield_ai.memory.session import place_id
 from shield_ai.safety.moderation.moderator import Moderator
 from shield_ai.safety.moderation.saved_text import screen_saved_text
 from shield_ai.safety.moderation.violations import ViolationLog
-from shield_ai.storage.assistants import AssistantDraft, AssistantRepo, StoredAssistant
+from shield_ai.storage.assistants import AssistantDraft, AssistantRepo, StoredAssistant, user_key
 
 log = structlog.get_logger(__name__)
 
@@ -39,7 +39,7 @@ DUPLICATE = "你已經有同名的助理，請換一個名稱。"
 FULL = f"每個人最多 {MAX_PER_USER} 個助理，請先刪掉不用的。"
 MISSING = "找不到這個助理，可能已經刪除。"
 UNAVAILABLE = "內容審查暫時無法使用，所以沒有儲存，請稍後再試。"
-CLOSED = "自訂助理目前沒有開放。拿掉 `-a` 就可以照常提問。"
+CLOSED = "自訂助理目前沒有開放，不指定助理就可以照常提問。"
 NOT_FOUND = "找不到這個助理。"
 NONE_YET = "你還沒有建立助理。"
 PICK_FAILED = "服務暫時無法使用，請稍後再試。"
@@ -139,14 +139,36 @@ class UserAssistants:
     async def delete(self, user_id: int, assistant_id: int) -> bool:
         return await self._repo.delete(user_id, assistant_id)
 
-    async def enabled(self, inbound: InboundMessage) -> bool:
-        scope = inbound.scope
+    async def enabled(self, user_id: int, scope: Scope) -> bool:
         return self._flags is None or await self._flags.enabled(
             ASSISTANTS_FLAG,
             guild_id=scope.guild_id,
             channel_id=scope.channel_id,
-            user_id=inbound.user.id,
+            user_id=user_id,
         )
+
+    async def names(self, user_id: int, scope: Scope) -> list[str]:
+        """這裡可以指定的助理；沒有開放時是空的。"""
+        if not await self.enabled(user_id, scope):
+            return []
+        return [a.name for a in await self._repo.owned(user_id)]
+
+    async def chosen(self, user_id: int, scope: Scope) -> StoredAssistant | None:
+        """「在這裡都用它」選的；None 是一般的 bot。"""
+        return await self._find(user_id, await self._repo.chosen(user_id, place_id(scope)))
+
+    async def choose(self, user_id: int, scope: Scope, assistant_id: int | None) -> bool:
+        """在這裡都用自己的這一個；None 是恢復成一般的 bot。不是自己的或已經刪除時回傳 False。"""
+        key = None if assistant_id is None else user_key(assistant_id)
+        if key is not None and await self._find(user_id, key) is None:
+            return False
+        await self._repo.choose(user_id, place_id(scope), key)
+        return True
+
+    async def _find(self, user_id: int, key: str | None) -> StoredAssistant | None:
+        if key is None:
+            return None
+        return next((a for a in await self._repo.owned(user_id) if a.key == key), None)
 
     async def pick(
         self, inbound: InboundMessage, *, own_card: bool = False, card: str | None = None
@@ -157,7 +179,7 @@ class UserAssistants:
         → 「在這裡都用它」。後兩種的助理已經刪除時，照一般的 bot 回答。
         """
         try:
-            if not await self.enabled(inbound):
+            if not await self.enabled(inbound.user.id, inbound.scope):
                 return inbound if inbound.assistant is None else CLOSED
             return await self._pick(inbound, own_card, card)
         except Exception as exc:
@@ -176,10 +198,11 @@ class UserAssistants:
             if found is None:
                 return _not_found(mine)
         else:
-            key = card if own_card else await self._repo.chosen(user_id, place_id(inbound.scope))
-            if key is None:
-                return inbound
-            found = next((a for a in await self._repo.owned(user_id) if a.key == key), None)
+            found = (
+                await self._find(user_id, card)
+                if own_card
+                else await self.chosen(user_id, inbound.scope)
+            )
             if found is None:
                 return inbound
         model = None if found.model_id is None else str(found.model_id)

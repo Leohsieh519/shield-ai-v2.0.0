@@ -16,7 +16,7 @@ from shield_ai.adapters.discord.commands import (
     AskModal,
     FollowModal,
     ZhTwTranslator,
-    _scope,
+    ask_scope,
     make_ask_command,
     make_follow_button,
     make_incognito_command,
@@ -247,7 +247,7 @@ async def test_ask_registered_as_english_with_zh_tw_names() -> None:
     payload = await _translated_payload(make_ask_command(Recorder()))
     assert payload["name"] == "ask"
     assert payload["name_localizations"] == {"zh-TW": "問"}
-    option, attachment = payload["options"]
+    option, attachment, assistant = payload["options"]
     assert option["name"] == "content"
     assert option["name_localizations"] == {"zh-TW": "內容"}
     assert option["required"] is False
@@ -256,6 +256,8 @@ async def test_ask_registered_as_english_with_zh_tw_names() -> None:
     assert attachment["name_localizations"] == {"zh-TW": "附件"}
     assert attachment["type"] == discord.AppCommandOptionType.attachment.value
     assert attachment["required"] is False
+    assert assistant["name_localizations"] == {"zh-TW": "助理"}
+    assert assistant["required"] is False and assistant["autocomplete"] is True
 
 
 def test_confirmation_does_not_repeat_the_question() -> None:
@@ -372,4 +374,4 @@ async def test_expired_follow_button() -> None:
 def test_scope_marks_only_bot_dm(guild_id: int | None, bot_dm: bool, expected: bool) -> None:
     # dm_only 記憶只在 bot 私訊使用（10 §6.1）：群組私訊的 guild_id 也是 None，不能只看它
     interaction = FakeInteraction(type("C", (), {"id": 99})(), guild_id, bot_dm=bot_dm)
-    assert _scope(interaction).bot_dm is expected  # type: ignore[arg-type]
+    assert ask_scope(interaction).bot_dm is expected  # type: ignore[arg-type]

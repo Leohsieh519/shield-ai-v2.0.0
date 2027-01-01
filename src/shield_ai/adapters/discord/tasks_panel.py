@@ -8,7 +8,6 @@
 面板本身是 ephemeral：15 分鐘內有效，之後重新開啟即可。
 """
 
-import re
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -20,7 +19,8 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.schedule_panel import SchedulePanel
 from shield_ai.adapters.discord.settings import Screen
-from shield_ai.adapters.discord.ui import ids, panel, theme
+from shield_ai.adapters.discord.ui import ids, open_private, panel, theme
+from shield_ai.adapters.discord.ui.open_private import PanelOpener
 from shield_ai.scheduler import TaskManager
 from shield_ai.storage.sessions import APPROVAL, PAUSED, RUNNING, WAITING
 
@@ -64,7 +64,6 @@ TaskLister = Callable[[int, bool], Awaitable[list[TaskRow]]]
 """`(user_id, 是不是在 bot 私訊裡)` → 這個人進行中的任務，新的在前。"""
 TaskStopper = Callable[[int, str], Awaitable[bool]]
 """`(按的人, session_id)` → 停止；不是本人、或已經結束時回傳 False。"""
-PanelOpener = Callable[[discord.Interaction], Awaitable[None]]
 Callback = Callable[[discord.Interaction], Coroutine[Any, Any, None]]
 
 
@@ -185,48 +184,12 @@ def open_custom_id() -> str:
 
 
 def open_prompt() -> ui.LayoutView:
-    """`&任務` 的回覆：按下去開啟按的人自己的清單（別人按到也只看到自己的）。"""
-    button = ui.Button[ui.LayoutView](
-        style=discord.ButtonStyle.primary,
-        label=theme.OPEN_PRIVATE_LABEL,
-        emoji=theme.OPEN_PRIVATE_EMOJI,
-        custom_id=open_custom_id(),
-    )
-    view = ui.LayoutView(timeout=None)
-    view.add_item(ui.Container(ui.TextDisplay(OPEN_PROMPT), ui.ActionRow(button)))
-    return view
-
-
-_OPEN_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(OPEN))
+    """`&任務` 的回覆。"""
+    return open_private.open_prompt(open_custom_id(), OPEN_PROMPT)
 
 
 def make_open_button(open_panel: PanelOpener) -> type[ui.DynamicItem[ui.Button[Any]]]:
-    class OpenTasksButton(ui.DynamicItem[ui.Button[Any]], template=_OPEN_TEMPLATE):
-        def __init__(self, custom_id: str) -> None:
-            super().__init__(
-                ui.Button(
-                    label=theme.OPEN_PRIVATE_LABEL,
-                    emoji=theme.OPEN_PRIVATE_EMOJI,
-                    custom_id=custom_id,
-                )
-            )
-            parsed = ids.decode(custom_id)
-            assert parsed is not None  # template 已保證格式正確
-            self.parsed = parsed
-
-        @classmethod
-        async def from_custom_id(
-            cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
-        ) -> "OpenTasksButton":
-            return cls(match.string)
-
-        async def callback(self, interaction: discord.Interaction) -> None:
-            if self.parsed.expired or self.parsed.session_id != PANEL:
-                await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
-                return
-            await open_panel(interaction)
-
-    return OpenTasksButton
+    return open_private.make_open_button(OPEN, PANEL, open_panel)
 
 
 def make_tasks_command(open_panel: PanelOpener) -> app_commands.Command[Any, ..., None]:

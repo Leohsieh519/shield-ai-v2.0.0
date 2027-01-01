@@ -15,7 +15,12 @@ import discord
 from discord import app_commands, ui
 from discord.app_commands import locale_str
 
-from shield_ai.adapters.discord.commands import ASK_OPTION_MAX, GuardedHandler, ask_with_skill
+from shield_ai.adapters.discord.commands import (
+    ASK_OPTION_MAX,
+    GuardedHandler,
+    ask_with_skill,
+    name_choices,
+)
 from shield_ai.adapters.discord.inbound import attachment_ref
 from shield_ai.adapters.discord.skill_forms import ManageView, SkillModal, manage_text
 from shield_ai.control.flags import Flags
@@ -35,8 +40,6 @@ SHARE_NEEDS_GUILD = "請在要分享的伺服器裡使用 `/技能 分享`（輝
 STATUS_LABELS = {PENDING: "審核中", APPROVED: "已分享", REJECTED: "沒有核准或已下架"}
 MAX_LIST_TEXT = 4000
 """一則訊息的文字元件最多幾個字。"""
-MAX_CHOICES = 25
-"""Discord 自動完成最多幾個選項。"""
 
 
 def wants_form(text: str) -> bool:
@@ -207,7 +210,7 @@ def make_skills_command(
         mine = await owned(interaction) or []
         others = await shared(interaction)
         found = [s.name for s in mine] + [s.name for s in skills] + [s.name for s in others]
-        return _choices(found, current)
+        return name_choices(found, current)
 
     return group
 
@@ -218,11 +221,6 @@ def shared_text(name: str) -> str:
         "輝盾的開發者會看到完整內容，核准後這個伺服器的人都能用。\n"
         "-# 進度可以在 `/技能 列表` 查看。"
     )
-
-
-def _choices(names: Sequence[str], current: str) -> list[app_commands.Choice[str]]:
-    found = [n for n in dict.fromkeys(names) if current.strip().casefold() in n.casefold()]
-    return [app_commands.Choice(name=n, value=n) for n in found[:MAX_CHOICES]]
 
 
 def _add_forms(
@@ -279,4 +277,4 @@ def _add_forms(
     async def names(
         interaction: discord.Interaction[Any], current: str
     ) -> list[app_commands.Choice[str]]:
-        return _choices([s.name for s in await user_skills.owned(interaction.user.id)], current)
+        return name_choices([s.name for s in await user_skills.owned(interaction.user.id)], current)
