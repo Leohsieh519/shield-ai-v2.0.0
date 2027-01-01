@@ -35,8 +35,7 @@ uv run python -m shield_ai    # 啟動 bot
 
 ## 3. 分支
 
-- `main`：受保護，只能透過 PR 合併；合併前必須是最新的 `main`、CI 全綠。
-- `deploy`：正式主機拉取的分支，只能快轉、只在人工發布時更新（`docs/09-deployment.md` §6）。
+- `main`：受保護，只能透過 PR 合併；合併前必須是最新的 `main`、CI 全綠。**正式主機直接拉這個分支**（H12，`docs/09-deployment.md` §6）。
 - 功能分支從最新的 `main` 切出：
 
 | 前綴 | 用途 | 例 |
@@ -106,7 +105,7 @@ scope 使用模組名稱：`agent`、`tools`、`providers`、`safety`、`memory`
 
 ## 8. 部署
 
-合併到 `main` **不會**更新正式環境。發布由人類決定、手動執行，步驟見 [`docs/09-deployment.md`](docs/09-deployment.md) §6。
+合併到 `main` 的修改，**正式主機下次重啟就會生效**（滾動更新，H12）。什麼時候重啟由人類決定，步驟見 [`docs/09-deployment.md`](docs/09-deployment.md) §6。
 
 ## 9. 機密
 
