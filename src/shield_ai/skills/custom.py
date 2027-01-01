@@ -13,16 +13,9 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from shield_ai.safety.moderation.base import ModerationUnavailable
-from shield_ai.safety.moderation.categories import Action
 from shield_ai.safety.moderation.moderator import Moderator
-from shield_ai.safety.moderation.violations import (
-    ModerationEvent,
-    ViolationLog,
-    cleared,
-    penalty_reply,
-    report,
-)
+from shield_ai.safety.moderation.saved_text import screen_saved_text
+from shield_ai.safety.moderation.violations import ViolationLog
 from shield_ai.skills.loader import Skill
 from shield_ai.storage.skill_shares import APPROVED, PENDING, Share, SkillShareRepo
 from shield_ai.storage.skills import SkillRepo, StoredSkill
@@ -211,30 +204,13 @@ class UserSkills:
     async def _screen(
         self, user_id: int, draft: SkillDraft, guild_id: int | None, channel_id: int
     ) -> str | None:
-        if self._moderator is None:
-            return None
-        text = f"{draft.name}\n{draft.description}\n\n{draft.body}"
-        try:
-            # 存下來之後會一直用：fail-open 期間也不放行（02 §4.3，和自訂指令相同）
-            verdict = await self._moderator.check(text, allow_fail_open=False)
-        except ModerationUnavailable:
-            return UNAVAILABLE
-        if verdict.action is Action.ALLOW:
-            return None
-        if verdict.action is Action.BLOCK and await cleared(self._violations, user_id, text):
-            return None  # 人工標成誤判的同一段內容（#598）
-        penalty = await report(
+        return await screen_saved_text(
+            self._moderator,
             self._violations,
-            ModerationEvent(
-                user_id=user_id,
-                guild_id=guild_id,
-                channel_id=channel_id,
-                session_id=None,
-                target="input",
-                verdict=verdict,
-                content=text,
-            ),
+            f"{draft.name}\n{draft.description}\n\n{draft.body}",
+            user_id=user_id,
+            guild_id=guild_id,
+            channel_id=channel_id,
+            blocked=BLOCKED,
+            unavailable=UNAVAILABLE,
         )
-        if verdict.action is not Action.BLOCK:
-            return None
-        return BLOCKED if penalty is None else penalty_reply(penalty)

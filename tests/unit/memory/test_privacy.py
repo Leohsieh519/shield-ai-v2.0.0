@@ -20,6 +20,7 @@ from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.providers.base import Message
+from shield_ai.storage.assistants import AssistantDraft, AssistantRepo
 from shield_ai.storage.conversations import ConversationRepo, StoredAttachment, Summary
 from shield_ai.storage.flags import FlagRepo
 from shield_ai.storage.models import Base, ModerationEvent, UserGuildProfile
@@ -92,6 +93,10 @@ async def fill(sessions: async_sessionmaker[AsyncSession], user_id: int) -> None
     )
     [skill] = await SkillRepo(sessions).owned(user_id)
     assert await SkillShareRepo(sessions).request(user_id, skill.id, 7, now=NOW)
+    assistants = AssistantRepo(sessions)
+    draft = AssistantDraft(f"助理{user_id}", "🎓", f"個性{user_id}")
+    assert await assistants.save(user_id, None, draft, limit=10, now=NOW) == "saved"
+    await assistants.choose(user_id, 10, "builtin:x")
     await ScheduledTaskRepo(sessions).add(
         user_id, "remind", f"提醒{user_id}", {"time": "08:00:00"}, "Asia/Taipei", NOW, NOW
     )
@@ -141,6 +146,7 @@ async def test_delete_removes_only_my_rows(
     exported = await user_data(migrated_sessions).export(ME)
     assert exported["memories"] == [] and exported["conversations"] == []
     assert exported["episodes"] == [] and exported["skills"] == []
+    assert exported["assistants"] == []
     assert exported["settings"] is None and exported["disabled_features"] == []
     # 審查事件保留，只清掉我的原文片段（#138）
     assert counts["moderation_excerpts"] == 1
@@ -173,6 +179,8 @@ async def test_export_has_my_data_only(
     [skill] = exported["skills"]  # 自建的 Skill 與分享的副本（#322）
     assert skill["name"] == "技能1"
     assert [(s["guild_id"], s["status"]) for s in skill["shares"]] == [(7, "pending")]
+    [assistant] = exported["assistants"]  # 自訂助理（#724）
+    assert (assistant["name"], assistant["persona"]) == ("助理1", "個性1")
     [episode] = exported["episodes"]  # 回顧記憶也是我的資料（#281）
     assert episode["title"] == "回顧1" and episode["artifacts_json"] == ["報告1.md"]
     assert exported["settings"]["display_name"] == "名字1"

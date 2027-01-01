@@ -2,7 +2,7 @@
 
 「我的資料」= 使用者本人的記憶（含回顧，#281）、對話（含附件文字）、回答的來源（#660）、
 等待回答的 Session、設定、選的模型、自己關掉的功能、自己建立的 Skill，以及分享到
-伺服器的副本（#322）、提醒等自動執行的任務（#586）。
+伺服器的副本（#322）、自訂助理（#724）、提醒等自動執行的任務（#586）。
 下列是營運紀錄，不算使用者資料，**不刪也不匯出**：用量（`usage_events`，計費與配額）、
 等級授予、活動領取與重置（`tier_grants`、`campaign_claims`、`reset_cards`、`usage_resets`、`point_windows`，#318、#464）、稽核日誌、黑名單與內測名單、角色、配額覆寫。
 審查事件（`moderation_events`，濫用處理）的事件保留，但**原文片段刪除**；匯出只有中繼資料
@@ -22,6 +22,8 @@ from shield_ai.memory.extract import AutoLearner
 from shield_ai.storage.models import (
     AgentSession,
     AnswerSources,
+    Assistant,
+    AssistantChoice,
     Conversation,
     ConversationAttachment,
     ConversationMessage,
@@ -57,6 +59,8 @@ DELETED_TABLES = frozenset(
         "skills",
         "skill_shares",
         "scheduled_tasks",
+        "assistants",
+        "assistant_choices",
     }
 )
 """`delete` 會刪的資料表（只刪這位使用者的列）。"""
@@ -156,6 +160,9 @@ class UserData:
                 .where(ScheduledTaskRow.user_id == user_id)
                 .order_by(ScheduledTaskRow.id)
             )
+            assistants = await rows(
+                select(Assistant).where(Assistant.owner_id == user_id).order_by(Assistant.id)
+            )
             sources = await rows(
                 select(AnswerSources)
                 .where(AnswerSources.user_id == user_id)
@@ -183,6 +190,10 @@ class UserData:
                     ],
                 }
                 for s in skills
+            ],
+            "assistants": [
+                _row(a, "name", "icon", "persona", "model_id", "created_at", "updated_at")
+                for a in assistants
             ],
             "memories": [
                 _row(m, "id", "category", "content", "visibility", "source", "status", "created_at")
@@ -284,6 +295,11 @@ class UserData:
             skills = select(UserSkill.id).where(UserSkill.owner_id == user_id)
             await run("skill_shares", delete(SkillShare).where(SkillShare.skill_id.in_(skills)))
             await run("skills", delete(UserSkill).where(UserSkill.owner_id == user_id))
+            await run("assistants", delete(Assistant).where(Assistant.owner_id == user_id))
+            await run(
+                "assistant_choices",
+                delete(AssistantChoice).where(AssistantChoice.user_id == user_id),
+            )
             await run(
                 "scheduled_tasks",
                 delete(ScheduledTaskRow).where(ScheduledTaskRow.user_id == user_id),

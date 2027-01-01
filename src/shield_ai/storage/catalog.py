@@ -9,11 +9,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, exists, func, select
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.storage.audit import Change, add_audit
-from shield_ai.storage.models import Model, ModelRole, Provider, Tier, UserModelPref
+from shield_ai.storage.models import Assistant, Model, ModelRole, Provider, Tier, UserModelPref
 
 GLOBAL = "global"
 """P1 只有全域層級；伺服器 / 頻道層級是 P2。全域的 `scope_id` 固定為 0。"""
@@ -246,7 +246,7 @@ class CatalogRepo:
     async def delete_model(self, model_id: int, *, change: Change, now: datetime) -> list[str]:
         """刪除模型，和稽核在同一個交易裡。還在角色裡（主要或備援）時不刪，回傳那些角色。
 
-        選了它的使用者改回跟隨預設；用量紀錄存的是模型 ID 文字，不受影響。
+        選了它的使用者與自訂助理改回跟隨預設；用量紀錄存的是模型 ID 文字，不受影響。
         """
         async with self._sessions.begin() as session:
             row = await session.get(Model, model_id)
@@ -256,7 +256,7 @@ class CatalogRepo:
             used = [r.role for r in roles if model_id in (r.model_id, *r.fallback_ids)]
             if used:
                 return used
-            await session.execute(delete(UserModelPref).where(UserModelPref.model_id == model_id))
+            await _unchoose(session, model_id)
             add_audit(session, change, {**_details(row), "kind": row.kind}, None, now)
             await session.delete(row)
             return []
@@ -267,7 +267,7 @@ class CatalogRepo:
         """`chat` 與 `moderation` 互換，和稽核在同一個交易裡（#662）。
 
         還在當聊天或背景工作（主要或備援）的不能改成 `moderation`，回傳那些角色。
-        改成 `moderation` 時，選了它的使用者改回跟隨預設。
+        改成 `moderation` 時，選了它的使用者與自訂助理改回跟隨預設。
         """
         async with self._sessions.begin() as session:
             row = await session.get(Model, model_id)
@@ -283,8 +283,7 @@ class CatalogRepo:
                 ]
                 if used:
                     return used
-                prefs = delete(UserModelPref).where(UserModelPref.model_id == model_id)
-                await session.execute(prefs)
+                await _unchoose(session, model_id)
             add_audit(session, change, row.kind, kind, now)
             row.kind = kind
             return []
@@ -424,6 +423,14 @@ class CatalogRepo:
                 select(ModelRole).where(ModelRole.scope_type == GLOBAL).order_by(ModelRole.role)
             )
             return [RoleRecord(r.role, r.model_id, tuple(r.fallback_ids)) for r in rows]
+
+
+async def _unchoose(session: AsyncSession, model_id: int) -> None:
+    """選了這個模型的使用者與自訂助理（#724）改回跟隨預設。"""
+    await session.execute(delete(UserModelPref).where(UserModelPref.model_id == model_id))
+    await session.execute(
+        update(Assistant).where(Assistant.model_id == model_id).values(model_id=None)
+    )
 
 
 async def _add_model(session: AsyncSession, provider_id: int, m: NewModel, order: int) -> int:
