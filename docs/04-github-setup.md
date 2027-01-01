@@ -39,7 +39,7 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
 
 ## 3. `deploy` 的 ruleset
 
-名稱：`deploy 保護`，Enforcement：**Active**，目標：`deploy`。
+名稱：`deploy 保護`，Enforcement：**Active**，目標：`deploy`。目前不使用 `deploy` 分支（H12），規則留著不影響。
 
 - [x] Restrict deletions
 - [x] Block force pushes（主機用 `git pull` 更新，倒退的推送它拉不到，所以回滾一律用 revert，見 09 文件 §6）
@@ -97,7 +97,7 @@ repo 內的檔案（`AGENTS.md`、`CONTRIBUTING.md`、`.github/` 的範本、CI�
 | `main` 的 ruleset（§2，含 strict 狀態檢查、Code Owner 核准） | ✅ 已建立並套用到 `main` | `GET /repos/.../rules/branches/main` 列出 5 條規則 |
 | 擁有者不能繞過 `main` / `deploy` 的 ruleset | ✅ bypass 清單為空 | API 回傳 `current_user_can_bypass: never`；第一個 PR 被擋時 `viewerCanMergeAsAdmin: false`，`gh pr merge` 也拒絕合併 |
 | 「最後推送者核准」與 0 核准衝突 | ✅ 已修正 | 開著時，CI 全綠的 PR 仍是 BLOCKED；由擁有者關閉後變成 CLEAN |
-| `deploy` 的 ruleset（§3） | ✅ 已建立 | `deploy` 分支還不存在，Phase 0 設定正式主機時再建立 |
+| `deploy` 的 ruleset（§3） | ✅ 已建立 | 不建立 `deploy` 分支，正式主機追 `main`（H12） |
 | Dependabot alerts、security updates | ✅ 已開啟 | API 回 204 |
 | CODEOWNERS | ✅ 已生效 | PR #1 合併後，高風險測試 PR 自動要求 Code Owner 審查 |
 | 低風險 PR 不需核准、可自動合併 | ✅ 已驗證 | PR #2 只改 `docs/README.md`：沒有任何核准，CI 於 15:43:17 通過、15:43:20 自動合併 |

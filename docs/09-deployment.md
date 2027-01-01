@@ -1,7 +1,7 @@
 # 部署與資源預算
 
 > 決策（2026-12-04 與維護者確認）：
-> - **測試主機**：開發期間 v2 跑在另一台規格相同的託管主機（H10），之後當 staging。
+> - **只有一台主機**：正式主機追 `main` 滾動更新，內測直接在上面進行；測試主機已關閉（H12，2027-01-01）。
 > - **bot 本身**放在託管主機（NyankoHost，Pterodactyl 面板，H9）上，規格是 **512 MiB RAM / 512 MiB 儲存 / CPU 上限 50%（半顆核心）**，24 小時運作。512 MiB 儲存是完整額度，程式、相依、資料全部算在裡面（2026-12-04 維護者確認）。
 > - **個人瀏覽器**直接跑在主機上：agent-browser + **Obscura**（每個 session 約 30–40 MB，H5）。
 > - **批次運算**（影片算繪、OCR、圖表）交給 **Colab Pro API**（H6）。
@@ -289,27 +289,19 @@ bot 每幾秒主動向 Worker 取回密文（主機只需要對外連線）→ �
 
 | 主機 | Git Branch | Auto Update | 什麼時候更新 |
 |---|---|---|---|
-| **測試主機**（H10） | `main` | 開啟 | 想測最新的 `main` 時，在面板按重啟 |
-| **正式主機** | `deploy` | 開啟 | **只有人工發布時**：先把 `deploy` 快轉到要發布的 commit，再在面板按重啟 |
+| **正式主機**（H12） | `main` | 開啟 | 在面板按 **Restart** 時：主機 `git pull` → `pip install` → 啟動 |
 
-正式主機追的是 `deploy`，不是 `main`。所以 PR 自動合併到 `main`、或正式主機因為當機自動重啟時，都**不會**拉到沒有發布過的程式。
-
-**人工發布**（由人類決定；AI 只在人類明確要求時代為執行，`AGENTS.md` §7）：
-
-```bash
-git fetch origin
-git push origin origin/main:deploy     # 快轉 deploy 到目前的 main（也可以指定某個 main 上的 commit）
-```
-
-然後到 Pterodactyl 面板按 **Restart**：主機 `git pull` → `pip install` → 啟動。
+**合併到 `main` 就等於下次重啟會上線**，包含主機當機後的自動重啟。所以：
+- 合併前的檢查（`AGENTS.md` §4、§5）就是最後一關，沒有另一台主機先試。
+- 還沒做完、或風險比較大的功能先用旗標關著，驗收後再打開。
 
 發布新版本時（#647）：先用 PR 更新 `CHANGELOG.md` 與版本號（`pyproject.toml`、`src/shield_ai/__init__.py`、`uv.lock`），合併後先 `git fetch origin`，在合併的 commit 打標籤（`git tag -a v2.0.0-pre.1 <合併的 commit SHA>`），再推標籤。
 
-**回滾**：主機用 `git pull` 更新，把 `deploy` 倒退它是拉不到的（`deploy` 也禁止 force push）。所以回滾是在 `main` 上 `git revert` 有問題的 PR（走一般 PR 流程），再照上面發布一次。緊急時先在面板按 **Stop**，止血後再處理。
+**回滾**：在 `main` 上 `git revert` 有問題的 PR（走一般 PR 流程），合併後重啟。緊急時先在面板按 **Stop**，止血後再處理；DB 的向後相容見下表。
 
 | 項目 | 做法 |
 |---|---|
-| 面板設定 | Auto Update 開啟；Git Repo Address 填 repo；Git Branch 依上表；Git Access Token 用 **fine-grained PAT，只給這個 repo 的 Contents 唯讀** |
+| 面板設定 | Auto Update 開啟；Git Repo Address 填 repo；Git Branch 填 `main`；Git Access Token 用 **fine-grained PAT，只給這個 repo 的 Contents 唯讀** |
 | 入口 | repo 根目錄放一個很薄的 `main.py`：檢查 Python 版本 → 準備 Obscura（見下）→ `from shield_ai.__main__ import main; main()`。開發時仍用 `uv run python -m shield_ai` |
 | 相依 | 開發用 uv 管理；CI 用 `uv export --no-dev --no-hashes -o requirements.txt` 產生**鎖死版本**的 `requirements.txt` 並提交，CI 檢查它和 `uv.lock` 一致。主機的 pip 只裝這份清單 |
 | 祕密設定 | 面板不能設環境變數 → 用面板的 Files（或 SFTP）在 `/home/container/.env` 放金鑰；`.env` 在 `.gitignore`，`git pull` 不會覆蓋 |
@@ -318,11 +310,11 @@ git push origin origin/main:deploy     # 快轉 deploy 到目前的 main（也�
 | DB migration | 必須能向後相容一個版本（Alembic 不做破壞性變更），revert 回滾時舊版程式仍能讀新的 DB |
 | 每日排程 | 面板的 Schedules 可以設每天凌晨重啟一次（清記憶體碎片）；備份仍由 bot 自己傳 R2（面板 Backups 在免費節點可能有限額，不依賴它） |
 
-**測試主機第一次設定**（Phase 0，#16）：
+**主機第一次設定**（Phase 0，#16）：
 1. Discord Developer Portal：建立測試用的應用程式，取得 bot token；邀請時勾 `bot` 與 `applications.commands`。Phase 0 **不需要**開 Message Content Intent（Phase 1 的 `&問` 才需要）。
 2. 面板 Startup：Git Repo Address 填 repo、Git Branch 填 `main`、Git Access Token 填唯讀的 fine-grained PAT、入口檔名 `main.py`、requirements 檔名 `requirements.txt`、Auto Update 開啟。
 3. 面板 Files：在 `/home/container/.env` 填 `DISCORD_TOKEN`、`MASTER_KEY`（`python -c "import secrets; print(secrets.token_urlsafe(32))"`）、`DEV_GUILD_ID`（測試伺服器 ID，指令會立刻出現）。
-   模型的金鑰依廠商填 `<廠商>_API_KEYS`（`.env.example` 有完整清單，#104）。最少填 `DEEPSEEK_API_KEYS` 與 `NVIDIA_NIM_API_KEYS`（內容審查，02 §4.5；**測試與正式主機必填**：`APP_ENV=production` 沒有審查模型時 Agent 拒絕回答；本機開發沒填時審查關閉），要搜尋功能再填 `EXA_API_KEY`，要天氣工具再填 `CWA_API_KEY`。
+   模型的金鑰依廠商填 `<廠商>_API_KEYS`（`.env.example` 有完整清單，#104）。最少填 `DEEPSEEK_API_KEYS` 與 `NVIDIA_NIM_API_KEYS`（內容審查，02 §4.5；**主機上必填**：`APP_ENV=production` 沒有審查模型時 Agent 拒絕回答；本機開發沒填時審查關閉），要搜尋功能再填 `EXA_API_KEY`，要天氣工具再填 `CWA_API_KEY`。
 4. 按 Restart → 主控台出現 `… INFO    [__main__] 啟動 …`（開頭是台灣時間，含 Python 與 glibc 版本）與「已同步指令」 → 在測試伺服器輸入 `/ping`，回「pong」。再重啟一次，日誌應該是「指令定義沒有變更，略過同步」。
 
 **連到自架的 SearXNG**（選用，#639）：

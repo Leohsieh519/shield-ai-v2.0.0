@@ -74,9 +74,10 @@
 | H6 | **影片算繪、OCR、圖表**這類批次運算使用 **Colab Pro API**；只跑 repo 裡審查過的程式，`code_exec` 不放 Colab。條款對「服務其他使用者」沒有明確定義，所以 Colab 只當可隨時停用的後端，公開前再判斷一次（09 §5.4） | 2026-12-04 |
 | H7 | 託管主機**不能對外開網址或連接埠**。所以加密輸入網頁放在 Cloudflare Workers；「使用者接手登入」目前不做 | 2026-12-04 |
 | H8 | **InstaBox 目前只做 `code_exec`**。不提供遠端 Chrome 備援與接手登入；DB 備份改傳到 **Cloudflare R2** | 2026-12-04 |
-| H9 | **主機是 Pterodactyl 面板（NyankoHost，Python 3.12 映像）**：不能用自訂映像、啟動指令固定。部署改成主機啟動時 `git pull`（正式主機追 `deploy` 分支，**只在人工發布時快轉**；測試主機追 `main`） + `pip install -r requirements.txt`（由 `uv.lock` 匯出）+ 根目錄 `main.py`；金鑰放 `/home/container/.env`；Obscura 由 `main.py` 下載並驗證 SHA256（09 §6） | 2026-12-04 |
-| H10 | **開發期間 v2 放在另一台規格相同的託管主機**（512 MiB / 512 MiB），用測試 bot 的 token；v1 留在原主機繼續服務，P2 完成後才切換正式 token | 2026-12-04 |
+| H9 | **主機是 Pterodactyl 面板（NyankoHost，Python 3.12 映像）**：不能用自訂映像、啟動指令固定。部署改成主機啟動時 `git pull`（~~正式主機追 `deploy` 分支，只在人工發布時快轉；測試主機追 `main`~~ → 由 H12 取代） + `pip install -r requirements.txt`（由 `uv.lock` 匯出）+ 根目錄 `main.py`；金鑰放 `/home/container/.env`；Obscura 由 `main.py` 下載並驗證 SHA256（09 §6） | 2026-12-04 |
+| ~~H10~~ | ~~開發期間 v2 放在另一台規格相同的託管主機（512 MiB / 512 MiB），用測試 bot 的 token；v1 留在原主機繼續服務，P2 完成後才切換正式 token~~ → 由 H12 取代 | 2026-12-04 |
 | H11 | **金鑰分兩把**：`MASTER_KEY`（加密鑰匙圈、profile、存 DB 的 API key）與 `BACKUP_KEY`（加密 R2 備份），Owner 都要另外離線保存（例如密碼管理器）。還原演練必須證明「只靠這兩把金鑰 + R2 備份就能把 bot 救回來」 | 2026-12-04 |
+| H12 | **只用正式主機，追 `main` 滾動更新**：正式主機已經從 v1 換成 v2（v1 本來就不能用了），內測直接在上面進行；測試主機關閉，不建立 `deploy` 分支。合併到 `main` 的修改，正式主機下次重啟就會生效（Leo，#720） | 2027-01-01 |
 
 ## 協作
 
