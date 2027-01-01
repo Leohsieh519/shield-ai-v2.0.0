@@ -14,6 +14,7 @@ from discord import ui
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from shield_ai.adapters.discord.ask import Waiting
+from shield_ai.adapters.discord.assistants import open_custom_id as assistants_open_custom_id
 from shield_ai.adapters.discord.branch import BRANCH_RUNNING, CardBranch, follow_custom_id
 from shield_ai.adapters.discord.commands import INCOGNITO_OFF, INCOGNITO_ON, NEW_CHAT_REPLY
 from shield_ai.adapters.discord.help import open_custom_id as help_open_custom_id
@@ -273,7 +274,7 @@ async def test_ignores_unimplemented_commands() -> None:
     agent = FakeAgent([TurnCompleted(text="不該回答", model="m")])
     handle = make_inbound_handler(agent, no_reset, lambda _: channel, RunningAnswers(agent))  # type: ignore[arg-type,return-value]
     scope = Scope(channel_id=10)
-    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="助理")
+    message = InboundMessage("discord", UserRef(1, "Leo"), scope, "", command="還沒做")
     await handle(message)
     assert agent.sessions == [] and channel.sent == 0
 
@@ -430,6 +431,11 @@ async def test_prefix_memory_replies_with_private_open_button() -> None:
     await handle(tasks, anchor=7)
     assert agent.sessions == []
     assert tasks_open_custom_id() in json.dumps(views[2].to_components(), ensure_ascii=False)
+
+    assistants = dataclasses.replace(message, command="助理")
+    await handle(assistants, anchor=8)
+    assert agent.sessions == []
+    assert assistants_open_custom_id() in json.dumps(views[3].to_components(), ensure_ascii=False)
 
 
 async def test_first_time_card_carries_welcome_once(conversation_repo: ConversationRepo) -> None:
