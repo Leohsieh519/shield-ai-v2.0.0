@@ -481,10 +481,10 @@ class AgentLoop:
             blocks = (profile_block(profile), persona_block(persona) if persona else None)
             settings = [Message("system", b) for b in blocks if b]
             recalls = not incognito and reads_memory(profile, bot_dm=inbound.scope.bot_dm)
-            remembered = await self._recall(inbound) if recalls else None
             keeps = not incognito and not inbound.unattended and keeps_history(profile)
             loaded = await self._load(self._memory, inbound) if self._memory and keeps else None
             history = loaded.history if loaded else ()
+            remembered = await self._recall(inbound, session_id, history) if recalls else None
             turn = Turn(inbound, [], loaded, charge=charge, skills=available)
             if loaded is not None:  # 同一段對話之前用 tool_search 載入的工具（#233）
                 turn.tools_loaded = self._loaded_tools.get(_place(loaded), new=loaded.is_new)
@@ -1173,12 +1173,20 @@ class AgentLoop:
             log.warning("profile_load_failed", error=type(exc).__name__)
             return Profile()
 
-    async def _recall(self, inbound: InboundMessage) -> Message | None:
+    async def _recall(
+        self, inbound: InboundMessage, session_id: str, history: Sequence[Message]
+    ) -> Message | None:
         """這回合相關的長期記憶（只有下指令者本人、這個地方看得到的）。"""
         if self._long_term is None:
             return None
         try:
-            found = await self._long_term.relevant(inbound.user.id, inbound.scope, inbound.text)
+            found = await self._long_term.relevant(
+                inbound.user.id,
+                inbound.scope,
+                inbound.text,
+                session_id=session_id,
+                earlier=history,
+            )
         except Exception as exc:
             # 讀不到記憶時照常回答，只是沒有個人化
             log.warning("long_term_memory_failed", error=type(exc).__name__)
