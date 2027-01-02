@@ -50,7 +50,7 @@ from shield_ai.memory.chats import ChatSearch
 from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.guild import PROMPT as GUILD_PROMPT
-from shield_ai.memory.guild import GuildInfo, GuildInfoStore
+from shield_ai.memory.guild import GuildInfo, GuildInfoStore, GuildPersona
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
@@ -617,6 +617,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
             )
             flag_repo = FlagRepo(sessions)
             guild_info = GuildInfoStore(sessions)
+            guilds = GuildSettingsRepo(sessions)
             flags = LayeredFlags(flag_repo, defaults=settings.flags)
             directory = Directory()
             scheduled_tasks = ScheduledTaskRepo(sessions)
@@ -702,6 +703,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                     MemorySelector(extraction, prompt=GUILD_PROMPT),
                     flags,
                 ),
+                guild_persona=GuildPersona(guilds, flags),
                 profiles=profiles,
                 incognito=incognito,
                 quota=quota,
@@ -748,7 +750,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 profiles,
                 UserData(sessions, moderation_repo, episodes=episode_writer, learner=learner),
                 moderator,
-                GuildSettingsRepo(sessions),
+                guilds,
                 guild_info,
                 directory,
                 violations,

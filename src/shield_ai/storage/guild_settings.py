@@ -24,6 +24,8 @@ class GuildConfig:
     approver: str = "self"
     """誰能按核准卡：`self`（觸發者本人）、`role`（有 `approver_role_id` 的人）、`developer`。"""
     approver_role_id: int | None = None
+    persona: tuple[str, str] | None = None
+    """伺服器人設的（名字, 內容）；None = 用平常的方式說話（#734）。"""
 
 
 class GuildSettingsRepo:
@@ -41,6 +43,7 @@ class GuildSettingsRepo:
                 row.mention_hint,
                 row.approver,
                 row.approver_role_id,
+                (row.persona_name, row.persona) if row.persona_name and row.persona else None,
             )
 
     async def set_prefixes(
@@ -79,6 +82,22 @@ class GuildSettingsRepo:
             row.approver, row.approver_role_id = approver, role_id
             row.updated_by = change.actor_id
             row.updated_at = now
+            add_audit(session, change, old, new, now)
+
+    async def set_persona(
+        self, guild_id: int, persona: tuple[str, str] | None, *, change: Change, now: datetime
+    ) -> None:
+        """名字與內容一起寫；None = 清掉。稽核只記有沒有設定與長度，不記內容。"""
+        async with self._sessions.begin() as session:
+            row = await session.get(GuildSettings, guild_id)
+            if row is None:
+                row = GuildSettings(guild_id=guild_id, prefixes=[], reply_channels=[])
+                session.add(row)
+            old = None if row.persona is None else {"chars": len(row.persona)}
+            row.persona_name, row.persona = persona or (None, None)
+            row.updated_by = change.actor_id
+            row.updated_at = now
+            new = None if persona is None else {"chars": len(persona[1])}
             add_audit(session, change, old, new, now)
 
     async def _set(

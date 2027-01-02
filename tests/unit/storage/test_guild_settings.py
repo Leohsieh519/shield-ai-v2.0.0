@@ -83,3 +83,18 @@ async def test_approver_saved_with_role_and_audit(
         ({"approver": "self", "role_id": None}, {"approver": "role", "role_id": 77}),
         ({"approver": "role", "role_id": 77}, {"approver": "self", "role_id": None}),
     ]
+
+
+async def test_persona_saved_together_and_audit_has_no_content(
+    db_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    repo = GuildSettingsRepo(db_sessions)
+    await repo.set_prefixes(1, ["$ai"], change=CHANGE, now=NOW)
+    change = Change(5, "guild_persona", "guild:1", None)
+    await repo.set_persona(1, ("小盾", "活潑"), change=change, now=NOW)
+    assert await repo.get(1) == GuildConfig(("$ai",), persona=("小盾", "活潑"))
+    await repo.set_persona(1, None, change=change, now=NOW)
+    assert await repo.get(1) == GuildConfig(("$ai",))
+    async with db_sessions() as session:
+        rows = list(await session.scalars(select(AuditLog).order_by(AuditLog.id)))
+    assert [(r.old, r.new) for r in rows[1:]] == [(None, {"chars": 2}), ({"chars": 2}, None)]
