@@ -2,11 +2,8 @@
 
 - 回答卡「🧠 已記住」旁的「↩️ 復原」（10 §4.1）：`custom_id` 的 session 欄位放提問者、
   參數放記憶編號，只有提問者本人能復原。
-<<<<<<< HEAD
 - 回答卡「🧠 參考的記憶」（#734）：列出這次回答前帶入的記憶，可以直接修改或刪除。卡片上只有編號，
   內容按了才讀，只給提問者本人看。
-=======
->>>>>>> origin/main
 - `/記憶` 面板（10 §6.2）：檢視、新增、修改、釘選、刪除自己的記憶，ephemeral。公開頻道不顯示
   `dm_only` 的記憶。一條的操作在它自己的頁面（按「✏️」），列表一列只放得下一顆按鈕（#734）。
   有推測的記憶時多一顆「📝 待確認（N）」，切到待確認頁逐條確認或說不對（#221）。
@@ -190,12 +187,9 @@ CHECKING = "⏳ 正在檢查內容…"
 SAVED = "✅ 已儲存。"
 SAVED_HIDDEN = "✅ 已儲存。只在私訊使用，所以不會在這裡顯示。"
 GONE = "這條記憶已經不在了。"
-<<<<<<< HEAD
 USED_HINT = "-# 回答前先帶給我參考的，不一定每條都用到。記錯或不想用的，按「✏️」修改或刪除。"
 USED_MORE = "-# 其餘每次都會參考的（釘選、基本資料）在「全部記憶」。"
 USED_GONE = "這次參考的記憶都已經刪除，或改成只在私訊使用。"
-=======
->>>>>>> origin/main
 EMPTY_CONTENT = "內容不能是空白的。"
 FULL = f"記憶已達上限 {MAX_FACTS} 條，請先刪除一些不需要的。"
 PINS_FULL = f"最多釘選 {MAX_PINNED} 條（包含只在私訊使用的），請先取消其他的。"
@@ -253,7 +247,6 @@ class MemoryPanel(ui.LayoutView):
         scope: Scope,
         episodes: EpisodeStore | None = None,
         check: Check | None = None,
-<<<<<<< HEAD
         used: Sequence[int] = (),
     ) -> None:
         """`check` 是 None 時不能新增與修改（沒有檢查就不寫入）。
@@ -263,13 +256,6 @@ class MemoryPanel(ui.LayoutView):
         self._store, self._user_id = store, user_id
         self._check = check
         self._used = tuple(used)
-=======
-    ) -> None:
-        """`check` 是 None 時不能新增與修改（沒有檢查就不寫入）。"""
-        super().__init__(timeout=panel.TIMEOUT_S)
-        self._store, self._user_id = store, user_id
-        self._check = check
->>>>>>> origin/main
         self._opened: int | None = None
         """正在看哪一條；None 是列表。"""
         self._notice = ""
@@ -299,12 +285,9 @@ class MemoryPanel(ui.LayoutView):
             # 從別的地方刪掉了，或剛改成只在私訊使用
             self._opened = None
             self._notice = self._notice or GONE
-<<<<<<< HEAD
         if self._used:
             self.add_item(await self._used_container())
             return self
-=======
->>>>>>> origin/main
         memories, total = await self._page()
         if not memories and self._offset:
             # 刪掉了最後一頁的最後一條：回到上一頁
@@ -344,15 +327,7 @@ class MemoryPanel(ui.LayoutView):
         if tabs:
             items.append(ui.ActionRow(*tabs))
         for memory in memories:
-<<<<<<< HEAD
             items.append(self._row(memory, "list"))
-=======
-            opener = ui.Button[MemoryPanel](
-                emoji="✏️", custom_id=panel.encode(PANEL, "list", f"open{memory.id}")
-            )
-            opener.callback = self._open(memory.id)  # type: ignore[method-assign,assignment]
-            items.append(ui.Section(ui.TextDisplay(_line(memory)), accessory=opener))
->>>>>>> origin/main
         if not memories:
             items.append(ui.TextDisplay(EMPTY))
         if not self._dm:
@@ -362,7 +337,6 @@ class MemoryPanel(ui.LayoutView):
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
 
-<<<<<<< HEAD
     def _row(self, memory: StoredMemory, page: str) -> ui.Section["MemoryPanel"]:
         opener = ui.Button[MemoryPanel](
             emoji="✏️", custom_id=panel.encode(PANEL, page, f"open{memory.id}")
@@ -394,8 +368,6 @@ class MemoryPanel(ui.LayoutView):
         self._used = ()
         await interaction.response.edit_message(view=await self.render())
 
-=======
->>>>>>> origin/main
     def _take_notice(self) -> str:
         """上一個動作的結果，只顯示一次。"""
         notice, self._notice = self._notice, ""
