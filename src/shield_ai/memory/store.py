@@ -10,7 +10,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import (
     ColumnElement,
@@ -44,6 +44,8 @@ PENDING = "pending"
 SUPERSEDED = "superseded"
 MAX_PENDING = 20
 """每位使用者最多幾條待確認：推測的不能擠掉直接說的（仍算進 `MAX_FACTS`）。"""
+SUPERSEDED_DAYS = 30
+"""被新的取代的記憶保留幾天，讓「復原」找得回來（10 §4.2）。"""
 MAX_PINNED = 5
 """每位使用者最多釘選幾條（#734）：每次回答都帶入，太多會擠掉和問題相關的。"""
 
@@ -63,6 +65,8 @@ class StoredMemory:
     last_used_at: datetime | None
     created_at: datetime
     pinned: bool = False
+    expires_at: datetime | None = None
+    """有時效的記憶：到這個時間就不再使用（10 §4.4）。"""
 
 
 def _stored(m: Memory) -> StoredMemory:
@@ -76,24 +80,13 @@ def _stored(m: Memory) -> StoredMemory:
         m.last_used_at,
         m.created_at,
         m.pinned,
+        m.expires_at,
     )
 
 
 def _like(term: str) -> str:
     escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
-
-
-def _visible(
-    user_id: int, visibilities: Sequence[str], status: str = ACTIVE
-) -> ColumnElement[bool]:
-    """本人的、使用中（或指定狀態）的、這個地方看得到的記憶。"""
-    return and_(
-        Memory.owner_type == USER,
-        Memory.owner_id == user_id,
-        Memory.status == status,
-        Memory.visibility.in_(visibilities),
-    )
 
 
 def _match(terms: Sequence[str]) -> str:
@@ -123,6 +116,18 @@ class MemoryStore:
         self._max_facts = max_facts
         self._clock = clock
 
+    def _visible(
+        self, user_id: int, visibilities: Sequence[str], status: str = ACTIVE
+    ) -> ColumnElement[bool]:
+        """本人的、使用中（或指定狀態）的、還沒過期、這個地方看得到的記憶。"""
+        return and_(
+            Memory.owner_type == USER,
+            Memory.owner_id == user_id,
+            Memory.status == status,
+            Memory.visibility.in_(visibilities),
+            or_(Memory.expires_at.is_(None), Memory.expires_at > self._clock()),
+        )
+
     async def add(
         self,
         user_id: int,
@@ -135,11 +140,12 @@ class MemoryStore:
         source: str = "explicit",
         confidence: float = 1.0,
         status: str = ACTIVE,
+        expires_at: datetime | None = None,
     ) -> int:
         """新增一條記憶：使用者明確要求記住的事（`explicit`），或自動擷取的（`extracted`）。
 
         `supersedes` 是被取代的舊記憶（例如「住台中」→「搬到台北」）：只能是本人的、
-        還在使用中的記憶，標成 `superseded`（10 §4.2；保留供復原，清理之後再做）。
+        還在使用中的記憶，標成 `superseded`（10 §4.2；保留 30 天供復原）。
         舊的有釘選時，新的接著釘選。
         `status=PENDING` 是推測的記憶（#221），等使用者確認；呼叫端不傳 `supersedes`。
         """
@@ -206,6 +212,7 @@ class MemoryStore:
                 supersedes_id=replaced,
                 use_count=0,
                 pinned=pinned,
+                expires_at=expires_at,
                 created_at=now,
             )
             session.add(memory)
@@ -220,7 +227,7 @@ class MemoryStore:
     ) -> StoredMemory | None:
         async with self._sessions() as session:
             memory = await session.scalar(
-                select(Memory).where(Memory.id == memory_id, _visible(user_id, visibilities))
+                select(Memory).where(Memory.id == memory_id, self._visible(user_id, visibilities))
             )
             return None if memory is None else _stored(memory)
 
@@ -239,7 +246,7 @@ class MemoryStore:
         async with self._sessions.begin() as session:
             edited = await session.scalar(
                 update(Memory)
-                .where(Memory.id == memory_id, _visible(user_id, visibilities))
+                .where(Memory.id == memory_id, self._visible(user_id, visibilities))
                 .values(content=content, category=category, visibility=visibility, created_at=now)
                 .returning(Memory.id)
             )
@@ -255,7 +262,7 @@ class MemoryStore:
         async with self._sessions.begin() as session:
             changed = await session.scalar(
                 update(Memory)
-                .where(Memory.id == memory_id, _visible(user_id, visibilities))
+                .where(Memory.id == memory_id, self._visible(user_id, visibilities))
                 .values(pinned=pinned)
                 .returning(Memory.id)
             )
@@ -263,7 +270,7 @@ class MemoryStore:
             count = await session.scalar(
                 select(func.count())
                 .select_from(Memory)
-                .where(_visible(user_id, (ANYWHERE, DM_ONLY)), Memory.pinned)
+                .where(self._visible(user_id, (ANYWHERE, DM_ONLY)), Memory.pinned)
             )
             if pinned and (count or 0) > MAX_PINNED:
                 raise MemoryFull
@@ -274,7 +281,7 @@ class MemoryStore:
         async with self._sessions() as session:
             rows = await session.scalars(
                 select(Memory)
-                .where(_visible(user_id, visibilities), Memory.pinned)
+                .where(self._visible(user_id, visibilities), Memory.pinned)
                 .order_by(Memory.id.desc())
             )
             return [_stored(m) for m in rows]
@@ -284,7 +291,7 @@ class MemoryStore:
         async with self._sessions.begin() as session:
             deleted = await session.scalar(
                 delete(Memory)
-                .where(Memory.id == memory_id, _visible(user_id, visibilities))
+                .where(Memory.id == memory_id, self._visible(user_id, visibilities))
                 .returning(Memory.id)
             )
             if deleted is None:
@@ -328,7 +335,7 @@ class MemoryStore:
         self, user_id: int, *, visibilities: Sequence[str], offset: int = 0, limit: int
     ) -> tuple[list[StoredMemory], int]:
         """待確認的記憶（新的在前）與總條數：`/記憶` 的待確認區，擷取時也用來避免重複。"""
-        where = _visible(user_id, visibilities, PENDING)
+        where = self._visible(user_id, visibilities, PENDING)
         async with self._sessions() as session:
             total = await session.scalar(select(func.count()).select_from(Memory).where(where))
             rows = await session.scalars(
@@ -341,7 +348,7 @@ class MemoryStore:
         async with self._sessions.begin() as session:
             confirmed = await session.scalar(
                 update(Memory)
-                .where(Memory.id == memory_id, _visible(user_id, visibilities, PENDING))
+                .where(Memory.id == memory_id, self._visible(user_id, visibilities, PENDING))
                 .values(status=ACTIVE)
                 .returning(Memory.id)
             )
@@ -357,7 +364,7 @@ class MemoryStore:
         async with self._sessions.begin() as session:
             dismissed = await session.scalar(
                 delete(Memory)
-                .where(Memory.id == memory_id, _visible(user_id, visibilities, PENDING))
+                .where(Memory.id == memory_id, self._visible(user_id, visibilities, PENDING))
                 .returning(Memory.id)
             )
             if dismissed is None:
@@ -387,7 +394,7 @@ class MemoryStore:
         async with self._sessions() as session:
             rows = await session.scalars(
                 select(Memory)
-                .where(_visible(user_id, visibilities), or_(*conditions))
+                .where(self._visible(user_id, visibilities), or_(*conditions))
                 .order_by(_hits(Memory.content, terms).desc(), Memory.id.desc())
                 .limit(limit)
             )
@@ -400,11 +407,15 @@ class MemoryStore:
         visibilities: Sequence[str],
         limit: int,
         category: str | None = None,
+        temporary: bool | None = None,
     ) -> list[StoredMemory]:
-        """最近用過或新增的記憶（10 §5.2 的「最近使用過的」候選）；`category` 只取那一類。"""
-        where = [_visible(user_id, visibilities)]
+        """最近用過或新增的記憶（10 §5.2 的「最近使用過的」候選）；`category` 只取那一類，
+        `temporary` 只取有時效的（True）或長期的（False）。"""
+        where = [self._visible(user_id, visibilities)]
         if category is not None:
             where.append(Memory.category == category)
+        if temporary is not None:
+            where.append(Memory.expires_at.is_not(None) == temporary)
         async with self._sessions() as session:
             rows = await session.scalars(
                 select(Memory)
@@ -420,11 +431,11 @@ class MemoryStore:
         """`/記憶` 面板的一頁（釘選的在前，再來是新的）與總條數。"""
         async with self._sessions() as session:
             total = await session.scalar(
-                select(func.count()).select_from(Memory).where(_visible(user_id, visibilities))
+                select(func.count()).select_from(Memory).where(self._visible(user_id, visibilities))
             )
             rows = await session.scalars(
                 select(Memory)
-                .where(_visible(user_id, visibilities))
+                .where(self._visible(user_id, visibilities))
                 .order_by(Memory.pinned.desc(), Memory.id.desc())
                 .offset(offset)
                 .limit(limit)
@@ -444,3 +455,30 @@ class MemoryStore:
                 .where(Memory.id.in_(ids))
                 .values(use_count=Memory.use_count + 1, last_used_at=self._clock())
             )
+
+    async def purge(self) -> int:
+        """每日清理：刪掉過期的，以及被取代超過 `SUPERSEDED_DAYS` 天的（10 §4.2、§4.4）。"""
+        now = self._clock()
+        replaced = (
+            select(MemoryEvent.memory_id)
+            .where(MemoryEvent.action == "update")
+            .group_by(MemoryEvent.memory_id)
+            .having(func.max(MemoryEvent.at) <= now - timedelta(days=SUPERSEDED_DAYS))
+        )
+        async with self._sessions.begin() as session:
+            deleted = (
+                await session.scalars(
+                    delete(Memory)
+                    .where(
+                        or_(
+                            Memory.expires_at <= now,
+                            and_(Memory.status == SUPERSEDED, Memory.id.in_(replaced)),
+                        )
+                    )
+                    .returning(Memory.id)
+                )
+            ).all()
+            session.add_all(
+                MemoryEvent(memory_id=i, action="delete", actor=SYSTEM, at=now) for i in deleted
+            )
+            return len(deleted)

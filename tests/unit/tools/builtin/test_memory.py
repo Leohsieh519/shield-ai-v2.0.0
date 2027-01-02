@@ -1,5 +1,6 @@
 """remember / recall / forget：用跑過 migration 的暫存 SQLite（FTS5）。"""
 
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
@@ -64,6 +65,22 @@ async def test_specs(memory_store: MemoryStore) -> None:
     assert specs["recall"].risk is Risk.NONE
     with pytest.raises(ValidationError):
         RememberArgs(content="x" * 201, category="fact", sensitive=False)
+
+
+async def test_temporary_needs_a_near_future_date(memory_store: MemoryStore) -> None:
+    spec = tools(memory_store)["remember"]
+    home = await memory_store.add(1, "住在高雄", category="basic", visibility=ANYWHERE)
+    args = RememberArgs(content="在臺北出差", category="basic", sensitive=False, replaces=home)
+    past = await call(spec, args.model_copy(update={"until": date(2020, 1, 1)}), ctx(DM))
+    assert past.is_error and "until" in past.content
+    soon = date.today() + timedelta(days=5)
+    stored = await call(spec, args.model_copy(update={"until": soon}), ctx(DM))
+    assert f"只到 {soon} 為止" in stored.content
+    kept = await memory_store.recent(1, visibilities=(ANYWHERE,), limit=9)
+    assert {m.content: m.expires_at is None for m in kept} == {
+        "住在高雄": True,
+        "在臺北出差": False,
+    }
 
 
 async def test_sensitive_is_dm_only(memory_store: MemoryStore) -> None:

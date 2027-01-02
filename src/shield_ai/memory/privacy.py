@@ -205,6 +205,7 @@ class UserData:
                     "source",
                     "status",
                     "pinned",
+                    "expires_at",
                     "created_at",
                 )
                 for m in memories

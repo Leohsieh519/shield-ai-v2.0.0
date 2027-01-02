@@ -1,9 +1,12 @@
 """`remember`：使用者明確要求時記住一件事（10 §4.1、§6）。共用的規則見 `memory.py`。"""
 
+from collections.abc import Callable
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
+from shield_ai.memory.expiry import MAX_DAYS, expires_at
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore, writes_memory
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_FACTS, MemoryFull, MemoryStore
@@ -30,6 +33,11 @@ class RememberArgs(BaseModel):
     replaces: int | None = Field(
         default=None, description="ID of the memory this replaces (e.g. the user moved)"
     )
+    until: date | None = Field(
+        default=None,
+        description="Last day it is true, YYYY-MM-DD, only for something temporary "
+        "(in Taipei this week). Do not also set replaces",
+    )
 
 
 def make_remember(
@@ -37,6 +45,7 @@ def make_remember(
     incognito: Incognito,
     writes: TurnWrites,
     profiles: ProfileStore | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> ToolSpec:
     """`profiles` 有值時遵守 `/設定` 的記憶開關（10 §3）。"""
 
@@ -47,13 +56,21 @@ def make_remember(
             return ToolResult(MEMORY_OFF)
         if writes.external(ctx.session_id):
             return ToolResult(EXTERNAL, is_error=True)
+        expires = None
+        if args.until is not None:
+            expires = expires_at(args.until, clock())
+            if expires is None:
+                return ToolResult(
+                    f"`until` 要在今天之後、{MAX_DAYS} 天以內；長期的事不要填。", is_error=True
+                )
         try:
             memory_id = await store.add(
                 ctx.user.id,
                 args.content,
                 category=args.category,
                 visibility=DM_ONLY if args.sensitive else ANYWHERE,
-                supersedes=args.replaces,
+                supersedes=args.replaces if expires is None else None,
+                expires_at=expires,
             )
         except MemoryFull:
             return ToolResult(
@@ -61,7 +78,8 @@ def make_remember(
             )
         writes.add(ctx.session_id, memory_id)
         scope = "只在私訊中使用" if args.sensitive else "任何地方都可以使用"
-        return ToolResult(f"已記住 [#{memory_id}]（{scope}）。")
+        kept = "" if args.until is None else f"，只到 {args.until} 為止"
+        return ToolResult(f"已記住 [#{memory_id}]（{scope}{kept}）。")
 
     return ToolSpec(
         name="remember",

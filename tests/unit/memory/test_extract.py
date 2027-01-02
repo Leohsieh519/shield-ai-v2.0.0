@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -174,5 +175,5 @@ async def test_earlier_turns_are_context_only(
 
 
 def test_format_turn_without_history() -> None:
-    turn = format_turn("", [], "嗨", "你好")
+    turn = format_turn("", [], "嗨", "你好", datetime(2027, 1, 2, tzinfo=UTC))
     assert "<earlier>" not in turn and "（沒有）" in turn
