@@ -47,6 +47,8 @@ proactive_watch_minutes: 30
 flags:
   # 回答前由小模型挑出用得到的記憶（#734）；驗收前先關閉
   memory.select: false
+  # `recall` 也查以前的對話原文（#734）；驗收前先關閉
+  memory.chats: false
 
 # ── 內容審查（02 §4.4）──
 # 使用者輸入被審查擋下算一次違規（Developer 標成「確認」的事件也算，「誤判」不算）：
