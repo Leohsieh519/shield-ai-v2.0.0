@@ -52,7 +52,7 @@ pydantic-settings==2.16.4
     # via shield-ai
 pypdf==7.4.2
     # via shield-ai
-python-dotenv==1.2.4
+python-dotenv==1.2.5
     # via
     #   pydantic-settings
     #   shield-ai
