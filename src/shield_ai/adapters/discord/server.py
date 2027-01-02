@@ -12,6 +12,7 @@
 - 「技能」頁：查看與下架這個伺服器核准的 Skill（`skill_review.py`，#322）；
   核准、拒絕只有 Developer 可以，在 `/admin`（#651）。
 - 「伺服器資料」頁：寫給 bot 看的群規、活動、常見問題（`server_info.py`，#734）。
+- 「伺服器人設」頁：bot 在這個伺服器的名字、個性與語氣（`server_persona.py`，#734）。
 - 每則伺服器訊息都要查前綴，所以 `ServerSettings` 把設定快取在記憶體；bot 是單一程序，
   寫入時順便更新快取即可。
 """
@@ -28,6 +29,7 @@ from discord.app_commands import locale_str
 from shield_ai.adapters.discord.features import ADMIN_FEATURES, ApprovalOverrides, Feature
 from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES
 from shield_ai.adapters.discord.server_info import InfoPage
+from shield_ai.adapters.discord.server_persona import PersonaPage
 from shield_ai.adapters.discord.skill_review import (
     manager_of,
     open_share,
@@ -46,6 +48,7 @@ REPLY_PAGE = "reply"
 APPROVER_PAGE = "approver"
 SKILLS_PAGE = "skills"
 INFO_PAGE = "info"
+PERSONA_PAGE = "persona"
 APPROVERS = {
     "self": ("提問的人自己", "👤"),
     "role": ("有指定角色的人", "🎭"),
@@ -156,6 +159,13 @@ class ServerSettings:
         await self._repo.set_approver(guild_id, approver, role_id, change=change, now=self._clock())
         self._cache.pop(guild_id, None)
 
+    async def set_persona(
+        self, guild_id: int, persona: tuple[str, str] | None, actor_id: int
+    ) -> None:
+        change = Change(actor_id, "guild_persona", f"guild:{guild_id}", None)
+        await self._repo.set_persona(guild_id, persona, change=change, now=self._clock())
+        self._cache.pop(guild_id, None)
+
 
 def can_manage(interaction: discord.Interaction) -> bool:
     return interaction.guild_id is not None and interaction.permissions.manage_guild
@@ -225,7 +235,7 @@ def approver_text(approver: str, role_id: int | None) -> str:
 
 
 class ServerPanel(_ManagersOnly, panel.PanelView):
-    """`/伺服器設定` 面板：「前綴」、「@回覆頻道」、「核准」、「技能」與「伺服器資料」頁。"""
+    """`/伺服器設定` 面板，各頁列在 `SERVER_PANEL`。"""
 
     def __init__(
         self,
@@ -239,6 +249,7 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         required: dict[str, bool] | None = None,
         skills: UserSkills | None = None,
         info: InfoPage | None = None,
+        persona: PersonaPage | None = None,
     ) -> None:
         super().__init__(SERVER_PANEL, "guild_admin")
         self.settings, self.guild_id = settings, guild_id
@@ -250,7 +261,7 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         self.required = required or {}
         """這個伺服器要求核准的工具類別（`ApprovalOverrides.required`）。"""
         self.skills = skills
-        self.info = info
+        self.info, self.persona = info, persona
         self.pending = 0
         """這個伺服器等待 Developer 審核的有幾個。"""
         self.approved: list[Share] = []
@@ -457,6 +468,11 @@ def _info_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
     return view.info.items(view)
 
 
+def _persona_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
+    assert view.persona is not None  # 和 `info` 一樣
+    return view.persona.items(view)
+
+
 SERVER_PANEL = panel.Panel[ServerPanel](
     PANEL,
     (
@@ -465,6 +481,7 @@ SERVER_PANEL = panel.Panel[ServerPanel](
         panel.Page(APPROVER_PAGE, "核准", "🛡️", lambda role: True, _approver_page),
         panel.Page(SKILLS_PAGE, "技能", "🧩", lambda role: True, _skills_page),
         panel.Page(INFO_PAGE, "伺服器資料", "🏠", lambda role: True, _info_page),
+        panel.Page(PERSONA_PAGE, "伺服器人設", "🎨", lambda role: True, _persona_page),
     ),
 )
 
@@ -516,10 +533,11 @@ def make_server_command(
     overrides: ApprovalOverrides | None = None,
     skills: UserSkills | None = None,
     info: Callable[[int], InfoPage] | None = None,
+    persona: Callable[[], PersonaPage] | None = None,
 ) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(
         name=locale_str("server", zh_TW="伺服器設定"),
-        description="伺服器管理員：自訂前綴、@回覆頻道、核准者、技能、伺服器資料",
+        description="伺服器管理員：自訂前綴、@回覆頻道、核准者、技能、伺服器資料與人設",
     )
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.guild_only()
@@ -539,10 +557,13 @@ def make_server_command(
             await overrides.required("guild", guild_id) if overrides else None,
             skills,
             info(guild_id) if info is not None else None,
+            persona() if persona is not None else None,
         )
         await view.load_skills()
         if view.info is not None:
             await view.info.load()
+        if view.persona is not None:
+            await view.persona.load(view)
         view.origin = interaction
         await interaction.response.send_message(view=view.render(), ephemeral=True)
 
