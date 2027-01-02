@@ -29,6 +29,7 @@
 尚未包含（之後的 Issue）：歷史壓縮、ToolRegistry。
 """
 
+import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -100,6 +101,7 @@ from shield_ai.control.audit import Audit
 from shield_ai.control.flags import Flags
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.memory.episodes import EpisodeWriter, Finished
+from shield_ai.memory.guild import GuildInfo, GuildPersona, server_block
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import (
     Profile,
@@ -298,6 +300,8 @@ class AgentLoop:
         blocked_images: Callable[[str], Sequence[tuple[ImagePart, Verdict]]] | None = None,
         vision: Router | None = None,
         long_term: MemoryRetriever | None = None,
+        guild_info: GuildInfo | None = None,
+        guild_persona: GuildPersona | None = None,
         profiles: ProfileStore | None = None,
         incognito: Incognito | None = None,
         quota: TrialQuota | None = None,
@@ -322,6 +326,8 @@ class AgentLoop:
 
         `memory` 是 None 時不帶跨回合歷史（例如之後的子 Agent 要獨立 context，01 §5.6）；
         `long_term` 是 None 時不帶長期記憶。`incognito` 裡的使用者兩者都不讀不寫。
+        `guild_info` 有值時帶入這個伺服器相關的資料（#734）；它不是使用者的資料，無痕時照樣帶。
+        `guild_persona` 有值時套用這個伺服器的人設；使用者選了自訂助理時不套用。
         `attachments(session_id)` 是這回合讀得到文字的附件，和問答一起保存（12 §3.1）。
         `images(session_id)` 取走這回合審查通過的圖片；`vision` 是 `vision` 角色的 Router，
         把圖片轉成文字描述用（None 時當成沒有設定）。
@@ -389,6 +395,8 @@ class AgentLoop:
         self._attachments = attachments
         self._images = images
         self._long_term = long_term
+        self._guild_info = guild_info
+        self._guild_persona = guild_persona
         self._profiles = profiles
         self._creator_id = creator_id
         self._incognito = incognito
@@ -479,13 +487,22 @@ class AgentLoop:
             profile = await self._profile(inbound.user.id, inbound.scope.guild_id)
             # 助理接在設定後面：兩邊的說話方式不同時，照助理的（#724）
             persona = inbound.persona
-            blocks = (profile_block(profile), persona_block(persona) if persona else None)
+            # 伺服器的人設在設定前面：不同時照使用者的；選了助理就只用助理的（#734）
+            blocks = (
+                await self._server_persona(inbound) if persona is None else None,
+                profile_block(profile),
+                persona_block(persona) if persona else None,
+            )
             settings = [Message("system", b) for b in blocks if b]
             recalls = not incognito and reads_memory(profile, bot_dm=inbound.scope.bot_dm)
             keeps = not incognito and not inbound.unattended and keeps_history(profile)
             loaded = await self._load(self._memory, inbound) if self._memory and keeps else None
             history = loaded.history if loaded else ()
-            remembered = await self._recall(inbound, session_id, history) if recalls else []
+            # 兩邊都可能要先問小模型，同時做才不會多等一次
+            remembered, about_server = await asyncio.gather(
+                self._recall(inbound, session_id, history, allowed=recalls),
+                self._server_info(inbound, session_id, history),
+            )
             turn = Turn(inbound, [], loaded, charge=charge, skills=available)
             turn.recalled = [m.id for m in remembered]
             if loaded is not None:  # 同一段對話之前用 tool_search 載入的工具（#233）
@@ -508,6 +525,7 @@ class AgentLoop:
                 *([Message("system", UNATTENDED)] if inbound.unattended else []),
                 *([Message("system", CREATOR)] if inbound.user.id == self._creator_id else []),
                 *settings,
+                *([Message("system", server_block(about_server))] if about_server else []),
                 *([Message("system", context_block(remembered))] if remembered else []),
                 *([summary_message(loaded.summary)] if loaded and loaded.summary else []),
                 *([Message("system", skill_block)] if skill_block else []),
@@ -1177,10 +1195,15 @@ class AgentLoop:
             return Profile()
 
     async def _recall(
-        self, inbound: InboundMessage, session_id: str, history: Sequence[Message]
+        self,
+        inbound: InboundMessage,
+        session_id: str,
+        history: Sequence[Message],
+        *,
+        allowed: bool,
     ) -> list[StoredMemory]:
         """這回合相關的長期記憶（只有下指令者本人、這個地方看得到的）。"""
-        if self._long_term is None:
+        if self._long_term is None or not allowed:
             return []
         try:
             return await self._long_term.relevant(
@@ -1193,6 +1216,29 @@ class AgentLoop:
         except Exception as exc:
             # 讀不到記憶時照常回答，只是沒有個人化
             log.warning("long_term_memory_failed", error=type(exc).__name__)
+            return []
+
+    async def _server_persona(self, inbound: InboundMessage) -> str | None:
+        if self._guild_persona is None:
+            return None
+        try:
+            return await self._guild_persona.block(inbound.user.id, inbound.scope)
+        except Exception as exc:
+            log.warning("guild_persona_failed", error=type(exc).__name__)
+            return None
+
+    async def _server_info(
+        self, inbound: InboundMessage, session_id: str, history: Sequence[Message]
+    ) -> list[StoredMemory]:
+        """這個伺服器的管理員寫的資料裡，和這回合相關的。"""
+        if self._guild_info is None:
+            return []
+        try:
+            return await self._guild_info.relevant(
+                inbound.user.id, inbound.scope, inbound.text, session_id, history
+            )
+        except Exception as exc:
+            log.warning("guild_info_failed", error=type(exc).__name__)
             return []
 
     @staticmethod

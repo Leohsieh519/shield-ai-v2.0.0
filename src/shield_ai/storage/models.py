@@ -477,7 +477,7 @@ class AuditLog(Base):
 
 
 class GuildSettings(Base):
-    """`/伺服器設定`：自訂前綴、@回覆頻道與 @ 提示開關（D3、D10、D17）。"""
+    """`/伺服器設定`：自訂前綴、@回覆頻道與 @ 提示開關（D3、D10、D17）、核准者、伺服器人設。"""
 
     __tablename__ = "guild_settings"
 
@@ -493,6 +493,9 @@ class GuildSettings(Base):
     `developer`（Owner / Developer）。私訊與沒有伺服器設定時一律 `self`（#279）。"""
     approver_role_id: Mapped[int | None] = mapped_column(BigInteger)
     """`approver = role` 時的 Discord 角色。"""
+    persona_name: Mapped[str | None] = mapped_column(Text)
+    persona: Mapped[str | None] = mapped_column(Text)
+    """伺服器人設的名字與內容，兩個一起設定；NULL = 沒有（migration 0030，#734）。"""
     updated_by: Mapped[int] = mapped_column(BigInteger)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime)
 

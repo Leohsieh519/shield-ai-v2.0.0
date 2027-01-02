@@ -18,6 +18,8 @@ from shield_ai.adapters.discord.memory import make_check, make_panel_opener, mak
 from shield_ai.adapters.discord.model_command import make_model_command, make_model_opener
 from shield_ai.adapters.discord.moderation_alert import ModerationAlerts
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
+from shield_ai.adapters.discord.server_info import InfoPage
+from shield_ai.adapters.discord.server_persona import PersonaPage
 from shield_ai.adapters.discord.settings import make_screen, make_settings_opener
 from shield_ai.adapters.discord.skills import make_skills_command
 from shield_ai.adapters.discord.tasks_panel import make_panel_opener as make_tasks_opener
@@ -115,6 +117,15 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         services.incognito,
         make_screen(services.moderator, services.violations, "記憶"),
     )
+
+    def info_page(guild_id: int) -> InfoPage:
+        screen = make_screen(services.moderator, services.violations, "伺服器資料")
+        return InfoPage(services.guild_info, screen, services.flags, guild_id)
+
+    def persona_page() -> PersonaPage:
+        screen = make_screen(services.moderator, services.violations, "伺服器人設")
+        return PersonaPage(screen, services.flags)
+
     memory_panel = make_panel_opener(services.store, services.episodes, memory_check)
 
     async def dm(user_id: int) -> discord.abc.Messageable:
@@ -282,7 +293,9 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
         settings=open_settings,
         prefixes=servers.prefixes,
         banners=make_banners(services.billing),
-        server=make_server_command(servers, overrides, services.user_skills),
+        server=make_server_command(
+            servers, overrides, services.user_skills, info_page, persona_page
+        ),
         skills=make_skills_command(services.skills, guarded, services.user_skills, services.flags),
         reply_channels=servers.reply_channels,
         mention_hint=servers.mention_hint,

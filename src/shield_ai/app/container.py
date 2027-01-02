@@ -46,8 +46,11 @@ from shield_ai.control.search_default import SearchDefault
 from shield_ai.control.search_sites import SearchSites
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
+from shield_ai.memory.chats import ChatSearch
 from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter
 from shield_ai.memory.extract import AutoLearner, Complete
+from shield_ai.memory.guild import PROMPT as GUILD_PROMPT
+from shield_ai.memory.guild import GuildInfo, GuildInfoStore, GuildPersona
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
@@ -270,6 +273,8 @@ class AgentServices:
     """內容審查（`/設定` 的自訂指令存之前要審查）；本機開發沒有審查模型時是 None。"""
     guilds: GuildSettingsRepo
     """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
+    guild_info: GuildInfoStore
+    """`/伺服器設定` 的伺服器資料（#734）。"""
     directory: Directory
     """`discord_lookup` 的查詢；bot 建好後要把 `client` 放進去（#215）。"""
     violations: ViolationRecorder
@@ -612,6 +617,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 image_cleared=violations.image_cleared,
             )
             flag_repo = FlagRepo(sessions)
+            guild_info = GuildInfoStore(sessions)
+            guilds = GuildSettingsRepo(sessions)
             flags = LayeredFlags(flag_repo, defaults=settings.flags)
             directory = Directory()
             scheduled_tasks = ScheduledTaskRepo(sessions)
@@ -648,6 +655,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 cwa_key=_secret(settings.cwa_api_key),
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
                 episodes=episodes,
+                chats=ChatSearch(conversations, flags),
                 pages=pages,
             )
             episode_writer = EpisodeWriter(episodes, extraction, moderator)
@@ -691,6 +699,12 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 vision=Router(vision_source(catalog), stats=stats),
                 # 挑記憶和自動擷取共用 `fast` 角色（#734）
                 long_term=MemoryRetriever(store, selector=MemorySelector(extraction), flags=flags),
+                guild_info=GuildInfo(
+                    guild_info,
+                    MemorySelector(extraction, prompt=GUILD_PROMPT),
+                    flags,
+                ),
+                guild_persona=GuildPersona(guilds, flags),
                 profiles=profiles,
                 incognito=incognito,
                 quota=quota,
@@ -737,7 +751,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 profiles,
                 UserData(sessions, moderation_repo, episodes=episode_writer, learner=learner),
                 moderator,
-                GuildSettingsRepo(sessions),
+                guilds,
+                guild_info,
                 directory,
                 violations,
                 StatusBoard(stats, usage, CampaignRepo(sessions)),

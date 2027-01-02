@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import aiohttp
 
 from shield_ai.inputs.attachments import Inputs
+from shield_ai.memory.chats import ChatSearch
 from shield_ai.memory.episodes import EpisodeStore
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
@@ -79,6 +80,8 @@ class ToolDeps:
     ncdr_proxy_url: str | None = None
     episodes: EpisodeStore | None = None
     """回顧記憶（#281）；None 時 `recall` 只查事實記憶。"""
+    chats: ChatSearch | None = None
+    """以前的對話原文（#734）；None 時 `recall` 不查。"""
     pages: PageCache = field(default_factory=PageCache)
     """`web_search` 和 `fetch_url` 共用的網頁全文（#623）。"""
 
