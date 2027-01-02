@@ -126,6 +126,21 @@ async def test_saved_sources_add_a_button_to_the_card() -> None:
     assert "sa:1:sources:abc:" in sink.messages[0]
 
 
+async def test_recalled_memories_add_a_button_for_the_asker() -> None:
+    """#734：卡片上只有編號；沒有帶入記憶、或不知道是誰問的時候沒有按鈕。"""
+    used = TurnCompleted(text="明天晴。", model="m", memories=(3, 12))
+    none = TurnCompleted(text="明天晴。", model="m")
+    for event, asker, shown in (
+        (used, ("s", 7), True),
+        (none, ("s", 7), False),
+        (used, None, False),
+    ):
+        sink = FakeSink()
+        await AnswerRenderer(sink, clock=FakeClock(), asker=asker).run(_events([event]))
+        assert ("sa:1:memories:7:12-3" in sink.messages[0]) is shown
+        assert ("參考的記憶" in sink.messages[0]) is shown
+
+
 async def test_fast_deltas_are_throttled() -> None:
     sink = FakeSink()
     deltas: list[AgentEvent] = [TextDelta(str(i)) for i in range(50)]

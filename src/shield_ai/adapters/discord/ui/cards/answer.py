@@ -105,6 +105,8 @@ class AnswerState:
     """這回合讀過的網址；完成的卡片在頁尾上面列出網站（#597）。"""
     sources_id: str | None = None
     """「🔗 全部來源」按鈕的 `custom_id`；None 是沒有存下來（#660）。"""
+    memories_id: str | None = None
+    """「🧠 參考的記憶」按鈕的 `custom_id`；None 是這次沒有帶入記憶（#734）。"""
     incognito: bool = False
     """提問者開著無痕模式；頁尾加上「🕶 無痕模式」（11 §3.9）。"""
     files: tuple[FileProduced, ...] = ()
@@ -363,6 +365,8 @@ def render_answer(
             # 放不下來源列時 `sources` 是空的，這時更需要按鈕
             if state.sources_id is not None and not (state.sources and _all_listed(state.sources)):
                 buttons.append((theme.SOURCES_LABEL, theme.SOURCES_EMOJI, state.sources_id))
+            if state.memories_id is not None:
+                buttons.append((theme.MEMORIES_LABEL, theme.MEMORIES_EMOJI, state.memories_id))
             if buttons:
                 row = ui.ActionRow[ui.LayoutView]()
                 for label, emoji, custom_id in buttons:

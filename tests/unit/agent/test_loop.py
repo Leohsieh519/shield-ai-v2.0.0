@@ -55,7 +55,7 @@ from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
-from shield_ai.memory.store import ANYWHERE, MemoryStore
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
@@ -231,6 +231,19 @@ async def test_memory_switches_skip_long_term_memory(
     assert "住台中" not in await prompt()
     await profile_store.update(1, use_in_public=None, memory_enabled=False)
     assert "住台中" not in await prompt()
+
+
+async def test_recalled_memories_are_reported(memory_store: MemoryStore) -> None:
+    """回答帶了哪些記憶要告訴卡片（#734）；無痕時沒有帶，也不報。"""
+    kept = await memory_store.add(1, "住台中", category="basic", visibility=ANYWHERE)
+    await memory_store.add(1, "私訊的事", category="basic", visibility=DM_ONLY)
+    for incognito, expected in ((None, (kept,)), (Incognito([1]), ())):
+        events = await run(
+            FakeProvider(text("晴")),
+            long_term=MemoryRetriever(memory_store),
+            incognito=incognito,
+        )
+        assert isinstance(events[-1], TurnCompleted) and events[-1].memories == expected
 
 
 async def test_no_settings_block_when_unset_or_unreadable(profile_store: ProfileStore) -> None:

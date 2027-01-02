@@ -59,6 +59,8 @@ class Turn:
     """讀過的網址，依讀到的順序（`ToolResult.sources`，#597）；回合完成時列在卡片上。"""
     found: list[str] = field(default_factory=list)
     """只在搜尋結果看過摘要的網址；沒有讀過任何一頁時才列出。"""
+    recalled: list[int] = field(default_factory=list)
+    """回答前帶入的長期記憶的編號（#734）；回合完成時卡片放「🧠 參考的記憶」。"""
     searches: int = 0
     """這個回合搜尋了幾次，包含子 Agent 的（#626）。"""
     opened: int = 0
@@ -122,6 +124,7 @@ def dump(turn: Turn) -> str:
         "files": turn.files,
         "sources": turn.sources,
         "found": turn.found,
+        "recalled": turn.recalled,
         "searches": turn.searches,
         "opened": turn.opened,
         "model": turn.model,
@@ -237,6 +240,8 @@ def load(raw: str) -> Turn | None:
         approval_personal=data.get("approval_personal", False),
         # `.get`：#281 之前存的狀態沒有這一項
         files=list(data.get("files", [])),
+        # `.get`：#734 之前存的狀態沒有這一項
+        recalled=list(data.get("recalled", [])),
         # `.get`：#597 之前存的狀態沒有這兩項，#626 之前的沒有 `searches`
         sources=list(data.get("sources", [])),
         found=list(data.get("found", [])),

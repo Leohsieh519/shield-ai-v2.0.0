@@ -49,9 +49,11 @@ from shield_ai.adapters.discord.interactions import (
 )
 from shield_ai.adapters.discord.memory import (
     UndoHandler,
+    UsedOpener,
     make_memory_command,
     make_open_button,
     make_undo_button,
+    make_used_button,
 )
 from shield_ai.adapters.discord.mention import (
     HintLimiter,
@@ -129,6 +131,7 @@ class ShieldBot(commands.Bot):
         on_incognito: IncognitoToggle | None = None,
         on_undo: UndoHandler | None = None,
         on_sources: SourcesLookup | None = None,
+        on_memories: UsedOpener | None = None,
         memory_panel: PanelOpener | None = None,
         tasks_panel: PanelOpener | None = None,
         assistants: UserAssistants | None = None,
@@ -154,6 +157,7 @@ class ShieldBot(commands.Bot):
 
         `model` 是 `/模型`（全域指令，和 `/問` 一樣只在啟用 Agent 時註冊）。
         `on_undo` 是回答卡「🧠 已記住」旁的「↩️ 復原」（`MemoryStore.undo`）。
+        `on_memories` 是回答卡的「🧠 參考的記憶」。
         `memory_panel` 開 `/記憶` 面板（Slash 指令與 `&記憶` 的「🔒 開啟」按鈕共用）。
         `tasks_panel` 開 `/任務` 面板（Slash 指令與 `&任務` 的「🔒 開啟」按鈕共用，#290）。
         `assistants` 是 `/問` 的「助理」欄位與選單列出的（#724）。
@@ -197,6 +201,7 @@ class ShieldBot(commands.Bot):
         self._on_incognito = on_incognito
         self._on_undo = on_undo
         self._on_sources = on_sources
+        self._on_memories = on_memories
         self._memory_panel = memory_panel
         self._tasks_panel = tasks_panel
         self._assistants = assistants
@@ -251,6 +256,8 @@ class ShieldBot(commands.Bot):
             self.add_dynamic_items(make_undo_button(self._on_undo))
         if self._on_sources is not None:
             self.add_dynamic_items(make_sources_button(self._on_sources))
+        if self._on_memories is not None:
+            self.add_dynamic_items(make_used_button(self._on_memories))
         if self._memory_panel is not None:
             self.tree.add_command(make_memory_command(self._memory_panel))
             self.add_dynamic_items(make_open_button(self._memory_panel))

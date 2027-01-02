@@ -21,6 +21,7 @@ from discord import ui
 
 from shield_ai.adapters.discord.errors import rejected_fields
 from shield_ai.adapters.discord.interactions import sources_custom_id
+from shield_ai.adapters.discord.memory import memories_custom_id
 from shield_ai.adapters.discord.ui.budget import split_text, within_limits
 from shield_ai.adapters.discord.ui.cards.answer import (
     MAX_ACTIVITY,
@@ -199,6 +200,8 @@ class AnswerRenderer:
                 s.sources = event.sources
                 if event.sources_id is not None:
                     s.sources_id = sources_custom_id(event.sources_id)
+                if event.memories and self._asker is not None:
+                    s.memories_id = memories_custom_id(self._asker[1], event.memories)
                 s.thinking = thinking(event)
             case TurnFailed(message=message):
                 s.error, s.status = message, None
