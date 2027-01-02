@@ -46,6 +46,7 @@ from shield_ai.control.search_default import SearchDefault
 from shield_ai.control.search_sites import SearchSites
 from shield_ai.inputs.attachments import Inputs
 from shield_ai.inputs.drive import Drive
+from shield_ai.memory.chats import ChatSearch
 from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter
 from shield_ai.memory.extract import AutoLearner, Complete
 from shield_ai.memory.incognito import Incognito
@@ -647,6 +648,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 cwa_key=_secret(settings.cwa_api_key),
                 ncdr_proxy_url=_secret(settings.ncdr_proxy_url),
                 episodes=episodes,
+                chats=ChatSearch(conversations, flags),
                 pages=pages,
             )
             episode_writer = EpisodeWriter(episodes, extraction, moderator)

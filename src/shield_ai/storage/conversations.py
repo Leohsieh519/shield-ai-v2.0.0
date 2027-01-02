@@ -34,6 +34,15 @@ class StoredMessage:
 
 
 @dataclass(frozen=True, slots=True)
+class StoredTurn:
+    """一輪問答的原文。"""
+
+    question: str
+    answer: str
+    at: datetime
+
+
+@dataclass(frozen=True, slots=True)
 class Summary:
     """對話的滾動摘要（#259）：`upto` 是涵蓋到的最後一則訊息 id。"""
 
@@ -154,6 +163,35 @@ class ConversationRepo:
         async with self._sessions() as session:
             rows = (await session.scalars(stmt)).all()
         return [StoredMessage(r.role, r.content, r.reasoning, r.id) for r in reversed(rows)]
+
+    async def turns(self, user_id: int, place_id: int | None, limit: int) -> list[StoredTurn]:
+        """這位使用者最近 `limit` 輪問答，由新到舊，包含已經結束的對話；
+        `place_id` 是 None 時不限地方。"""
+        where = [Conversation.user_id == user_id]
+        if place_id is not None:
+            where.append(Conversation.place_id == place_id)
+        stmt = (
+            select(
+                ConversationMessage.conversation_id,
+                ConversationMessage.role,
+                ConversationMessage.content,
+                ConversationMessage.created_at,
+            )
+            .join(Conversation, Conversation.id == ConversationMessage.conversation_id)
+            .where(*where)
+            .order_by(ConversationMessage.id.desc())
+            .limit(limit * 2)
+        )
+        async with self._sessions() as session:
+            rows = (await session.execute(stmt)).all()
+        found: list[StoredTurn] = []
+        answers: dict[int, str] = {}
+        for row in rows:
+            if row.role == "assistant":
+                answers[row.conversation_id] = row.content
+            elif (answer := answers.pop(row.conversation_id, None)) is not None:
+                found.append(StoredTurn(row.content, answer, row.created_at))
+        return found
 
     async def messages_between(
         self, conversation_id: int, after: int | None, before: int
