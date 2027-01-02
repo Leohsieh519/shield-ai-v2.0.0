@@ -7,12 +7,22 @@ from typing import Any
 from shield_ai.adapters.discord.memory import (
     DM_ONLY_HIDDEN,
     EMPTY,
+    EMPTY_CONTENT,
     EPISODES_HINT,
+    FULL,
+    GONE,
+    INCOGNITO,
+    MEMORY_OFF,
     NO_PENDING,
     PAGE_SIZE,
     PENDING_HINT,
     PENDING_SIZE,
+    PINS_FULL,
+    SAVED,
+    SAVED_HIDDEN,
+    MemoryModal,
     MemoryPanel,
+    make_check,
     make_open_button,
     open_custom_id,
     open_prompt,
@@ -21,7 +31,9 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.episodes import EpisodeStore
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, PENDING, MemoryStore
+from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_PINNED, PENDING, MemoryStore
 
 DM = Scope(channel_id=5, bot_dm=True)
 PUBLIC = Scope(channel_id=6, guild_id=7)
@@ -91,8 +103,9 @@ async def test_delete_is_real_and_rerenders(memory_store: MemoryStore) -> None:
     view = await MemoryPanel(memory_store, 1, DM).render()
 
     interaction = FakeInteraction()
-    await button(view, f"del{gone}").callback(interaction)
-    assert "養了兩隻貓" not in dumped(interaction.response.edited[0])
+    await button(view, f"open{gone}").callback(interaction)
+    await button(view, "detail.del").callback(interaction)
+    assert "養了兩隻貓" not in dumped(interaction.response.edited[-1])
     [left] = await memory_store.recent(1, visibilities=(ANYWHERE,), limit=5)
     assert left.id == keep
 
@@ -207,3 +220,162 @@ async def test_no_episodes_tab_without_episodes(
 ) -> None:
     view = await MemoryPanel(memory_store, 1, DM, EpisodeStore(migrated_sessions)).render()
     assert "回顧" not in dumped(view)
+
+
+# ── 新增、修改、釘選（#734）──
+
+
+class FakeForm(FakeInteraction):
+    """按「新增」「修改」開表單，再送出。"""
+
+    def __init__(self, user_id: int = 1) -> None:
+        super().__init__(user_id)
+        self.modals: list[MemoryModal] = []
+        self.final: list[Any] = []
+        self.response.send_modal = self._send_modal  # type: ignore[attr-defined]
+
+    async def _send_modal(self, modal: MemoryModal) -> None:
+        self.modals.append(modal)
+
+    async def edit_original_response(self, *, view: Any) -> None:
+        self.final.append(dumped(view))
+
+
+def checker(refusal: str | None = None) -> tuple[Any, list[str]]:
+    checked: list[str] = []
+
+    async def check(interaction: Any, content: str) -> str | None:
+        checked.append(content)
+        return refusal
+
+    return check, checked
+
+
+async def fill_in(
+    view: MemoryPanel, press: str, content: str, category: str = "fact", where: str = ANYWHERE
+) -> str:
+    """回傳送出後看到的面板。"""
+    form = FakeForm()
+    await button(view, press).callback(form)
+    [modal] = form.modals
+    modal.content._value = content
+    modal.category._values = [category]
+    modal.visibility._values = [where]
+    await modal.on_submit(form)  # type: ignore[arg-type]
+    return str(form.final[-1])
+
+
+async def test_add_is_checked_then_saved(memory_store: MemoryStore) -> None:
+    check, checked = checker()
+    view = await MemoryPanel(memory_store, 1, PUBLIC, check=check).render()
+    shown = await fill_in(view, "list.add", "  養了一隻\n柴犬 ", "preference")
+    assert checked == ["養了一隻 柴犬"] and SAVED in shown and "養了一隻 柴犬" in shown
+    [saved] = await memory_store.recent(1, visibilities=(ANYWHERE,), limit=5)
+    assert (saved.content, saved.category) == ("養了一隻 柴犬", "preference")
+
+
+async def test_refused_or_blank_is_not_saved(memory_store: MemoryStore) -> None:
+    check, checked = checker("審查暫時無法使用")
+    view = await MemoryPanel(memory_store, 1, PUBLIC, check=check).render()
+    assert "審查暫時無法使用" in await fill_in(view, "list.add", "不吃辣")
+    assert EMPTY_CONTENT in await fill_in(view, "list.add", "  ")
+    assert checked == ["不吃辣"]
+
+    kept = await remember(memory_store, "住高雄")
+    await view.render()
+    await button(view, f"open{kept}").callback(FakeInteraction())
+    assert "審查暫時無法使用" in await fill_in(view, "detail.edit", "住臺北")
+    memories = await memory_store.recent(1, visibilities=(ANYWHERE, DM_ONLY), limit=5)
+    assert [m.content for m in memories] == ["住高雄"]
+
+
+async def test_edit_changes_the_same_memory(memory_store: MemoryStore) -> None:
+    check, _ = checker()
+    edited = await remember(memory_store, "住高雄")
+    view = await MemoryPanel(memory_store, 1, PUBLIC, check=check).render()
+    form = FakeForm()
+    await button(view, f"open{edited}").callback(form)
+    await button(view, "detail.edit").callback(form)
+    assert form.modals[0].content.default == "住高雄"
+
+    assert SAVED in await fill_in(view, "detail.edit", "住臺北", "basic")
+    [saved] = await memory_store.recent(1, visibilities=(ANYWHERE,), limit=5)
+    assert (saved.id, saved.content, saved.category) == (edited, "住臺北", "basic")
+    # 改成只在私訊使用：公開頻道的面板立刻看不到
+    shown = await fill_in(view, "detail.edit", "住臺北", "basic", DM_ONLY)
+    assert SAVED_HIDDEN in shown and "住臺北" not in shown
+
+
+async def test_full_memory_says_so(migrated_sessions: Any) -> None:
+    store = MemoryStore(migrated_sessions, max_facts=1)
+    await remember(store, "不吃辣")
+    view = await MemoryPanel(store, 1, DM, check=checker()[0]).render()
+    assert FULL in await fill_in(view, "list.add", "住高雄")
+
+
+async def test_without_a_check_nothing_can_be_written(memory_store: MemoryStore) -> None:
+    only = await remember(memory_store, "不吃辣")
+    view = await MemoryPanel(memory_store, 1, DM).render()
+    assert "list.add" not in dumped(view)
+    await button(view, f"open{only}").callback(FakeInteraction())
+    assert "detail.edit" not in dumped(view) and "detail.pin" in dumped(view)
+
+
+async def test_pin_moves_to_the_top_and_is_capped(memory_store: MemoryStore) -> None:
+    ids = [await remember(memory_store, f"記憶 {i}") for i in range(MAX_PINNED + 1)]
+    view = await MemoryPanel(memory_store, 1, DM).render()
+
+    async def toggle(memory_id: int) -> str:
+        interaction = FakeInteraction()
+        await button(view, f"open{memory_id}").callback(interaction)
+        await button(view, "detail.pin").callback(interaction)
+        shown = dumped(view)
+        await button(view, "detail.back").callback(interaction)
+        return shown
+
+    assert "取消釘選" in await toggle(ids[0])
+    first, *_ = (await memory_store.page(1, visibilities=(ANYWHERE,), offset=0, limit=9))[0]
+    assert first.id == ids[0] and first.pinned
+    for memory_id in ids[1:-1]:
+        await toggle(memory_id)
+    assert PINS_FULL in await toggle(ids[-1])
+    await toggle(ids[0])
+    assert PINS_FULL not in await toggle(ids[-1])
+
+
+async def test_memory_deleted_elsewhere(memory_store: MemoryStore) -> None:
+    gone = await remember(memory_store, "不吃辣")
+    view = await MemoryPanel(memory_store, 1, DM).render()
+    await memory_store.delete(1, gone, visibilities=(ANYWHERE,))
+    await button(view, f"open{gone}").callback(FakeInteraction())
+    assert GONE in dumped(view) and EMPTY in dumped(view)
+
+
+async def test_full_page_with_every_tab_fits(
+    memory_store: MemoryStore, migrated_sessions: Any
+) -> None:
+    episodes = EpisodeStore(migrated_sessions)
+    await episodes.add(1, "s", title="任務", summary="摘要", artifacts=[], visibility=ANYWHERE)
+    await guess(memory_store, "可能是學生")
+    for _ in range(PAGE_SIZE + 1):
+        last = await remember(memory_store, "*" * 200)
+    view = await MemoryPanel(memory_store, 1, PUBLIC, episodes, checker()[0]).render()
+    assert within_limits(view)
+    await button(view, f"open{last}").callback(FakeInteraction())
+    assert within_limits(view) and "…" not in dumped(view)  # 看得到完整內容
+
+
+async def test_check_follows_incognito_and_settings(migrated_sessions: Any) -> None:
+    """無痕、關閉記憶時不寫入，也不送審查；其他時候照審查的結果。"""
+    screen, screened = checker("不符合使用規範")
+    profiles, incognito = ProfileStore(migrated_sessions), Incognito()
+    check = make_check(profiles, incognito, screen)
+    interaction: Any = FakeInteraction()
+    assert await check(interaction, "不吃辣") == "不符合使用規範"
+
+    incognito.toggle(1)
+    assert await check(interaction, "不吃辣") == INCOGNITO
+    incognito.toggle(1)
+    await profiles.update(1, memory_enabled=False)
+    assert await check(interaction, "不吃辣") == MEMORY_OFF
+    assert screened == ["不吃辣"]

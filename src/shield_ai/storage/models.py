@@ -15,6 +15,7 @@ from sqlalchemy import (
     MetaData,
     Text,
     UniqueConstraint,
+    false,
     text,
     true,
 )
@@ -588,6 +589,8 @@ class Memory(Base):
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     use_count: Mapped[int] = mapped_column(Integer, default=0)
     last_used_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    """本人在 `/記憶` 釘選：每次回答都帶入（migration 0029，#734）。"""
     created_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
 

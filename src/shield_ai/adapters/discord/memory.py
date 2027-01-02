@@ -2,7 +2,8 @@
 
 - 回答卡「🧠 已記住」旁的「↩️ 復原」（10 §4.1）：`custom_id` 的 session 欄位放提問者、
   參數放記憶編號，只有提問者本人能復原。
-- `/記憶` 面板（10 §6.2）：檢視、刪除自己的記憶，ephemeral。公開頻道不顯示 `dm_only` 的記憶。
+- `/記憶` 面板（10 §6.2）：檢視、新增、修改、釘選、刪除自己的記憶，ephemeral。公開頻道不顯示
+  `dm_only` 的記憶。一條的操作在它自己的頁面（按「✏️」），列表一列只放得下一顆按鈕（#734）。
   有推測的記憶時多一顆「📝 待確認（N）」，切到待確認頁逐條確認或說不對（#221）。
   有回顧記憶時多一顆「📜 回顧（N）」，切到回顧頁列出過去的任務、可以單筆刪除（#281）。
   前綴指令 `&記憶` 不能回 ephemeral，先回一顆「🔒 開啟（只有你看得到）」（07 §10）。
@@ -24,8 +25,19 @@ from shield_ai.adapters.discord.ui import ids, open_private, panel, theme
 from shield_ai.adapters.discord.ui.open_private import PanelOpener
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.episodes import EpisodeStore, StoredEpisode
+from shield_ai.memory.incognito import Incognito
+from shield_ai.memory.profile import ProfileStore, writes_memory
 from shield_ai.memory.retrieval import visibilities
-from shield_ai.memory.store import DM_ONLY, MemoryStore, StoredMemory
+from shield_ai.memory.store import (
+    ANYWHERE,
+    DM_ONLY,
+    MAX_FACTS,
+    MAX_PINNED,
+    MemoryFull,
+    MemoryStore,
+    StoredMemory,
+)
+from shield_ai.tools.builtin.memory import MAX_CONTENT
 
 UNDO = "undo"
 
@@ -102,6 +114,8 @@ CATEGORIES = {"basic": "基本資料", "preference": "偏好", "fact": "事實"}
 Callback = Callable[[discord.Interaction], Coroutine[Any, Any, None]]
 Decide = Callable[..., Awaitable[bool]]
 """`MemoryStore.confirm` 或 `MemoryStore.dismiss`。"""
+Check = Callable[[discord.Interaction, str], Awaitable[str | None]]
+"""寫入前的檢查（記憶開關、無痕、內容審查）：可以存時是 None，否則是給使用者看的原因。"""
 
 OPEN_PROMPT = "🧠 記憶面板只有你看得到，按下面的按鈕開啟。"
 EMPTY = "還沒有任何記憶。聊天中對你以後有用的事會自動記住，也可以對我說「記住…」。"
@@ -112,13 +126,40 @@ NO_EPISODES = "沒有回顧了。"
 DM_ONLY_HIDDEN = (
     "-# 🔒 只在私訊使用的記憶不會在這裡顯示；在和 bot 的私訊中開啟 `/記憶` 可以看到全部。"
 )
+VISIBILITIES = {ANYWHERE: "任何地方都可以用", DM_ONLY: "🔒 只在私訊使用（健康、財務等私人的事）"}
+PIN_HINT = f"-# 釘選的記憶每次回答都會參考，最多 {MAX_PINNED} 條。"
+CHECKING = "⏳ 正在檢查內容…"
+SAVED = "✅ 已儲存。"
+SAVED_HIDDEN = "✅ 已儲存。只在私訊使用，所以不會在這裡顯示。"
+GONE = "這條記憶已經不在了。"
+EMPTY_CONTENT = "內容不能是空白的。"
+FULL = f"記憶已達上限 {MAX_FACTS} 條，請先刪除一些不需要的。"
+PINS_FULL = f"最多釘選 {MAX_PINNED} 條（包含只在私訊使用的），請先取消其他的。"
+INCOGNITO = "現在是無痕模式，不會寫入記憶。先用 `/無痕` 關閉再試。"
+MEMORY_OFF = "你在 `/設定` 關閉了記憶，或選擇不保存對話，所以不會寫入記憶。"
 
 
-def _line(memory: StoredMemory) -> str:
+def make_check(profiles: ProfileStore, incognito: Incognito, screen: Check) -> Check:
+    """自己寫的記憶和「記住…」守一樣的規則，另外經過內容審查（`screen`）：之後會一直帶入。"""
+
+    async def check(interaction: discord.Interaction, content: str) -> str | None:
+        user_id = interaction.user.id
+        if user_id in incognito:
+            return INCOGNITO
+        if not writes_memory(await profiles.get(user_id)):
+            return MEMORY_OFF
+        return await screen(interaction, content)
+
+    return check
+
+
+def _line(memory: StoredMemory, max_chars: int = MAX_LINE) -> str:
     content = discord.utils.escape_markdown(" ".join(memory.content.split()))
-    if len(content) > MAX_LINE:
-        content = content[: MAX_LINE - 1] + "…"
+    if len(content) > max_chars:
+        content = content[: max_chars - 1] + "…"
     meta = [CATEGORIES.get(memory.category, memory.category)]
+    if memory.pinned:
+        meta.insert(0, "📌 釘選")
     meta.append(memory.created_at.astimezone(TAIPEI).strftime("%m/%d"))
     if memory.visibility == DM_ONLY:
         meta.append("🔒 僅私訊")
@@ -147,9 +188,15 @@ class MemoryPanel(ui.LayoutView):
         user_id: int,
         scope: Scope,
         episodes: EpisodeStore | None = None,
+        check: Check | None = None,
     ) -> None:
+        """`check` 是 None 時不能新增與修改（沒有檢查就不寫入）。"""
         super().__init__(timeout=panel.TIMEOUT_S)
         self._store, self._user_id = store, user_id
+        self._check = check
+        self._opened: int | None = None
+        """正在看哪一條；None 是列表。"""
+        self._notice = ""
         self._episodes = episodes
         self._visibilities = visibilities(scope)
         self._dm = scope.bot_dm
@@ -166,14 +213,32 @@ class MemoryPanel(ui.LayoutView):
         if self._recalling and self._episodes is not None:
             self.add_item(await self._episodes_container(self._episodes))
             return self
+        if self._opened is not None:
+            memory = await self._store.get(
+                self._user_id, self._opened, visibilities=self._visibilities
+            )
+            if memory is not None:
+                self.add_item(self._detail_container(memory))
+                return self
+            # 從別的地方刪掉了，或剛改成只在私訊使用
+            self._opened = None
+            self._notice = self._notice or GONE
         memories, total = await self._page()
         if not memories and self._offset:
             # 刪掉了最後一頁的最後一條：回到上一頁
             self._offset = max(0, self._offset - PAGE_SIZE)
             memories, total = await self._page()
-        items: list[ui.Item[MemoryPanel]] = [ui.TextDisplay(f"## 🧠 你的記憶（{total} 條）")]
+        items: list[ui.Item[MemoryPanel]] = [
+            ui.TextDisplay(f"## 🧠 你的記憶（{total} 條）{self._take_notice()}")
+        ]
         _, waiting = await self._pending(limit=0)
         tabs: list[ui.Button[MemoryPanel]] = []
+        if self._check is not None:
+            add = ui.Button[MemoryPanel](
+                emoji="➕", label="新增", custom_id=panel.encode(PANEL, "list", "add")
+            )
+            add.callback = self._form(None)  # type: ignore[method-assign,assignment]
+            tabs.append(add)
         if waiting:
             review = ui.Button[MemoryPanel](
                 emoji="📝",
@@ -197,11 +262,11 @@ class MemoryPanel(ui.LayoutView):
         if tabs:
             items.append(ui.ActionRow(*tabs))
         for memory in memories:
-            delete = ui.Button[MemoryPanel](
-                emoji="🗑", custom_id=panel.encode(PANEL, "list", f"del{memory.id}")
+            opener = ui.Button[MemoryPanel](
+                emoji="✏️", custom_id=panel.encode(PANEL, "list", f"open{memory.id}")
             )
-            delete.callback = self._deleter(memory.id)  # type: ignore[method-assign,assignment]
-            items.append(ui.Section(ui.TextDisplay(_line(memory)), accessory=delete))
+            opener.callback = self._open(memory.id)  # type: ignore[method-assign,assignment]
+            items.append(ui.Section(ui.TextDisplay(_line(memory)), accessory=opener))
         if not memories:
             items.append(ui.TextDisplay(EMPTY))
         if not self._dm:
@@ -210,6 +275,46 @@ class MemoryPanel(ui.LayoutView):
             items.append(ui.ActionRow(*self._nav(total, self._offset, "list")))
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
+
+    def _take_notice(self) -> str:
+        """上一個動作的結果，只顯示一次。"""
+        notice, self._notice = self._notice, ""
+        return f"\n{notice}" if notice else ""
+
+    def _detail_container(self, memory: StoredMemory) -> ui.Container["MemoryPanel"]:
+        """一條記憶的完整內容與操作。"""
+        row: list[ui.Button[MemoryPanel]] = []
+        if self._check is not None:
+            edit = ui.Button[MemoryPanel](
+                emoji="✏️", label="修改", custom_id=panel.encode(PANEL, "detail", "edit")
+            )
+            edit.callback = self._form(memory)  # type: ignore[method-assign,assignment]
+            row.append(edit)
+        pin = ui.Button[MemoryPanel](
+            emoji="📌",
+            label="取消釘選" if memory.pinned else "釘選",
+            custom_id=panel.encode(PANEL, "detail", "pin"),
+        )
+        pin.callback = self._pinner(memory)  # type: ignore[method-assign,assignment]
+        delete = ui.Button[MemoryPanel](
+            style=discord.ButtonStyle.danger,
+            emoji="🗑",
+            label="刪除",
+            custom_id=panel.encode(PANEL, "detail", "del"),
+        )
+        delete.callback = self._deleter(memory.id)  # type: ignore[method-assign,assignment]
+        back = ui.Button[MemoryPanel](
+            emoji="◀", label="返回記憶", custom_id=panel.encode(PANEL, "detail", "back")
+        )
+        back.callback = self._open(None)  # type: ignore[method-assign,assignment]
+        return ui.Container(
+            ui.TextDisplay(f"## 🧠 這條記憶{self._take_notice()}"),
+            # 跳脫 Markdown 後可能變長，留兩倍就一定放得下完整內容
+            ui.TextDisplay(_line(memory, MAX_CONTENT * 2)),
+            ui.TextDisplay(PIN_HINT),
+            ui.ActionRow(*row, pin, delete, back),
+            accent_color=theme.SLATE_BLUE,
+        )
 
     async def _pending_container(self) -> ui.Container["MemoryPanel"]:
         memories, total = await self._pending(limit=PENDING_SIZE)
@@ -330,12 +435,119 @@ class MemoryPanel(ui.LayoutView):
 
         return move
 
+    def _open(self, memory_id: int | None) -> Callback:
+        async def show(interaction: discord.Interaction) -> None:
+            self._opened = memory_id
+            await interaction.response.edit_message(view=await self.render())
+
+        return show
+
     def _deleter(self, memory_id: int) -> Callback:
         async def delete(interaction: discord.Interaction) -> None:
-            await self._store.delete(self._user_id, memory_id, visibilities=self._visibilities)
+            done = await self._store.delete(
+                self._user_id, memory_id, visibilities=self._visibilities
+            )
+            self._opened = None
+            self._notice = "🗑 已刪除。" if done else GONE
             await interaction.response.edit_message(view=await self.render())
 
         return delete
+
+    def _pinner(self, memory: StoredMemory) -> Callback:
+        async def pin(interaction: discord.Interaction) -> None:
+            try:
+                await self._store.pin(
+                    self._user_id, memory.id, not memory.pinned, visibilities=self._visibilities
+                )
+            except MemoryFull:
+                self._notice = PINS_FULL
+            await interaction.response.edit_message(view=await self.render())
+
+        return pin
+
+    def _form(self, memory: StoredMemory | None) -> Callback:
+        async def show(interaction: discord.Interaction) -> None:
+            await interaction.response.send_modal(MemoryModal(self, memory))
+
+        return show
+
+    async def submit(
+        self,
+        interaction: discord.Interaction,
+        memory_id: int | None,
+        content: str,
+        category: str,
+        visibility: str,
+    ) -> None:
+        """新增（`memory_id` 是 None）或修改；檢查沒通過就不存。"""
+        assert self._check is not None  # 有檢查才有開表單的按鈕
+        content = " ".join(content.split())
+        # 審查鏈換備援時可能超過 Discord 的 3 秒回應期限：先回應
+        self._notice = CHECKING
+        await interaction.response.edit_message(view=await self.render())
+        self._notice = (
+            await self._check(interaction, content) if content else EMPTY_CONTENT
+        ) or await self._save(memory_id, content, category, visibility)
+        await interaction.edit_original_response(view=await self.render())
+
+    async def _save(
+        self, memory_id: int | None, content: str, category: str, visibility: str
+    ) -> str:
+        """存起來，回傳要顯示的結果。"""
+        if memory_id is None:
+            try:
+                await self._store.add(
+                    self._user_id, content, category=category, visibility=visibility
+                )
+            except MemoryFull:
+                return FULL
+            self._offset = 0
+        elif not await self._store.edit(
+            self._user_id,
+            memory_id,
+            content,
+            category=category,
+            visibility=visibility,
+            visibilities=self._visibilities,
+        ):
+            return GONE
+        return SAVED if visibility in self._visibilities else SAVED_HIDDEN
+
+
+class MemoryModal(ui.Modal):
+    def __init__(self, opened: MemoryPanel, memory: StoredMemory | None) -> None:
+        super().__init__(title="新增記憶" if memory is None else "修改記憶")
+        self._panel, self._id = opened, None if memory is None else memory.id
+        self.content: ui.TextInput[Any] = ui.TextInput(
+            label="要記住什麼",
+            style=discord.TextStyle.paragraph,
+            placeholder="例如：不吃辣，喜歡日式料理",
+            default=None if memory is None else memory.content,
+            max_length=MAX_CONTENT,
+        )
+        self.category = _choices(CATEGORIES, "preference" if memory is None else memory.category)
+        self.visibility = _choices(VISIBILITIES, ANYWHERE if memory is None else memory.visibility)
+        self.add_item(self.content)
+        self.add_item(ui.Label(text="分類", component=self.category))
+        self.add_item(ui.Label(text="在哪裡可以用", component=self.visibility))
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await self._panel.submit(
+            interaction,
+            self._id,
+            self.content.value,
+            self.category.values[0],
+            self.visibility.values[0],
+        )
+
+
+def _choices(labels: dict[str, str], current: str) -> ui.Select[Any]:
+    return ui.Select(
+        options=[
+            discord.SelectOption(label=label, value=value, default=value == current)
+            for value, label in labels.items()
+        ]
+    )
 
 
 def interaction_scope(interaction: discord.Interaction) -> Scope:
@@ -347,10 +559,12 @@ def interaction_scope(interaction: discord.Interaction) -> Scope:
     )
 
 
-def make_panel_opener(store: MemoryStore, episodes: EpisodeStore | None = None) -> PanelOpener:
+def make_panel_opener(
+    store: MemoryStore, episodes: EpisodeStore | None = None, check: Check | None = None
+) -> PanelOpener:
     async def open_panel(interaction: discord.Interaction) -> None:
         scope = interaction_scope(interaction)
-        view = MemoryPanel(store, interaction.user.id, scope, episodes)
+        view = MemoryPanel(store, interaction.user.id, scope, episodes, check)
         await interaction.response.send_message(view=await view.render(), ephemeral=True)
 
     return open_panel
@@ -371,7 +585,7 @@ def make_open_button(open_panel: PanelOpener) -> type[ui.DynamicItem[ui.Button[A
 
 def make_memory_command(open_panel: PanelOpener) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(
-        name=locale_str("memory", zh_TW="記憶"), description="查看、刪除 AI 記得的關於你的事"
+        name=locale_str("memory", zh_TW="記憶"), description="查看、新增、修改 AI 記得的關於你的事"
     )
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
