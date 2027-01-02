@@ -85,7 +85,7 @@ def stored() -> list[StoredMemory]:
 
 
 def by_keyword(memories: Sequence[StoredMemory], text: str) -> list[StoredMemory]:
-    """現在的做法：扣掉基本資料的名額，照分數取前幾條。"""
+    """現在的做法：照分數取前幾條。有 3 條基本資料的人（稱呼、所在地、職業），只剩這些名額。"""
     words = terms(text)
     ranked = sorted(memories, key=lambda m: score(m, words, NOW), reverse=True)
     return ranked[: MAX_ITEMS - BASIC_ITEMS]
@@ -136,22 +136,27 @@ async def evaluate(tool_eval: ModuleType, target: Any, key: str, concurrency: in
     rows = []
     for label in ("關鍵字（現在）", f"小模型挑（{target.label}）"):
         hits = extra = quiet = 0
-        for sample, (chosen, _) in zip(samples, results, strict=True):
+        for sample, (chosen, seconds) in zip(samples, results, strict=True):
             keyword = label.startswith("關鍵字")
-            picked = by_keyword(memories, sample["text"]) if keyword else chosen or []
+            # 太慢或失敗時，正式環境會改用關鍵字，照樣這樣計分
+            fallback = chosen is None or seconds > TIMEOUT_S
+            by_words = keyword or fallback
+            picked = by_keyword(memories, sample["text"]) if by_words else chosen or []
             found, more = grade(sample, picked)
             hits, extra = hits + found, extra + len(more)
             quiet += not sample["want"] and not picked
             if not keyword:
                 mark = "  " if found == len(sample["want"]) and not more else "✗ "
-                print(f"{mark}{sample['text'][-24:]!r} → {[m.content[3:] for m in picked]}")
+                names = [m.content.removeprefix("使用者") for m in picked]
+                note = "（改用關鍵字）" if fallback else ""
+                print(f"{mark}{sample['text'][-24:]!r} → {names}{note}")
         rows.append([label, f"{hits}/{total}", extra, f"{quiet}/{quiet_total}"])
     print("\n" + tool_eval.table(["做法", "該用的有帶", "多帶的", "不該帶的題目沒帶"], rows))
-    seconds = sorted(s for _, s in results)
-    late = sum(s > TIMEOUT_S for s in seconds)
+    took = sorted(s for _, s in results)
+    late = sum(s > TIMEOUT_S for s in took)
     failed = sum(p is None for p, _ in results)
     print(
-        f"\n時間：中位數 {seconds[len(seconds) // 2]:.1f} 秒、最久 {seconds[-1]:.1f} 秒；"
+        f"\n時間：中位數 {took[len(took) // 2]:.1f} 秒、最久 {took[-1]:.1f} 秒；"
         f"超過 {TIMEOUT_S} 秒（正式環境會改用關鍵字）{late} 題；失敗 {failed} 題"
     )
     return 0
