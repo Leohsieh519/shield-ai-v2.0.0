@@ -52,6 +52,7 @@ from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
+from shield_ai.memory.selection import MemorySelector
 from shield_ai.memory.session import ConversationMemory
 from shield_ai.memory.store import MemoryStore
 from shield_ai.memory.writes import TurnWrites
@@ -687,7 +688,8 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 blocked_images=inputs.take_blocked,
                 # 使用者的模型沒有 vision 時，用聊天模型裡第一個能看圖的描述圖片（#127、#464）
                 vision=Router(vision_source(catalog), stats=stats),
-                long_term=MemoryRetriever(store),
+                # 挑記憶和自動擷取共用 `fast` 角色（#734）
+                long_term=MemoryRetriever(store, selector=MemorySelector(extraction), flags=flags),
                 profiles=profiles,
                 incognito=incognito,
                 quota=quota,

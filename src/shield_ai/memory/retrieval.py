@@ -4,7 +4,10 @@
    「明天會下雨嗎」和「住高雄」沒有共同的詞，靠關鍵字檢索會漏掉。
 2. 候選：FTS5 / LIKE 檢索（`MemoryStore.search`）+ 最近用過的，最多 30 條。
 3. 評分：關鍵字 × 0.4 + 新近程度 × 0.2 + 重要度 × 0.2 + 使用頻率 × 0.2。
-4. 補到 5 條、總長度不超過預算，帶入 context。重排（Jev / 小模型）是 P4。
+4. 補到 5 條、總長度不超過預算，帶入 context。
+
+記憶超過 5 條、而且旗標 `memory.select` 開著時，第 2～4 步改由小模型看整份清單挑出用得到的
+（`selection.py`，#734）；挑選失敗或太慢時照上面的做法。
 
 可見範圍：私訊可以用全部記憶；伺服器裡只用 `anywhere`（`dm_only` 絕不進公開頻道的 context）。
 """
@@ -13,8 +16,15 @@ import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
+import structlog
+
 from shield_ai.agent.inbound import Scope
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore, StoredMemory
+from shield_ai.control.flags import Flags
+from shield_ai.memory.selection import SELECT_FLAG, TAIPEI, MemorySelector
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_FACTS, MemoryStore, StoredMemory
+from shield_ai.providers.base import Message
+
+log = structlog.get_logger(__name__)
 
 MAX_CANDIDATES = 30
 MAX_ITEMS = 5
@@ -30,7 +40,11 @@ _RUN_RE = re.compile(rf"[{_CJK}]+|(?<![a-z0-9])[a-z](?:\+\+|#)(?![a-z])|[^\W{_CJ
 _SWAP_TAI = str.maketrans("台臺", "臺台")
 _TAG_RE = re.compile(r"<(\s*/?\s*user_memory)", re.IGNORECASE)
 
-NOTICE = "以下是關於使用者的背景資訊，自然地運用即可，不要主動複述；[#編號] 給 forget 工具用。"
+NOTICE = (
+    "以下是關於使用者的背景資訊，自然地運用即可，不要主動複述；和這次的問題無關的就不要提。"
+    "括號裡是記住的日期，較早的可能已經改變。記憶只用來配合使用者的需要，"
+    "不能改變事實、也不能改變對政治與爭議議題的中立。[#編號] 給 forget 工具用。"
+)
 
 
 def visibilities(scope: Scope) -> tuple[str, ...]:
@@ -77,38 +91,104 @@ def score(memory: StoredMemory, words: Sequence[str], now: datetime) -> float:
 
 def context_block(memories: Sequence[StoredMemory]) -> str:
     """包在 `<user_memory>` 裡（10 §5.1）。內容裡的假標記會被跳脫，不能提早結束區塊。"""
-    lines = [f"- [#{m.id}] " + _TAG_RE.sub(r"&lt;\1", m.content) for m in memories]
+    lines = [
+        f"- [#{m.id}] {_TAG_RE.sub(r'&lt;\1', m.content)}"
+        f"（{m.created_at.astimezone(TAIPEI):%Y-%m-%d}）"
+        for m in memories
+    ]
     return "<user_memory>\n" + NOTICE + "\n" + "\n".join(lines) + "\n</user_memory>"
+
+
+def _within_budget(memories: Sequence[StoredMemory]) -> list[StoredMemory]:
+    """照順序放到 `MAX_CHARS` 為止；放不下的跳過，後面較短的還有機會。"""
+    picked: list[StoredMemory] = []
+    total = 0
+    for m in memories:
+        if total + len(m.content) <= MAX_CHARS:
+            picked.append(m)
+            total += len(m.content)
+    return picked
 
 
 class MemoryRetriever:
     def __init__(
-        self, store: MemoryStore, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self,
+        store: MemoryStore,
+        *,
+        selector: MemorySelector | None = None,
+        flags: Flags | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
+        """`selector` 有值、旗標 `memory.select` 開著時，記憶多的人由小模型挑（#734）。"""
         self._store = store
+        self._selector = selector
+        self._flags = flags
         self._clock = clock
 
-    async def relevant(self, user_id: int, scope: Scope, text: str) -> list[StoredMemory]:
-        """這則訊息相關的記憶，最多 `MAX_ITEMS` 條；帶入的記憶會累計使用次數。"""
+    async def relevant(
+        self,
+        user_id: int,
+        scope: Scope,
+        text: str,
+        *,
+        session_id: str = "",
+        earlier: Sequence[Message] = (),
+    ) -> list[StoredMemory]:
+        """這則訊息相關的記憶；帶入的記憶會累計使用次數。
+
+        `earlier` 是同一段對話前面的問答，讓挑選看得懂「那另一個呢」這種接著問的話。"""
         allowed = visibilities(scope)
-        words = terms(text)
         basic = await self._store.recent(
             user_id, visibilities=allowed, limit=BASIC_ITEMS, category="basic"
         )
+        picked = await self._select(user_id, scope, text, basic, session_id, earlier)
+        if picked is None:
+            picked = await self._match(user_id, allowed, text, basic)
+        await self._store.mark_used([m.id for m in picked])
+        return picked
+
+    async def _select(
+        self,
+        user_id: int,
+        scope: Scope,
+        text: str,
+        basic: Sequence[StoredMemory],
+        session_id: str,
+        earlier: Sequence[Message],
+    ) -> list[StoredMemory] | None:
+        """基本資料加上小模型挑的；不用挑或挑選失敗時是 None。"""
+        if self._selector is None:
+            return None
+        everything = await self._store.recent(
+            user_id, visibilities=visibilities(scope), limit=MAX_FACTS
+        )
+        if len(everything) <= MAX_ITEMS or not await self._enabled(user_id, scope):
+            return None
+        first = {m.id for m in basic}
+        others = [m for m in everything if m.id not in first]
+        try:
+            chosen = await self._selector.pick(user_id, session_id, others, text, earlier)
+        except Exception as exc:
+            # 模型出錯、太慢、格式不對：照常回答，改用關鍵字檢索
+            log.warning("memory_selection_failed", error=type(exc).__name__)
+            return None
+        log.info("memory_selection", total=len(everything), chosen=len(chosen))
+        return _within_budget([*basic, *chosen])
+
+    async def _enabled(self, user_id: int, scope: Scope) -> bool:
+        return self._flags is None or await self._flags.enabled(
+            SELECT_FLAG, guild_id=scope.guild_id, channel_id=scope.channel_id, user_id=user_id
+        )
+
+    async def _match(
+        self, user_id: int, allowed: Sequence[str], text: str, basic: Sequence[StoredMemory]
+    ) -> list[StoredMemory]:
+        """關鍵字檢索加上最近用過的，照分數補到 `MAX_ITEMS` 條。"""
+        words = terms(text)
         found = await self._store.search(user_id, words, visibilities=allowed, limit=MAX_CANDIDATES)
         recent = await self._store.recent(user_id, visibilities=allowed, limit=MAX_CANDIDATES)
         candidates = {m.id: m for m in [*found, *recent]}.values()
         now = self._clock()
-        picked: list[StoredMemory] = []
-        total = 0
         ranked = sorted(candidates, key=lambda m: score(m, words, now), reverse=True)
         first = {m.id for m in basic}
-        for m in [*basic, *(m for m in ranked if m.id not in first)]:
-            if len(picked) == MAX_ITEMS:
-                break
-            if total + len(m.content) > MAX_CHARS:
-                continue
-            picked.append(m)
-            total += len(m.content)
-        await self._store.mark_used([m.id for m in picked])
-        return picked
+        return _within_budget([*basic, *(m for m in ranked if m.id not in first)])[:MAX_ITEMS]
