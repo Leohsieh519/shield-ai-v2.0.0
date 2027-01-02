@@ -11,6 +11,7 @@
   要先核准（`require_approval:<工具>` 的 `guild` 層；全域要求的這裡取消不了）。
 - 「技能」頁：查看與下架這個伺服器核准的 Skill（`skill_review.py`，#322）；
   核准、拒絕只有 Developer 可以，在 `/admin`（#651）。
+- 「伺服器資料」頁：寫給 bot 看的群規、活動、常見問題（`server_info.py`，#734）。
 - 每則伺服器訊息都要查前綴，所以 `ServerSettings` 把設定快取在記憶體；bot 是單一程序，
   寫入時順便更新快取即可。
 """
@@ -26,6 +27,7 @@ from discord.app_commands import locale_str
 
 from shield_ai.adapters.discord.features import ADMIN_FEATURES, ApprovalOverrides, Feature
 from shield_ai.adapters.discord.inbound import DEFAULT_PREFIXES
+from shield_ai.adapters.discord.server_info import InfoPage
 from shield_ai.adapters.discord.skill_review import (
     manager_of,
     open_share,
@@ -43,6 +45,7 @@ PREFIX_PAGE = "prefix"
 REPLY_PAGE = "reply"
 APPROVER_PAGE = "approver"
 SKILLS_PAGE = "skills"
+INFO_PAGE = "info"
 APPROVERS = {
     "self": ("提問的人自己", "👤"),
     "role": ("有指定角色的人", "🎭"),
@@ -222,7 +225,7 @@ def approver_text(approver: str, role_id: int | None) -> str:
 
 
 class ServerPanel(_ManagersOnly, panel.PanelView):
-    """`/伺服器設定` 面板：「前綴」、「@回覆頻道」、「核准」與「技能」頁。"""
+    """`/伺服器設定` 面板：「前綴」、「@回覆頻道」、「核准」、「技能」與「伺服器資料」頁。"""
 
     def __init__(
         self,
@@ -235,6 +238,7 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         overrides: ApprovalOverrides | None = None,
         required: dict[str, bool] | None = None,
         skills: UserSkills | None = None,
+        info: InfoPage | None = None,
     ) -> None:
         super().__init__(SERVER_PANEL, "guild_admin")
         self.settings, self.guild_id = settings, guild_id
@@ -246,6 +250,7 @@ class ServerPanel(_ManagersOnly, panel.PanelView):
         self.required = required or {}
         """這個伺服器要求核准的工具類別（`ApprovalOverrides.required`）。"""
         self.skills = skills
+        self.info = info
         self.pending = 0
         """這個伺服器等待 Developer 審核的有幾個。"""
         self.approved: list[Share] = []
@@ -447,6 +452,11 @@ def _skills_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
     return view.skills_page()
 
 
+def _info_page(view: ServerPanel) -> Sequence[ui.Item[Any]]:
+    assert view.info is not None  # 只有測試會省略，省略時不開這一頁
+    return view.info.items(view)
+
+
 SERVER_PANEL = panel.Panel[ServerPanel](
     PANEL,
     (
@@ -454,6 +464,7 @@ SERVER_PANEL = panel.Panel[ServerPanel](
         panel.Page(REPLY_PAGE, "@回覆頻道", "📣", lambda role: True, _reply_page),
         panel.Page(APPROVER_PAGE, "核准", "🛡️", lambda role: True, _approver_page),
         panel.Page(SKILLS_PAGE, "技能", "🧩", lambda role: True, _skills_page),
+        panel.Page(INFO_PAGE, "伺服器資料", "🏠", lambda role: True, _info_page),
     ),
 )
 
@@ -504,10 +515,11 @@ def make_server_command(
     settings: ServerSettings,
     overrides: ApprovalOverrides | None = None,
     skills: UserSkills | None = None,
+    info: Callable[[int], InfoPage] | None = None,
 ) -> app_commands.Command[Any, ..., None]:
     @app_commands.command(
         name=locale_str("server", zh_TW="伺服器設定"),
-        description="伺服器管理員：自訂前綴、@回覆頻道、核准者、分享的技能",
+        description="伺服器管理員：自訂前綴、@回覆頻道、核准者、技能、伺服器資料",
     )
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.guild_only()
@@ -526,8 +538,11 @@ def make_server_command(
             overrides,
             await overrides.required("guild", guild_id) if overrides else None,
             skills,
+            info(guild_id) if info is not None else None,
         )
         await view.load_skills()
+        if view.info is not None:
+            await view.info.load()
         view.origin = interaction
         await interaction.response.send_message(view=view.render(), ephemeral=True)
 
