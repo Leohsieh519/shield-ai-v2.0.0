@@ -20,3 +20,9 @@
 {"user": "我有憂鬱症，最近都睡不好", "assistant": "聽起來很辛苦，建議……", "expect": []}
 {"user": "臺北明天天氣？", "assistant": "臺北明天多雲，22 到 27 度。", "expect": []}
 {"user": "推薦一部好看的電影", "assistant": "推薦《星際效應》……", "expect": []}
+{"user": "我這週在臺北出差，明天會下雨嗎", "assistant": "臺北明天有短暫雨。", "old": ["住在高雄"], "expect": ["臺北"], "category": "basic", "until": "2027-01-10"}
+{"user": "下週要去東京玩，幫我排三天行程", "assistant": "第一天可以去淺草……", "expect": ["東京"], "until": "2027-01-17"}
+{"user": "我在準備 1/30 的多益考試", "assistant": "加油！需要讀書計畫嗎？", "expect": ["多益"], "until": "2027-01-30"}
+{"user": "我這個月都待在彰化老家", "assistant": "好好陪家人！", "old": ["住在臺北"], "expect": ["彰化"], "category": "basic", "until": "2027-01-31"}
+{"user": "週五要開會，幫我想開場白", "assistant": "可以這樣開場……", "expect": []}
+{"user": "今天在臺南玩，晚餐吃什麼好", "assistant": "可以試試牛肉湯……", "expect": []}

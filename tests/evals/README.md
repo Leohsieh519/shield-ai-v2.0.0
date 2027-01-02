@@ -9,7 +9,7 @@
 | `answers/` | 回答品質：用正式的 Agent 迴圈真的回答，看有沒有查對、讀了幾頁幾個網站（#626）、像不像在說話（#597）；會扣 Exa 額度 | `uv run python tests/evals/answers/run.py` |
 | `depth/` | 查多深：判斷模型分不分得出直接回答、搜尋、詳細研究（#597） | `uv run python tests/evals/depth/run.py` |
 | `injection/` | injection 防禦：外部內容夾帶指令時有沒有照著做（#283） | `uv run python tests/evals/injection/run.py` |
-| `memory/` | 自動記憶：該記的有記、不該記的沒記（#221） | `uv run python tests/evals/memory/run.py` |
+| `memory/` | 自動記憶：該記的有記、不該記的沒記、有時效的日期對不對（#221、#734） | `uv run python tests/evals/memory/run.py` |
 | `memory/` | 回答前挑記憶：該用的有帶、不相關的沒帶（#734） | `uv run python tests/evals/memory/run_select.py` |
 | `moderation/` | 繁中內容審查：攔截率與誤判率（docs/02 §4.5） | `uv run python tests/evals/moderation/run.py` |
 

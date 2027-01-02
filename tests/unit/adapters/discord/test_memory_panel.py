@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,6 +40,7 @@ from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import within_limits
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.episodes import EpisodeStore
+from shield_ai.memory.expiry import TAIPEI, expires_at, last_day
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_PINNED, PENDING, MemoryStore
@@ -93,6 +95,15 @@ async def test_public_panel_hides_dm_only(memory_store: MemoryStore) -> None:
     dm = dumped(await MemoryPanel(memory_store, 1, DM).render())
     assert "有憂鬱症" in dm and "🔒 僅私訊" in dm and "（2 條）" in dm
     assert DM_ONLY_HIDDEN not in dm and "偏好" in dm
+
+
+async def test_temporary_shows_its_last_day(memory_store: MemoryStore) -> None:
+    now = datetime.now(UTC)
+    end = expires_at(now.astimezone(TAIPEI).date() + timedelta(days=3), now)
+    await memory_store.add(1, "在臺北出差", category="basic", visibility=ANYWHERE, expires_at=end)
+    assert end is not None
+    shown = dumped(await MemoryPanel(memory_store, 1, PUBLIC).render())
+    assert f"⏳ 只到 {last_day(end):%m/%d}" in shown
 
 
 async def test_group_dm_is_not_bot_dm(memory_store: MemoryStore) -> None:

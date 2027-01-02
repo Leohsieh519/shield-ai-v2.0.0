@@ -40,6 +40,7 @@ from shield_ai.app.settings import Settings
 from shield_ai.app.tasks import PausedTasks
 from shield_ai.control.moderation import ViolationRecorder
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore, keeps_history
+from shield_ai.memory.store import MemoryStore
 from shield_ai.scheduler import REMIND, RUN, WATCH, Scheduler, TaskManager
 from shield_ai.scheduler.watch import Watcher
 from shield_ai.storage.conversations import ConversationRepo
@@ -67,9 +68,10 @@ async def daily_cleanup(
     conversations: ConversationRepo,
     profiles: ProfileStore,
     sources: SourceRepo,
+    memories: MemoryStore,
     database_url: str,
 ) -> None:
-    """背景任務：每天清空超過保留期限的審查原文片段與對話，再回收 DB 空間（09 §4）。
+    """背景任務：每天清空超過保留期限的審查原文片段、對話與過期的記憶，再回收 DB 空間（09 §4）。
 
     不依賴 `backup_enabled`；失敗只記錄，各自獨立。
     """
@@ -95,6 +97,10 @@ async def daily_cleanup(
             log.info("answer_sources_purged", count=purged)
         except Exception:
             log.exception("回答來源清理失敗")
+        try:
+            log.info("memories_purged", count=await memories.purge())
+        except Exception:
+            log.exception("記憶清理失敗")
         try:
             await reclaim_space(database_url)
         except Exception:
@@ -332,6 +338,7 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
             services.conversations,
             services.profiles,
             services.answer_sources,
+            services.store,
             settings.database_url,
         )
     )

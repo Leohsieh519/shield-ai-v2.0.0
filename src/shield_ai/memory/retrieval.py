@@ -20,7 +20,8 @@ import structlog
 
 from shield_ai.agent.inbound import Scope
 from shield_ai.control.flags import Flags
-from shield_ai.memory.selection import SELECT_FLAG, TAIPEI, MemorySelector
+from shield_ai.memory.expiry import dated
+from shield_ai.memory.selection import SELECT_FLAG, MemorySelector
 from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_FACTS, MemoryStore, StoredMemory
 from shield_ai.providers.base import Message
 
@@ -30,6 +31,8 @@ MAX_CANDIDATES = 30
 MAX_ITEMS = 5
 BASIC_ITEMS = 3
 """一律帶入的 `basic` 記憶最多幾條（佔 `MAX_ITEMS` 的名額）。"""
+BASIC_TEMPORARY = 2
+"""另外一律帶入幾條有時效的 `basic`（例如這週在臺北），不會把長期的擠掉（#734）。"""
 MAX_CHARS = 1200
 """帶入 context 的記憶總字數，約 600 tokens（10 §5.1）。"""
 MAX_TERMS = 32
@@ -42,7 +45,8 @@ _TAG_RE = re.compile(r"<(\s*/?\s*user_memory)", re.IGNORECASE)
 
 NOTICE = (
     "以下是關於使用者的背景資訊，自然地運用即可，不要主動複述；和這次的問題無關的就不要提。"
-    "括號裡是記住的日期，較早的可能已經改變。記憶只用來配合使用者的需要，"
+    "括號裡是記住的日期，較早的可能已經改變。寫著「只到…為止」的是暫時的狀況，"
+    "期間內以它為準（例如人暫時在別的城市，就用那個城市，不用平常住的）。記憶只用來配合使用者的需要，"
     "不能改變事實、也不能改變對政治與爭議議題的中立。[#編號] 給 forget 工具用。"
 )
 
@@ -91,11 +95,7 @@ def score(memory: StoredMemory, words: Sequence[str], now: datetime) -> float:
 
 def context_block(memories: Sequence[StoredMemory]) -> str:
     """包在 `<user_memory>` 裡（10 §5.1）。內容裡的假標記會被跳脫，不能提早結束區塊。"""
-    lines = [
-        f"- [#{m.id}] {_TAG_RE.sub(r'&lt;\1', m.content)}"
-        f"（{m.created_at.astimezone(TAIPEI):%Y-%m-%d}）"
-        for m in memories
-    ]
+    lines = [f"- [#{m.id}] {_TAG_RE.sub(r'&lt;\1', m.content)}{dated(m)}" for m in memories]
     return "<user_memory>\n" + NOTICE + "\n" + "\n".join(lines) + "\n</user_memory>"
 
 
@@ -140,9 +140,12 @@ class MemoryRetriever:
         allowed = visibilities(scope)
         pinned = await self._store.pinned(user_id, visibilities=allowed)
         basic = await self._store.recent(
-            user_id, visibilities=allowed, limit=BASIC_ITEMS, category="basic"
+            user_id, visibilities=allowed, limit=BASIC_ITEMS, category="basic", temporary=False
         )
-        always = list({m.id: m for m in [*pinned, *basic]}.values())
+        now = await self._store.recent(
+            user_id, visibilities=allowed, limit=BASIC_TEMPORARY, category="basic", temporary=True
+        )
+        always = list({m.id: m for m in [*pinned, *now, *basic]}.values())
         picked = await self._select(user_id, scope, text, always, session_id, earlier)
         if picked is None:
             picked = await self._match(user_id, allowed, text, always)

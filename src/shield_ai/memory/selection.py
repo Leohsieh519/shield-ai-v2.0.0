@@ -12,10 +12,10 @@
 import asyncio
 import json
 from collections.abc import Sequence
-from datetime import timedelta, timezone
 
 from pydantic import BaseModel, ValidationError
 
+from shield_ai.memory.expiry import dated
 from shield_ai.memory.session import Summarize
 from shield_ai.memory.store import StoredMemory
 from shield_ai.providers.base import Message
@@ -27,7 +27,6 @@ MAX_QUESTION_CHARS = 2_000
 EARLIER_CHARS = 300
 """上一輪每則訊息取前面這麼多字，只用來理解這次的問題。"""
 TIMEOUT_S = 8
-TAIPEI = timezone(timedelta(hours=8))
 
 PROMPT = """你負責在助理回答之前，從使用者的長期記憶裡挑出回答這次問題用得到的。
 
@@ -65,9 +64,7 @@ def format_choice(
     if len(question) > MAX_QUESTION_CHARS:
         half = MAX_QUESTION_CHARS // 2
         question = f"{question[:half]}\n…\n{question[-half:]}"
-    listed = "\n".join(
-        f"- [#{m.id}] {m.content}（{m.created_at.astimezone(TAIPEI):%Y-%m-%d}）" for m in memories
-    )
+    listed = "\n".join(f"- [#{m.id}] {m.content}{dated(m)}" for m in memories)
     before = "\n".join(
         f"{'使用者' if m.role == 'user' else '助理'}：{m.content[:EARLIER_CHARS]}"
         for m in earlier[-2:]

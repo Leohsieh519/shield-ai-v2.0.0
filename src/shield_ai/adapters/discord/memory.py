@@ -16,7 +16,6 @@
 
 import re
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
-from datetime import timedelta, timezone
 from typing import Any
 
 import discord
@@ -27,6 +26,7 @@ from shield_ai.adapters.discord.ui import ids, open_private, panel, theme
 from shield_ai.adapters.discord.ui.open_private import PanelOpener
 from shield_ai.agent.inbound import Scope
 from shield_ai.memory.episodes import EpisodeStore, StoredEpisode
+from shield_ai.memory.expiry import TAIPEI, last_day
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import ProfileStore, writes_memory
 from shield_ai.memory.retrieval import visibilities
@@ -163,7 +163,6 @@ USED_SIZE = 11
 PENDING_SIZE = 5
 """待確認頁一次顯示幾條：每條是文字 + 一列兩顆按鈕四個元件。處理完下一條會自動補上。"""
 MAX_LINE = 80
-TAIPEI = timezone(timedelta(hours=8))
 CATEGORIES = {"basic": "基本資料", "preference": "偏好", "fact": "事實"}
 
 Callback = Callable[[discord.Interaction], Coroutine[Any, Any, None]]
@@ -219,6 +218,8 @@ def _line(memory: StoredMemory, max_chars: int = MAX_LINE) -> str:
     if memory.pinned:
         meta.insert(0, "📌 釘選")
     meta.append(memory.created_at.astimezone(TAIPEI).strftime("%m/%d"))
+    if memory.expires_at is not None:
+        meta.append(f"⏳ 只到 {last_day(memory.expires_at):%m/%d}")
     if memory.visibility == DM_ONLY:
         meta.append("🔒 僅私訊")
     return f"・{content}\n-# {' ・ '.join(meta)}"
