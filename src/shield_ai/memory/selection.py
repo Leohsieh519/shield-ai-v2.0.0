@@ -80,8 +80,11 @@ def format_choice(
 
 
 class MemorySelector:
-    def __init__(self, complete: Summarize, *, timeout_s: float = TIMEOUT_S) -> None:
+    def __init__(
+        self, complete: Summarize, *, timeout_s: float = TIMEOUT_S, prompt: str = PROMPT
+    ) -> None:
         self._complete = complete
+        self._prompt = prompt
         self._timeout_s = timeout_s
 
     async def pick(
@@ -98,7 +101,7 @@ class MemorySelector:
                 user_id,
                 session_id,
                 (
-                    Message("system", PROMPT),
+                    Message("system", self._prompt),
                     Message("user", format_choice(memories, question, earlier)),
                 ),
             )

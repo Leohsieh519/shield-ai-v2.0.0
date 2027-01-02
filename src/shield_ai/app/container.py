@@ -49,6 +49,8 @@ from shield_ai.inputs.drive import Drive
 from shield_ai.memory.chats import ChatSearch
 from shield_ai.memory.episodes import EpisodeStore, EpisodeWriter
 from shield_ai.memory.extract import AutoLearner, Complete
+from shield_ai.memory.guild import PROMPT as GUILD_PROMPT
+from shield_ai.memory.guild import GuildInfo, GuildInfoStore
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.privacy import UserData
 from shield_ai.memory.profile import RETENTION_DAYS, ProfileStore
@@ -692,6 +694,11 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 vision=Router(vision_source(catalog), stats=stats),
                 # 挑記憶和自動擷取共用 `fast` 角色（#734）
                 long_term=MemoryRetriever(store, selector=MemorySelector(extraction), flags=flags),
+                guild_info=GuildInfo(
+                    GuildInfoStore(sessions),
+                    MemorySelector(extraction, prompt=GUILD_PROMPT),
+                    flags,
+                ),
                 profiles=profiles,
                 incognito=incognito,
                 quota=quota,

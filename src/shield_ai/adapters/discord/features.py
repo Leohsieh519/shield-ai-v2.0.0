@@ -57,6 +57,7 @@ PROACTIVE = Feature("proactive", "提醒與排程", "⏰", ("proactive",))
 ASSISTANTS = Feature("assistants", "自訂助理", "🎭", ("assistants",))
 MEMORY_SELECT = Feature("memory_select", "挑選相關記憶", "🎯", ("memory.select",))
 MEMORY_CHATS = Feature("memory_chats", "查以前的對話", "💬", ("memory.chats",))
+GUILD_INFO = Feature("guild_info", "伺服器資料", "🏠", ("memory.guild",))
 FLAG_FEATURES = (
     *ADMIN_FEATURES,
     USER_SKILLS,
@@ -64,9 +65,10 @@ FLAG_FEATURES = (
     ASSISTANTS,
     MEMORY_SELECT,
     MEMORY_CHATS,
+    GUILD_INFO,
 )
 """`/admin` 功能旗標頁能開關的：再加上使用者自建的 Skill（#322）、提醒與排程（#586，關閉時已經建立的
-也不執行）、自訂助理（#724）、回答前由小模型挑記憶、查以前的對話（#734）。這些沒有核准可以設。"""
+也不執行）、自訂助理（#724）、回答前由小模型挑記憶、查以前的對話、伺服器資料（#734）。這些沒有核准可以設。"""
 
 CLOSED_GLOBAL = "目前不開放"
 CLOSED_GUILD = "此伺服器已關閉"

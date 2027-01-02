@@ -51,11 +51,13 @@ from shield_ai.agent.turn import NO_ANSWER, load
 from shield_ai.control.quotas import TrialQuota
 from shield_ai.inputs.files import InputFile, listing
 from shield_ai.memory.episodes import Finished
+from shield_ai.memory.guild import GuildInfo, GuildInfoStore
 from shield_ai.memory.incognito import Incognito
 from shield_ai.memory.profile import Profile, ProfileStore
 from shield_ai.memory.retrieval import MemoryRetriever
+from shield_ai.memory.selection import MemorySelector
 from shield_ai.memory.session import ConversationMemory, LoadedConversation
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, MemoryStore, StoredMemory
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.observability.cost import Price, UsageRecorder
 from shield_ai.providers.base import (
@@ -244,6 +246,41 @@ async def test_recalled_memories_are_reported(memory_store: MemoryStore) -> None
             incognito=incognito,
         )
         assert isinstance(events[-1], TurnCompleted) and events[-1].memories == expected
+
+
+async def test_server_info_is_given_even_in_incognito(
+    migrated_sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """伺服器資料不是使用者的記憶：無痕、關閉記憶時照樣用；讀不到時照常回答（#734）。"""
+    store = GuildInfoStore(migrated_sessions)
+    await store.add(7, "禁止宣傳", 5)
+    incognito = Incognito()
+    incognito.toggle(1)
+    provider = FakeProvider(text("不行"), text("不行"))
+
+    async def unused(user_id: int, session_id: str, messages: Sequence[Message]) -> str:
+        raise AssertionError("很少的時候不用問模型")
+
+    class Broken(GuildInfoStore):
+        async def entries(self, guild_id: int) -> list[StoredMemory]:
+            raise RuntimeError("讀不到")
+
+    for source, expected in ((store, True), (Broken(migrated_sessions), False)):
+        loop = AgentLoop(
+            provider,
+            model="m",
+            model_name="Fake",
+            tools=(),
+            system_prompt="你是輝盾",
+            incognito=incognito,
+            guild_info=GuildInfo(source, MemorySelector(unused), FakeFlags()),
+        )
+        here = Scope(channel_id=2, guild_id=7)
+        asked = InboundMessage("discord", UserRef(1, "Leo"), here, "可以貼影片嗎")
+        events = [e async for e in loop.run_turn(asked, session_id="s1")]
+        assert isinstance(events[-1], TurnCompleted)
+        system = [m.content for m in provider.requests[-1].messages if m.role == "system"]
+        assert any("<server_info>" in m and "禁止宣傳" in m for m in system) is expected
 
 
 async def test_no_settings_block_when_unset_or_unreadable(profile_store: ProfileStore) -> None:
