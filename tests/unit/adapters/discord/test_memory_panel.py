@@ -2,6 +2,7 @@
 
 import json
 import re
+from types import SimpleNamespace
 from typing import Any
 
 from shield_ai.adapters.discord.memory import (
@@ -20,12 +21,19 @@ from shield_ai.adapters.discord.memory import (
     PINS_FULL,
     SAVED,
     SAVED_HIDDEN,
+    USED_GONE,
+    USED_MORE,
+    USED_SIZE,
     MemoryModal,
     MemoryPanel,
     make_check,
     make_open_button,
+    make_used_button,
+    make_used_opener,
+    memories_custom_id,
     open_custom_id,
     open_prompt,
+    used_not_owner,
 )
 from shield_ai.adapters.discord.ui import theme
 from shield_ai.adapters.discord.ui.budget import within_limits
@@ -379,3 +387,67 @@ async def test_check_follows_incognito_and_settings(migrated_sessions: Any) -> N
     await profiles.update(1, memory_enabled=False)
     assert await check(interaction, "不吃辣") == MEMORY_OFF
     assert screened == ["不吃辣"]
+
+
+# ── 回答卡的「🧠 參考的記憶」（#734）──
+
+
+async def press_used(store: MemoryStore, custom_id: str, user_id: int, *, dm: bool) -> Any:
+    shown: list[Any] = []
+    replied: list[str] = []
+
+    async def send_message(text: str = "", *, view: Any = None, ephemeral: bool) -> None:
+        assert ephemeral
+        replied.append(text)
+        shown.append(view)
+
+    button_cls = make_used_button(make_used_opener(store))
+    match = re.fullmatch(button_cls.__discord_ui_compiled_template__, custom_id)  # type: ignore[attr-defined]
+    assert match is not None
+    item = await button_cls.from_custom_id(None, None, match)  # type: ignore[arg-type]
+    interaction: Any = SimpleNamespace(
+        user=SimpleNamespace(id=user_id),
+        channel_id=5,
+        guild_id=None if dm else 7,
+        context=SimpleNamespace(dm_channel=dm),
+        response=SimpleNamespace(send_message=send_message),
+    )
+    await item.callback(interaction)
+    return shown[0] or replied[0]
+
+
+async def test_used_button_lists_only_those_and_only_for_the_asker(
+    memory_store: MemoryStore,
+) -> None:
+    used = await remember(memory_store, "不吃辣")
+    private = await remember(memory_store, "有憂鬱症", dm_only=True)
+    await remember(memory_store, "沒用到的")
+    others = await remember(memory_store, "別人的記憶", user=2)
+    custom_id = memories_custom_id(1, [used, private, others])
+
+    assert await press_used(memory_store, custom_id, 2, dm=False) == used_not_owner(1)
+    assert await press_used(memory_store, "sa:0:memories:1:3", 1, dm=False) == theme.EXPIRED_BUTTON
+    public = dumped(await press_used(memory_store, custom_id, 1, dm=False))
+    assert "不吃辣" in public and "（1 條）" in public
+    assert "憂鬱" not in public and "沒用到的" not in public and "別人" not in public
+    assert "有憂鬱症" in dumped(await press_used(memory_store, custom_id, 1, dm=True))
+
+
+async def test_used_panel_can_delete_and_show_everything(memory_store: MemoryStore) -> None:
+    used = await remember(memory_store, "不吃辣")
+    await remember(memory_store, "沒用到的")
+    view = await press_used(memory_store, memories_custom_id(1, [used]), 1, dm=True)
+    await button(view, f"used.open{used}").callback(FakeInteraction())
+    await button(view, "detail.del").callback(FakeInteraction())
+    assert USED_GONE in dumped(view)
+    await button(view, "used.all").callback(FakeInteraction())
+    assert "沒用到的" in dumped(view)
+
+
+async def test_many_used_memories_fit_and_keep_the_picked_ones(memory_store: MemoryStore) -> None:
+    """一律帶入的在前面；放不下時先省略它們，挑出來的一定看得到。"""
+    used = [await remember(memory_store, f"記憶 {i} " + "*" * 190) for i in range(USED_SIZE + 2)]
+    view = await press_used(memory_store, memories_custom_id(1, used), 1, dm=True)
+    shown = dumped(view)
+    assert within_limits(view) and USED_MORE in shown
+    assert f"記憶 {USED_SIZE + 1} " in shown and "記憶 0 " not in shown

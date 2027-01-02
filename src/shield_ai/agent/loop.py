@@ -111,6 +111,7 @@ from shield_ai.memory.profile import (
 )
 from shield_ai.memory.retrieval import MemoryRetriever, context_block
 from shield_ai.memory.session import ConversationMemory, LoadedConversation, place_id
+from shield_ai.memory.store import StoredMemory
 from shield_ai.memory.writes import TurnWrites
 from shield_ai.observability.cost import UsageRecorder
 from shield_ai.providers.base import (
@@ -484,8 +485,9 @@ class AgentLoop:
             keeps = not incognito and not inbound.unattended and keeps_history(profile)
             loaded = await self._load(self._memory, inbound) if self._memory and keeps else None
             history = loaded.history if loaded else ()
-            remembered = await self._recall(inbound, session_id, history) if recalls else None
+            remembered = await self._recall(inbound, session_id, history) if recalls else []
             turn = Turn(inbound, [], loaded, charge=charge, skills=available)
+            turn.recalled = [m.id for m in remembered]
             if loaded is not None:  # 同一段對話之前用 tool_search 載入的工具（#233）
                 turn.tools_loaded = self._loaded_tools.get(_place(loaded), new=loaded.is_new)
                 kept = self._loaded_skills.get(_place(loaded), new=loaded.is_new)
@@ -506,7 +508,7 @@ class AgentLoop:
                 *([Message("system", UNATTENDED)] if inbound.unattended else []),
                 *([Message("system", CREATOR)] if inbound.user.id == self._creator_id else []),
                 *settings,
-                *([remembered] if remembered else []),
+                *([Message("system", context_block(remembered))] if remembered else []),
                 *([summary_message(loaded.summary)] if loaded and loaded.summary else []),
                 *([Message("system", skill_block)] if skill_block else []),
                 *history,
@@ -831,6 +833,7 @@ class AgentLoop:
             notice=notice,
             sources=sources,
             sources_id=sources_id,
+            memories=tuple(turn.recalled),
         )
 
     async def _use_tools(
@@ -1175,12 +1178,12 @@ class AgentLoop:
 
     async def _recall(
         self, inbound: InboundMessage, session_id: str, history: Sequence[Message]
-    ) -> Message | None:
+    ) -> list[StoredMemory]:
         """這回合相關的長期記憶（只有下指令者本人、這個地方看得到的）。"""
         if self._long_term is None:
-            return None
+            return []
         try:
-            found = await self._long_term.relevant(
+            return await self._long_term.relevant(
                 inbound.user.id,
                 inbound.scope,
                 inbound.text,
@@ -1190,8 +1193,7 @@ class AgentLoop:
         except Exception as exc:
             # 讀不到記憶時照常回答，只是沒有個人化
             log.warning("long_term_memory_failed", error=type(exc).__name__)
-            return None
-        return Message("system", context_block(found)) if found else None
+            return []
 
     @staticmethod
     async def _save(

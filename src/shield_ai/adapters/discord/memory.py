@@ -2,6 +2,8 @@
 
 - 回答卡「🧠 已記住」旁的「↩️ 復原」（10 §4.1）：`custom_id` 的 session 欄位放提問者、
   參數放記憶編號，只有提問者本人能復原。
+- 回答卡「🧠 參考的記憶」（#734）：列出這次回答前帶入的記憶，可以直接修改或刪除。卡片上只有編號，
+  內容按了才讀，只給提問者本人看。
 - `/記憶` 面板（10 §6.2）：檢視、新增、修改、釘選、刪除自己的記憶，ephemeral。公開頻道不顯示
   `dm_only` 的記憶。一條的操作在它自己的頁面（按「✏️」），列表一列只放得下一顆按鈕（#734）。
   有推測的記憶時多一顆「📝 待確認（N）」，切到待確認頁逐條確認或說不對（#221）。
@@ -40,6 +42,7 @@ from shield_ai.memory.store import (
 from shield_ai.tools.builtin.memory import MAX_CONTENT
 
 UNDO = "undo"
+USED = "memories"
 
 UndoHandler = Callable[[int, Sequence[int]], Awaitable[int]]
 """`(user_id, 記憶編號)` → 刪掉本人的這些記憶（`MemoryStore.undo`），回傳實際復原的條數。"""
@@ -48,16 +51,25 @@ UNDONE = "↩️ 已復原，不會記住這件事。"
 ALREADY_UNDONE = "已經復原過了。"
 
 
-def undo_custom_id(owner_id: int, memory_ids: Sequence[int]) -> str:
+def _with_ids(action: str, owner_id: int, memory_ids: Sequence[int]) -> str:
     """放不下的編號（超過 `custom_id` 長度上限）不放：一回合記住那麼多件事的情況很少見。"""
-    room = ids.MAX_LENGTH - len(ids.encode(UNDO, str(owner_id)))
+    room = ids.MAX_LENGTH - len(ids.encode(action, str(owner_id)))
     param = ""
     for memory_id in memory_ids:
         longer = f"{param}-{memory_id}" if param else str(memory_id)
         if len(longer) > room:
             break
         param = longer
-    return ids.encode(UNDO, str(owner_id), param)
+    return ids.encode(action, str(owner_id), param)
+
+
+def undo_custom_id(owner_id: int, memory_ids: Sequence[int]) -> str:
+    return _with_ids(UNDO, owner_id, memory_ids)
+
+
+def memories_custom_id(owner_id: int, memory_ids: Sequence[int]) -> str:
+    """倒過來放：每次都帶入的（釘選、基本資料）排在最前面，放不下時先省略它們。"""
+    return _with_ids(USED, owner_id, memory_ids[::-1])
 
 
 def undo_not_owner(owner_id: int) -> str:
@@ -101,10 +113,53 @@ def make_undo_button(undo: UndoHandler) -> type[ui.DynamicItem[ui.Button[Any]]]:
     return UndoButton
 
 
+UsedOpener = Callable[[discord.Interaction, Sequence[int]], Awaitable[None]]
+"""`(interaction, 記憶編號)` → 用 ephemeral 面板列出這幾條。"""
+_USED_TEMPLATE = ids.PATTERN.replace("(?P<action>[^:]+)", re.escape(USED))
+
+
+def used_not_owner(owner_id: int) -> str:
+    return f"只有提問的 <@{owner_id}> 可以看參考了哪些記憶。"
+
+
+def make_used_button(open_used: UsedOpener) -> type[ui.DynamicItem[ui.Button[Any]]]:
+    class UsedButton(ui.DynamicItem[ui.Button[Any]], template=_USED_TEMPLATE):
+        def __init__(self, custom_id: str) -> None:
+            super().__init__(
+                ui.Button(
+                    label=theme.MEMORIES_LABEL, emoji=theme.MEMORIES_EMOJI, custom_id=custom_id
+                )
+            )
+            parsed = ids.decode(custom_id)
+            # template 已保證格式正確
+            assert parsed is not None
+            self.parsed = parsed
+
+        @classmethod
+        async def from_custom_id(
+            cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+        ) -> "UsedButton":
+            return cls(match.string)
+
+        async def callback(self, interaction: discord.Interaction) -> None:
+            if self.parsed.expired:
+                await interaction.response.send_message(theme.EXPIRED_BUTTON, ephemeral=True)
+                return
+            owner_id = int(self.parsed.session_id)
+            if interaction.user.id != owner_id:
+                await interaction.response.send_message(used_not_owner(owner_id), ephemeral=True)
+                return
+            await open_used(interaction, [int(i) for i in self.parsed.param.split("-") if i])
+
+    return UsedButton
+
+
 OPEN = "open"
 PANEL = "memory"
 PAGE_SIZE = 8
 """每頁幾條：每條是 Section + 文字 + 按鈕三個元件，一則訊息最多 40 個（07 §1）。"""
+USED_SIZE = 11
+"""「這次參考的記憶」最多列幾條：沒有分頁，一則訊息最多放得下這麼多。"""
 PENDING_SIZE = 5
 """待確認頁一次顯示幾條：每條是文字 + 一列兩顆按鈕四個元件。處理完下一條會自動補上。"""
 MAX_LINE = 80
@@ -132,6 +187,9 @@ CHECKING = "⏳ 正在檢查內容…"
 SAVED = "✅ 已儲存。"
 SAVED_HIDDEN = "✅ 已儲存。只在私訊使用，所以不會在這裡顯示。"
 GONE = "這條記憶已經不在了。"
+USED_HINT = "-# 回答前先帶給我參考的，不一定每條都用到。記錯或不想用的，按「✏️」修改或刪除。"
+USED_MORE = "-# 其餘每次都會參考的（釘選、基本資料）在「全部記憶」。"
+USED_GONE = "這次參考的記憶都已經刪除，或改成只在私訊使用。"
 EMPTY_CONTENT = "內容不能是空白的。"
 FULL = f"記憶已達上限 {MAX_FACTS} 條，請先刪除一些不需要的。"
 PINS_FULL = f"最多釘選 {MAX_PINNED} 條（包含只在私訊使用的），請先取消其他的。"
@@ -189,11 +247,15 @@ class MemoryPanel(ui.LayoutView):
         scope: Scope,
         episodes: EpisodeStore | None = None,
         check: Check | None = None,
+        used: Sequence[int] = (),
     ) -> None:
-        """`check` 是 None 時不能新增與修改（沒有檢查就不寫入）。"""
+        """`check` 是 None 時不能新增與修改（沒有檢查就不寫入）。
+
+        `used` 有值時先只列出這幾條（回答卡的「🧠 參考的記憶」），可以切到全部。"""
         super().__init__(timeout=panel.TIMEOUT_S)
         self._store, self._user_id = store, user_id
         self._check = check
+        self._used = tuple(used)
         self._opened: int | None = None
         """正在看哪一條；None 是列表。"""
         self._notice = ""
@@ -223,6 +285,9 @@ class MemoryPanel(ui.LayoutView):
             # 從別的地方刪掉了，或剛改成只在私訊使用
             self._opened = None
             self._notice = self._notice or GONE
+        if self._used:
+            self.add_item(await self._used_container())
+            return self
         memories, total = await self._page()
         if not memories and self._offset:
             # 刪掉了最後一頁的最後一條：回到上一頁
@@ -262,11 +327,7 @@ class MemoryPanel(ui.LayoutView):
         if tabs:
             items.append(ui.ActionRow(*tabs))
         for memory in memories:
-            opener = ui.Button[MemoryPanel](
-                emoji="✏️", custom_id=panel.encode(PANEL, "list", f"open{memory.id}")
-            )
-            opener.callback = self._open(memory.id)  # type: ignore[method-assign,assignment]
-            items.append(ui.Section(ui.TextDisplay(_line(memory)), accessory=opener))
+            items.append(self._row(memory, "list"))
         if not memories:
             items.append(ui.TextDisplay(EMPTY))
         if not self._dm:
@@ -275,6 +336,37 @@ class MemoryPanel(ui.LayoutView):
             items.append(ui.ActionRow(*self._nav(total, self._offset, "list")))
         self.add_item(ui.Container(*items, accent_color=theme.SLATE_BLUE))
         return self
+
+    def _row(self, memory: StoredMemory, page: str) -> ui.Section["MemoryPanel"]:
+        opener = ui.Button[MemoryPanel](
+            emoji="✏️", custom_id=panel.encode(PANEL, page, f"open{memory.id}")
+        )
+        opener.callback = self._open(memory.id)  # type: ignore[method-assign,assignment]
+        return ui.Section(ui.TextDisplay(_line(memory)), accessory=opener)
+
+    async def _used_container(self) -> ui.Container["MemoryPanel"]:
+        """這次回答參考的記憶；已經刪掉的、在這裡看不到的不列。"""
+        found = [
+            await self._store.get(self._user_id, i, visibilities=self._visibilities)
+            for i in self._used[:USED_SIZE]
+        ]
+        rows = [self._row(m, "used") for m in found if m is not None]
+        everything = ui.Button[MemoryPanel](
+            emoji="🧠", label="全部記憶", custom_id=panel.encode(PANEL, "used", "all")
+        )
+        everything.callback = self._show_all  # type: ignore[method-assign]
+        return ui.Container(
+            ui.TextDisplay(f"## 🧠 這次參考的記憶（{len(rows)} 條）{self._take_notice()}"),
+            ui.TextDisplay(USED_HINT if rows else USED_GONE),
+            *rows,
+            *([ui.TextDisplay(USED_MORE)] if len(self._used) > USED_SIZE else []),
+            ui.ActionRow(everything),
+            accent_color=theme.SLATE_BLUE,
+        )
+
+    async def _show_all(self, interaction: discord.Interaction) -> None:
+        self._used = ()
+        await interaction.response.edit_message(view=await self.render())
 
     def _take_notice(self) -> str:
         """上一個動作的結果，只顯示一次。"""
@@ -568,6 +660,17 @@ def make_panel_opener(
         await interaction.response.send_message(view=await view.render(), ephemeral=True)
 
     return open_panel
+
+
+def make_used_opener(
+    store: MemoryStore, episodes: EpisodeStore | None = None, check: Check | None = None
+) -> UsedOpener:
+    async def open_used(interaction: discord.Interaction, used: Sequence[int]) -> None:
+        scope = interaction_scope(interaction)
+        view = MemoryPanel(store, interaction.user.id, scope, episodes, check, used)
+        await interaction.response.send_message(view=await view.render(), ephemeral=True)
+
+    return open_used
 
 
 def open_custom_id() -> str:
