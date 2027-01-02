@@ -14,7 +14,11 @@ from shield_ai.adapters.discord.assistants import AssistantsEntry
 from shield_ai.adapters.discord.client import ShieldBot
 from shield_ai.adapters.discord.features import ApprovalOverrides
 from shield_ai.adapters.discord.help import make_banners
+<<<<<<< HEAD
 from shield_ai.adapters.discord.memory import make_check, make_panel_opener, make_used_opener
+=======
+from shield_ai.adapters.discord.memory import make_check, make_panel_opener
+>>>>>>> origin/main
 from shield_ai.adapters.discord.model_command import make_model_command, make_model_opener
 from shield_ai.adapters.discord.moderation_alert import ModerationAlerts
 from shield_ai.adapters.discord.server import ServerSettings, make_server_command
@@ -104,12 +108,24 @@ async def _run_bot(settings: Settings, services: AgentServices) -> None:
     running = RunningAnswers(services.agent)
     servers = ServerSettings(services.guilds)
     overrides = ApprovalOverrides(services.flags, services.flag_repo)
+<<<<<<< HEAD
     memory_check = make_check(
         services.profiles,
         services.incognito,
         make_screen(services.moderator, services.violations, "記憶"),
     )
     memory_panel = make_panel_opener(services.store, services.episodes, memory_check)
+=======
+    memory_panel = make_panel_opener(
+        services.store,
+        services.episodes,
+        make_check(
+            services.profiles,
+            services.incognito,
+            make_screen(services.moderator, services.violations, "記憶"),
+        ),
+    )
+>>>>>>> origin/main
 
     async def dm(user_id: int) -> discord.abc.Messageable:
         return await (await bot.fetch_user(user_id)).create_dm()
