@@ -272,6 +272,8 @@ class AgentServices:
     """內容審查（`/設定` 的自訂指令存之前要審查）；本機開發沒有審查模型時是 None。"""
     guilds: GuildSettingsRepo
     """`/伺服器設定` 的自訂前綴與 @回覆頻道（#133）。"""
+    guild_info: GuildInfoStore
+    """`/伺服器設定` 的伺服器資料（#734）。"""
     directory: Directory
     """`discord_lookup` 的查詢；bot 建好後要把 `client` 放進去（#215）。"""
     violations: ViolationRecorder
@@ -614,6 +616,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 image_cleared=violations.image_cleared,
             )
             flag_repo = FlagRepo(sessions)
+            guild_info = GuildInfoStore(sessions)
             flags = LayeredFlags(flag_repo, defaults=settings.flags)
             directory = Directory()
             scheduled_tasks = ScheduledTaskRepo(sessions)
@@ -695,7 +698,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 # 挑記憶和自動擷取共用 `fast` 角色（#734）
                 long_term=MemoryRetriever(store, selector=MemorySelector(extraction), flags=flags),
                 guild_info=GuildInfo(
-                    GuildInfoStore(sessions),
+                    guild_info,
                     MemorySelector(extraction, prompt=GUILD_PROMPT),
                     flags,
                 ),
@@ -746,6 +749,7 @@ async def agent_services(settings: Settings) -> AsyncIterator[AgentServices]:
                 UserData(sessions, moderation_repo, episodes=episode_writer, learner=learner),
                 moderator,
                 GuildSettingsRepo(sessions),
+                guild_info,
                 directory,
                 violations,
                 StatusBoard(stats, usage, CampaignRepo(sessions)),
