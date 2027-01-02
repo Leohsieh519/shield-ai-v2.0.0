@@ -520,6 +520,9 @@ async def test_privacy_switches(profile_store: ProfileStore) -> None:
     assert (await profile_store.get(1)).incognito_default is True and 1 in incognito
     await item(view, "privacy.allow_quote").callback(FakeInteraction())
     assert (await profile_store.get(1)).allow_quote is False
+    # 關掉之後公開的回答卡仍然能被接著問（11 §2.3 第 6 點），畫面要講清楚（#736）
+    assert "別人回覆我的訊息時可以帶入：關" in dumped(view)
+    assert "公開的回答卡任何人都能接著問" in dumped(view)
 
     await item(view, "privacy.reset").callback(FakeInteraction())
     assert await profile_store.get(1) == Profile() and 1 not in incognito
