@@ -75,6 +75,31 @@ async def test_nothing_useful_brings_only_basics(memory_store: MemoryStore) -> N
     assert await contents(retriever) == ["住高雄"]
 
 
+@pytest.mark.parametrize("selects", [True, False])
+async def test_pinned_memories_always_come_along(memory_store: MemoryStore, selects: bool) -> None:
+    """釘選的一律帶入，不論由小模型挑或關鍵字檢索；僅私訊的釘選了也不進伺服器。"""
+    ids = await fill(memory_store)
+    both = (ANYWHERE, DM_ONLY)
+    for name in ("不吃辣", "私訊的事"):
+        assert await memory_store.pin(1, ids[name], True, visibilities=both)
+    model = FakeModel()
+    retriever = MemoryRetriever(memory_store, selector=MemorySelector(model) if selects else None)
+    found = await contents(retriever)
+    assert found[:2] == ["不吃辣", "住高雄"] and "私訊的事" not in found
+    assert len(found) == (2 if selects else MAX_ITEMS)
+    assert "私訊的事" in await contents(retriever, DM)
+    assert all("不吃辣" not in p for p in model.prompts)  # 已經帶入的不用再挑
+
+
+async def test_every_pin_and_basic_fits_without_a_model(memory_store: MemoryStore) -> None:
+    """一律帶入的超過 5 條時全部帶入，不再補其他的。"""
+    ids = await fill(memory_store)
+    for i in range(MAX_ITEMS):
+        await memory_store.pin(1, ids[f"雜項 {i}"], True, visibilities=(ANYWHERE,))
+    found = await contents(MemoryRetriever(memory_store))
+    assert len(found) == MAX_ITEMS + 1 and found[-1] == "住高雄"
+
+
 async def test_dm_only_is_never_offered_in_a_guild(memory_store: MemoryStore) -> None:
     """模型就算回傳「僅私訊」的編號，公開頻道也不帶。"""
     ids = await fill(memory_store)

@@ -196,7 +196,17 @@ class UserData:
                 for a in assistants
             ],
             "memories": [
-                _row(m, "id", "category", "content", "visibility", "source", "status", "created_at")
+                _row(
+                    m,
+                    "id",
+                    "category",
+                    "content",
+                    "visibility",
+                    "source",
+                    "status",
+                    "pinned",
+                    "created_at",
+                )
                 for m in memories
             ],
             "episodes": [

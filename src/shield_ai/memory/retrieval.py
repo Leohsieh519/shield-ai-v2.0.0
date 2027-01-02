@@ -1,7 +1,7 @@
 """每回合的記憶檢索與 context 區塊（10 §5.1、§5.2、§6.1）。
 
-1. `basic`（基本資料：所在地、稱呼、職業…）最近的 3 條一律先帶入（#233）：
-   「明天會下雨嗎」和「住高雄」沒有共同的詞，靠關鍵字檢索會漏掉。
+1. 釘選的（最多 5 條，#734）與 `basic`（基本資料：所在地、稱呼、職業…）最近的 3 條
+   一律先帶入（#233）：「明天會下雨嗎」和「住高雄」沒有共同的詞，靠關鍵字檢索會漏掉。
 2. 候選：FTS5 / LIKE 檢索（`MemoryStore.search`）+ 最近用過的，最多 30 條。
 3. 評分：關鍵字 × 0.4 + 新近程度 × 0.2 + 重要度 × 0.2 + 使用頻率 × 0.2。
 4. 補到 5 條、總長度不超過預算，帶入 context。
@@ -138,12 +138,14 @@ class MemoryRetriever:
 
         `earlier` 是同一段對話前面的問答，讓挑選看得懂「那另一個呢」這種接著問的話。"""
         allowed = visibilities(scope)
+        pinned = await self._store.pinned(user_id, visibilities=allowed)
         basic = await self._store.recent(
             user_id, visibilities=allowed, limit=BASIC_ITEMS, category="basic"
         )
-        picked = await self._select(user_id, scope, text, basic, session_id, earlier)
+        always = list({m.id: m for m in [*pinned, *basic]}.values())
+        picked = await self._select(user_id, scope, text, always, session_id, earlier)
         if picked is None:
-            picked = await self._match(user_id, allowed, text, basic)
+            picked = await self._match(user_id, allowed, text, always)
         await self._store.mark_used([m.id for m in picked])
         return picked
 
@@ -152,11 +154,11 @@ class MemoryRetriever:
         user_id: int,
         scope: Scope,
         text: str,
-        basic: Sequence[StoredMemory],
+        always: Sequence[StoredMemory],
         session_id: str,
         earlier: Sequence[Message],
     ) -> list[StoredMemory] | None:
-        """基本資料加上小模型挑的；不用挑或挑選失敗時是 None。"""
+        """一律帶入的加上小模型挑的；不用挑或挑選失敗時是 None。"""
         if self._selector is None:
             return None
         everything = await self._store.recent(
@@ -164,7 +166,7 @@ class MemoryRetriever:
         )
         if len(everything) <= MAX_ITEMS or not await self._enabled(user_id, scope):
             return None
-        first = {m.id for m in basic}
+        first = {m.id for m in always}
         others = [m for m in everything if m.id not in first]
         try:
             chosen = await self._selector.pick(user_id, session_id, others, text, earlier)
@@ -173,7 +175,7 @@ class MemoryRetriever:
             log.warning("memory_selection_failed", error=type(exc).__name__)
             return None
         log.info("memory_selection", total=len(everything), chosen=len(chosen))
-        return _within_budget([*basic, *chosen])
+        return _within_budget([*always, *chosen])
 
     async def _enabled(self, user_id: int, scope: Scope) -> bool:
         return self._flags is None or await self._flags.enabled(
@@ -181,7 +183,7 @@ class MemoryRetriever:
         )
 
     async def _match(
-        self, user_id: int, allowed: Sequence[str], text: str, basic: Sequence[StoredMemory]
+        self, user_id: int, allowed: Sequence[str], text: str, always: Sequence[StoredMemory]
     ) -> list[StoredMemory]:
         """關鍵字檢索加上最近用過的，照分數補到 `MAX_ITEMS` 條。"""
         words = terms(text)
@@ -190,5 +192,6 @@ class MemoryRetriever:
         candidates = {m.id: m for m in [*found, *recent]}.values()
         now = self._clock()
         ranked = sorted(candidates, key=lambda m: score(m, words, now), reverse=True)
-        first = {m.id for m in basic}
-        return _within_budget([*basic, *(m for m in ranked if m.id not in first)])[:MAX_ITEMS]
+        first = {m.id for m in always}
+        picked = _within_budget([*always, *(m for m in ranked if m.id not in first)])
+        return picked[: max(MAX_ITEMS, len(always))]

@@ -44,10 +44,12 @@ PENDING = "pending"
 SUPERSEDED = "superseded"
 MAX_PENDING = 20
 """每位使用者最多幾條待確認：推測的不能擠掉直接說的（仍算進 `MAX_FACTS`）。"""
+MAX_PINNED = 5
+"""每位使用者最多釘選幾條（#734）：每次回答都帶入，太多會擠掉和問題相關的。"""
 
 
 class MemoryFull(Exception):
-    """已達 `MAX_FACTS`（待確認的是 `MAX_PENDING`）。"""
+    """已達 `MAX_FACTS`（待確認的是 `MAX_PENDING`，釘選的是 `MAX_PINNED`）。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +62,7 @@ class StoredMemory:
     use_count: int
     last_used_at: datetime | None
     created_at: datetime
+    pinned: bool = False
 
 
 def _stored(m: Memory) -> StoredMemory:
@@ -72,6 +75,7 @@ def _stored(m: Memory) -> StoredMemory:
         m.use_count,
         m.last_used_at,
         m.created_at,
+        m.pinned,
     )
 
 
@@ -136,6 +140,7 @@ class MemoryStore:
 
         `supersedes` 是被取代的舊記憶（例如「住台中」→「搬到台北」）：只能是本人的、
         還在使用中的記憶，標成 `superseded`（10 §4.2；保留供復原，清理之後再做）。
+        舊的有釘選時，新的接著釘選。
         `status=PENDING` 是推測的記憶（#221），等使用者確認；呼叫端不傳 `supersedes`。
         """
         now = self._clock()
@@ -163,18 +168,23 @@ class MemoryStore:
                 if (pending or 0) >= MAX_PENDING:
                     raise MemoryFull
             replaced = None
+            pinned = False
             if supersedes is not None:
-                replaced = await session.scalar(
-                    update(Memory)
-                    .where(
-                        Memory.id == supersedes,
-                        Memory.owner_type == USER,
-                        Memory.owner_id == user_id,
-                        Memory.status == ACTIVE,
+                old = (
+                    await session.execute(
+                        update(Memory)
+                        .where(
+                            Memory.id == supersedes,
+                            Memory.owner_type == USER,
+                            Memory.owner_id == user_id,
+                            Memory.status == ACTIVE,
+                        )
+                        .values(status=SUPERSEDED)
+                        .returning(Memory.id, Memory.pinned)
                     )
-                    .values(status=SUPERSEDED)
-                    .returning(Memory.id)
-                )
+                ).first()
+                if old is not None:
+                    replaced, pinned = old.id, old.pinned
             if replaced is None and (count or 0) >= self._max_facts:
                 raise MemoryFull
             # 編號不重複使用：SQLite 會重用刪掉的最後一個編號，舊卡片上的「復原」「不要記」
@@ -195,6 +205,7 @@ class MemoryStore:
                 status=status,
                 supersedes_id=replaced,
                 use_count=0,
+                pinned=pinned,
                 created_at=now,
             )
             session.add(memory)
@@ -203,6 +214,70 @@ class MemoryStore:
             if replaced is not None:
                 session.add(MemoryEvent(memory_id=replaced, action="update", actor=actor, at=now))
             return memory.id
+
+    async def get(
+        self, user_id: int, memory_id: int, *, visibilities: Sequence[str]
+    ) -> StoredMemory | None:
+        async with self._sessions() as session:
+            memory = await session.scalar(
+                select(Memory).where(Memory.id == memory_id, _visible(user_id, visibilities))
+            )
+            return None if memory is None else _stored(memory)
+
+    async def edit(
+        self,
+        user_id: int,
+        memory_id: int,
+        content: str,
+        *,
+        category: str,
+        visibility: str,
+        visibilities: Sequence[str],
+    ) -> bool:
+        """本人在 `/記憶` 修改（#734）：直接改原本那一條，日期換成現在，舊的內容不留。"""
+        now = self._clock()
+        async with self._sessions.begin() as session:
+            edited = await session.scalar(
+                update(Memory)
+                .where(Memory.id == memory_id, _visible(user_id, visibilities))
+                .values(content=content, category=category, visibility=visibility, created_at=now)
+                .returning(Memory.id)
+            )
+            if edited is None:
+                return False
+            session.add(MemoryEvent(memory_id=memory_id, action="update", actor=USER, at=now))
+            return True
+
+    async def pin(
+        self, user_id: int, memory_id: int, pinned: bool, *, visibilities: Sequence[str]
+    ) -> bool:
+        """釘選或取消；看不到的記憶回傳 False，已經釘選 `MAX_PINNED` 條時拋出 `MemoryFull`。"""
+        async with self._sessions.begin() as session:
+            changed = await session.scalar(
+                update(Memory)
+                .where(Memory.id == memory_id, _visible(user_id, visibilities))
+                .values(pinned=pinned)
+                .returning(Memory.id)
+            )
+            # 私訊限定的也算，所以不看 `visibilities`；超過時整筆交易復原
+            count = await session.scalar(
+                select(func.count())
+                .select_from(Memory)
+                .where(_visible(user_id, (ANYWHERE, DM_ONLY)), Memory.pinned)
+            )
+            if pinned and (count or 0) > MAX_PINNED:
+                raise MemoryFull
+            return changed is not None
+
+    async def pinned(self, user_id: int, *, visibilities: Sequence[str]) -> list[StoredMemory]:
+        """釘選的記憶，每次回答都帶入。"""
+        async with self._sessions() as session:
+            rows = await session.scalars(
+                select(Memory)
+                .where(_visible(user_id, visibilities), Memory.pinned)
+                .order_by(Memory.id.desc())
+            )
+            return [_stored(m) for m in rows]
 
     async def delete(self, user_id: int, memory_id: int, *, visibilities: Sequence[str]) -> bool:
         """真的刪除（10 §6.2），不只是隱藏。看不到的記憶（例如公開頻道裡的 `dm_only`）不能刪。"""
@@ -342,7 +417,7 @@ class MemoryStore:
     async def page(
         self, user_id: int, *, visibilities: Sequence[str], offset: int, limit: int
     ) -> tuple[list[StoredMemory], int]:
-        """`/記憶` 面板的一頁（新的在前）與總條數。"""
+        """`/記憶` 面板的一頁（釘選的在前，再來是新的）與總條數。"""
         async with self._sessions() as session:
             total = await session.scalar(
                 select(func.count()).select_from(Memory).where(_visible(user_id, visibilities))
@@ -350,7 +425,7 @@ class MemoryStore:
             rows = await session.scalars(
                 select(Memory)
                 .where(_visible(user_id, visibilities))
-                .order_by(Memory.id.desc())
+                .order_by(Memory.pinned.desc(), Memory.id.desc())
                 .offset(offset)
                 .limit(limit)
             )

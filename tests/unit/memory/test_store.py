@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from shield_ai.memory.store import ANYWHERE, DM_ONLY, PENDING, MemoryFull, MemoryStore
+from shield_ai.memory.store import ANYWHERE, DM_ONLY, MAX_PINNED, PENDING, MemoryFull, MemoryStore
 from shield_ai.storage.db import create_engine
 
 BOTH = (ANYWHERE, DM_ONLY)
@@ -211,3 +211,44 @@ async def test_pending_limit(memory_store: MemoryStore, monkeypatch: pytest.Monk
         )
     # 待確認滿了不影響直接說的
     await add(memory_store, "在學 Rust")
+
+
+async def test_edit_updates_search_and_only_own(memory_store: MemoryStore) -> None:
+    """#734：改了內容，全文檢索也要跟著改；別人的、這裡看不到的不能改。"""
+    mine = await add(memory_store, "住在台中市西屯區")
+    private = await add(memory_store, "私訊的事", dm_only=True)
+
+    async def edit(user: int, memory_id: int, vis: tuple[str, ...] = BOTH) -> bool:
+        return await memory_store.edit(
+            user,
+            memory_id,
+            "住在高雄市左營區",
+            category="basic",
+            visibility=ANYWHERE,
+            visibilities=vis,
+        )
+
+    assert not await edit(2, mine) and not await edit(1, private, (ANYWHERE,))
+    assert await edit(1, mine)
+    assert await found(memory_store, "高雄市") == ["住在高雄市左營區"]
+    assert await found(memory_store, "台中市") == []
+
+
+async def test_pins_are_capped_and_private_ones_count(memory_store: MemoryStore) -> None:
+    ids = [await add(memory_store, f"記憶 {i}", dm_only=i == 0) for i in range(MAX_PINNED + 1)]
+    assert not await memory_store.pin(2, ids[0], True, visibilities=BOTH)
+    for memory_id in ids[:-1]:
+        assert await memory_store.pin(1, memory_id, True, visibilities=BOTH)
+    with pytest.raises(MemoryFull):
+        await memory_store.pin(1, ids[-1], True, visibilities=BOTH)
+    assert len(await memory_store.pinned(1, visibilities=BOTH)) == MAX_PINNED  # 沒有多釘
+    assert len(await memory_store.pinned(1, visibilities=(ANYWHERE,))) == MAX_PINNED - 1
+
+
+async def test_replacing_a_pinned_memory_keeps_the_pin(memory_store: MemoryStore) -> None:
+    old = await add(memory_store, "住台中")
+    await memory_store.pin(1, old, True, visibilities=BOTH)
+    new = await memory_store.add(1, "住臺北", category="basic", visibility=ANYWHERE, supersedes=old)
+    assert [m.id for m in await memory_store.pinned(1, visibilities=BOTH)] == [new]
+    await memory_store.undo(1, [new])
+    assert [m.id for m in await memory_store.pinned(1, visibilities=BOTH)] == [old]
